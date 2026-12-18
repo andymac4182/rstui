@@ -75,11 +75,12 @@ impl SchemaNode {
 
     /// Appends `(depth, self)` then each descendant (depth-first) into
     /// `out` — the flattening the widget renders.
-    fn flatten<'n>(&'n self, depth: u16, out: &mut Vec<(u16, &'n SchemaNode)>) {
-        out.push((depth, self));
-        for child in &self.children {
-            child.flatten(depth.saturating_add(1), out);
-        }
+    fn visit<'n>(&'n self, depth: u16, emit: &mut impl FnMut(u16, &'n SchemaNode) -> bool) -> bool {
+        emit(depth, self)
+            && self
+                .children
+                .iter()
+                .all(|node| node.visit(depth.saturating_add(1), emit))
     }
 }
 
@@ -165,19 +166,26 @@ impl<'a> SchemaView<'a> {
     #[must_use]
     pub fn rows(&self) -> Vec<(u16, &SchemaNode)> {
         let mut out = Vec::new();
-        self.root.flatten(0, &mut out);
+        self.root.visit(0, &mut |depth, node| {
+            out.push((depth, node));
+            true
+        });
         out
     }
 
     /// The accent [`BadgeLevel`] for `method` (GET info, POST success,
     /// DELETE error, PUT/PATCH warning, else neutral).
     fn method_level(method: &str) -> BadgeLevel {
-        match method.to_ascii_uppercase().as_str() {
-            "GET" => BadgeLevel::Info,
-            "POST" => BadgeLevel::Success,
-            "DELETE" => BadgeLevel::Error,
-            "PUT" | "PATCH" => BadgeLevel::Warning,
-            _ => BadgeLevel::Neutral,
+        if method.eq_ignore_ascii_case("GET") {
+            BadgeLevel::Info
+        } else if method.eq_ignore_ascii_case("POST") {
+            BadgeLevel::Success
+        } else if method.eq_ignore_ascii_case("DELETE") {
+            BadgeLevel::Error
+        } else if method.eq_ignore_ascii_case("PUT") || method.eq_ignore_ascii_case("PATCH") {
+            BadgeLevel::Warning
+        } else {
+            BadgeLevel::Neutral
         }
     }
 }
@@ -192,7 +200,7 @@ impl Widget for SchemaView<'_> {
         // The optional method/path header row.
         let first_node_row = if let Some(method) = self.method {
             let badge_w = (method.chars().count() as u16).saturating_add(2);
-            Badge::new(method)
+            Badge::plain(method)
                 .level(Self::method_level(method))
                 .info_style(Style::new().fg(Color::Black).bg(Color::Blue))
                 .success_style(Style::new().fg(Color::Black).bg(Color::Green))
@@ -213,14 +221,13 @@ impl Widget for SchemaView<'_> {
         };
 
         // The flattened nodes.
-        let avail = area.height.saturating_sub(first_node_row);
-        for (n, (depth, node)) in self.rows().iter().take(avail as usize).enumerate() {
-            let y = area
-                .top()
-                .saturating_add(first_node_row)
-                .saturating_add(n as u16);
+        let mut rows = area.top().saturating_add(first_node_row)..area.bottom();
+        self.root.visit(0, &mut |depth, node| {
+            let Some(y) = rows.next() else {
+                return false;
+            };
             let star = if node.required { "*" } else { "" };
-            let text = format!("{}: {}{}", node.name, node.type_name, star);
+            let text = rstui_core::format_inline!("{}: {}{}", node.name, node.type_name, star);
             let name_style = if node.required {
                 self.style.add_modifier(Modifier::BOLD)
             } else {
@@ -236,7 +243,8 @@ impl Widget for SchemaView<'_> {
                 buf.set_cell(Position::new(x, y), ch, name_style);
                 x = x.saturating_add(1);
             }
-        }
+            !rows.is_empty()
+        });
     }
 }
 

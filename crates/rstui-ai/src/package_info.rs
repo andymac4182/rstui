@@ -142,15 +142,6 @@ impl<'a> PackageInfo<'a> {
         self.style = style;
         self
     }
-
-    /// The framing card titled `name@version`.
-    fn card(&self) -> Card<'a> {
-        Card::new().block(
-            Block::bordered()
-                .style(self.style)
-                .title(format!("{}@{}", self.package.name, self.package.version)),
-        )
-    }
 }
 
 impl Widget for PackageInfo<'_> {
@@ -158,7 +149,8 @@ impl Widget for PackageInfo<'_> {
         if area.is_empty() {
             return;
         }
-        let card = self.card();
+        let title = rstui_core::format_inline!("{}@{}", self.package.name, self.package.version);
+        let card = Card::new().block(Block::bordered().style(self.style).title_str(&title));
         let body = card.inner(area);
         card.render(area, buf);
         if body.is_empty() {
@@ -166,7 +158,7 @@ impl Widget for PackageInfo<'_> {
         }
 
         // Row 0: the change-type badge.
-        Badge::new(self.package.change.label())
+        Badge::plain(self.package.change.label())
             .level(self.package.change.level())
             .render(Rect::new(body.left(), body.top(), body.width, 1), buf);
 
@@ -190,7 +182,7 @@ impl Widget for PackageInfo<'_> {
                 break;
             }
             let y = body.top().saturating_add(row);
-            let line = format!("· {dep}");
+            let line = rstui_core::format_inline!("· {dep}");
             let mut x = body.left();
             for ch in line.chars() {
                 if x >= body.right() {

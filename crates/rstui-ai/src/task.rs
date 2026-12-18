@@ -155,13 +155,17 @@ impl<'a> Task<'a> {
     }
 
     /// The header [`Line`]: a 🔍 glyph, the title, a ▾/▸ marker.
-    fn header_line(&self, base: Style) -> Line<'static> {
-        let marker = if self.open { '▾' } else { '▸' };
-        Line::from(vec![
-            Span::raw("🔍 "),
-            Span::styled(self.title.to_owned(), base),
-            Span::raw(format!(" {marker}")),
-        ])
+    fn draw_header(&self, base: Style, area: Rect, buf: &mut Buffer) {
+        Line::render_spans(
+            &[
+                Span::raw("🔍 "),
+                Span::styled(self.title, base),
+                Span::raw(if self.open { " ▾" } else { " ▸" }),
+            ],
+            area,
+            buf,
+            Style::new(),
+        )
     }
 }
 
@@ -173,7 +177,7 @@ impl Widget for Task<'_> {
         let base = self.style.patch(self.header_style);
         if let Some(header) = self.header_rect(area) {
             buf.set_style(header, self.style);
-            self.header_line(base).render(header, buf);
+            self.draw_header(base, header, buf);
         }
 
         let Some(body) = self.body_rect(area) else {
@@ -196,18 +200,27 @@ impl Widget for Task<'_> {
                 continue;
             }
             let text_area = Rect::new(text_x, y, text_w, 1);
-            let line = match item {
+            match item {
                 TaskItem::Text(text) => {
-                    Line::styled(text.clone(), self.style.patch(self.header_style))
+                    Line::render_spans(&[Span::raw(text.as_str())], text_area, buf, rail)
                 }
-                TaskItem::File(name) => Line::from(Span::styled(
-                    format!("[{name}]"),
-                    self.style
+                TaskItem::File(name) => {
+                    let style = self
+                        .style
                         .patch(self.chip_style)
-                        .add_modifier(Modifier::BOLD),
-                )),
-            };
-            line.render(text_area, buf);
+                        .add_modifier(Modifier::BOLD);
+                    Line::render_spans(
+                        &[
+                            Span::styled("[", style),
+                            Span::styled(name.as_str(), style),
+                            Span::styled("]", style),
+                        ],
+                        text_area,
+                        buf,
+                        Style::new(),
+                    );
+                }
+            }
         }
     }
 }

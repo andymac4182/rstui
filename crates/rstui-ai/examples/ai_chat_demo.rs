@@ -25,6 +25,7 @@
 //! ```
 
 use rstui_ai::conversation::Conversation;
+use rstui_ai::conversation_cache::ConversationCache;
 use rstui_ai::model::{ChatStatus, ToolState, UiMessage};
 use rstui_ai::prompt_input::PromptInput;
 use rstui_ai::tool::Tool;
@@ -39,6 +40,7 @@ use serde_json::json;
 struct Chat {
     /// The transcript (the shared AI SDK message model).
     messages: Vec<UiMessage>,
+    cache: ConversationCache,
     /// The composer's multi-line input model.
     composer: TextArea,
     /// The transcript scroll (sticky-bottom while streaming).
@@ -61,6 +63,7 @@ impl Default for Chat {
         }));
         Self {
             messages: vec![user],
+            cache: ConversationCache::new(),
             composer: TextArea::new(),
             scroll: ScrollState::new(),
             status: ChatStatus::Ready,
@@ -107,8 +110,10 @@ impl Chat {
         // Sticky-bottom: after content grows, snap the (following) scroll
         // to the new tail — the reducer's job (the widget only reads it).
         let area = self.transcript.get();
-        let total =
-            Conversation::new(&self.messages, &self.scroll).content_rows(area.width) as usize;
+        self.cache.sync_rows(&self.messages, area.width);
+        let total = Conversation::new(&self.messages, &self.scroll)
+            .cache(&self.cache)
+            .content_rows(area.width) as usize;
         self.scroll.on_content_change(total, area.height as usize);
     }
 }
@@ -159,8 +164,9 @@ impl App for Chat {
             Msg::Submit => self.submit(),
             Msg::Scroll(delta) => {
                 let area = self.transcript.get();
-                let total = Conversation::new(&self.messages, &self.scroll).content_rows(area.width)
-                    as usize;
+                let total = Conversation::new(&self.messages, &self.scroll)
+                    .cache(&self.cache)
+                    .content_rows(area.width) as usize;
                 self.scroll.scroll_by(delta, total, area.height as usize);
             }
             Msg::ToggleTool => self.tool_open = !self.tool_open,
@@ -186,7 +192,7 @@ impl App for Chat {
         self.transcript.set(transcript_area);
 
         frame.render_widget(
-            Conversation::new(&self.messages, &self.scroll),
+            Conversation::new(&self.messages, &self.scroll).cache(&self.cache),
             transcript_area,
         );
 

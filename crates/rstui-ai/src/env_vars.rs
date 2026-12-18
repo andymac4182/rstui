@@ -163,14 +163,9 @@ impl Widget for EnvVars<'_> {
             // The copy glyph always survives on the last column.
             buf.set_cell(Position::new(glyph_x, y), '⧉', self.style);
 
-            let shown = if self.show {
-                value.clone()
-            } else {
-                DOT.to_string().repeat(value.chars().count())
-            };
-            let line = format!("{key} = {shown}");
             let mut lx = area.left();
-            for ch in line.chars() {
+            let shown = value.chars().map(|ch| if self.show { ch } else { DOT });
+            for ch in key.chars().chain(" = ".chars()).chain(shown) {
                 if lx >= value_right {
                     break;
                 }

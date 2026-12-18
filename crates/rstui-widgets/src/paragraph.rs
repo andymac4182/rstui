@@ -1,15 +1,41 @@
 //! [`Paragraph`] — the multi-line text widget for logs, help text,
 //! descriptions, and any scrollable read-only copy.
 //!
-//! [`Text`] / [`Line`](rstui_core::Line) /
+//! [`Text`] / [`Line`] /
 //! [`Span`](rstui_core::Span) render exactly as written and clip at the right
 //! edge — that is the whole core text model. `Paragraph` is the widget that
 //! adds what real content panes need on top of it: soft word [`Wrap`], a
 //! vertical/horizontal scroll offset, per-block alignment, and an optional
 //! framing [`Block`] — none of which leaks back into the text primitives.
 
+use std::ops::Range;
+
 use crate::block::Block;
-use rstui_core::{Alignment, Buffer, Position, Rect, Style, Text, Widget};
+use rstui_core::{Alignment, Buffer, Line, Position, Rect, Style, Text, Widget};
+
+#[derive(Debug, Clone)]
+enum Source<'a> {
+    Owned(Text<'a>),
+    Borrowed(&'a Text<'a>),
+    Lines(&'a [Line<'a>]),
+}
+
+impl Default for Source<'_> {
+    fn default() -> Self {
+        Self::Lines(&[])
+    }
+}
+
+impl<'a> Source<'a> {
+    fn parts(&self) -> (&[Line<'a>], Style, Option<Alignment>) {
+        let text = match self {
+            Self::Lines(lines) => return (lines, Style::new(), None),
+            Self::Owned(text) => text,
+            Self::Borrowed(text) => *text,
+        };
+        (&text.lines, text.style, text.alignment)
+    }
+}
 
 /// How [`Paragraph`] reflows lines too wide for its area.
 ///
@@ -27,7 +53,7 @@ pub struct Wrap {
 /// A multi-line text widget with optional word [`Wrap`], scroll, alignment,
 /// and a framing [`Block`].
 ///
-/// [`Text`] / [`Line`](rstui_core::Line) /
+/// [`Text`] / [`Line`] /
 /// [`Span`](rstui_core::Span) render exactly as written and clip at the right
 /// edge — that is the whole text model. `Paragraph` is the widget that adds
 /// what real content panes need on top of it: soft word wrapping to the
@@ -40,7 +66,7 @@ pub struct Wrap {
 /// the paragraph style also fills the content area so a background covers the
 /// whole region.
 ///
-/// Without [`wrap`](Self::wrap) each [`Line`](rstui_core::Line) is one row
+/// Without [`wrap`](Self::wrap) each [`Line`] is one row
 /// (offset by the horizontal scroll, clipped at the right edge). With it,
 /// lines too wide for the area reflow at word boundaries and a single word
 /// wider than the area is hard split across rows. A blank source line always
@@ -64,7 +90,7 @@ pub struct Wrap {
 /// ```
 #[derive(Debug, Default, Clone)]
 pub struct Paragraph<'a> {
-    text: Text<'a>,
+    text: Source<'a>,
     block: Option<Block<'a>>,
     style: Style,
     wrap: Option<Wrap>,
@@ -76,7 +102,27 @@ impl<'a> Paragraph<'a> {
     /// A left-aligned, unwrapped paragraph of `text` with no block.
     pub fn new(text: impl Into<Text<'a>>) -> Self {
         Self {
-            text: text.into(),
+            text: Source::Owned(text.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrows existing styled text so repeated draws reuse its lines and spans.
+    /// Scrolling, alignment and wrapping work as in [`Self::new`].
+    #[must_use]
+    pub fn from_text(text: &'a Text<'a>) -> Self {
+        Self {
+            text: Source::Borrowed(text),
+            ..Self::default()
+        }
+    }
+
+    /// Borrows already styled lines, including a single line via
+    /// `std::slice::from_ref`. No intermediate text or span vectors.
+    #[must_use]
+    pub fn from_lines(lines: &'a [Line<'a>]) -> Self {
+        Self {
+            text: Source::Lines(lines),
             ..Self::default()
         }
     }
@@ -140,234 +186,117 @@ impl<'a> Paragraph<'a> {
 
     /// The number of rows this paragraph composes into at content `width`.
     ///
-    /// Exactly the count [`render`](Widget::render) lays out — both go through
-    /// the one `compose_rows` wrap path — so a caller that must size a box
-    /// to its wrapped text (the floating `Toast` stack is the first) does so
-    /// without a second wrap implementation. It counts the composed text only;
-    /// a framing [`block`](Self::block)'s rows are the caller's to add.
+    /// Uses the same row boundaries as rendering, without storing rows.
+    /// A framing [`block`](Self::block)'s rows are the caller's to add.
     #[must_use]
     pub fn line_count(&self, width: u16) -> usize {
-        // PG-2: count the rows the *same* wrap path produces without
-        // materializing them. `compose_rows` allocates a `Vec<(char,Style)>`
-        // per source line and another per wrapped row; `Toast`/
-        // `DescriptionList` call this every frame purely for the `.len()`,
-        // composing the whole document a second time just to discard it.
-        // `count_rows` is a transliteration of that exact control flow with
-        // the per-row cell `Vec` replaced by a `usize` length — so the count
-        // is identical by construction (the `paragraph_line_count_*` tests
-        // gate-enforce `line_count == compose_rows(..).len()` exactly).
-        count_rows(&self.text, self.wrap, width as usize)
+        let Some(wrap) = self.wrap else {
+            return self.text.parts().0.len();
+        };
+        let mut count = 0;
+        for line in self.text.parts().0 {
+            wrapped_rows(line, usize::from(width), wrap.trim, |_| {
+                count += 1;
+                true
+            });
+        }
+        count
     }
 }
 
-/// One composed output row: its resolved glyph cells and alignment.
-struct ParaRow {
-    cells: Vec<(char, Style)>,
-    align: Alignment,
+/// Emits visible character ranges in source order. Spans are transparent to
+/// word boundaries. The renderer can stop as soon as the viewport is full.
+/// `start..pos` includes pending whitespace, `start..end` excludes it.
+fn wrapped_rows(line: &Line<'_>, width: usize, trim: bool, emit: impl FnMut(Range<usize>) -> bool) {
+    wrap_chars(
+        line.spans.iter().flat_map(|s| s.content.chars()),
+        width,
+        trim,
+        emit,
+    );
 }
 
-/// Trims trailing whitespace off `cur`, then pushes it as a finished row.
-///
-/// Trailing-whitespace trimming keeps the row's reported width equal to its
-/// visible width so right/center alignment positions exactly.
-fn flush_row(cur: &mut Vec<(char, Style)>, align: Alignment, out: &mut Vec<ParaRow>) {
-    while matches!(cur.last(), Some((c, _)) if c.is_whitespace()) {
-        cur.pop();
-    }
-    out.push(ParaRow {
-        cells: std::mem::take(cur),
-        align,
-    });
-}
-
-/// Soft-wraps one source line's `cells` to `width`, appending the rows.
-///
-/// Word boundaries are maximal runs of (non-)whitespace `char`s. A row is
-/// flushed before a word that would overflow; `trim` additionally drops
-/// leading whitespace at the start of every row; a single word wider than
-/// `width` is hard split across rows. Empty input still yields one row so a
-/// blank source line occupies a row.
-fn wrap_cells(
-    cells: &[(char, Style)],
+fn wrap_chars(
+    chars: impl Iterator<Item = char>,
     width: usize,
     trim: bool,
-    align: Alignment,
-    out: &mut Vec<ParaRow>,
+    mut emit: impl FnMut(Range<usize>) -> bool,
 ) {
     if width == 0 {
-        out.push(ParaRow {
-            cells: Vec::new(),
-            align,
-        });
+        emit(0..0);
         return;
     }
-    let mut cur: Vec<(char, Style)> = Vec::new();
-    let n = cells.len();
-    let mut i = 0;
-    while i < n {
-        let ws = cells[i].0.is_whitespace();
-        let mut j = i;
-        while j < n && cells[j].0.is_whitespace() == ws {
-            j += 1;
+    let mut chars = chars.peekable();
+    let (mut start, mut end, mut pos) = (0, 0, 0);
+    while let Some(ch) = chars.next() {
+        let whitespace = ch.is_whitespace();
+        let token = pos;
+        pos += 1;
+        while chars.next_if(|c| c.is_whitespace() == whitespace).is_some() {
+            pos += 1;
         }
-        let token = &cells[i..j];
-        i = j;
-        if ws {
-            if trim && cur.is_empty() {
-                // Drop leading whitespace at the start of a row.
-            } else if cur.len() + token.len() <= width {
-                cur.extend_from_slice(token);
-            } else {
-                // Whitespace would overflow: end the row, drop the spaces.
-                flush_row(&mut cur, align, out);
-            }
-        } else if token.len() <= width {
-            if cur.len() + token.len() > width {
-                flush_row(&mut cur, align, out);
-            }
-            cur.extend_from_slice(token);
-        } else {
-            // A single word wider than the whole row: hard split it.
-            let mut k = 0;
-            while k < token.len() {
-                if cur.len() == width {
-                    flush_row(&mut cur, align, out);
+
+        if whitespace {
+            // An overflowing run is dropped as a whole. Even when the run
+            // ends the source line, the final empty row below still counts.
+            if trim && start == token {
+                start = pos;
+                end = pos;
+            } else if pos - start > width {
+                if !emit(start..end) {
+                    return;
                 }
-                let take = (width - cur.len()).min(token.len() - k);
-                cur.extend_from_slice(&token[k..k + take]);
-                k += take;
+                start = pos;
+                end = pos;
             }
+            continue;
         }
+
+        // Keep a word intact when it fits a fresh row. A longer word fills
+        // any remaining columns first, then splits at the right edge.
+        if pos - start > width && (pos - token <= width || token - start == width) {
+            if !emit(start..end) {
+                return;
+            }
+            start = token;
+        }
+        while pos - start > width {
+            if !emit(start..start + width) {
+                return;
+            }
+            start += width;
+        }
+        end = pos;
     }
-    flush_row(&mut cur, align, out);
+    emit(start..end);
 }
 
-/// Composes a paragraph's `text` into output rows at content `width`.
-///
-/// One row per source line, or several when wrapping; each row carries its
-/// source line's resolved alignment so a wrapped continuation stays aligned
-/// with it. Shared by [`Paragraph::render`](Widget::render) and
-/// [`Paragraph::line_count`] so the wrap is computed exactly one way.
-fn compose_rows(
-    text: &Text,
-    base: Style,
-    wrap: Option<Wrap>,
-    alignment: Option<Alignment>,
-    width: usize,
-    row_cap: usize,
-) -> Vec<ParaRow> {
-    let text_base = base.patch(text.style);
-    let para_align = text.alignment.or(alignment);
-    let mut rows: Vec<ParaRow> = Vec::new();
-    for line in &text.lines {
-        let align = line.alignment.or(para_align).unwrap_or_default();
-        let line_base = text_base.patch(line.style);
-        let mut cells: Vec<(char, Style)> = Vec::new();
-        for span in &line.spans {
-            let span_style = line_base.patch(span.style);
-            cells.extend(span.content.chars().map(|ch| (ch, span_style)));
+impl Paragraph<'_> {
+    /// Paints plain, left-aligned wrapped text without preparing a Text tree.
+    /// The same row breaks apply as with a wrapped paragraph.
+    pub fn render_wrapped(text: &str, wrap: Wrap, style: Style, area: Rect, buf: &mut Buffer) {
+        if area.is_empty() {
+            return;
         }
-        match wrap {
-            Some(w) => wrap_cells(&cells, width, w.trim, align, &mut rows),
-            None => rows.push(ParaRow { cells, align }),
-        }
-        // PG-1: `render` only ever paints `scroll.y .. scroll.y + height`,
-        // so once that many rows exist no later source line can contribute a
-        // *visible* row — stop composing. A 10k-line log scrolled near the
-        // top stopped allocating the whole document's `Vec<(char,Style)>`
-        // every frame. `line_count` passes `usize::MAX` (it needs the true
-        // total), so its result is unchanged; the visible window `render`
-        // paints is byte-identical.
-        if rows.len() >= row_cap {
-            break;
-        }
-    }
-    rows
-}
-
-/// Counts the rows [`compose_rows`] would produce, without allocating them.
-///
-/// A line-for-line transliteration of [`compose_rows`] + [`wrap_cells`] +
-/// [`flush_row`] with the per-row `Vec<(char, Style)>` replaced by a `usize`
-/// running length and the row sink replaced by a counter. Every place
-/// `compose_rows` would emit a row, this increments `count` by exactly one;
-/// every wrap decision uses the identical `cur_len`/`token.len()`/`width`
-/// arithmetic. Styles never affect wrapping (each `char` is one cell), so
-/// only the char sequence is walked. `flush_row`'s trailing-whitespace trim
-/// is intentionally omitted: it mutates a finished row's cells but never
-/// whether a row is emitted (the sink push is unconditional) and the running
-/// buffer is reset after every flush, so it cannot change the count. There is
-/// no `row_cap`: `line_count` is the only caller and always needs the true
-/// total (it passed `usize::MAX` before). Exactness vs. `compose_rows().len()`
-/// is gate-enforced by the `paragraph_line_count_*` tests.
-fn count_rows(text: &Text, wrap: Option<Wrap>, width: usize) -> usize {
-    let mut count = 0usize;
-    for line in &text.lines {
-        match wrap {
-            Some(w) => {
-                let chars: Vec<char> = line
-                    .spans
-                    .iter()
-                    .flat_map(|span| span.content.chars())
-                    .collect();
-                wrap_count(&chars, width, w.trim, &mut count);
-            }
-            None => count += 1,
-        }
-    }
-    count
-}
-
-/// The row-count of [`wrap_cells`] for one source line — same control flow,
-/// `cur` length tracked as a `usize`, `flush_row` as `count += 1`.
-fn wrap_count(chars: &[char], width: usize, trim: bool, count: &mut usize) {
-    if width == 0 {
-        *count += 1;
-        return;
-    }
-    let mut cur_len = 0usize;
-    let n = chars.len();
-    let mut i = 0;
-    while i < n {
-        let ws = chars[i].is_whitespace();
-        let mut j = i;
-        while j < n && chars[j].is_whitespace() == ws {
-            j += 1;
-        }
-        let token_len = j - i;
-        i = j;
-        if ws {
-            if trim && cur_len == 0 {
-                // Drop leading whitespace at the start of a row.
-            } else if cur_len + token_len <= width {
-                cur_len += token_len;
-            } else {
-                // Whitespace would overflow: end the row, drop the spaces.
-                *count += 1;
-                cur_len = 0;
-            }
-        } else if token_len <= width {
-            if cur_len + token_len > width {
-                *count += 1;
-                cur_len = 0;
-            }
-            cur_len += token_len;
-        } else {
-            // A single word wider than the whole row: hard split it.
-            let mut k = 0;
-            while k < token_len {
-                if cur_len == width {
-                    *count += 1;
-                    cur_len = 0;
+        buf.set_style(area, style);
+        let mut y = area.top();
+        for line in text.split('\n') {
+            let mut glyphs = line.chars().enumerate().peekable();
+            wrap_chars(line.chars(), area.width.into(), wrap.trim, |range| {
+                while glyphs.next_if(|(i, _)| *i < range.start).is_some() {}
+                for (x, (_, ch)) in
+                    (area.left()..area.right()).zip(glyphs.by_ref().take(range.len()))
+                {
+                    buf.set_cell(Position::new(x, y), ch, style);
                 }
-                let take = (width - cur_len).min(token_len - k);
-                cur_len += take;
-                k += take;
+                y += 1;
+                y < area.bottom()
+            });
+            if y == area.bottom() {
+                break;
             }
         }
     }
-    // Final `flush_row`.
-    *count += 1;
 }
 
 impl Widget for Paragraph<'_> {
@@ -400,48 +329,59 @@ impl Widget for Paragraph<'_> {
         // whole region; glyphs then layer the text→line→span cascade on top.
         buf.set_style(inner, style);
 
-        let width = inner.width as usize;
-
-        // Compose source lines into output rows through the single shared
-        // wrap path [`Paragraph::line_count`] also uses, but only as far as
-        // the visible window needs: `render` paints exactly
-        // `scroll.y .. scroll.y + inner.height` (PG-1).
-        let row_cap = (scroll.y as usize).saturating_add(inner.height as usize);
-        let rows = compose_rows(&text, style, wrap, alignment, width, row_cap);
-
-        // Vertical scroll, then paint the visible window of rows.
-        let top = inner.top();
-        let right = inner.right();
-        for (i, row) in rows
-            .into_iter()
-            .skip(scroll.y as usize)
-            .take(inner.height as usize)
-            .enumerate()
-        {
-            // Horizontal scroll only applies without wrapping — wrapped text
-            // has no off-screen horizontal extent to scroll into.
-            let visible: &[(char, Style)] = if wrap.is_none() {
-                let off = (scroll.x as usize).min(row.cells.len());
-                &row.cells[off..]
-            } else {
-                &row.cells
-            };
-            let drawn = visible.len().min(width) as u16;
-            let start = match row.align {
-                Alignment::Left => inner.left(),
-                Alignment::Right => right.saturating_sub(drawn),
-                Alignment::Center => inner
-                    .left()
-                    .saturating_add((inner.width.saturating_sub(drawn)) / 2),
-            };
-            let y = top.saturating_add(i as u16);
-            let mut x = start;
-            for &(ch, st) in visible {
-                if x >= right {
-                    break;
+        let width = usize::from(inner.width);
+        let (lines, text_style, text_alignment) = text.parts();
+        let base = style.patch(text_style);
+        let mut skip_rows = usize::from(scroll.y);
+        let mut y = inner.top();
+        for line in lines {
+            let align = line
+                .alignment
+                .or(text_alignment)
+                .or(alignment)
+                .unwrap_or_default();
+            let line_style = base.patch(line.style);
+            let mut glyphs = line.spans.iter().flat_map(|span| {
+                let style = line_style.patch(span.style);
+                span.content.chars().map(move |ch| (ch, style))
+            });
+            // Advance through the styled glyphs once, including skipped
+            // whitespace and horizontally clipped columns between rows.
+            let mut consumed = 0;
+            let mut paint = |range: Range<usize>| {
+                if skip_rows > 0 {
+                    skip_rows -= 1;
+                    return true;
                 }
-                buf.set_cell(Position::new(x, y), ch, st);
-                x = x.saturating_add(1);
+                let drawn = range.len().min(width) as u16;
+                let x = match align {
+                    Alignment::Left => inner.left(),
+                    Alignment::Right => inner.right() - drawn,
+                    Alignment::Center => inner.left() + (inner.width - drawn) / 2,
+                };
+                let clipped = buf.area().left().saturating_sub(x);
+                let cells = buf.row_slice_mut(y, x..x + drawn);
+                if !cells.is_empty() {
+                    let first = range.start + usize::from(clipped);
+                    let visible = glyphs.by_ref().skip(first - consumed);
+                    for (cell, (ch, style)) in cells.iter_mut().zip(visible) {
+                        cell.symbol = ch;
+                        cell.apply_style(style);
+                    }
+                    consumed = first + cells.len();
+                }
+                y += 1;
+                y < inner.bottom()
+            };
+            if let Some(w) = wrap {
+                wrapped_rows(line, width, w.trim, paint);
+            } else {
+                // Only unwrapped rows have horizontal scroll.
+                let len = line.width();
+                paint(usize::from(scroll.x).min(len)..len);
+            }
+            if y == inner.bottom() {
+                break;
             }
         }
     }
@@ -450,7 +390,7 @@ impl Widget for Paragraph<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstui_core::{Color, Line, Modifier, Span};
+    use rstui_core::{Color, Modifier, Span};
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row.
@@ -561,6 +501,33 @@ mod tests {
     }
 
     #[test]
+    fn borrowed_spans_keep_style_across_scroll_wrap_and_both_clip_edges() {
+        let text = Text::from(Line::from(vec![
+            Span::raw("ab "),
+            Span::styled("cδe", Style::new().fg(Color::Red)),
+            Span::styled("fg  hi", Style::new().fg(Color::Green)),
+        ]));
+        // The five-character word fills the previous row's last column,
+        // then wraps across a span boundary. Only columns 1 and 2 are on
+        // the buffer, and the first composed row is scrolled away.
+        let mut buf = Buffer::empty(Rect::new(1, 0, 2, 2));
+        Paragraph::from_text(&text)
+            .wrap(Wrap { trim: false })
+            .scroll((3, 1))
+            .render(Rect::new(0, 0, 4, 2), &mut buf);
+        let row: Vec<_> = buf.cells().iter().map(|c| (c.symbol, c.fg)).collect();
+        assert_eq!(
+            row,
+            [
+                ('e', Color::Red),
+                ('f', Color::Green),
+                ('i', Color::Green),
+                (' ', Color::Reset),
+            ]
+        );
+    }
+
+    #[test]
     fn alignment_positions_each_row() {
         assert_eq!(lines(Paragraph::new("hi").right_aligned(), 5, 1), "   hi\n");
         assert_eq!(lines(Paragraph::new("hi").centered(), 5, 1), " hi  \n");
@@ -611,15 +578,78 @@ mod tests {
         assert!(buf.cells().iter().all(|c| c.symbol == ' '));
     }
 
-    /// PG-2 exactness gate: `line_count` (the allocation-free `count_rows`)
-    /// must equal the authoritative `compose_rows(.., usize::MAX).len()` for
-    /// *every* combination — that equality is the entire correctness contract
-    /// of the count-only path. Exhaustive over a matrix that hits every
-    /// `wrap_cells` branch (leading/trailing/interior whitespace, blank and
-    /// empty lines, words exactly at / over the width, multi-byte chars,
-    /// width 0/1) and proves styling/multi-span splitting can't shift it.
+    // The original length-based wrap calculation remains an independent
+    // oracle for whitespace runs, hard splits and zero-width rows.
+    fn count_rows(text: &Text, wrap: Option<Wrap>, width: usize) -> usize {
+        let mut count = 0usize;
+        for line in &text.lines {
+            match wrap {
+                Some(w) => {
+                    let chars: Vec<char> = line
+                        .spans
+                        .iter()
+                        .flat_map(|span| span.content.chars())
+                        .collect();
+                    wrap_count(&chars, width, w.trim, &mut count);
+                }
+                None => count += 1,
+            }
+        }
+        count
+    }
+
+    fn wrap_count(chars: &[char], width: usize, trim: bool, count: &mut usize) {
+        if width == 0 {
+            *count += 1;
+            return;
+        }
+        let mut cur_len = 0usize;
+        let n = chars.len();
+        let mut i = 0;
+        while i < n {
+            let ws = chars[i].is_whitespace();
+            let mut j = i;
+            while j < n && chars[j].is_whitespace() == ws {
+                j += 1;
+            }
+            let token_len = j - i;
+            i = j;
+            if ws {
+                if trim && cur_len == 0 {
+                    // Drop leading whitespace at the start of a row.
+                } else if cur_len + token_len <= width {
+                    cur_len += token_len;
+                } else {
+                    // Whitespace would overflow: end the row, drop the spaces.
+                    *count += 1;
+                    cur_len = 0;
+                }
+            } else if token_len <= width {
+                if cur_len + token_len > width {
+                    *count += 1;
+                    cur_len = 0;
+                }
+                cur_len += token_len;
+            } else {
+                // A single word wider than the whole row: hard split it.
+                let mut k = 0;
+                while k < token_len {
+                    if cur_len == width {
+                        *count += 1;
+                        cur_len = 0;
+                    }
+                    let take = (width - cur_len).min(token_len - k);
+                    cur_len += take;
+                    k += take;
+                }
+            }
+        }
+        // Final `flush_row`.
+        *count += 1;
+    }
+
     #[test]
-    fn line_count_exactly_matches_compose_rows() {
+    fn line_count_exactly_matches_original_wrapping() {
         let texts: Vec<Text> = vec![
             Text::from(""),
             Text::from("a"),
@@ -653,19 +683,11 @@ mod tests {
                         }
                         p
                     };
-                    let authoritative = compose_rows(
-                        &p.text,
-                        p.style,
-                        p.wrap,
-                        p.alignment,
-                        width as usize,
-                        usize::MAX,
-                    )
-                    .len();
+                    let authoritative = count_rows(text, wrap, usize::from(width));
                     assert_eq!(
                         p.line_count(width),
                         authoritative,
-                        "count_rows diverged from compose_rows: text={text:?} \
+                        "row count changed: text={text:?} \
                          wrap={wrap:?} width={width}"
                     );
                 }

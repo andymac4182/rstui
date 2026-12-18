@@ -191,21 +191,21 @@ fn auto_fit(series: &[Series], pick: impl Fn(f64, f64) -> f64) -> [f64; 2] {
 
 /// Formats `value` to two significant digits for a tick label (`12`, `1.2`,
 /// `0.012`, `-3.4`), trimming a trailing `.0`.
-fn tick_label(value: f64) -> String {
+fn tick_label(value: f64) -> rstui_core::InlineText {
     if !value.is_finite() {
-        return "·".to_string();
+        return rstui_core::format_inline!("·");
     }
     if value == 0.0 {
-        return "0".to_string();
+        return rstui_core::format_inline!("0");
     }
     let mag = value.abs().log10().floor();
     // Two significant digits → decimals = 1 - floor(log10(|v|)), clamped so a
     // large magnitude prints as a plain integer and a tiny one stays readable.
     let decimals = (1.0 - mag).clamp(0.0, 4.0) as usize;
-    let s = format!("{value:.decimals$}");
+    let s = rstui_core::format_inline!("{value:.decimals$}");
     if s.contains('.') {
         let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-        trimmed.to_string()
+        rstui_core::format_inline!("{trimmed}")
     } else {
         s
     }
@@ -279,16 +279,13 @@ impl Widget for ScatterPlot<'_> {
             axis_row.saturating_sub(inner.top()),
         );
         if !plot.is_empty() {
-            // Clone the &[(f64,f64)] handles (cheap: a slice ref + Color +
-            // Marker each) so the closure can plot them grouped by marker.
-            let drawn = series.clone();
             Canvas::default()
                 .x_bounds(xb)
                 .y_bounds(yb)
                 .marker(Marker::Braille)
                 .background(style)
                 .paint(|ctx| {
-                    for s in &drawn {
+                    for s in &series {
                         // Each series is its own layer so colours never blend.
                         ctx.draw(&Points {
                             coords: s.points,

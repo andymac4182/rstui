@@ -11,9 +11,8 @@
 //! caller-owned [`filter`](ModelSelector::filter) /
 //! [`selected`](ModelSelector::selected) / [`open`](ModelSelector::open).
 //!
-//! The list is a [`List`] — we *reuse* the widget, not
-//! reinvent it: matching rows (a case-insensitive substring of
-//! `provider/name`) become [`ListItem`]s. Picking is
+//! The list streams matching provider and model names to [`List`].
+//! Picking uses
 //! the documented hit-test seam: [`row_rects`](ModelSelector::row_rects) maps
 //! a click to a *matched* position; the host turns it into a
 //! [`ModelSelectorIntent::Pick`] (carrying the index into the *original*
@@ -25,8 +24,8 @@
 //! filter that matches nothing, and an out-of-range selection are all safe —
 //! never a panic.
 
-use rstui_core::{Buffer, Color, Modifier, Rect, Style, Widget};
-use rstui_widgets::{Block, List, ListItem};
+use rstui_core::{Buffer, Color, Modifier, Rect, Span, Style, Widget};
+use rstui_widgets::{Block, List};
 
 /// One selectable model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,8 +53,8 @@ impl Model {
     }
 
     /// The text a filter matches and a row shows (`provider / name`).
-    fn label(&self) -> String {
-        format!("{} / {}", self.provider, self.name)
+    fn label(&self) -> rstui_core::InlineText {
+        rstui_core::format_inline!("{} / {}", self.provider, self.name)
     }
 }
 
@@ -169,18 +168,33 @@ impl<'a> ModelSelector<'a> {
     /// maps to [`ModelSelectorIntent::Pick(matches()[n])`](ModelSelectorIntent::Pick).
     #[must_use]
     pub fn matches(&self) -> Vec<usize> {
-        let needle = self.filter.to_lowercase();
-        self.models
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| needle.is_empty() || m.label().to_lowercase().contains(&needle))
-            .map(|(idx, _)| idx)
-            .collect()
+        self.matched_indices().collect()
     }
 
-    /// The framing block of the open panel.
+    fn matched_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        let filter = self.filter;
+        // Preserve full Unicode lowercasing for non-ASCII text.
+        let mut lowercase = None;
+        self.models.iter().enumerate().filter_map(move |(i, m)| {
+            if filter.is_empty() {
+                return Some(i);
+            }
+            let label = m.label();
+            let matches = if label.is_ascii() && filter.is_ascii() {
+                label
+                    .as_bytes()
+                    .windows(filter.len())
+                    .any(|s| s.eq_ignore_ascii_case(filter.as_bytes()))
+            } else {
+                let needle = lowercase.get_or_insert_with(|| filter.to_lowercase());
+                label.to_lowercase().contains(needle.as_str())
+            };
+            matches.then_some(i)
+        })
+    }
+
     fn block() -> Block<'a> {
-        Block::bordered().title("Select model")
+        Block::bordered().title_str("Select model")
     }
 
     /// The hit [`Rect`] of every visible matched row when [`open`](Self::open),
@@ -196,7 +210,7 @@ impl<'a> ModelSelector<'a> {
         if inner.is_empty() {
             return Vec::new();
         }
-        let count = self.matches().len().min(inner.height as usize);
+        let count = self.matched_indices().take(inner.height as usize).count();
         (0..count)
             .map(|row| {
                 Rect::new(
@@ -215,18 +229,21 @@ impl Widget for ModelSelector<'_> {
         if !self.open || area.is_empty() {
             return;
         }
-        let items: Vec<ListItem> = self
-            .matches()
-            .iter()
-            .map(|&idx| ListItem::new(self.models[idx].label()))
-            .collect();
-        List::new(items)
+        let rows = self.matched_indices().map(|idx| {
+            let model = &self.models[idx];
+            [
+                Span::raw(model.provider.as_str()),
+                Span::raw(" / "),
+                Span::raw(model.name.as_str()),
+            ]
+        });
+        List::default()
             .block(Self::block())
             .style(self.style)
             .highlight_style(self.highlight_style)
             .highlight_symbol("> ")
             .selected(Some(self.selected))
-            .render(area, buf);
+            .render_span_rows(area, buf, rows);
     }
 }
 

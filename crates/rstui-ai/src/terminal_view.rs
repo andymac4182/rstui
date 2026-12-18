@@ -134,29 +134,31 @@ impl Widget for TerminalView<'_> {
             return;
         }
         let inner = self.inner(area);
-        if let Some(b) = self.block.clone() {
-            b.render(area, buf);
+        if let Some(b) = &self.block {
+            b.render_ref(area, buf);
         }
         if inner.is_empty() {
             return;
         }
         buf.set_style(inner, self.style);
 
-        let lines: Vec<&str> = if self.output.is_empty() {
-            vec![""]
-        } else {
-            self.output.lines().collect()
-        };
+        let lines = self
+            .output
+            .lines()
+            .chain(self.output.is_empty().then_some(""));
         let viewport = inner.height as usize;
-        // Clamp the offset so the last page is the floor (autoscroll-friendly).
-        let max_off = lines.len().saturating_sub(viewport);
-        let off = self.scroll.min(max_off);
-        let last_idx = lines.len().saturating_sub(1);
-
-        for (row, line_idx) in (off..lines.len()).take(viewport).enumerate() {
+        let off = if self.scroll == 0 {
+            0
+        } else {
+            self.scroll
+                .min(lines.clone().count().saturating_sub(viewport))
+        };
+        let mut visible = lines.skip(off).peekable();
+        for row in 0..viewport {
+            let Some(line) = visible.next() else { break };
             let y = inner.top().saturating_add(row as u16);
             let mut x = inner.left();
-            for ch in lines[line_idx].chars() {
+            for ch in line.chars() {
                 if x >= inner.right() {
                     break;
                 }
@@ -164,7 +166,7 @@ impl Widget for TerminalView<'_> {
                 x = x.saturating_add(1);
             }
             // The streaming cursor trails the final line.
-            if self.streaming && line_idx == last_idx && x < inner.right() {
+            if self.streaming && visible.peek().is_none() && x < inner.right() {
                 buf.set_cell(
                     Position::new(x, y),
                     CURSOR,

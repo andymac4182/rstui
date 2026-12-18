@@ -312,12 +312,19 @@ impl Widget for CommandPalette<'_> {
         let h = results_rect.height as usize;
         let start = self.offset.min(self.results.len());
         let end = self.offset.saturating_add(h).min(self.results.len());
-        List::new(self.results[start..end].iter().cloned())
+        let rows = self.results[start..end]
+            .iter()
+            .map(|line| crate::list::ListRow {
+                style: line.style,
+                label: Some(line.spans.as_slice()),
+                ..Default::default()
+            });
+        List::default()
             .selected(self.highlight.checked_sub(start))
             .offset(0)
             .style(self.style)
             .highlight_style(self.highlight_style)
-            .render(results_rect, buf);
+            .render_rows(results_rect, buf, rows);
     }
 }
 

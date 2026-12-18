@@ -177,18 +177,22 @@ impl<'a> Plan<'a> {
 
     /// The header [`Line`]: the title (dim+italic while
     /// [`streaming`](Self::streaming)) and a ▾/▸ disclosure marker.
-    fn header_line(&self, base: Style) -> Line<'static> {
-        let marker = if self.open { '▾' } else { '▸' };
+    fn draw_header(&self, base: Style, area: Rect, buf: &mut Buffer) {
         let title_style = if self.streaming {
             base.patch(self.title_style)
                 .add_modifier(Modifier::DIM | Modifier::ITALIC)
         } else {
             base.patch(self.title_style)
         };
-        Line::from(vec![
-            Span::styled(format!("{marker} "), base),
-            Span::styled(self.title.to_owned(), title_style),
-        ])
+        Line::render_spans(
+            &[
+                Span::styled(if self.open { "▾ " } else { "▸ " }, base),
+                Span::styled(self.title, title_style),
+            ],
+            area,
+            buf,
+            Style::new(),
+        )
     }
 }
 
@@ -207,7 +211,7 @@ impl Widget for Plan<'_> {
 
         if let Some(header) = self.header_rect(area) {
             buf.set_style(header, base);
-            self.header_line(base).render(header, buf);
+            self.draw_header(base, header, buf);
 
             // The description rides the row directly under the title.
             if let Some(desc) = self.description {
@@ -220,7 +224,7 @@ impl Widget for Plan<'_> {
                     } else {
                         base.patch(self.description_style)
                     };
-                    Line::styled(desc.to_owned(), style).render(desc_area, buf);
+                    Line::render_spans(&[Span::raw(desc)], desc_area, buf, style);
                 }
             }
         }
@@ -235,12 +239,16 @@ impl Widget for Plan<'_> {
                 break;
             }
             let y = body.top().saturating_add(i as u16);
-            let line = Line::from(vec![
-                Span::styled(format!("{}. ", i + 1), base.fg(Color::DarkGray)),
-                Span::styled(step.clone(), base),
-            ]);
-            line.render(Rect::new(body.left(), y, body.width, 1), buf);
-            // Keep the gutter glyph visible even with a 0-width body slice.
+            let index = rstui_core::format_inline!("{}. ", i + 1);
+            Line::render_spans(
+                &[
+                    Span::styled(index.as_str(), base.fg(Color::DarkGray)),
+                    Span::styled(step.as_str(), base),
+                ],
+                Rect::new(body.left(), y, body.width, 1),
+                buf,
+                Style::new(),
+            );
             if body.width == 0 {
                 buf.set_cell(Position::new(body.left(), y), ' ', base);
             }

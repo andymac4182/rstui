@@ -101,10 +101,9 @@ fn main() {
     // bar on the row below its number; the title starts at the cell's left
     // edge and the bar fill is tinted green.
     assert_eq!(buf.get(Position::new(day1_cell_x, 4)).unwrap().symbol, 'H');
-    assert_eq!(
-        buf.get(Position::new(day1_cell_x, 4)).unwrap().fg,
-        Color::Green
-    );
+    let holiday = buf.get(Position::new(day1_cell_x, 4)).unwrap();
+    assert_eq!(holiday.bg, Color::Green);
+    assert_eq!(holiday.fg, Color::Rgb(245, 247, 250));
 
     // The hit-test reports day-of-month 1 for a pointer in that cell, and the
     // all-day event's id for the bar row below the number.

@@ -401,7 +401,7 @@ impl Default for EventEditor<'_> {
 /// [`EventEditor::render`].
 struct Layout {
     heading: Rect,
-    rows: Vec<Placed>,
+    rows: crate::scratch::Scratch<Placed>,
     button_bar: Rect,
     help: Rect,
 }
@@ -410,7 +410,14 @@ impl Layout {
     fn empty() -> Self {
         Self {
             heading: Rect::ZERO,
-            rows: Vec::new(),
+            rows: crate::scratch::Scratch::filled(
+                Placed {
+                    field: EventEditorField::Title,
+                    label: Rect::ZERO,
+                    control: Rect::ZERO,
+                },
+                0,
+            ),
             button_bar: Rect::ZERO,
             help: Rect::ZERO,
         }
@@ -550,7 +557,7 @@ impl Widget for EventEditor<'_> {
         // The frame (if any) reserves the content; the base fill covers it so
         // a background reads as one dialog (the Form idiom).
         if let Some(block) = &self.block {
-            block.clone().render(area, buf);
+            block.render_ref(area, buf);
         }
         if content.is_empty() {
             return;
@@ -568,7 +575,7 @@ impl Widget for EventEditor<'_> {
         stamp(buf, layout.heading, &self.title, label_base);
 
         // Each row's label (controls are the caller's; never drawn here).
-        for placed in &layout.rows {
+        for placed in layout.rows.iter() {
             let text = label_for(placed.field);
             if !text.is_empty() {
                 stamp(buf, placed.label, text, label_base);
@@ -577,14 +584,14 @@ impl Widget for EventEditor<'_> {
 
         // The button bar: draw "[ Cancel ]" / "[ Save ]" (accented) into
         // their own field rects so they read as buttons.
-        for placed in &layout.rows {
+        for placed in layout.rows.iter() {
             match placed.field {
                 EventEditorField::Cancel => {
-                    let s = format!("[{}]", self.cancel_label);
+                    let s = rstui_core::format_inline!("[{}]", self.cancel_label);
                     stamp(buf, placed.control, &s, accent);
                 }
                 EventEditorField::Save => {
-                    let s = format!("[{}]", self.save_label);
+                    let s = rstui_core::format_inline!("[{}]", self.save_label);
                     stamp(buf, placed.control, &s, accent);
                 }
                 _ => {}

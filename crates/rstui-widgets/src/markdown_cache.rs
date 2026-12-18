@@ -8,11 +8,8 @@
 //! `Markdown` is immediate-mode pure projection: `lines(width)` runs the
 //! whole hand-written CommonMark parser (`collect_defs` + `blocks_into`)
 //! **and** the width-aware layout (`layout_blocks`) **every frame** —
-//! ~1.5 ms for a real document (`widget/markdown/render`), the single
-//! heaviest widget by ~30× and ~18 % of a 120 fps (8.33 ms) frame, and a
-//! scroll-clamp screen calls it *twice* a frame. Unlike re-wrapping prose
-//! (cheap), parsing a *language* is not free, and it is re-done from
-//! scratch and ~94 % discarded every frame.
+//! ~1.5 ms for the benchmark document (`widget/markdown/render`). Computing
+//! the scroll limit and then drawing can incur this cost twice per frame.
 //!
 //! # The contract
 //!
@@ -20,8 +17,8 @@
 //! **(source, width, focused-link, `diagrams`, theme)** — every input
 //! `lines()` reads. The cache memoises exactly that tuple: the first frame
 //! at a given key misses and computes it on the **unchanged code path**
-//! (byte-identical); every later frame is an `O(1)` lookup plus a cheap row
-//! clone. `focused_link` and the [`MarkdownTheme`]
+//! (byte-identical). Subsequent frames compare the source by value, then
+//! paint only visible rows by reference. `focused_link` and [`MarkdownTheme`]
 //! are part of the key because the parse itself depends on them (a
 //! source-only cache would render stale link highlighting — the real
 //! review-1 *MD-1 wrinkle*, here made explicit and impossible to get
@@ -46,6 +43,7 @@
 //! assert_eq!(cache.len(), 1); // parsed+laid-out once, reused 120×
 //! ```
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use rstui_core::Line;
@@ -63,7 +61,7 @@ use crate::line_cache::LineCache;
 /// to the result.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct MdKey {
-    source: String,
+    source: Rc<str>,
     width: u16,
     focused_link: Option<usize>,
     diagrams: bool,
@@ -75,6 +73,9 @@ struct MdKey {
 #[derive(Debug, Default)]
 pub struct MarkdownCache {
     inner: LineCache<MdKey>,
+    // Reuse the last key's exact string across redraws and width changes.
+    // A borrowed source can change in place, so pointer identity is unsafe.
+    last_source: RefCell<Option<Rc<str>>>,
 }
 
 impl MarkdownCache {
@@ -101,6 +102,7 @@ impl MarkdownCache {
     /// The next frame re-warms lazily.
     pub fn clear(&self) {
         self.inner.clear();
+        self.last_source.take();
     }
 
     /// The laid-out lines for this exact `(source, width, focused_link,
@@ -120,9 +122,20 @@ impl MarkdownCache {
         theme: &MarkdownTheme,
         compute: impl FnOnce() -> Vec<Line<'static>>,
     ) -> Rc<[Line<'static>]> {
+        let source = {
+            let mut last = self.last_source.borrow_mut();
+            match last.as_ref() {
+                Some(existing) if existing.as_ref() == source => Rc::clone(existing),
+                _ => {
+                    let owned: Rc<str> = Rc::from(source);
+                    *last = Some(Rc::clone(&owned));
+                    owned
+                }
+            }
+        };
         self.inner.resolve(
             MdKey {
-                source: source.to_owned(),
+                source,
                 width,
                 focused_link,
                 diagrams,

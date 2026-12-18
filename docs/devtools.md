@@ -8,8 +8,8 @@ program, exactly where a frame's time and memory go — the Chrome
 DevTools experience for a TUI.
 
 It is an **opt-in leaf crate** ([ADR 0018](adr/0018-devtools-and-perf-tooling.md)):
-it depends on `rstui-core`/`-widgets`/`-runtime` and nothing depends on
-it. Adding it changes nothing about the shipped libraries — they keep
+it depends on `rstui-core`/`-widgets`/`-runtime`. The kitchen sink and
+allocation benchmarks opt in. The shipped libraries keep
 `unsafe_code = "forbid"`; the one audited allocator shim lives here, in
 the crate you opt into.
 

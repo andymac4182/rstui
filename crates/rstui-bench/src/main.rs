@@ -11,13 +11,16 @@
 //! cargo xtask bench --list          # list scenario names
 //! ```
 //!
-//! Output is a fixed-width table of `min` / `median` / `mean` per iteration.
+//! Output includes min, median, mean and p99 per iteration.
 //! Compare `min` across runs to spot a regression; the full workflow
 //! (including CPU/memory profiling on macOS and Linux) is in
 //! `docs/benchmarking.md`.
 
+#[cfg(feature = "alloc")]
+mod frame_budget;
 mod measure;
 mod scenarios;
+mod screen;
 
 use std::process::ExitCode;
 
@@ -27,7 +30,8 @@ use scenarios::{SCENARIOS, Scenario};
 /// `--help` / `-h` text. Mirrors the flags `main` actually parses.
 const HELP: &str = "\
 Usage: rstui-bench [FILTER] [--list]
-       cargo xtask bench [FILTER]
+       cargo xtask bench [FILTER] [--alloc] [--json]
+       cargo xtask bench --check-frames
 
 Runs the rstui hot-path benchmarks. FILTER, if given, keeps only scenarios
 whose name contains it as a substring (e.g. `buffer/diff`).
@@ -35,10 +39,13 @@ whose name contains it as a substring (e.g. `buffer/diff`).
 Environment:
   RSTUI_BENCH_ITERS    measured iterations per scenario (default 1000)
   RSTUI_BENCH_WARMUP   untimed warmup iterations       (default 100)
+  RSTUI_BENCH_SIZE     terminal columns x rows         (default 284x92)
 
 Options:
   --list   print scenario names and exit
   --json   emit one machine-readable JSON object (for `cargo xtask perf`)
+  --alloc  count allocation calls and bytes per iteration (via cargo xtask bench)
+  --check-frames  check 1,000 fps and zero allocations on warmed-up frames
   --help   print this message and exit
 
 This is a deterministic, dependency-free timing aid, not a statistical
@@ -71,6 +78,24 @@ fn main() -> ExitCode {
     // Machine output for `cargo xtask perf`: exact ns, no humanize
     // round-trip, no header/notes (so the consumer parses stdout cleanly).
     let json = args.iter().any(|a| a == "--json");
+    let check_frames = args.iter().any(|a| a == "--check-frames");
+    if (check_frames || args.iter().any(|a| a == "--alloc")) && !cfg!(feature = "alloc") {
+        eprintln!("Run via cargo xtask bench to enable the counting allocator.");
+        return ExitCode::FAILURE;
+    }
+
+    let bench = Bench {
+        warmup: env_u32("RSTUI_BENCH_WARMUP", 100),
+        iters: env_u32("RSTUI_BENCH_ITERS", 1000),
+    };
+    #[cfg(feature = "alloc")]
+    if check_frames {
+        if args.len() != 1 {
+            eprintln!("Run cargo xtask bench --check-frames without filters or other flags.");
+            return ExitCode::FAILURE;
+        }
+        return frame_budget::check(&bench);
+    }
 
     let filter = args.into_iter().find(|a| !a.starts_with('-'));
     let want = filter.as_deref();
@@ -88,11 +113,10 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let bench = Bench {
-        warmup: env_u32("RSTUI_BENCH_WARMUP", 100),
-        iters: env_u32("RSTUI_BENCH_ITERS", 1000),
-    };
-
+    if !json {
+        let grid = screen::size();
+        println!("Benchmark grid {}×{}", grid.width, grid.height);
+    }
     if json {
         // A flat object: scenario → {min_ns, median_ns, mean_ns}. Scenario
         // names are static `/`-segmented identifiers (no `"`/`\`/control
@@ -105,9 +129,15 @@ fn main() -> ExitCode {
                 print!(",");
             }
             print!(
-                "\"{name}\":{{\"min_ns\":{},\"median_ns\":{},\"mean_ns\":{}}}",
+                "\"{name}\":{{\"min_ns\":{},\"median_ns\":{},\"mean_ns\":{}",
                 s.min_ns, s.median_ns, s.mean_ns
             );
+            #[cfg(feature = "alloc")]
+            print!(
+                ",\"p99_ns\":{},\"samples\":{},\"allocs\":{},\"bytes\":{}",
+                s.p99_ns, s.samples, s.allocs, s.bytes
+            );
+            print!("}}");
         }
         println!("}}");
         return ExitCode::SUCCESS;
@@ -124,18 +154,29 @@ fn main() -> ExitCode {
         bench.iters,
         bench.warmup
     );
-    println!(
-        "{:<34}{:>13}{:>13}{:>13}",
-        "scenario", "min", "median", "mean"
+    print!(
+        "{:<34}{:>13}{:>13}{:>13}{:>13}",
+        "scenario", "min", "median", "mean", "p99"
     );
+    #[cfg(feature = "alloc")]
+    print!("{:>14}{:>16}", "allocs/iter", "bytes/iter");
+    println!();
     for (name, scenario) in selected {
         let stats = scenario(&bench);
-        println!(
-            "{name:<34}{:>13}{:>13}{:>13}",
+        print!(
+            "{name:<34}{:>13}{:>13}{:>13}{:>13}",
             humanize(stats.min_ns),
             humanize(stats.median_ns),
-            humanize(stats.mean_ns)
+            humanize(stats.mean_ns),
+            humanize(stats.p99_ns)
         );
+        #[cfg(feature = "alloc")]
+        print!(
+            "{:>14.2}{:>16.2}",
+            stats.allocs as f64 / f64::from(stats.samples),
+            stats.bytes as f64 / f64::from(stats.samples)
+        );
+        println!();
     }
     println!("\nnote: deterministic timing aid, not a statistical benchmark.");
     println!("      see docs/benchmarking.md + ADR 0005 for the full workflow.");

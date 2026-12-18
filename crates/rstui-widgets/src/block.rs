@@ -9,6 +9,7 @@
 //! [`Block::inner`] hands the area left after borders and padding back to the
 //! content drawn inside it, which is how a block composes with what it frames.
 
+use crate::widget_data::{Caption, WidgetData};
 use rstui_core::{Alignment, Buffer, Line, Position, Rect, Style, Widget};
 
 /// Which sides of a [`Block`] draw a border, as a small bitset.
@@ -210,10 +211,10 @@ pub struct Block<'a> {
     border_type: BorderType,
     border_style: Style,
     style: Style,
-    title: Option<Line<'a>>,
+    title: Option<Caption<'a>>,
     title_alignment: Alignment,
     title_style: Style,
-    bottom_title: Option<Line<'a>>,
+    bottom_title: Option<Caption<'a>>,
     bottom_title_alignment: Alignment,
     padding: Padding,
 }
@@ -271,7 +272,22 @@ impl<'a> Block<'a> {
     /// [`Span`]: rstui_core::Span
     #[must_use]
     pub fn title(mut self, title: impl Into<Line<'a>>) -> Self {
-        self.title = Some(title.into());
+        self.title = Some(Caption::Rich(WidgetData::Owned(title.into())));
+        self
+    }
+
+    /// Draws a borrowed plain top title without constructing a span vector.
+    #[must_use]
+    pub fn title_str(mut self, text: &'a str) -> Self {
+        self.title = Some(Caption::Text(text));
+        self
+    }
+
+    /// Borrows a prepared top title. The block's title style and alignment
+    /// are applied just as for [`title`](Self::title).
+    #[must_use]
+    pub fn title_ref(mut self, title: &'a Line<'a>) -> Self {
+        self.title = Some(Caption::Rich(WidgetData::Borrowed(title)));
         self
     }
 
@@ -300,7 +316,7 @@ impl<'a> Block<'a> {
     /// styles cascading over the shared [`title_style`](Self::title_style).
     #[must_use]
     pub fn bottom_title(mut self, title: impl Into<Line<'a>>) -> Self {
-        self.bottom_title = Some(title.into());
+        self.bottom_title = Some(Caption::Rich(WidgetData::Owned(title.into())));
         self
     }
 
@@ -397,70 +413,25 @@ impl Block<'_> {
             buf.set_cell(Position::new(right - 1, bottom - 1), set.bottom_right, bs);
         }
 
-        if let Some(title) = &self.title {
-            // The title lives on the top row, inside whatever vertical
-            // borders are present so it never overwrites a corner.
-            let start = left + u16::from(borders.contains(Borders::LEFT));
-            let end = right - u16::from(borders.contains(Borders::RIGHT));
-            if end > start {
-                let avail = end - start;
-                let len = (title.width() as u16).min(avail);
-                // A Line's own alignment wins; otherwise the block default.
-                let alignment = title.alignment.unwrap_or(self.title_alignment);
-                let x0 = match alignment {
-                    Alignment::Left => start,
-                    Alignment::Right => end - len,
-                    Alignment::Center => start + (avail - len) / 2,
-                };
-                // Cascade: block title style → line style → span style, the
-                // same text→line→span model `Text` uses. Only the title's own
-                // glyph cells are stamped, so the border still shows through
-                // around a short title.
-                let base = self.title_style.patch(title.style);
-                let mut x = x0;
-                'title: for span in &title.spans {
-                    let style = base.patch(span.style);
-                    for ch in span.content.chars() {
-                        if x >= end {
-                            break 'title;
-                        }
-                        buf.set_cell(Position::new(x, top), ch, style);
-                        x = x.saturating_add(1);
-                    }
-                }
+        // Keep both titles between the vertical borders.
+        let start = left + u16::from(borders.contains(Borders::LEFT));
+        let end = right - u16::from(borders.contains(Borders::RIGHT));
+        if end > start {
+            if let Some(title) = &self.title {
+                title.paint(
+                    buf,
+                    Rect::new(start, top, end - start, 1),
+                    self.title_style,
+                    Some(self.title_alignment),
+                );
             }
-        }
-
-        if let Some(title) = &self.bottom_title {
-            // The mirror of the top title, on the bottom edge row, inside
-            // whatever vertical borders are present so it never clobbers a
-            // corner — the opencode compaction-divider / footer-label use.
-            let start = left + u16::from(borders.contains(Borders::LEFT));
-            let end = right - u16::from(borders.contains(Borders::RIGHT));
-            if end > start {
-                let avail = end - start;
-                let len = (title.width() as u16).min(avail);
-                let alignment = title.alignment.unwrap_or(self.bottom_title_alignment);
-                let x0 = match alignment {
-                    Alignment::Left => start,
-                    Alignment::Right => end - len,
-                    Alignment::Center => start + (avail - len) / 2,
-                };
-                // Same block title style → line → span cascade as the top
-                // title; only the title's own cells are stamped so a short
-                // bottom title leaves the border showing around it.
-                let base = self.title_style.patch(title.style);
-                let mut x = x0;
-                'bottom_title: for span in &title.spans {
-                    let style = base.patch(span.style);
-                    for ch in span.content.chars() {
-                        if x >= end {
-                            break 'bottom_title;
-                        }
-                        buf.set_cell(Position::new(x, bottom - 1), ch, style);
-                        x = x.saturating_add(1);
-                    }
-                }
+            if let Some(title) = &self.bottom_title {
+                title.paint(
+                    buf,
+                    Rect::new(start, bottom - 1, end - start, 1),
+                    self.title_style,
+                    Some(self.bottom_title_alignment),
+                );
             }
         }
     }

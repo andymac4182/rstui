@@ -240,28 +240,72 @@ impl<'a> List<'a> {
     }
 }
 
+/// Borrowed projection used by both lists and sidebars. A missing label
+/// draws the icon alone, without the separator after an expanded icon.
+#[derive(Default)]
+pub(crate) struct ListRow<'a, L = &'a [Span<'a>]> {
+    pub(crate) hint: Option<&'a str>,
+    pub(crate) separator: Option<char>,
+    pub(crate) style: Style,
+    pub(crate) icon: Option<char>,
+    pub(crate) label: Option<L>,
+}
+
 impl Widget for List<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        let rows = self.items.iter().map(|item| ListRow {
+            style: item.line.style,
+            icon: None,
+            label: Some(item.line.spans.as_slice()),
+            ..Default::default()
+        });
+        self.render_rows(area, buf, rows);
+    }
+}
+
+impl List<'_> {
+    /// Window the borrowed rows before painting. No intermediate owned
+    /// list, formatted icon strings or copies of the label spans.
+    /// Draws lazily generated rows in place of the stored items, with the
+    /// current block, offset, selection, gutter and styles. Iterator items
+    /// may be fixed-size arrays of borrowed spans.
+    pub fn render_span_rows<'a, L: AsRef<[Span<'a>]>>(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        labels: impl Iterator<Item = L>,
+    ) {
+        self.render_rows(
+            area,
+            buf,
+            labels.map(|label| ListRow {
+                label: Some(label),
+                hint: None,
+                icon: None,
+                separator: None,
+                style: Style::new(),
+            }),
+        );
+    }
+
+    pub(crate) fn render_rows<'a, L: AsRef<[Span<'a>]>>(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        rows: impl Iterator<Item = ListRow<'a, L>>,
+    ) {
         if area.is_empty() {
             return;
         }
-        let List {
-            items,
-            block,
-            style,
-            highlight_style,
-            highlight_symbol,
-            selected,
-            offset,
-        } = self;
-
+        let style = self.style;
+        let highlight_style = self.highlight_style;
         // The block (if any) frames the content and reserves the inner area.
-        let inner = match &block {
+        let inner = match &self.block {
             Some(b) => b.inner(area),
             None => area,
         };
-        if let Some(b) = block {
-            b.render(area, buf);
+        if let Some(b) = &self.block {
+            b.render_ref(area, buf);
         }
         if inner.is_empty() {
             return;
@@ -272,7 +316,7 @@ impl Widget for List<'_> {
         // list → item → span cascade on top.
         buf.set_style(inner, style);
 
-        let gutter = highlight_symbol.as_deref().unwrap_or("");
+        let gutter = self.highlight_symbol.as_deref().unwrap_or("");
         let gutter_width = gutter.chars().count() as u16;
         let bar_style = style.patch(highlight_style);
 
@@ -281,15 +325,14 @@ impl Widget for List<'_> {
         let top = inner.top();
         let content_x0 = left.saturating_add(gutter_width);
 
-        for (row, (idx, item)) in items
-            .iter()
+        for (row, (idx, item)) in rows
             .enumerate()
-            .skip(offset)
+            .skip(self.offset)
             .take(inner.height as usize)
             .enumerate()
         {
             let y = top.saturating_add(row as u16);
-            let is_selected = selected == Some(idx);
+            let is_selected = self.selected == Some(idx);
 
             if is_selected {
                 // The selection bar: highlight patched over the base fill
@@ -312,10 +355,38 @@ impl Widget for List<'_> {
             // Resolve each glyph through list → item-line → span, then patch
             // the highlight last on the selected row so it wins over per-item
             // styling exactly as the full-width bar does.
-            let line = &item.line;
-            let line_base = style.patch(line.style);
+            let line_base = style.patch(item.style);
             let mut x = content_x0;
-            'row: for span in &line.spans {
+            if let Some(glyph) = item.separator {
+                let st = if is_selected {
+                    line_base.patch(highlight_style)
+                } else {
+                    line_base
+                };
+                for cell in buf.row_slice_mut(y, x..right) {
+                    cell.symbol = glyph;
+                    cell.apply_style(st);
+                }
+                continue;
+            }
+            if let Some(icon) = item.icon {
+                let icon_style = if is_selected {
+                    line_base.patch(highlight_style)
+                } else {
+                    line_base
+                };
+                for ch in [Some(icon), item.label.as_ref().map(|_| ' ')]
+                    .into_iter()
+                    .flatten()
+                {
+                    if x >= right {
+                        break;
+                    }
+                    buf.set_cell(Position::new(x, y), ch, icon_style);
+                    x += 1;
+                }
+            }
+            'row: for span in item.label.as_ref().map(AsRef::as_ref).unwrap_or_default() {
                 let mut span_style = line_base.patch(span.style);
                 if is_selected {
                     span_style = span_style.patch(highlight_style);
@@ -326,6 +397,22 @@ impl Widget for List<'_> {
                     }
                     buf.set_cell(Position::new(x, y), ch, span_style);
                     x = x.saturating_add(1);
+                }
+            }
+            if let Some(hint) = item.hint {
+                let st = if is_selected {
+                    line_base.patch(highlight_style)
+                } else {
+                    line_base
+                };
+                let pad = usize::from(right.saturating_sub(x)).saturating_sub(hint.chars().count());
+                for (cell, ch) in buf
+                    .row_slice_mut(y, x..right)
+                    .iter_mut()
+                    .zip(std::iter::repeat_n(' ', pad).chain(hint.chars()))
+                {
+                    cell.symbol = ch;
+                    cell.apply_style(st);
                 }
             }
         }

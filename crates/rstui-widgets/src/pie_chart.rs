@@ -250,7 +250,7 @@ impl Widget for PieChart<'_> {
                 let inner_r = donut.map_or(0.0, |d| d.clamp(0.0, 1.0) * r);
 
                 // Cumulative slice boundaries as fractions of a full turn.
-                let mut bounds = Vec::with_capacity(slices.len());
+                let mut bounds = crate::scratch::Scratch::default();
                 let mut acc: u128 = 0;
                 for s in &slices {
                     acc += u128::from(s.value);
@@ -304,7 +304,7 @@ impl Widget for PieChart<'_> {
                     break;
                 }
                 let pct = (s.value as f64) * 100.0 / total as f64;
-                let pcts = format!("{pct:.1}%");
+                let pcts = rstui_core::format_inline!("{pct:.1}%");
                 let pw = pcts.chars().count() as u16;
                 // The percentage is right-aligned; it only fits if it leaves
                 // at least the bullet + a label cell to its left.

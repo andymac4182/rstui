@@ -7,7 +7,7 @@
 //! switches tabs, `↑/↓` scrolls.
 
 use rstui_core::{
-    Color, Constraint, KeyCode, Layout, Line, Modifier, Position, Rect, Span, Style,
+    Color, Constraint, KeyCode, Layout, Line, Modifier, Position, Rect, Span, Style, Text,
     stylize::Stylize,
 };
 use rstui_runtime::Frame;
@@ -358,7 +358,12 @@ const CANVAS: &str = r#"{
 #[derive(Debug)]
 pub(crate) struct State {
     tab: usize,
+    diagram_panel: rstui_core::WidgetCache<(usize, Style, Style, Style)>,
+    tabs: [Line<'static>; TABS.len()],
+    titles: [Line<'static>; TABS.len()],
     scroll: u16,
+    /// Both the scroll clamp and the paragraph renderer borrow these lines.
+    prose: Text<'static>,
     /// MM-1/2: the [`GRAPH`] flowchart parsed **once** at construction.
     /// `GRAPH` is a `const`, so its parse is invariant — caching it here
     /// (model state the pure `view` only reads) replaces re-parsing +
@@ -398,7 +403,19 @@ impl State {
     pub(crate) fn new() -> Self {
         Self {
             tab: 0,
+            diagram_panel: rstui_core::WidgetCache::new(),
+            tabs: TABS.map(Line::from),
+            titles: [
+                " Paragraph · ↑↓ PgUp/Dn scroll ",
+                " Markdown · links + embedded diagrams ",
+                " Mermaid · the rstui event loop ",
+                " Structurizr · C4 (auto-layout) ",
+                " JSON Canvas · explicit placement ",
+                " Span / Line / Text sampler ",
+            ]
+            .map(Line::from),
             scroll: 0,
+            prose: Text::from(PROSE),
             mermaid: Mermaid::parse(GRAPH).ok(),
             diagrams: DiagramCache::new(),
             md: MarkdownCache::new(),
@@ -480,10 +497,10 @@ impl State {
     fn max_scroll(&self, body: Rect) -> u16 {
         let inner = crate::screens::block_inner(body);
         let rows = match self.tab {
-            0 => Paragraph::new(PROSE)
+            0 => Paragraph::from_text(&self.prose)
                 .wrap(Wrap { trim: true })
                 .line_count(inner.width),
-            1 => doc_md(&self.diagrams, &self.md).lines(inner.width).len(),
+            1 => doc_md(&self.diagrams, &self.md).line_count(inner.width),
             _ => return 0,
         };
         u16::try_from(rows.saturating_sub(inner.height as usize)).unwrap_or(u16::MAX)
@@ -512,7 +529,7 @@ impl State {
         let [tabs, body, foot] = Self::rows(area);
 
         frame.render_widget(
-            Tabs::new(TABS)
+            Tabs::from_slice(&self.tabs)
                 .selected(Some(self.tab))
                 .divider("  ")
                 .style(theme.body())
@@ -523,76 +540,81 @@ impl State {
         // Clamp the unbounded reducer offset to the real geometry here,
         // where both the composed row count and the viewport are known.
         let sc = self.scroll.min(self.max_scroll(body));
+        let key = (self.tab, theme.body(), theme.caption(), theme.border());
         match self.tab {
             0 => frame.render_widget(
-                Paragraph::new(PROSE)
+                Paragraph::from_text(&self.prose)
                     .wrap(Wrap { trim: true })
                     .scroll(Position::new(0, sc))
                     .style(theme.body())
-                    .block(framed(theme, "Paragraph · ↑↓ PgUp/Dn scroll")),
+                    .block(self.framed(theme)),
                 body,
             ),
             1 => frame.render_widget(
                 doc_md(&self.diagrams, &self.md)
                     .scroll(sc)
                     .style(theme.body())
-                    .block(framed(theme, "Markdown · links + embedded diagrams")),
+                    .block(self.framed(theme)),
                 body,
             ),
-            2 => {
-                // MM-1/2: render the parse cached once in `State::new`;
-                // fall back to parsing the const only if it ever failed
-                // (byte-identical — `Mermaid::new(GRAPH)` reproduces the
-                // exact placeholder, and `from_graph` is the exact
-                // `Flowchart` Ok arm).
-                let mermaid = match &self.mermaid {
-                    Some(graph) => Mermaid::from_graph(graph),
-                    None => Mermaid::new(GRAPH),
-                };
-                frame.render_widget(
-                    mermaid
-                        .style(theme.body())
-                        .block(framed(theme, "Mermaid · the rstui event loop")),
-                    body,
-                );
-            }
-            3 => {
-                // R3-3: render the parse cached once in `State::new`; fall
-                // back to parsing the const only if it ever failed
-                // (byte-identical — `from_workspace` is the exact `Ok` arm,
-                // `new` reproduces the identical placeholder).
-                let sz = match &self.structurizr {
-                    Some(ws) => Structurizr::from_workspace(ws),
-                    None => Structurizr::new(WORKSPACE),
-                };
-                frame.render_widget(
-                    sz.style(theme.body())
-                        .block(framed(theme, "Structurizr · C4 (auto-layout)")),
-                    body,
-                );
-            }
-            4 => {
-                let jc = match &self.canvas {
-                    Some(c) => JsonCanvas::from_parsed(c),
-                    None => JsonCanvas::new(CANVAS),
-                };
-                frame.render_widget(
-                    jc.style(theme.body())
-                        .block(framed(theme, "JSON Canvas · explicit placement")),
-                    body,
-                );
-            }
+            2 => self
+                .diagram_panel
+                .render(key, body, frame.buffer_mut(), || {
+                    // MM-1/2: render the parse cached once in `State::new`;
+                    // fall back to parsing the const only if it ever failed
+                    // (byte-identical — `Mermaid::new(GRAPH)` reproduces the
+                    // exact placeholder, and `from_graph` is the exact
+                    // `Flowchart` Ok arm).
+                    let mermaid = match &self.mermaid {
+                        Some(graph) => Mermaid::from_graph(graph),
+                        None => Mermaid::new(GRAPH),
+                    };
+                    mermaid.style(theme.body()).block(self.framed(theme))
+                }),
+            3 => self
+                .diagram_panel
+                .render(key, body, frame.buffer_mut(), || {
+                    // R3-3: render the parse cached once in `State::new`; fall
+                    // back to parsing the const only if it ever failed
+                    // (byte-identical — `from_workspace` is the exact `Ok` arm,
+                    // `new` reproduces the identical placeholder).
+                    let sz = match &self.structurizr {
+                        Some(ws) => Structurizr::from_workspace(ws),
+                        None => Structurizr::new(WORKSPACE),
+                    };
+                    sz.style(theme.body()).block(self.framed(theme))
+                }),
+            4 => self
+                .diagram_panel
+                .render(key, body, frame.buffer_mut(), || {
+                    let jc = match &self.canvas {
+                        Some(c) => JsonCanvas::from_parsed(c),
+                        None => JsonCanvas::new(CANVAS),
+                    };
+                    jc.style(theme.body()).block(self.framed(theme))
+                }),
             _ => self.view_spans(theme, frame, body),
         }
 
         // Persistent Kbd strip.
         frame.render_widget(
-            Kbd::new(["←/→ tabs", "↑/↓", "PgUp/Dn", "click a tab"])
-                .style(theme.body())
-                .key_style(Style::new().fg(theme.base).bg(theme.accent))
-                .separator_style(Style::new().fg(theme.dim)),
+            Kbd::from_slice(
+                &["←/→ tabs", "↑/↓", "PgUp/Dn", "click a tab"].map(std::borrow::Cow::Borrowed),
+            )
+            .style(theme.body())
+            .key_style(Style::new().fg(theme.base).bg(theme.accent))
+            .separator_style(Style::new().fg(theme.dim)),
             Rect::new(foot.x, foot.y + 1, foot.width, 1),
         );
+    }
+
+    fn framed(&self, theme: &Theme) -> Block<'_> {
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title_ref(&self.titles[self.tab])
+            .title_style(theme.caption())
+            .border_style(theme.border())
+            .style(theme.body())
     }
 
     /// The styled-text sampler: every Span/Line capability at once.
@@ -639,7 +661,7 @@ impl State {
             Paragraph::new(lines)
                 .wrap(Wrap { trim: true })
                 .style(theme.body())
-                .block(framed(theme, "Span / Line / Text sampler")),
+                .block(self.framed(theme)),
             area,
         );
     }
@@ -659,22 +681,10 @@ impl State {
 /// sites, so the whole handbook is parsed + laid out **once per `(source,
 /// width)`** (R3-2 — `widget/markdown/render` is ~1.5 ms) and the embedded
 /// Mermaid + Structurizr rasterised once per `(source, width)` — every
-/// later frame, including the second `lines()` the same frame does for the
-/// scroll clamp, is an `O(1)` lookup. Without these this screen re-parsed
-/// the entire CommonMark handbook *and* re-laid-out two diagrams ~2–4× a
-/// frame.
+/// later frame reuses the rows for both the scroll clamp and painting.
 fn doc_md<'c>(diagrams: &'c DiagramCache, md: &'c MarkdownCache) -> Markdown<'c> {
     Markdown::new(DOC)
         .diagrams(true)
         .diagram_cache(diagrams)
         .cache(md)
-}
-
-/// A plain rounded framing block.
-fn framed(theme: &Theme, title: &str) -> Block<'static> {
-    Block::bordered()
-        .border_type(BorderType::Rounded)
-        .title(Line::from(format!(" {title} ")).style(theme.caption()))
-        .border_style(theme.border())
-        .style(theme.body())
 }

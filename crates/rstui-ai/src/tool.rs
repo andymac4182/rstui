@@ -248,31 +248,31 @@ impl<'a> Tool<'a> {
     /// The header [`Line`]: a wrench glyph, the name (title override or
     /// [`tool_name`](ToolUiPart::tool_name)), then a spinner glyph (while
     /// non-terminal) and the `[state-label]` status tag.
-    fn header_line(&self, base: Style) -> Line<'static> {
+    fn draw_header(&self, area: Rect, buf: &mut Buffer, base: Style) {
         let name = self.title.unwrap_or(self.part.tool_name.as_str());
-        let mut spans = vec![
-            Span::styled("🔧 ", base.patch(self.caption_style)),
-            Span::styled(name.to_owned(), base.add_modifier(Modifier::BOLD)),
-            Span::raw(" "),
-        ];
-        if !self.part.state.is_terminal() {
-            // The ai-elements pulsing-clock equivalent: a caller-tick
-            // spinner glyph while the call is still in flight.
-            if let Some(glyph) = Spinner::new().tick(self.tick as usize).glyph() {
-                spans.push(Span::styled(
-                    format!("{glyph} "),
-                    base.patch(self.caption_style),
-                ));
-            }
-        }
+        let spinner = (!self.part.state.is_terminal())
+            .then(|| Spinner::new().tick(self.tick as usize).glyph())
+            .flatten()
+            .map(|glyph| rstui_core::format_inline!("{glyph} "));
+        let status = rstui_core::format_inline!("[{}]", self.part.state.label());
         let accent = Style::new()
             .fg(level_color(tool_state_level(self.part.state)))
             .add_modifier(Modifier::BOLD);
-        spans.push(Span::styled(
-            format!("[{}]", self.part.state.label()),
-            base.patch(accent),
-        ));
-        Line::from(spans)
+        Line::render_spans(
+            &[
+                Span::styled("🔧 ", base.patch(self.caption_style)),
+                Span::styled(name, base.add_modifier(Modifier::BOLD)),
+                Span::raw(" "),
+                Span::styled(
+                    spinner.as_deref().unwrap_or(""),
+                    base.patch(self.caption_style),
+                ),
+                Span::styled(status.as_str(), base.patch(accent)),
+            ],
+            area,
+            buf,
+            Style::new(),
+        );
     }
 }
 
@@ -281,11 +281,13 @@ impl<'a> Tool<'a> {
 /// (ai-elements renders a string `output` as a plain code block), and a
 /// serialization failure degrades to the value's `Display` (totality —
 /// never an error path in a pure `view`).
-fn pretty_json(value: &serde_json::Value) -> String {
+fn pretty_json(value: &serde_json::Value) -> std::borrow::Cow<'_, str> {
     if let serde_json::Value::String(text) = value {
-        return text.clone();
+        return std::borrow::Cow::Borrowed(text);
     }
-    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+    serde_json::to_string_pretty(value)
+        .unwrap_or_else(|_| value.to_string())
+        .into()
 }
 
 impl Widget for Tool<'_> {
@@ -304,7 +306,7 @@ impl Widget for Tool<'_> {
         // The header bar always draws (the collapsed affordance).
         if let Some(header) = self.header_rect(area) {
             buf.set_style(header, base);
-            self.header_line(base).render(header, buf);
+            self.draw_header(header, buf, base);
         }
 
         // The body (caption + JSON input, then output/error) only when open.
@@ -522,7 +524,8 @@ mod tests {
     #[test]
     fn a_string_output_is_verbatim_and_an_object_is_pretty_json() {
         assert_eq!(pretty_json(&json!("plain")), "plain");
-        let obj = pretty_json(&json!({ "a": 1 }));
+        let value = json!({ "a": 1 });
+        let obj = pretty_json(&value);
         assert!(obj.contains("\"a\": 1"), "pretty object was {obj:?}");
     }
 }

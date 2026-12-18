@@ -314,11 +314,13 @@ impl Widget for DatePicker<'_> {
         // A day in `1..=day_count` formats as the field text; anything else
         // (incl. `None`) falls back to the placeholder.
         let valid = self.selected.filter(|&d| d >= 1 && d <= self.day_count);
+        let label;
         let text = if let Some(d) = valid {
             let (yr, mo) = (self.year, self.month);
-            Cow::Owned(format!("{yr}-{mo:02}-{d:02}"))
+            label = rstui_core::format_inline!("{yr}-{mo:02}-{d:02}");
+            label.as_str()
         } else {
-            self.placeholder.clone()
+            self.placeholder.as_ref()
         };
         let mut x = left;
         for ch in text.chars() {

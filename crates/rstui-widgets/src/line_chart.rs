@@ -340,15 +340,15 @@ fn sample_at(points: &[(f64, f64)], x: f64) -> Option<f64> {
 
 /// Formats an axis bound compactly: no decimals for whole numbers, otherwise
 /// one decimal place.
-fn fmt_bound(v: f64) -> String {
+fn fmt_bound(v: f64) -> rstui_core::InlineText {
     if !is_finite(v) {
-        return "0".to_string();
+        return rstui_core::format_inline!("0");
     }
     let rounded = v.round();
     if (v - rounded).abs() < f64::EPSILON {
-        format!("{rounded:.0}")
+        rstui_core::format_inline!("{rounded:.0}")
     } else {
-        format!("{v:.1}")
+        rstui_core::format_inline!("{v:.1}")
     }
 }
 
@@ -406,11 +406,9 @@ impl Widget for LineChart<'_> {
         // The gutter is the widest bound label (at least 1) plus one column
         // for the Y axis line itself, never wider than the area; the bottom
         // row is the X axis.
-        let label_w = fmt_bound(y_hi)
-            .chars()
-            .count()
-            .max(fmt_bound(y_lo).chars().count())
-            .max(1) as u16;
+        let upper = fmt_bound(y_hi);
+        let lower = fmt_bound(y_lo);
+        let label_w = upper.chars().count().max(lower.chars().count()).max(1) as u16;
         let gutter = label_w.saturating_add(1).min(inner.width);
         let axis_glyph = style.patch(axis_style);
 
@@ -430,18 +428,11 @@ impl Widget for LineChart<'_> {
 
             // y-max at the gutter top, y-min just above the X axis, both in
             // the label columns left of the axis line.
-            stamp_line(
-                buf,
-                &Line::raw(fmt_bound(y_hi)),
-                axis_glyph,
-                inner.left(),
-                inner.top(),
-                axis_x,
-            );
+            crate::stamp_label(buf, &upper, axis_glyph, inner.left(), inner.top(), axis_x);
             if plot_h > 1 {
-                stamp_line(
+                crate::stamp_label(
                     buf,
-                    &Line::raw(fmt_bound(y_lo)),
+                    &lower,
                     axis_glyph,
                     inner.left(),
                     axis_y.saturating_sub(1),
@@ -455,9 +446,9 @@ impl Widget for LineChart<'_> {
             buf.set_cell(Position::new(x, axis_y), '─', axis_glyph);
         }
         if plot_w > 0 {
-            stamp_line(
+            crate::stamp_label(
                 buf,
-                &Line::raw(fmt_bound(x_lo)),
+                &fmt_bound(x_lo),
                 axis_glyph,
                 plot_x0,
                 axis_y,
@@ -466,14 +457,7 @@ impl Widget for LineChart<'_> {
             let hi = fmt_bound(x_hi);
             let hw = (hi.chars().count() as u16).min(plot_w);
             let hx = inner.right().saturating_sub(hw);
-            stamp_line(
-                buf,
-                &Line::raw(hi),
-                axis_glyph,
-                hx.max(plot_x0),
-                axis_y,
-                inner.right(),
-            );
+            crate::stamp_label(buf, &hi, axis_glyph, hx.max(plot_x0), axis_y, inner.right());
         }
 
         if plot_w == 0 || plot_h == 0 {
@@ -495,6 +479,16 @@ impl Widget for LineChart<'_> {
                     }
                 }
                 _ => {
+                    // Monotone series can advance a single segment cursor.
+                    // Keep the original nearest-sample rules for unordered,
+                    // duplicate, or non-finite inputs.
+                    let ordered = s
+                        .points
+                        .iter()
+                        .all(|&(x, y)| x.is_finite() && y.is_finite())
+                        && s.points.windows(2).all(|p| p[0].0 < p[1].0)
+                        && (x_hi - x_lo).is_finite();
+                    let mut segment = 0;
                     for col in 0..plot_w {
                         // The data x at this column's centre.
                         let t = if plot_w == 1 {
@@ -503,7 +497,15 @@ impl Widget for LineChart<'_> {
                             f64::from(col) / f64::from(plot_w - 1)
                         };
                         let x = x_lo + t * (x_hi - x_lo);
-                        if let Some(y) = sample_at(s.points, x) {
+                        let points = if ordered {
+                            while segment + 2 < s.points.len() && s.points[segment + 1].0 < x {
+                                segment += 1;
+                            }
+                            &s.points[segment..segment + 2]
+                        } else {
+                            s.points
+                        };
+                        if let Some(y) = sample_at(points, x) {
                             if !is_finite(y) {
                                 continue;
                             }
@@ -835,7 +837,7 @@ mod tests {
             for x in 2..6 {
                 let c = buf.get(Position::new(x, y)).unwrap();
                 if c.symbol == 'M' {
-                    marker = Some(c.clone());
+                    marker = Some(*c);
                 }
             }
         }

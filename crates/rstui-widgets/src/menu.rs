@@ -47,7 +47,9 @@
 
 use std::borrow::Cow;
 
-use rstui_core::{Buffer, Line, Rect, Span, Style, Widget};
+#[cfg(test)]
+use rstui_core::Span;
+use rstui_core::{Buffer, Line, Rect, Style, Widget};
 
 use crate::block::Block;
 use crate::list::List;
@@ -255,6 +257,7 @@ impl<'a> Menu<'a> {
     /// Projects one [`MenuItem`] to its [`Line`] row at content width
     /// `width`: a separator is a full-width rule; an action is its label, a
     /// pad, then the right-aligned key hint, dimmed when disabled.
+    #[cfg(test)]
     fn row(&self, item: &MenuItem<'a>, width: usize) -> Line<'a> {
         if item.is_separator {
             return Line::raw(self.separator.to_string().repeat(width));
@@ -299,26 +302,30 @@ impl Widget for Menu<'_> {
             Some(b) => b.inner(area),
             None => area,
         };
-        let width = inner.width as usize;
-
-        // MENU-1: build only the window `List` will actually show. `List`
-        // renders `items[offset, offset + inner.height)` and is a pure
-        // projection of `(items, selected, offset)` with no `len()`-derived
-        // state, so feeding it just that window with a zero offset and the
-        // highlight rebased into the window is byte-identical (the existing
-        // offset/highlight snapshot tests gate-enforce it) while the
-        // off-screen rows — every collapsed-but-tall menu — are never built.
-        let h = inner.height as usize;
         let start = self.offset.min(self.items.len());
-        let end = self.offset.saturating_add(h).min(self.items.len());
-        let rows: Vec<Line<'_>> = self.items[start..end]
+        let rows = self.items[start..]
             .iter()
-            .map(|it| self.row(it, width))
-            .collect();
-
-        // Reuse `List` wholesale: scrolling, the full-row highlight bar, the
-        // frame, and totality are inherited, never re-implemented.
-        let mut list = List::new(rows)
+            .take(inner.height as usize)
+            .map(|item| {
+                if item.is_separator {
+                    crate::list::ListRow {
+                        separator: Some(self.separator),
+                        ..Default::default()
+                    }
+                } else {
+                    crate::list::ListRow {
+                        style: if item.disabled {
+                            item.label.style.patch(self.disabled_style)
+                        } else {
+                            item.label.style
+                        },
+                        label: Some(item.label.spans.as_slice()),
+                        hint: item.key_hint.as_deref(),
+                        ..Default::default()
+                    }
+                }
+            });
+        let mut list = List::default()
             .selected(self.highlight.checked_sub(start))
             .offset(0)
             .style(self.style)
@@ -326,7 +333,7 @@ impl Widget for Menu<'_> {
         if let Some(block) = self.block {
             list = list.block(block);
         }
-        list.render(area, buf);
+        list.render_rows(area, buf, rows);
     }
 }
 

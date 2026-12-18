@@ -407,6 +407,7 @@ impl Style {
     /// Modifier add/remove sets accumulate so that, for example, patching a
     /// "bold" style then a "not bold" style leaves the attribute cleared.
     #[must_use]
+    #[inline]
     pub fn patch(mut self, other: Self) -> Self {
         self.fg = other.fg.or(self.fg);
         self.bg = other.bg.or(self.bg);

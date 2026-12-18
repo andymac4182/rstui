@@ -43,3 +43,8 @@ rstui-devtools = { path = "../rstui-devtools" }
 # parses the json-render spec the demo feeds the engine.
 rstui-jsonui = { path = "../rstui-jsonui" }
 serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[[example]]
+name = "chat"
+path = "examples/chat/main.rs"
+test = true

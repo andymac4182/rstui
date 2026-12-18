@@ -1,12 +1,205 @@
 # Benchmarking and profiling rstui
 
-Measure the `rstui-core` hot paths and find where a frame spends its time.
+Measure the renderer, input handling, widget layout and two complete applications.
 
 This is the **slow loop**. The fast loop is `cargo xtask ci` (see
 [`docs/development.md`](development.md)) and it runs on every commit. Benchmarks
 and profiling are kept out of that gate on purpose so it stays fast —
 [ADR 0005](adr/0005-benchmarking-and-profiling-strategy.md). Reach for this loop
 only when you touch a hot path.
+
+## Frame budgets
+
+Run the release checks on an idle machine from the repository root.
+
+```sh
+cargo xtask bench --check-frames
+cargo xtask bench --alloc runtime/
+cargo xtask bench --alloc --json runtime/
+```
+
+`--check-frames` exits nonzero if a workload exceeds **1 ms mean or p99**
+or records **any allocation calls or allocated bytes** in its measurement
+window. It runs four runtime workloads and two applications in separate
+benchmark binaries using a **284×92** in-memory terminal (26,128 cells).
+Chat runs twice, once per traffic pattern. Each workload defaults to
+100 warmup frames and 1,000 measured frames. A millisecond per frame
+corresponds to 1,000 fps. Keep this timing check separate from `xtask ci`
+because other processes can affect tail latency.
+
+### Full screen on macOS
+
+A terminal reports character cells. On the test MacBook Pro (M1 Pro,
+3456×2234 Retina panel), AppKit reported a 2056×1290-point usable desktop.
+Menlo 12 measured about 7.22×13.97 points, giving an estimated 284×92
+grid. Fonts, padding and window chrome change the actual dimensions.
+Live applications take the entire terminal on entry and resize with it.
+Enter full screen in the terminal before measuring its actual dimensions.
+
+```sh
+python3 scripts/bench-pty.py --size current --paced
+python3 scripts/bench-pty.py --size 400x120 --runs 3
+RSTUI_BENCH_SIZE=400x120 cargo xtask bench --check-frames
+python3 scripts/bench-cpu.py
+```
+
+The POSIX Python driver drains an isolated truecolour PTY. Each complete
+run verifies 1,101 synchronized updates including startup and warmup.
+Numbers below are measured throughput through the terminal backend.
+A terminal emulator still has to parse, rasterize and present those bytes.
+Output throttling and the display refresh rate determine what reaches
+the screen. In the live examples any key stops the finite benchmark.
+
+The 2056×1290 VHS recording with Menlo 12 and padding reported **250×89**
+via `stty size`. The middle grid is the larger AppKit estimate, and the
+third represents a denser 48,000-cell screen. The table gives medians of
+five unpaced runs per workload and grid on the final build.
+
+| Unpaced PTY workload | 250×89 | 284×92 | 400×120 |
+|---|---:|---:|---:|
+| Chat, distributed | 13,651 fps | 7,099 fps | 8,248 fps |
+| Chat, active room moves every frame | 2,583 fps | 1,725 fps | 1,245 fps |
+| Chat, active room and a pinned room | 2,233 fps | 1,591 fps | 2,300 fps |
+| Kitchen sink, scrolling Markdown | 2,055 fps | 1,402 fps | 635 fps |
+
+Each reported PTY run used zero counted allocations and zero growth bytes
+during 1,000 measured frames. At 284×92, the chat cases accepted 354,950,
+86,230 and 79,550 simulated messages/s. The distributed test sends one
+of every 5,000 messages to the active room. The `--hot` test forces
+at least one active post per batch, shifting the 64-message transcript
+every frame. `--split` pins `#general` alongside a busy `#team-9999` on
+grids of at least 180 columns. Chat sends roughly 0.31 MB, 15.45 MB and
+15.60 MB respectively, including warmup at 284×92. Scrolling Markdown
+sends roughly 18.25 MB at 284×92 and 28.45 MB at 400×120.
+
+These measurements vary considerably with host load and PTY drain speed.
+The 400×120 Markdown case fell below 1,000 fps in the final run. An earlier
+three-run median was 1,283 fps at that size. In a separate 284×92 trial
+before adding pinning, pacing delivered medians of 999 fps for distributed
+chat, 997 for busy chat and 999 for Markdown. At 250×89, the paced
+Markdown median fell to 513 fps in one trial. A 1 ms timer is a target.
+
+### Headless checks
+
+Release builds on macOS arm64, Rust 1.95.0. Each pair shows mean / p99
+in microseconds from `--check-frames` plus the explicit split check
+(`target/release/examples/chat --check --split`). Application means cover
+the complete playback interval. Their p99 measures per-frame work.
+
+| Workload | 250×89 µs | 284×92 µs | 400×120 µs | Heap calls / growth bytes per frame |
+|---|---:|---:|---:|---:|
+| Idle | 100 / 137 | 111 / 173 | 169 / 188 | 0 / 0 |
+| Selection and paging | 100 / 147 | 112 / 168 | 168 / 189 | 0 / 0 |
+| Cached document | 86 / 122 | 101 / 160 | 165 / 220 | 0 / 0 |
+| Mouse move | 99 / 144 | 111 / 170 | 169 / 221 | 0 / 0 |
+| Kitchen sink, scrolling Markdown | 165 / 231 | 267 / 732 | 324 / 405 | 0 / 0 |
+| Chat, distributed | 35 / 93 | 48 / 117 | 69 / 174 | 0 / 0 |
+| Chat, busy room | 103 / 145 | 117 / 206 | 241 / 483 | 0 / 0 |
+| Chat, two rooms | 120 / 179 | 138 / 326 | 201 / 261 | 0 / 0 |
+
+The final run passed all 24 checks. In an earlier 250×89 run the selection
+and document p99 were 1.21 ms and 1.22 ms. Three consecutive reruns
+passed without changes to the threshold. A pass cannot guarantee a deadline
+on every frame.
+
+### Comparison with 4cca62c
+
+In a separate comparison, five runs alternated the order of the original
+and optimized engines at 284×92 before the addition of the pin shortcut. The original used the same example
+drivers with a literal 1 ms interval and a full redraw in place of
+`Frame::reuse_region`. Both builds processed the same inputs. The chat
+application is new. These results compare the engines running that app.
+
+| Median per workload | Distributed chat | Kitchen sink Markdown |
+|---|---:|---:|
+| In-memory fps, original → current | 8,455 → 23,528 | 4,279 → 5,359 |
+| Unpaced PTY fps, original → current | 6,053 → 11,777 | 1,584 → 2,003 |
+| PTY allocation calls/frame | 4.29 → 0 | 1,482.13 → 0 |
+| Headless instructions/frame | 2,067,303 → 482,892 (−76.6%) | 4,085,107 → 3,365,544 (−17.6%) |
+| Headless cycles/frame | 371,588 → 142,888 | 767,035 → 589,756 |
+
+`scripts/bench-cpu.py` reads macOS `proc_pid_rusage` counters for the
+child process at two explicit checkpoints, after warmup and after the last
+frame. It reports the median of five runs. The counter window includes
+the checkpoint handshake. This is the app process on an in-memory backend.
+Use `--bin-dir` with a compatible release build to repeat a comparison.
+A repeat on the final build measured 483,139 instructions per distributed
+chat frame and 3,364,468 per Markdown frame. Instruction counts help distinguish
+reductions in work from scheduling and CPU frequency changes.
+
+The largest reduction in chat comes from avoiding a transcript redraw and
+comparison while its key is unchanged. The forced scrolling case above
+measures the cost when reusing the transcript is impossible. Other savings
+come from streaming differences, row copies, precomputed labels, borrowing
+cached lines and rendering only visible rows.
+
+### Historical allocation baseline
+
+The original runtime comparison below used a 160×48 grid. It is included
+to explain the changes to the workloads. Use the full-screen results above
+for throughput and CPU costs. See the [complete widget profile](component-performance.md)
+for cold draws and the remaining allocation sites.
+
+| Workload | What changes each frame | Original calls/frame | Current calls/frame |
+|---|---|---:|---:|
+| `runtime/frame/idle` | Redraw the same two panes | 721 | 0 |
+| `runtime/frame/changed` | Move a visible selection and page through 500 rows | 722 | 0 |
+| `runtime/frame/markdown` | Scroll a cached 120-section document | 3,843 | 0 |
+| `runtime/input/mouse_move` | Advance the pointer before a harness redraw | 721 | 0 |
+| Kitchen sink | Scroll Markdown with navigation, tabs and footer | 1,518 | 0 |
+| Chat | Insert and evict 50 messages across 10,000 channels | New example | 0 |
+
+The baseline used `4cca62c` on macOS arm64 with Rust 1.95.0 and the
+same visible selection, paging and scrolling inputs. The old selection
+benchmark had no highlight and could move off screen. The original
+two-pane view rebuilt its inputs on each draw. The current view prepares
+`ListItem`, `Text` and `Layout` in the model and borrows them with
+`List::from_slice`, `Paragraph::from_text` and `Layout::areas`.
+`runtime/frame/rebuild` is a control that retains the per-frame conversions
+on the new engine. A test compares the two buffers across a page change.
+
+The Markdown workloads retain a `MarkdownCache`. Use `line_count(width)`
+when measuring a document. Calling `lines(width)` returns an owned copy.
+Parsing new content, changing width, opening overlays, editing key bindings
+and building the initial channel history can still allocate. For a cold
+parse comparison run `cargo xtask bench --alloc widget/markdown/`.
+
+`--alloc` enables the process-wide `rstui_devtools::alloc::CountingAllocator`.
+Calls count successful `alloc` and `alloc_zeroed` operations. Bytes include
+positive growth on `realloc`. Setup, warmup, sample storage and reporting
+are excluded. The table gives per-iteration averages. With `--alloc --json`,
+`allocs` and `bytes` are totals over `samples` and `p99_ns` is the
+nearest-rank percentile. Plain `--json` retains the `xtask perf` schema.
+
+### Terminal throughput and pacing
+
+Build both examples once. The terminal modes use the current grid.
+
+```sh
+cargo build --release -p rstui-kitchen-sink --examples
+target/release/examples/frame_rate --headless
+target/release/examples/frame_rate --unpaced
+target/release/examples/frame_rate
+target/release/examples/chat --bench
+target/release/examples/chat --unpaced
+target/release/examples/chat --unpaced --hot
+target/release/examples/chat --unpaced --split
+target/release/examples/chat --check --split
+target/release/examples/chat --paced
+```
+
+Unpaced terminal playback asks for a zero-duration poll each iteration.
+The loop still reads input, updates the application, repaints, compares
+cells, writes ANSI and flushes. A paced run requests 1 ms ticks. It gives
+the CPU time to sleep between draws and limits terminal output. Ordinary
+input can still trigger an immediate redraw. A busy terminal can fall behind.
+
+FPS includes the time spent waiting. The reported p99 work time covers
+the update and draw, including the backend flush. For chat the message rate
+is the number of messages accepted during the measured frames divided by
+elapsed time. Each update handles 50 messages and draws once. This is
+local simulation with full history rings. Network, persistence and the
+display's physical refresh rate are outside the test.
 
 ## Run it
 
@@ -46,15 +239,16 @@ The header echoes the scenario count, iterations, warmup, and build profile,
 then a fixed-width table:
 
 ```
-scenario                                  min       median         mean
+scenario                                  min       median         mean          p99
 ```
 
 - **min** — the fastest single measured iteration: the sample least polluted by
   scheduler noise. Each iteration is timed individually, so one hiccup inflates
   one sample, not the run. `min` is the most stable signal across machines and
   runs — **compare `min` run to run to spot a regression**.
-- **median** — the lower-middle sample.
+- **median** — the middle sample, using the upper middle for even counts.
 - **mean** — the arithmetic mean over every measured iteration.
+- **p99** — the nearest-rank 99th percentile.
 
 Units auto-scale per value (`ns` / `µs` / `ms` / `s`, two decimals).
 
@@ -64,11 +258,13 @@ eyeball an order-of-magnitude regression in a hot path; it is not a substitute
 for a statistical harness when one is genuinely needed (ADR 0005 records that
 escape hatch).
 
-Two env vars tune the loop; a non-positive or unparsable value falls back to
-the default so a typo never silently runs zero iterations:
+Use these variables to tune the scenario loop. Invalid iteration counts
+fall back to the defaults. A malformed grid is an error. Finite application
+examples always use 100 warmup and 1,000 measured frames.
 
 | Variable | Default | Effect |
 |---|---|---|
+| `RSTUI_BENCH_SIZE` | `284x92` | Headless grid in columns × rows, minimum 80×24 and at most a million cells |
 | `RSTUI_BENCH_ITERS` | `1000` | Measured iterations per scenario |
 | `RSTUI_BENCH_WARMUP` | `100` | Untimed warmup iterations before measuring |
 
@@ -103,8 +299,7 @@ gating on it makes CI flaky) — it is an on-demand instrument.
 ways so it round-trips); regenerate it with `--save` on a quiet
 machine after an intended perf change, and let the human narrative
 live in `docs/perf-review.md` / `docs/perf-review-2.md` /
-`docs/perf-review-3.md` (the latest: the 120 fps assessment — the engine
-has ~100× headroom; the per-widget content-cache seam is the lever), with
+`docs/perf-review-3.md` (the historical 120 fps assessment), with
 focused capacity studies alongside —
 [`docs/perf-datatable-scale.md`](perf-datatable-scale.md) (how big a
 `DataTable` goes: 1M rows render flat, ~110 B/cell is the real ceiling, sort
@@ -127,7 +322,7 @@ machine-relative number can never be a low-churn gate per ADR 0003). Trust the
 hardware will differ. `min` is the stable signal.
 
 Captured on **Apple Silicon** (macOS, arm64), `--release`, default 1000
-iters / 100 warmup, against the fixed 160×48 frame:
+iters / 100 warmup, against the historical 160×48 frame. Set `RSTUI_BENCH_SIZE=160x48` to reproduce the grid.
 
 | Scenario | `min` |
 |---|---|
@@ -177,9 +372,8 @@ and update it as its own one-line slice.
 
 ## The scenarios
 
-All scenarios run against a fixed **160×48** frame (a large-but-ordinary
-terminal, 7 680 cells) so numbers are comparable run to run. The eight names
-are the `--list` and substring-filter vocabulary:
+The following eight core scenarios use the benchmark grid, by default
+**284×92** (26,128 cells). Run `cargo xtask bench --list` for the full list.
 
 | Scenario | What it measures |
 |---|---|
@@ -223,10 +417,9 @@ cargo build --release -p rstui-bench
 The binary is then `./target/release/rstui-bench`; pass it a scenario substring
 filter the same way `cargo xtask bench` does.
 
-`rstui-core` is dependency-free pure logic, so heap allocation count and size is
-the primary memory signal — there is nothing else to attribute. Watch
-allocations in the hot scenarios (for example the `Vec` `Buffer::diff` returns
-each frame).
+Use `--alloc` to identify the scenarios worth profiling. Calling
+`Buffer::diff` collects the changed cells into a vector. The ordinary
+`Terminal::flush` path streams equal-sized changes straight to the backend.
 
 ### macOS
 

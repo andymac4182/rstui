@@ -265,7 +265,7 @@ impl<'a> Form<'a> {
     /// and [`Widget::render`] use so a control always lands where its label
     /// was drawn. Always returns exactly one entry per field (out-of-area
     /// rows clip to empty rects), so caller indices stay aligned — total.
-    fn place(&self, area: Rect) -> Vec<FieldRects> {
+    fn place(&self, area: Rect) -> impl Iterator<Item = FieldRects> + '_ {
         let content = self.content(area);
         let label_col = self.label_column(content.width);
 
@@ -278,9 +278,7 @@ impl<'a> Form<'a> {
         let bottom = content.y.saturating_add(content.height);
         let last = self.fields.len().saturating_sub(1);
         let mut y = content.y;
-        let mut out = Vec::with_capacity(self.fields.len());
-
-        for (i, field) in self.fields.iter().enumerate() {
+        self.fields.iter().enumerate().map(move |(i, field)| {
             let body_avail = bottom.saturating_sub(y);
             let body_h = field.body_height.min(body_avail);
 
@@ -295,20 +293,20 @@ impl<'a> Form<'a> {
             };
             let help = Rect::new(control_area.x, help_y, control_area.width, help_h);
 
-            out.push(FieldRects {
+            let rects = FieldRects {
                 label,
                 control,
                 help,
-            });
+            };
 
             let mut used = field.body_height;
-            used += u16::from(field.help.is_some());
+            used = used.saturating_add(u16::from(field.help.is_some()));
             if i != last {
                 used = used.saturating_add(self.row_spacing);
             }
             y = y.saturating_add(used);
-        }
-        out
+            rects
+        })
     }
 
     /// The control [`Rect`] for every field, in field order — a **pure
@@ -320,7 +318,7 @@ impl<'a> Form<'a> {
     /// empty, when the area is too small) so caller indexing is total.
     #[must_use]
     pub fn layout(&self, area: Rect) -> Vec<Rect> {
-        self.place(area).into_iter().map(|r| r.control).collect()
+        self.place(area).map(|r| r.control).collect()
     }
 
     /// The number of fields (so a caller can size its own per-field state).
@@ -376,7 +374,7 @@ impl Widget for Form<'_> {
         // The frame (if any) reserves `content`; the base fill covers the
         // content area so a background reads as one pane (the List idiom).
         if let Some(block) = &self.block {
-            block.clone().render(area, buf);
+            block.render_ref(area, buf);
         }
         if !content.is_empty() {
             buf.set_style(content, self.style);

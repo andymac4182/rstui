@@ -56,6 +56,7 @@
 //! assert_eq!(cache.len(), 1); // one (source,width) slot, reused 60×
 //! ```
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use rstui_core::Line;
@@ -68,7 +69,8 @@ use crate::line_cache::LineCache;
 /// caches). See the [module docs](self).
 #[derive(Debug, Default)]
 pub struct DiagramCache {
-    inner: LineCache<(String, u16)>,
+    inner: LineCache<(Rc<str>, u16)>,
+    last_source: RefCell<Option<Rc<str>>>,
 }
 
 impl DiagramCache {
@@ -95,6 +97,7 @@ impl DiagramCache {
     /// replaced wholesale). The next render re-warms lazily.
     pub fn clear(&self) {
         self.inner.clear();
+        self.last_source.take();
     }
 
     /// The rasterised rows for `source` at `width`: a memoised slot if one
@@ -111,7 +114,14 @@ impl DiagramCache {
         width: u16,
         compute: impl FnOnce() -> Vec<Line<'static>>,
     ) -> Rc<[Line<'static>]> {
-        self.inner.resolve((source.to_owned(), width), compute)
+        let source = {
+            let mut last = self.last_source.borrow_mut();
+            if last.as_deref() != Some(source) {
+                *last = Some(Rc::from(source));
+            }
+            Rc::clone(last.as_ref().expect("set above"))
+        };
+        self.inner.resolve((source, width), compute)
     }
 }
 

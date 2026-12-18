@@ -200,12 +200,12 @@ impl<'a> Accordion<'a> {
     /// [`SplitPane::split`](crate::SplitPane::split).
     #[must_use]
     pub fn layout(&self, area: Rect) -> Vec<Option<Rect>> {
-        self.place(area).into_iter().map(|p| p.body).collect()
+        self.place(area).map(|p| p.body).collect()
     }
 
     /// Per-section header row + body rect, computed exactly one way so
     /// [`layout`](Self::layout) and [`render`](Widget::render) never disagree.
-    fn place(&self, area: Rect) -> Vec<Placement> {
+    fn place(&self, area: Rect) -> impl Iterator<Item = Placement> + '_ {
         let inner = match &self.block {
             Some(b) => b.inner(area),
             None => area,
@@ -215,11 +215,9 @@ impl<'a> Accordion<'a> {
         let bottom = inner.bottom();
         let mut y = inner.top();
 
-        let mut out = Vec::with_capacity(self.sections.len());
-        for section in &self.sections {
+        self.sections.iter().map(move |section| {
             if inner.is_empty() || y >= bottom {
-                out.push(Placement::HIDDEN);
-                continue;
+                return Placement::HIDDEN;
             }
             let header_y = y;
             y = y.saturating_add(1);
@@ -237,12 +235,11 @@ impl<'a> Accordion<'a> {
             } else {
                 None
             };
-            out.push(Placement {
+            Placement {
                 header: Some(header_y),
                 body,
-            });
-        }
-        out
+            }
+        })
     }
 }
 
@@ -269,22 +266,17 @@ impl Widget for Accordion<'_> {
         }
         let placements = self.place(area);
 
-        let Accordion {
-            sections,
-            block,
-            style,
-            header_style,
-            expanded_marker,
-            collapsed_marker,
-        } = self;
+        let style = self.style;
+        let header_style = self.header_style;
+        let block = &self.block;
 
         // The block (if any) frames the content and reserves the inner area.
-        let inner = match &block {
+        let inner = match block {
             Some(b) => b.inner(area),
             None => area,
         };
         if let Some(b) = block {
-            b.render(area, buf);
+            b.render_ref(area, buf);
         }
         if inner.is_empty() {
             return;
@@ -296,7 +288,7 @@ impl Widget for Accordion<'_> {
 
         let left = inner.left();
         let right = inner.right();
-        for (section, placement) in sections.iter().zip(&placements) {
+        for (section, placement) in self.sections.iter().zip(placements) {
             let Some(hy) = placement.header else {
                 continue;
             };
@@ -307,9 +299,9 @@ impl Widget for Accordion<'_> {
             let header_base = style.patch(header_style);
 
             let marker = if section.expanded {
-                expanded_marker
+                self.expanded_marker
             } else {
-                collapsed_marker
+                self.collapsed_marker
             };
             buf.set_cell(Position::new(left, hy), marker, header_base);
 

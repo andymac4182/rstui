@@ -251,7 +251,7 @@ impl Widget for DescriptionList<'_> {
             // Key: a single unwrapped line at the row's top, clipped to the
             // key column.
             if key_w > 0 {
-                Paragraph::new(row.key)
+                Paragraph::from_lines(std::slice::from_ref(&row.key))
                     .style(key_base)
                     .render(Rect::new(inner.left(), y, key_w, row_h), buf);
             }

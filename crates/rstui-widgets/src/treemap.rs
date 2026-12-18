@@ -154,7 +154,7 @@ impl<'a> Treemap<'a> {
 }
 
 /// A tile resolved to an integer cell [`Rect`]; the layout's output unit.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 struct Placed {
     rect: Rect,
     idx: usize,
@@ -162,7 +162,7 @@ struct Placed {
 
 /// The weight share of one input tile, kept paired with its original index so
 /// the colour/label survive the largest-first sort.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 struct Weighted {
     value: f64,
     idx: usize,
@@ -171,15 +171,9 @@ struct Weighted {
 /// The worst (largest) aspect ratio in a row of `areas` laid along a strip of
 /// thickness `side`, given the row's running area `sum` (Bruls et al.). Never
 /// divides by zero — an empty row or a zero side is "infinitely bad".
-fn worst_ratio(areas: &[f64], sum: f64, side: f64) -> f64 {
-    if areas.is_empty() || side <= 0.0 || sum <= 0.0 {
+fn worst_ratio(lo: f64, hi: f64, sum: f64, side: f64) -> f64 {
+    if side <= 0.0 || sum <= 0.0 {
         return f64::INFINITY;
-    }
-    let mut lo = f64::INFINITY;
-    let mut hi: f64 = 0.0;
-    for &a in areas {
-        lo = lo.min(a);
-        hi = hi.max(a);
     }
     let s2 = sum * sum;
     let side2 = side * side;
@@ -192,17 +186,17 @@ fn worst_ratio(areas: &[f64], sum: f64, side: f64) -> f64 {
 /// Iterative worklist over (sub-rect, weight-range, remaining-area) so a deep
 /// recursion can never blow the stack; integer cell rects with a carried
 /// fractional remainder so rounding neither loses nor double-spends a cell.
-fn squarify(weights: &[Weighted], area: Rect, out: &mut Vec<Placed>) {
+fn squarify(weights: &[Weighted], area: Rect, out: &mut crate::scratch::Scratch<Placed>) {
     // (start, end) into `weights`, the rect that range tiles, and the data-area
     // sum still to place inside it.
-    let mut stack: Vec<(usize, usize, Rect, f64)> = Vec::new();
+
     let total: f64 = weights.iter().map(|w| w.value).sum();
     if total <= 0.0 || area.width == 0 || area.height == 0 {
         return;
     }
-    stack.push((0, weights.len(), area, total));
+    let mut work = Some((0, weights.len(), area, total));
 
-    while let Some((start, end, rect, remaining)) = stack.pop() {
+    while let Some((start, end, rect, remaining)) = work.take() {
         if start >= end || rect.width == 0 || rect.height == 0 || remaining <= 0.0 {
             continue;
         }
@@ -220,14 +214,13 @@ fn squarify(weights: &[Weighted], area: Rect, out: &mut Vec<Placed>) {
         // Grow the row while the worst aspect ratio keeps improving.
         let mut row_end = start + 1;
         let mut row_sum = weights[start].value;
-        let mut areas = vec![weights[start].value];
+        // Sorted descending. The endpoints give both extrema in O(1).
+        let largest = weights[start].value;
         while row_end < end {
             let next = weights[row_end].value;
-            let cur = worst_ratio(&areas, row_sum, side);
-            areas.push(next);
-            let with = worst_ratio(&areas, row_sum + next, side);
+            let cur = worst_ratio(weights[row_end - 1].value, largest, row_sum, side);
+            let with = worst_ratio(next, largest, row_sum + next, side);
             if with > cur {
-                areas.pop();
                 break;
             }
             row_sum += next;
@@ -311,7 +304,7 @@ fn squarify(weights: &[Weighted], area: Rect, out: &mut Vec<Placed>) {
 
         // Recurse into what is left with the rest of the weights.
         if row_end < end {
-            stack.push((row_end, end, rest_rect, remaining - row_sum));
+            work = Some((row_end, end, rest_rect, remaining - row_sum));
         }
     }
 }
@@ -370,7 +363,7 @@ impl Widget for Treemap<'_> {
         // for a degenerate series; otherwise the share is the weight. Largest
         // first makes the layout a pure function of the weights, not the order.
         let all_zero = tiles.iter().all(|t| t.value == 0);
-        let mut weights: Vec<Weighted> = tiles
+        let mut weights: crate::scratch::Scratch<Weighted> = tiles
             .iter()
             .enumerate()
             .map(|(idx, t)| Weighted {
@@ -378,18 +371,18 @@ impl Widget for Treemap<'_> {
                 idx,
             })
             .collect();
-        weights.sort_by(|a, b| {
+        weights.sort_unstable_by(|a, b| {
             b.value
                 .partial_cmp(&a.value)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then(a.idx.cmp(&b.idx))
         });
 
-        let mut placed = Vec::with_capacity(weights.len());
+        let mut placed = crate::scratch::Scratch::default();
         squarify(&weights, inner, &mut placed);
 
         let label_base = style.patch(label_style);
-        for p in &placed {
+        for p in placed.iter() {
             let tile = &tiles[p.idx];
             // Apply the optional inter-tile gap; a tile the gap shrinks to
             // nothing is simply not drawn (totality, no underflow).

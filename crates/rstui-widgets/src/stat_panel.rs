@@ -60,6 +60,7 @@
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
+use crate::widget_data::{Caption, WidgetData};
 
 /// The eight bottom-aligned block elements, `1/8` … `8/8` tall, the same ramp
 /// [`Sparkline`](crate::Sparkline) draws its trend with.
@@ -138,9 +139,9 @@ impl Trend {
 /// ```
 #[derive(Debug, Clone)]
 pub struct StatPanel<'a> {
-    value: Line<'a>,
-    caption: Option<Line<'a>>,
-    delta: Option<Line<'a>>,
+    value: Caption<'a>,
+    caption: Option<Caption<'a>>,
+    delta: Option<Caption<'a>>,
     trend: Trend,
     sparkline: &'a [u64],
     block: Option<Block<'a>>,
@@ -154,7 +155,7 @@ pub struct StatPanel<'a> {
 impl Default for StatPanel<'_> {
     fn default() -> Self {
         Self {
-            value: Line::default(),
+            value: Caption::Text(""),
             caption: None,
             delta: None,
             trend: Trend::Flat,
@@ -176,7 +177,17 @@ impl<'a> StatPanel<'a> {
     #[must_use]
     pub fn new(value: impl Into<Line<'a>>) -> Self {
         Self {
-            value: value.into(),
+            value: Caption::Rich(WidgetData::Owned(value.into())),
+            ..Self::default()
+        }
+    }
+
+    /// A borrowed value and caption with no span allocations.
+    #[must_use]
+    pub fn plain(value: &'a str, caption: &'a str) -> Self {
+        Self {
+            value: Caption::Text(value),
+            caption: Some(Caption::Text(caption)),
             ..Self::default()
         }
     }
@@ -185,7 +196,7 @@ impl<'a> StatPanel<'a> {
     /// (e.g. `"p99 latency"`).
     #[must_use]
     pub fn caption(mut self, caption: impl Into<Line<'a>>) -> Self {
-        self.caption = Some(caption.into());
+        self.caption = Some(Caption::Rich(WidgetData::Owned(caption.into())));
         self
     }
 
@@ -193,7 +204,7 @@ impl<'a> StatPanel<'a> {
     /// glyph on the delta row (e.g. `"+9 ms"`).
     #[must_use]
     pub fn delta(mut self, delta: impl Into<Line<'a>>) -> Self {
-        self.delta = Some(delta.into());
+        self.delta = Some(Caption::Rich(WidgetData::Owned(delta.into())));
         self
     }
 
@@ -266,23 +277,6 @@ impl<'a> StatPanel<'a> {
     }
 }
 
-/// Stamps one [`Line`] left-to-right from `(x0, y)`, clipped at `right`,
-/// resolving each glyph through `base` → line → span.
-fn paint_line(buf: &mut Buffer, line: &Line, x0: u16, y: u16, right: u16, base: Style) {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    for span in &line.spans {
-        let span_style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                return;
-            }
-            buf.set_cell(Position::new(x, y), ch, span_style);
-            x = x.saturating_add(1);
-        }
-    }
-}
-
 impl Widget for StatPanel<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
@@ -330,13 +324,23 @@ impl Widget for StatPanel<'_> {
 
         if let Some(caption) = caption {
             if y < bottom {
-                paint_line(buf, &caption, left, y, right, style.patch(caption_style));
+                caption.paint(
+                    buf,
+                    Rect::new(left, y, inner.width, 1),
+                    style.patch(caption_style),
+                    None,
+                );
                 y = y.saturating_add(1);
             }
         }
 
         if y < bottom {
-            paint_line(buf, &value, left, y, right, style.patch(value_style));
+            value.paint(
+                buf,
+                Rect::new(left, y, inner.width, 1),
+                style.patch(value_style),
+                None,
+            );
             y = y.saturating_add(1);
         }
 
@@ -352,7 +356,12 @@ impl Widget for StatPanel<'_> {
                 x = x.saturating_add(1);
             }
             if let Some(delta) = delta {
-                paint_line(buf, &delta, x, y, right, row_style);
+                delta.paint(
+                    buf,
+                    Rect::new(x, y, right.saturating_sub(x), 1),
+                    row_style,
+                    None,
+                );
             }
             y = y.saturating_add(1);
         }

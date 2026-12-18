@@ -195,10 +195,12 @@ impl<'a> TestResults<'a> {
     }
 
     /// The headline string (`✓P ✗F ○S`).
-    fn headline(&self) -> String {
-        format!(
+    fn headline(&self) -> rstui_core::InlineText {
+        rstui_core::format_inline!(
             "✓{} ✗{} ○{}",
-            self.summary.passed, self.summary.failed, self.summary.skipped
+            self.summary.passed,
+            self.summary.failed,
+            self.summary.skipped
         )
     }
 }
@@ -214,7 +216,7 @@ impl Widget for TestResults<'_> {
             Constraint::Length(1),
             Constraint::Min(0),
         ])
-        .split(area);
+        .areas::<3>(area);
 
         // The headline.
         let mut x = rows[0].left();
@@ -270,7 +272,7 @@ impl Widget for TestResults<'_> {
                     break 'outer;
                 }
                 let ty = body.top().saturating_add(row);
-                let line = format!("  {} {}", test.status.glyph(), test.name);
+                let line = rstui_core::format_inline!("  {} {}", test.status.glyph(), test.name);
                 let mut tx = body.left();
                 for ch in line.chars() {
                     if tx >= body.right() {

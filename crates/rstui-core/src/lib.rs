@@ -91,6 +91,7 @@ pub mod event;
 pub mod event_source;
 pub mod focus;
 pub mod geometry;
+pub mod inline_text;
 pub mod layout;
 pub mod scroll;
 pub mod search;
@@ -103,6 +104,9 @@ pub mod text_area;
 pub mod text_edit;
 pub mod undo;
 pub mod widget;
+pub mod widget_cache;
+
+pub use widget_cache::WidgetCache;
 
 pub use backend::{Backend, TestBackend};
 pub use buffer::{Buffer, Cell};
@@ -113,6 +117,7 @@ pub use event::{
 pub use event_source::{ChannelEventSource, EventSource, TestEventSource};
 pub use focus::{FocusId, FocusRing};
 pub use geometry::{Margin, Position, Rect, Size};
+pub use inline_text::InlineText;
 pub use layout::{Alignment, Constraint, Direction, Layout};
 pub use scroll::ScrollState;
 pub use search::{Case, Match, Query};

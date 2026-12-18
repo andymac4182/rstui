@@ -85,7 +85,7 @@ pub use app::App;
 pub use cmd::Cmd;
 pub use harness::Harness;
 pub use run::{
-    DEFAULT_COMMAND_BUDGET, FrameMetrics, FrameObserver, RunError, run, run_pooled,
+    DEFAULT_COMMAND_BUDGET, FRAME_BUDGET, FrameMetrics, FrameObserver, RunError, run, run_pooled,
     run_pooled_with_observer, run_threaded, run_threaded_with_observer, run_with_observer,
 };
 

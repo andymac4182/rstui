@@ -79,6 +79,7 @@
 //! ```
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use crate::block::Block;
 use crate::diagram_cache::DiagramCache;
@@ -347,21 +348,11 @@ impl<'a> Markdown<'a> {
     /// is parsed + laid out **once per `(source, width, focused-link,
     /// diagrams, theme)`** instead of every frame.
     ///
-    /// `Markdown` is the heaviest widget (`widget/markdown/render` ≈ 1.5 ms,
-    /// ~18 % of a 120 fps frame, the most-rendered content widget) precisely
-    /// because immediate mode re-runs the CommonMark parser **and** the
-    /// width-aware layout every frame and discards ~94 % of it. The cache
-    /// memoises the produced lines — they are a pure function of that input
-    /// tuple — so the first frame at a key misses and computes on the
-    /// unchanged path and every later frame (including the second
-    /// [`lines()`](Self::lines) a scroll-clamp screen does) is an `O(1)`
-    /// lookup. A hit and a miss are **byte-identical** (gate-enforced); with
-    /// no cache attached the widget is exactly as before — the UI-1/MD-1
-    /// caller-owned-cache model
-    /// ([ADR 0025](https://github.com/andymac4182/rstui/blob/main/docs/adr/0025-caller-owned-line-cache.md)),
-    /// the [`markdown_cache`](crate::markdown_cache) module. The cache must
-    /// be owned by the app's model (the
-    /// [`ScrollState`](rstui_core::ScrollState) seam), not built per frame.
+    /// Rendering and [measuring](Self::line_count) reuse cached rows by
+    /// reference. [`lines`](Self::lines) still returns an independent owned
+    /// copy. The model owns the cache across frames
+    /// ([ADR 0025](https://github.com/andymac4182/rstui/blob/main/docs/adr/0025-caller-owned-line-cache.md),
+    /// [`markdown_cache`](crate::markdown_cache)).
     #[must_use]
     pub fn cache(mut self, cache: &'a MarkdownCache) -> Self {
         self.cache = Some(cache);
@@ -369,50 +360,80 @@ impl<'a> Markdown<'a> {
     }
 
     /// Parses the source and lays it out to display rows for a content area
-    /// `width` columns wide. Public so a host can measure a document (its row
-    /// count) for scroll math or a surrounding scrollbar without re-rendering.
+    /// `width` columns wide. Returns independent owned rows. For scroll math,
+    /// use [`line_count`](Self::line_count) to avoid copying cached rows.
     ///
     /// `width` of zero yields no rows.
     #[must_use]
     pub fn lines(&self, width: u16) -> Vec<Line<'static>> {
+        match self.cached_lines(width) {
+            Some(rows) => rows.to_vec(),
+            None => self.layout_lines(width),
+        }
+    }
+
+    /// Counts display rows at `width` for a scroll limit or scrollbar.
+    /// With a [cache](Self::cache), this reads the cached slice length
+    /// without cloning any lines. Zero width yields zero rows.
+    #[must_use]
+    pub fn line_count(&self, width: u16) -> usize {
+        if self.is_plain_row(width) {
+            return 1;
+        }
+        match self.cached_lines(width) {
+            Some(rows) => rows.len(),
+            None => self.layout_lines(width).len(),
+        }
+    }
+
+    // A single short, unindented word sequence cannot contain markup.
+    // Keep the parser for punctuation, line breaks, whitespace trimming,
+    // non-ASCII input and caller-supplied caches (which track hits).
+    fn is_plain_row(&self, width: u16) -> bool {
+        self.cache.is_none()
+            && !self.source.is_empty()
+            && self.source.len() <= usize::from(width)
+            && !self.source.starts_with(' ')
+            && !self.source.ends_with(' ')
+            && self
+                .source
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b' ')
+    }
+
+    fn cached_lines(&self, width: u16) -> Option<Rc<[Line<'static>]>> {
+        let cache = self.cache?;
+        if width == 0 {
+            return None;
+        }
+        Some(cache.resolve(
+            &self.source,
+            width,
+            self.focused_link,
+            self.diagrams,
+            &self.theme,
+            || self.layout_lines(width),
+        ))
+    }
+
+    fn layout_lines(&self, width: u16) -> Vec<Line<'static>> {
         if width == 0 {
             return Vec::new();
         }
-        // The unchanged parse + width-aware layout. A caller-owned
-        // `MarkdownCache` (if attached) memoises its result by the exact
-        // `(source, width, focused_link, diagrams, theme)` tuple it depends
-        // on; a hit and a miss run/return byte-identical lines.
-        let compute = || {
-            let (defs, src) = collect_defs(self.source.as_ref());
-            let mut links = Vec::new();
-            let blocks = blocks_into(&src, &mut links, self.focused_link, &self.theme, &defs);
-            let mut rows = Vec::new();
-            layout_blocks(
-                &blocks,
-                width as usize,
-                &self.theme,
-                true,
-                self.diagrams,
-                self.diagram_cache,
-                &mut rows,
-            );
-            rows
-        };
-        match self.cache {
-            Some(c) => c
-                .resolve(
-                    self.source.as_ref(),
-                    width,
-                    self.focused_link,
-                    self.diagrams,
-                    &self.theme,
-                    compute,
-                )
-                .iter()
-                .cloned()
-                .collect(),
-            None => compute(),
-        }
+        let (defs, src) = collect_defs(self.source.as_ref());
+        let mut links = Vec::new();
+        let blocks = blocks_into(&src, &mut links, self.focused_link, &self.theme, &defs);
+        let mut rows = Vec::new();
+        layout_blocks(
+            &blocks,
+            width as usize,
+            &self.theme,
+            true,
+            self.diagrams,
+            self.diagram_cache,
+            &mut rows,
+        );
+        rows
     }
 
     /// The document's links, in reading order — the activation registry.
@@ -566,18 +587,31 @@ impl Widget for Markdown<'_> {
         }
         buf.set_style(inner, self.style);
 
-        let rows = self.lines(inner.width);
-        for (i, mut line) in rows
-            .into_iter()
+        if self.is_plain_row(inner.width) {
+            if self.scroll == 0 {
+                Line::render_spans(&[Span::raw(self.source.as_ref())], inner, buf, self.style);
+            }
+            return;
+        }
+        let cached = self.cached_lines(inner.width);
+        let fresh;
+        let rows = match cached.as_deref() {
+            Some(rows) => rows,
+            None => {
+                fresh = self.layout_lines(inner.width);
+                &fresh
+            }
+        };
+        for (i, line) in rows
+            .iter()
             .skip(self.scroll as usize)
             .take(inner.height as usize)
             .enumerate()
         {
             // Each composed line inherits the widget base beneath its own
             // (theme-derived) style — the same patch cascade Text uses.
-            line.style = self.style.patch(line.style);
             let row = Rect::new(inner.x, inner.y.saturating_add(i as u16), inner.width, 1);
-            line.render(row, buf);
+            line.render_with_style(row, buf, self.style);
         }
     }
 }
@@ -1263,10 +1297,10 @@ fn parse_def_line(line: &str) -> Option<(String, String)> {
         return None;
     }
     let s = line.trim_start();
-    let chars: Vec<char> = s.chars().collect();
-    if chars.first() != Some(&'[') {
+    if !s.starts_with('[') {
         return None;
     }
+    let chars: Vec<char> = s.chars().collect();
     let mut j = 1;
     while j < chars.len() && chars[j] != ']' {
         if chars[j] == '\\' && j + 1 < chars.len() {
@@ -1296,7 +1330,10 @@ fn parse_def_line(line: &str) -> Option<(String, String)> {
 
 /// Scans link reference definitions out of `src`, returning the def map and
 /// the source with definition lines blanked so they never render.
-fn collect_defs(src: &str) -> (LinkDefs, String) {
+fn collect_defs(src: &str) -> (LinkDefs, Cow<'_, str>) {
+    if !src.contains('[') && !src.contains('\r') {
+        return (LinkDefs::new(), Cow::Borrowed(src));
+    }
     let mut defs = LinkDefs::new();
     let mut kept: Vec<&str> = Vec::new();
     let mut fence: Option<char> = None;
@@ -1319,7 +1356,7 @@ fn collect_defs(src: &str) -> (LinkDefs, String) {
         }
         kept.push(line);
     }
-    (defs, kept.join("\n"))
+    (defs, Cow::Owned(kept.join("\n")))
 }
 
 /// Rewrites reference links/images — full `[t][label]`, collapsed `[t][]`,
@@ -1327,9 +1364,9 @@ fn collect_defs(src: &str) -> (LinkDefs, String) {
 /// `[t](dest)` when the label resolves in `defs`. Unresolved references and
 /// inline `[t](url)` links are copied through untouched (CommonMark: an
 /// unknown reference renders literally); code spans pass verbatim.
-fn resolve_refs(text: &str, defs: &LinkDefs) -> String {
+fn resolve_refs<'a>(text: &'a str, defs: &LinkDefs) -> Cow<'a, str> {
     if defs.is_empty() || !text.contains('[') {
-        return text.to_owned();
+        return Cow::Borrowed(text);
     }
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
@@ -1377,7 +1414,7 @@ fn resolve_refs(text: &str, defs: &LinkDefs) -> String {
         out.push(c);
         i += 1;
     }
-    out
+    Cow::Owned(out)
 }
 
 /// Scans a `[text]` then optional `[label]` starting at `chars[open] == '['`.
@@ -1455,7 +1492,10 @@ fn scan_reference(chars: &[char], open: usize) -> Option<(String, String, usize)
 /// - inline code spans pass through verbatim (HTML is never interpreted
 ///   inside code), backslash escapes are preserved, and `<…>` autolinks are
 ///   left for the lexer.
-fn prepare_html(text: &str) -> String {
+fn prepare_html(text: &str) -> Cow<'_, str> {
+    if !text.contains(['<', '&']) {
+        return Cow::Borrowed(text);
+    }
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     let mut out = String::with_capacity(text.len());
@@ -1507,7 +1547,7 @@ fn prepare_html(text: &str) -> String {
         out.push(c);
         i += 1;
     }
-    out
+    Cow::Owned(out)
 }
 
 /// Decodes an HTML entity beginning at `chars[i] == '&'`. Returns the decoded
@@ -2188,35 +2228,25 @@ fn rasterise_diagram(source: &str, kind: DiagramKind, w: u16) -> Vec<Line<'stati
     let mut scratch = Buffer::empty(Rect::new(0, 0, w, DIAGRAM_MAX_ROWS));
     let area = scratch.area();
     match kind {
-        DiagramKind::Mermaid => Mermaid::new(source.to_owned()).render(area, &mut scratch),
-        DiagramKind::Structurizr => Structurizr::new(source.to_owned()).render(area, &mut scratch),
-        DiagramKind::JsonCanvas => JsonCanvas::new(source.to_owned()).render(area, &mut scratch),
+        DiagramKind::Mermaid => Mermaid::new(source).render(area, &mut scratch),
+        DiagramKind::Structurizr => Structurizr::new(source).render(area, &mut scratch),
+        DiagramKind::JsonCanvas => JsonCanvas::new(source).render(area, &mut scratch),
     }
-    let mut rows: Vec<Line<'static>> = Vec::with_capacity(DIAGRAM_MAX_ROWS as usize);
-    for y in 0..DIAGRAM_MAX_ROWS {
-        let mut spans: Vec<Span<'static>> = Vec::with_capacity(w as usize);
-        for x in 0..w {
-            if let Some(cell) = scratch.get(Position::new(x, y)) {
-                spans.push(Span::styled(cell.symbol.to_string(), cell.style()));
-            }
-        }
-        rows.push(Line::from(coalesce(spans)));
-    }
-    // The diagram widgets centre their canvas inside the (generous) scratch
-    // area, so the rendered glyphs sit in a band with blank rows above *and*
-    // below. Keep only that band — strip the leading and trailing all-blank
-    // runs (interior spacer rows survive) so the diagram hugs the surrounding
-    // prose instead of opening with a screenful of whitespace. An empty /
-    // unparseable body has no band: keep a single row so the block still
-    // occupies the flow and `lines()` stays stable.
-    let blank = |l: &Line<'static>| l.spans.iter().all(|s| s.content.trim().is_empty());
-    match rows.iter().position(|l| !blank(l)) {
-        Some(top) => {
-            let bot = rows.iter().rposition(|l| !blank(l)).unwrap_or(top);
-            rows.drain(top..=bot).collect()
-        }
-        None => vec![Line::default()],
-    }
+    // Crop before allocating span strings. A small diagram typically
+    // occupies only a handful of the scratch grid's 512 rows.
+    let cells = scratch.cells();
+    let Some(first) = cells.iter().position(|c| !c.symbol.is_whitespace()) else {
+        return vec![Line::default()];
+    };
+    let last = cells
+        .iter()
+        .rposition(|c| !c.symbol.is_whitespace())
+        .unwrap_or(first);
+    let width = usize::from(w);
+    cells[first / width * width..(last / width + 1) * width]
+        .chunks_exact(width)
+        .map(Line::from_cells)
+        .collect()
 }
 
 /// A common cross-language keyword core for the code-block highlight — a
@@ -2602,70 +2632,87 @@ fn wrap_segment(
     prefix: &[Span<'static>],
     out: &mut Vec<Line<'static>>,
 ) {
-    let mut row: Vec<(char, Style)> = Vec::new();
-    let n = cells.len();
-    let mut i = 0;
-    let flush = |row: &mut Vec<(char, Style)>, out: &mut Vec<Line<'static>>| {
-        while matches!(row.last(), Some((c, _)) if c.is_whitespace()) {
-            row.pop();
+    // Each row is a contiguous slice of the input. Leading whitespace
+    // and a wrap-point separator can be skipped without copying a token.
+    let mut start = 0;
+    let mut end = 0;
+    let flush = |start: usize, mut end: usize, out: &mut Vec<Line<'static>>| {
+        while end > start && cells[end - 1].0.is_whitespace() {
+            end -= 1;
         }
-        let mut line_spans: Vec<Span<'static>> = prefix.to_vec();
-        line_spans.extend(group_cells(row));
-        out.push(Line::from(line_spans));
-        row.clear();
+        let mut spans = prefix.to_vec();
+        append_groups(&mut spans, &cells[start..end]);
+        out.push(Line::from(spans));
     };
-    while i < n {
-        let ws = cells[i].0.is_whitespace();
-        let mut j = i;
-        while j < n && cells[j].0.is_whitespace() == ws {
-            j += 1;
+    for token in cells.chunk_by(|a, b| a.0.is_whitespace() == b.0.is_whitespace()) {
+        let ws = token[0].0.is_whitespace();
+        if ws && start == end {
+            start += token.len();
+            end = start;
+            continue;
         }
-        let token = &cells[i..j];
-        i = j;
-        if ws {
-            if row.is_empty() {
-                // drop leading whitespace at the start of a wrapped row
-            } else if row.len() + token.len() <= avail {
-                row.extend_from_slice(token);
-            } else {
-                flush(&mut row, out);
+        if end - start + token.len() > avail && (ws || token.len() <= avail) {
+            flush(start, end, out);
+            start = end;
+            if ws {
+                start += token.len();
             }
-        } else if token.len() <= avail {
-            if row.len() + token.len() > avail {
-                flush(&mut row, out);
-            }
-            row.extend_from_slice(token);
-        } else {
-            let mut k = 0;
-            while k < token.len() {
-                if row.len() == avail {
-                    flush(&mut row, out);
-                }
-                let take = (avail - row.len()).min(token.len() - k);
-                row.extend_from_slice(&token[k..k + take]);
-                k += take;
-            }
+        }
+        end += token.len();
+        while end - start > avail {
+            flush(start, start + avail, out);
+            start += avail;
         }
     }
-    flush(&mut row, out);
+    flush(start, end, out);
 }
 
 /// Groups consecutive equal-style cells back into spans.
 fn group_cells(cells: &[(char, Style)]) -> Vec<Span<'static>> {
-    let mut out: Vec<Span<'static>> = Vec::new();
-    for &(c, st) in cells {
-        match out.last_mut() {
-            Some(last) if last.style == st => last.content.to_mut().push(c),
-            _ => out.push(Span::styled(c.to_string(), st)),
-        }
-    }
+    let mut out = Vec::new();
+    append_groups(&mut out, cells);
     out
+}
+
+fn append_groups(out: &mut Vec<Span<'static>>, cells: &[(char, Style)]) {
+    for run in cells.chunk_by(|a, b| a.1 == b.1) {
+        let mut label = String::with_capacity(run.len());
+        label.extend(run.iter().map(|(c, _)| *c));
+        out.push(Span::styled(label, run[0].1));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rstui_core::Position;
+
+    #[test]
+    fn short_plain_rows_match_full_layout_even_on_styled_backgrounds() {
+        for src in ["Hi", "two  words", "1 2", " a", "trailing ", "a*b*", ""] {
+            for width in [1, 6, 10, 20] {
+                for scroll in [0, 1] {
+                    let area = Rect::new(1, 2, width, 3);
+                    let style = Style::new().bg(Color::Blue);
+                    let mut expected = Buffer::empty(area);
+                    expected.set_style(area, style);
+                    let md = Markdown::new(src).style(style).scroll(scroll);
+                    let lines = md.lines(width);
+                    assert_eq!(md.line_count(width), lines.len());
+                    for (i, line) in lines.iter().skip(scroll as usize).take(3).enumerate() {
+                        line.render_with_style(
+                            Rect::new(1, 2 + i as u16, width, 1),
+                            &mut expected,
+                            style,
+                        );
+                    }
+                    let mut actual = Buffer::empty(area);
+                    md.render(area, &mut actual);
+                    assert_eq!(actual.cells(), expected.cells(), "{src} {width} {scroll}");
+                }
+            }
+        }
+    }
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row.
@@ -3528,6 +3575,35 @@ mod tests {
                 .lines(20),
             Markdown::new(code).diagrams(true).lines(20),
         );
+    }
+
+    #[test]
+    fn cached_viewport_borrows_rows_without_mutating_them() {
+        let cache = MarkdownCache::new();
+        let mut doc = String::from("# Title\n\nred **bold** text\n\nlast");
+        let area = Rect::new(2, 1, 10, 3);
+        assert_eq!(Markdown::new(doc.as_str()).cache(&cache).line_count(0), 0);
+        assert!(cache.is_empty());
+        for bg in [Color::Blue, Color::Green] {
+            let md = Markdown::new(doc.as_str())
+                .scroll(1)
+                .style(Style::new().bg(bg));
+            let mut expected = Buffer::empty(area);
+            md.clone().render(area, &mut expected);
+            let cached = md.cache(&cache);
+            let original = cached.lines(area.width);
+            assert_eq!(cached.line_count(area.width), original.len());
+            let mut actual = Buffer::empty(area);
+            cached.clone().render(area, &mut actual);
+            assert_eq!(actual, expected);
+            assert_eq!(cached.lines(area.width), original);
+        }
+        assert_eq!(cache.len(), 1, "style and scroll do not change layout");
+        // Mutating a string in place must invalidate a previous source hit.
+        doc.replace_range(2..7, "Other");
+        let md = Markdown::new(doc.as_str());
+        assert_eq!(md.clone().cache(&cache).lines(10), md.lines(10));
+        assert_eq!(cache.len(), 2);
     }
 
     #[test]

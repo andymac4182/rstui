@@ -172,14 +172,6 @@ impl<'a> Commit<'a> {
         self
     }
 
-    /// The framing card (header `hash message`, footer `author · when`).
-    fn card(&self) -> Card<'a> {
-        Card::new()
-            .block(Block::bordered().style(self.style))
-            .header(format!("{} {}", self.info.hash, self.info.message))
-            .footer(format!("{} · {}", self.info.author, self.info.when))
-    }
-
     /// The header row [`Rect`] (where `hash message` is drawn) — the host
     /// hit-tests a click here to toggle [`open`](Self::open).
     #[must_use]
@@ -194,7 +186,12 @@ impl Widget for Commit<'_> {
         if area.is_empty() {
             return;
         }
-        let card = self.card();
+        let header = rstui_core::format_inline!("{} {}", self.info.hash, self.info.message);
+        let footer = rstui_core::format_inline!("{} · {}", self.info.author, self.info.when);
+        let card = Card::new()
+            .block(Block::bordered().style(self.style))
+            .header_str(&header)
+            .footer_str(&footer);
         let body = card.inner(area);
         card.render(area, buf);
         if !self.open || body.is_empty() {
@@ -202,7 +199,7 @@ impl Widget for Commit<'_> {
         }
         for (row, file) in self.files.iter().take(body.height as usize).enumerate() {
             let y = body.top().saturating_add(row as u16);
-            let line = format!(
+            let line = rstui_core::format_inline!(
                 "{} {}  +{} -{}",
                 file.status.glyph(),
                 file.path,

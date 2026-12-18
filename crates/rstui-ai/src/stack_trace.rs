@@ -276,38 +276,36 @@ impl<'a> StackTrace<'a> {
     }
 
     /// The error-head line shown on row 0.
-    fn head_line(&self) -> String {
+    fn head_line(&self) -> rstui_core::InlineText {
         match &self.parsed.error_type {
-            Some(ty) => format!("{}: {}", ty, self.parsed.error_message),
-            None => self.parsed.error_message.clone(),
+            Some(ty) => rstui_core::format_inline!("{}: {}", ty, self.parsed.error_message),
+            None => rstui_core::format_inline!("{}", self.parsed.error_message),
         }
     }
 
     /// `(full_index, frame)` for every frame that passes the
     /// [`hide_internal`](Self::hide_internal) filter, in order.
-    fn visible_frames(&self) -> Vec<(usize, &StackFrame)> {
+    fn visible_frames(&self) -> impl Iterator<Item = (usize, &StackFrame)> {
         self.parsed
             .frames
             .iter()
             .enumerate()
             .filter(|(_, f)| !(self.hide_internal && f.is_internal))
-            .collect()
     }
 
     /// One presentable line for `frame`.
-    fn frame_line(frame: &StackFrame) -> String {
+    fn frame_line(frame: &StackFrame) -> rstui_core::InlineText {
         match (&frame.function, &frame.file) {
             (_, Some(file)) => {
                 let func = frame.function.as_deref().unwrap_or("<anon>");
-                let loc = match (frame.line, frame.column) {
-                    (Some(l), Some(c)) => format!("{file}:{l}:{c}"),
-                    (Some(l), None) => format!("{file}:{l}"),
-                    _ => file.clone(),
-                };
-                format!("{func}  {loc}")
+                match (frame.line, frame.column) {
+                    (Some(l), Some(c)) => rstui_core::format_inline!("{func}  {file}:{l}:{c}"),
+                    (Some(l), None) => rstui_core::format_inline!("{func}  {file}:{l}"),
+                    _ => rstui_core::format_inline!("{func}  {file}"),
+                }
             }
-            (Some(func), None) => func.clone(),
-            (None, None) => frame.raw.clone(),
+            (Some(func), None) => rstui_core::format_inline!("{func}"),
+            (None, None) => rstui_core::format_inline!("{}", frame.raw),
         }
     }
 
@@ -322,7 +320,6 @@ impl<'a> StackTrace<'a> {
         }
         let rows = area.height as usize - 1;
         self.visible_frames()
-            .iter()
             .take(rows)
             .enumerate()
             .map(|(row, _)| {
@@ -346,9 +343,8 @@ impl<'a> StackTrace<'a> {
         }
         let rows = area.height as usize - 1;
         self.visible_frames()
-            .iter()
             .take(rows)
-            .map(|(idx, _)| *idx)
+            .map(|(idx, _)| idx)
             .collect()
     }
 }
@@ -380,7 +376,7 @@ impl Widget for StackTrace<'_> {
             return;
         }
         let rows = area.height as usize - 1;
-        for (row, (_, frame)) in self.visible_frames().iter().take(rows).enumerate() {
+        for (row, (_, frame)) in self.visible_frames().take(rows).enumerate() {
             let fy = area.top().saturating_add(1).saturating_add(row as u16);
             let mut fx = area.left().saturating_add(2);
             for ch in Self::frame_line(frame).chars() {

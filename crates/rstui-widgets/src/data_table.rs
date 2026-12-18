@@ -1489,13 +1489,13 @@ impl<'a> DataTable<'a> {
     /// the body. Computed exactly one way so the accessors and
     /// [`render`](Widget::render) never disagree (the
     /// [`ScrollView`](crate::ScrollView) precedent).
-    fn geometry(&self, area: Rect) -> (Rect, Rect, Rect, Vec<Rect>) {
+    fn geometry(&self, area: Rect) -> (Rect, Rect, Rect, crate::scratch::Scratch<Rect>) {
         let inner = match &self.block {
             Some(b) => b.inner(area),
             None => area,
         };
         if inner.is_empty() {
-            return (inner, Rect::ZERO, Rect::ZERO, Vec::new());
+            return (inner, Rect::ZERO, Rect::ZERO, Default::default());
         }
         let header_h = u16::from(self.show_header && !self.columns.is_empty()).min(inner.height);
         let header = Rect::new(inner.x, inner.y, inner.width, header_h);
@@ -1505,42 +1505,24 @@ impl<'a> DataTable<'a> {
             inner.width,
             inner.height.saturating_sub(header_h),
         );
-        let constraints: Vec<Constraint> = if self.columns.is_empty() {
-            Vec::new()
-        } else {
-            self.columns.iter().map(|c| c.width).collect()
-        };
-        let solved = if constraints.is_empty() {
-            Vec::new()
-        } else {
-            Layout::horizontal(constraints)
-                .spacing(self.column_spacing)
-                .split(Rect::new(inner.x, inner.y, inner.width, 1))
-        };
-        // DT-OPT-3 horizontal column window: shift the solved rects so the
-        // first visible column (`state.col_offset()`) starts at `inner.x`;
-        // columns before it collapse to zero width so the render/`hit`
-        // `cell_w == 0` early-out skips them — that early-out *is* the
-        // column virtualization. At offset 0 the shift is 0 and every rect
-        // is returned unchanged, so this is byte-identical to before.
-        let off = self.state.col_offset();
-        let columns = if solved.is_empty() || off == 0 {
-            solved
-        } else {
-            let off = off.min(solved.len() - 1);
-            let shift = solved[off].x.saturating_sub(inner.x);
-            solved
-                .iter()
-                .enumerate()
-                .map(|(i, r)| {
-                    if i < off {
-                        Rect::new(inner.x, r.y, 0, r.height)
-                    } else {
-                        Rect::new(r.x.saturating_sub(shift), r.y, r.width, r.height)
-                    }
-                })
-                .collect()
-        };
+        let mut columns = crate::scratch::Scratch::<Rect>::default();
+        Layout::horizontal(self.columns.iter().map(|c| c.width))
+            .spacing(self.column_spacing)
+            .for_each_rect(Rect::new(inner.x, inner.y, inner.width, 1), |r| {
+                columns.push(r)
+            });
+        let off = self.state.col_offset().min(columns.len().saturating_sub(1));
+        if off != 0 {
+            let shift = columns[off].x.saturating_sub(inner.x);
+            for (i, r) in columns.iter_mut().enumerate() {
+                if i < off {
+                    r.x = inner.x;
+                    r.width = 0;
+                } else {
+                    r.x = r.x.saturating_sub(shift);
+                }
+            }
+        }
         (inner, header, body, columns)
     }
 
@@ -1798,7 +1780,7 @@ impl Widget for DataTable<'_> {
         if header.height > 0 {
             let hbase = self.style.patch(self.header_style);
             buf.set_style(header, hbase);
-            for (ci, (col, rect)) in self.columns.iter().zip(&columns).enumerate() {
+            for (ci, (col, rect)) in self.columns.iter().zip(columns.iter()).enumerate() {
                 stamp_line(buf, &col.header, rect, header.right(), header.top(), hbase);
                 if let Some((sc, dir)) = self.state.sort() {
                     if sc == ci && rect.width > 0 {
@@ -1846,7 +1828,7 @@ impl Widget for DataTable<'_> {
                     let gbase = self.style.patch(self.group_style);
                     buf.set_style(Rect::new(inner.left(), y, inner.width, 1), gbase);
                     let marker = if *collapsed { '▸' } else { '▾' };
-                    let label = format!("{marker} {key} ({count})");
+                    let label = rstui_core::format_inline!("{marker} {key} ({count})");
                     let mut x = inner.left();
                     for ch in label.chars() {
                         if x >= inner.right() {

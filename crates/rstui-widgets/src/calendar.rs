@@ -257,7 +257,7 @@ impl Widget for Calendar<'_> {
         let span = grid_w.min(inner.width);
 
         // Row 0: "<Month> <year>", centred over the grid span.
-        let header = format!("{} {}", MONTH_NAMES[(month - 1) as usize], year);
+        let header = rstui_core::format_inline!("{} {}", MONTH_NAMES[(month - 1) as usize], year);
         let hw = (header.chars().count() as u16).min(span);
         put(
             buf,
@@ -309,7 +309,7 @@ impl Widget for Calendar<'_> {
                 }
             }
             // Right-aligned within the two digit columns, written directly
-            // (W1-01): `format!("{day:>2}")` allocated a String per visible
+            // (W1-01): `rstui_core::format_inline!("{day:>2}")` allocated a String per visible
             // day every frame (≤31/frame) for two glyphs. `day` is 1..=31, so
             // the tens digit is a space when single-digit — byte-identical to
             // the old `{:>2}` output. The two background cells are already

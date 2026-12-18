@@ -240,8 +240,8 @@ impl<'a> HelpOverlay<'a> {
     /// The reused [`Kbd`] for entry `i`, carrying this overlay's separator and
     /// key style.
     fn kbd(&self, i: usize) -> Kbd<'_> {
-        Kbd::new(self.entries[i].keys.iter().cloned())
-            .separator(self.separator.clone())
+        Kbd::from_slice(&self.entries[i].keys)
+            .separator(self.separator.as_ref())
             .style(self.style)
             .key_style(self.key_style)
     }

@@ -54,6 +54,7 @@ enum Panel {
 #[derive(Debug)]
 pub(crate) struct State {
     panel: Panel,
+    diff_cache: rstui_code::DiffCache,
     progress: f64,
     day: u32,
     dp_open: bool,
@@ -66,6 +67,7 @@ impl State {
     pub(crate) fn new() -> Self {
         Self {
             panel: Panel::Progress,
+            diff_cache: rstui_code::DiffCache::new(),
             progress: 0.45,
             day: 12,
             dp_open: false,
@@ -322,6 +324,7 @@ impl State {
             Layout::horizontal([Constraint::Percentage(52), Constraint::Fill(1)]).areas(bottom);
         frame.render_widget(
             Diff::new(PATCH)
+                .cache(&self.diff_cache)
                 .layout(DiffLayout::Unified)
                 .style(theme.body())
                 .block(framed(theme, "diff · src/lib.rs")),

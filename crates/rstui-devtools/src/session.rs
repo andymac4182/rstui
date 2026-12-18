@@ -159,7 +159,18 @@ impl PerfSession {
         if self.len == 0 {
             return Aggregate::default();
         }
-        let mut v: Vec<Duration> = self.samples().map(&select).collect();
+        let mut inline = [Duration::ZERO; 256];
+        let mut spill;
+        let v = if self.len <= inline.len() {
+            let slots = &mut inline[..self.len];
+            for (slot, sample) in slots.iter_mut().zip(self.samples()) {
+                *slot = select(sample);
+            }
+            slots
+        } else {
+            spill = self.samples().map(select).collect::<Vec<_>>();
+            &mut spill[..]
+        };
         v.sort_unstable();
         let n = v.len();
         let sum: Duration = v.iter().copied().sum();

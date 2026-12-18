@@ -27,7 +27,7 @@
 //! ([`day_label`](DayView::day_label)) — it does **no date arithmetic at
 //! all**, exactly the [`Calendar`](crate::Calendar) / [`Gantt`](crate::Gantt)
 //! axis discipline. Turning a minute-of-day into `HH:00` for the ruler is pure
-//! clock arithmetic on a caller integer ([`time_label`]),
+//! clock arithmetic on a caller integer ([`time_label`](crate::event::time_label)),
 //! *not* calendar math (see the [event model docs](crate::event)), so it pulls
 //! in no dependency and needs no feature gate, and the widget stays a
 //! deterministically headless-testable pure projection like
@@ -48,7 +48,7 @@ use std::borrow::Cow;
 use rstui_core::{Buffer, Color, Position, Rect, Style, Widget};
 
 use crate::block::Block;
-use crate::event::{CalendarEvent, pack_day, readable_fg, time_label};
+use crate::event::{CalendarEvent, clock, readable_fg};
 
 /// The hour-ruler gutter: `"HH:00"` (5 columns) plus a one-column separator so
 /// the ruler never visually merges with the first event block.
@@ -350,7 +350,7 @@ impl<'a> DayView<'a> {
 
     /// The [`id`](crate::CalendarEvent::id) of the timed event whose block
     /// covers `pos`, or `None`. Mirrors `render`'s tiling exactly (same
-    /// [`pack_day`] columns and row mapping), so a
+    /// [`pack_day`](crate::event::pack_day) columns and row mapping), so a
     /// click resolves to the block drawn under the cursor. The all-day band is
     /// not hit-tested (those events live above the grid).
     #[must_use]
@@ -364,12 +364,11 @@ impl<'a> DayView<'a> {
         let win_hi = u32::from(e) * 60;
         let rows = u32::from(body.height);
 
-        let timed: Vec<&CalendarEvent> = self
+        let timed = self
             .events
             .iter()
-            .filter(|ev| ev.covers_day(self.day) && !ev.all_day())
-            .collect();
-        let laid = pack_day(&timed);
+            .filter(|ev| ev.covers_day(self.day) && !ev.all_day());
+        let laid = crate::event::pack_visible(timed.clone());
         // Walk in reverse so a later-drawn (higher-column) block, which paints
         // over an earlier one where they share a cell, wins the hit-test —
         // matching what the user sees.
@@ -457,7 +456,7 @@ impl Widget for DayView<'_> {
             None => area,
         };
         if let Some(b) = &self.block {
-            b.clone().render(area, buf);
+            b.render_ref(area, buf);
         }
         if inner.is_empty() {
             return;
@@ -485,11 +484,11 @@ impl Widget for DayView<'_> {
         // this day, one per row, capped at MAX_ALL_DAY_ROWS so the grid is
         // never pushed away. The cap row, when overflowing, gets a "+N" tail.
         let band_rows = self.all_day_rows();
-        let all_day: Vec<&CalendarEvent> = self
+        let mut all_day = self
             .events
             .iter()
-            .filter(|e| (e.all_day() || e.multi_day()) && e.covers_day(self.day))
-            .collect();
+            .filter(|e| (e.all_day() || e.multi_day()) && e.covers_day(self.day));
+        let total = all_day.clone().count();
         let band_base = self.style.patch(self.all_day_style);
         for row in 0..band_rows {
             let y = inner.top().saturating_add(1).saturating_add(row);
@@ -498,14 +497,14 @@ impl Widget for DayView<'_> {
             }
             // The last band row absorbs every remaining overflow event.
             let is_last = row + 1 == band_rows;
-            let overflow = all_day.len() as u16 > MAX_ALL_DAY_ROWS;
+            let overflow = total as u16 > MAX_ALL_DAY_ROWS;
             if is_last && overflow {
-                let hidden = all_day.len() as u16 - (MAX_ALL_DAY_ROWS - 1);
-                let label = format!("+{hidden} more all-day");
+                let hidden = total as u16 - (MAX_ALL_DAY_ROWS - 1);
+                let label = rstui_core::format_inline!("+{hidden} more all-day");
                 put(buf, &label, band_base, left, y, right);
                 continue;
             }
-            let ev = all_day[row as usize];
+            let Some(ev) = all_day.next() else { break };
             // A solid colour chip with a contrast label (an arbitrary caller
             // tint must stay legible) — `Reset` keeps the band's own colours.
             let chip = if ev.color() == Color::Reset {
@@ -546,14 +545,7 @@ impl Widget for DayView<'_> {
             let yo = ((minute - win_lo) * rows / win).min(rows - 1);
             let y = grid_top.saturating_add(yo as u16);
             // "HH:00" in the ruler gutter.
-            put(
-                buf,
-                &time_label(minute as u16),
-                ruler_glyph,
-                left,
-                y,
-                grid_x,
-            );
+            put(buf, &clock(minute as u16), ruler_glyph, left, y, grid_x);
             // The faint hour grid line across the event column (drawn before
             // the blocks so they paint over it).
             for x in grid_x..right {
@@ -563,15 +555,14 @@ impl Widget for DayView<'_> {
 
         // Timed events: those covering this day that are not all-day. Tile
         // them across the single wide column by pack_day's (column, columns).
-        let timed: Vec<&CalendarEvent> = self
+        let timed = self
             .events
             .iter()
-            .filter(|e| e.covers_day(self.day) && !e.all_day())
-            .collect();
-        let laid = pack_day(&timed);
-        for layout in &laid {
-            let ev = match timed.iter().find(|e| e.id() == layout.id) {
-                Some(e) => *e,
+            .filter(|e| e.covers_day(self.day) && !e.all_day());
+        let laid = crate::event::pack_visible(timed.clone());
+        for layout in laid.iter() {
+            let ev = match timed.clone().find(|e| e.id() == layout.id) {
+                Some(e) => e,
                 None => continue,
             };
             let (bx, bw) = column_span(body, layout.column, layout.columns);
@@ -610,11 +601,8 @@ impl Widget for DayView<'_> {
             let bx_right = bx.saturating_add(bw);
             put(buf, ev.title(), fill, bx, top, bx_right);
             if h >= 3 {
-                let span = format!(
-                    "{}–{}",
-                    time_label(ev.start_min()),
-                    time_label(ev.end_min())
-                );
+                let span =
+                    rstui_core::format_inline!("{}–{}", clock(ev.start_min()), clock(ev.end_min()));
                 put(buf, &span, fill, bx, top.saturating_add(1), bx_right);
                 if !ev.location().is_empty() {
                     put(

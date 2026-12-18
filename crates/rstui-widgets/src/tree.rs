@@ -305,12 +305,47 @@ impl<'a> Tree<'a> {
 }
 
 impl Widget for Tree<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
+        let rows = std::mem::take(&mut self.items).into_iter().map(|item| {
+            (
+                item.depth,
+                item.has_children.then_some(item.expanded),
+                item.label.style,
+                item.label.spans,
+            )
+        });
+        self.draw_rows(area, buf, rows);
+    }
+}
+
+impl Tree<'_> {
+    /// Draws lazy rows in place of the stored items. Each row supplies a
+    /// depth, an expansion state (None for a leaf) and the label spans.
+    /// Use with a configured empty tree to render a borrowed model.
+    pub fn render_span_rows<'a, L: AsRef<[Span<'a>]>>(
+        self,
+        area: Rect,
+        buf: &mut Buffer,
+        rows: impl Iterator<Item = (u16, Option<bool>, L)>,
+    ) {
+        self.draw_rows(
+            area,
+            buf,
+            rows.map(|(depth, expanded, spans)| (depth, expanded, Style::new(), spans)),
+        );
+    }
+
+    fn draw_rows<'a, L: AsRef<[Span<'a>]>>(
+        self,
+        area: Rect,
+        buf: &mut Buffer,
+        rows: impl Iterator<Item = (u16, Option<bool>, Style, L)>,
+    ) {
         if area.is_empty() {
             return;
         }
         let Tree {
-            items,
+            items: _,
             block,
             style,
             highlight_style,
@@ -350,8 +385,7 @@ impl Widget for Tree<'_> {
         // reserves it before the label.
         let prefix_left = left.saturating_add(gutter_width);
 
-        for (row, (idx, item)) in items
-            .into_iter()
+        for (row, (idx, (depth, expanded, line_style, label))) in rows
             .enumerate()
             .skip(offset)
             .take(inner.height as usize)
@@ -363,7 +397,7 @@ impl Widget for Tree<'_> {
             // The flattened-row index math is identical to `List`; the prefix
             // is exactly `depth * indent` columns (saturating, so a pathologic
             // depth clips instead of overflowing).
-            let depth_cols = item.depth.saturating_mul(indent);
+            let depth_cols = depth.saturating_mul(indent);
             let content_x0 = prefix_left.saturating_add(depth_cols);
 
             if is_selected {
@@ -393,12 +427,10 @@ impl Widget for Tree<'_> {
             // The marker occupies the prefix's last two cells, just before the
             // label; a leaf leaves them blank so its label still aligns with
             // an expandable sibling at the same depth.
-            let marker_glyph = if !item.has_children {
-                ' '
-            } else if item.expanded {
-                '▾'
-            } else {
-                '▸'
+            let marker_glyph = match expanded {
+                None => ' ',
+                Some(true) => '▾',
+                Some(false) => '▸',
             };
             let marker_x0 = content_x0.saturating_sub(2);
             let marker_x1 = content_x0.saturating_sub(1);
@@ -413,7 +445,7 @@ impl Widget for Tree<'_> {
                 } else if guides == TreeGuides::Lines
                     && indent > 0
                     && col % indent == 0
-                    && col / indent < item.depth.saturating_sub(1)
+                    && col / indent < depth.saturating_sub(1)
                 {
                     // A continuation rule for an ancestor level — never the
                     // item's own deepest slot (that is the marker's).
@@ -428,10 +460,9 @@ impl Widget for Tree<'_> {
             // the highlight last on the selected row — the SAME cascade and
             // right-edge clip loop `List` uses, starting past the prefix (a
             // prefix wider than the inner area clips to nothing here).
-            let line = item.label;
-            let line_base = style.patch(line.style);
+            let line_base = style.patch(line_style);
             let mut x = content_x0;
-            'row: for span in line.spans {
+            'row: for span in label.as_ref() {
                 let mut span_style = line_base.patch(span.style);
                 if is_selected {
                     span_style = span_style.patch(highlight_style);

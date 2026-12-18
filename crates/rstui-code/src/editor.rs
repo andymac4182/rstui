@@ -73,58 +73,31 @@ use rstui_core::{Buffer, DocSelection, Modifier, Position, Rect, Style, TextArea
 use rstui_widgets::Block;
 use rstui_widgets::extmark::{self, Extmark};
 
-/// One rendered terminal cell of a logical line: the glyph to draw and the
-/// **character index** in that logical line it stands for.
-///
-/// A literal `'\t'` expands to several `ExpandedCell`s — one per padding
-/// space — that all carry the *same* `col` (the tab character's char index),
-/// so every overlay keyed by document position (syntax / extmark / selection /
-/// caret) lines up with the expanded columns automatically.
-#[derive(Clone, Copy)]
-struct ExpandedCell {
-    glyph: char,
-    col: usize,
-}
-
-/// Expands one logical line into the terminal cells it renders to, replacing
-/// each `'\t'` with spaces up to the next multiple of `tab_width` (a
-/// `tab_width` of `0` is treated as `1` so it is total). Every emitted cell
-/// records the source character index, so the inverse map and the overlays
-/// stay consistent with the expanded columns.
-fn expand_line(line: &str, tab_width: usize) -> Vec<ExpandedCell> {
+/// Walk tab-expanded cells without building the document's visual rows.
+/// All spaces for a tab map to the same source character. Only its first
+/// cell can carry the caret.
+fn expand_line(line: &str, tab_width: usize) -> impl Iterator<Item = (usize, char, bool)> + '_ {
     let tw = tab_width.max(1);
-    let mut cells = Vec::with_capacity(line.len());
-    for (col, ch) in line.chars().enumerate() {
-        if ch == '\t' {
-            let pad = tw - (cells.len() % tw);
-            for _ in 0..pad {
-                cells.push(ExpandedCell { glyph: ' ', col });
-            }
+    let mut x = 0usize;
+    line.chars().enumerate().flat_map(move |(col, ch)| {
+        let (glyph, count) = if ch == '\t' {
+            (' ', tw - x % tw)
         } else {
-            cells.push(ExpandedCell { glyph: ch, col });
-        }
-    }
-    cells
+            (ch, 1)
+        };
+        x = x.saturating_add(count);
+        (0..count).map(move |offset| (col, glyph, offset == 0))
+    })
 }
 
-/// One **visual row** of the laid-out document — the unit both
-/// [`Editor::render`] and [`Editor::cell_to_doc`] consume so they are exact
-/// inverses (and the caret, derived from the same layout, agrees with both).
-///
-/// With [`wrap`](Editor::wrap) off there is exactly one `VRow` per logical
-/// line carrying *all* its expanded cells (render then clips by the
-/// horizontal scroll and inner width); with `wrap` on a logical line is split
-/// into consecutive `VRow`s of at most the inner width.
-struct VRow {
-    /// The logical-line index this visual row belongs to.
-    doc_row: usize,
-    /// The expanded-cell index (within the logical line's full expansion) of
-    /// this visual row's first cell — `0` for the unwrapped path and the
-    /// first wrapped chunk, `k * width` for the `k`-th wrapped chunk. The
-    /// caret's expanded index is located relative to this.
-    start_expanded: usize,
-    /// The expanded cells on this visual row.
-    cells: Vec<ExpandedCell>,
+fn expanded_width(line: &str, tab_width: usize) -> usize {
+    if !line.contains('\t') {
+        return line.chars().count();
+    }
+    let tw = tab_width.max(1);
+    line.chars().fold(0usize, |x, ch| {
+        x.saturating_add(if ch == '\t' { tw - x % tw } else { 1 })
+    })
 }
 
 /// A multi-line text-entry panel rendered as a pure projection of a
@@ -514,7 +487,7 @@ impl<'a> Editor<'a> {
             return 0;
         }
         let rows = self.model.lines().iter().fold(0usize, |acc, line| {
-            let cells = expand_line(line, self.tab_width).len();
+            let cells = expanded_width(line, self.tab_width);
             acc.saturating_add(if cells == 0 { 1 } else { cells.div_ceil(width) })
         });
         u16::try_from(rows).unwrap_or(u16::MAX)
@@ -532,89 +505,12 @@ impl<'a> Editor<'a> {
         self.content_height(width).clamp(lo, hi)
     }
 
-    /// The whole document laid out as the ordered list of [`VRow`] visual
-    /// rows for an inner width of `inner_w`, the single source of truth both
-    /// [`render`](Widget::render) and [`cell_to_doc`](Self::cell_to_doc)
-    /// project (so they invert each other exactly, and the caret — located
-    /// against the same layout — agrees with both). Pure; touches no buffer;
-    /// total for any width including `0`.
-    fn layout(&self, inner_w: u16) -> Vec<VRow> {
-        let w = inner_w as usize;
-        let mut rows = Vec::new();
-        for (doc_row, line) in self.model.lines().iter().enumerate() {
-            let cells = expand_line(line, self.tab_width);
-            if !self.wrap || w == 0 {
-                // Clip mode (and the degenerate zero-width wrap): one visual
-                // row per logical line carrying the full expansion. A
-                // zero-width area never draws anyway, so a single empty-ish
-                // row keeps both projections total without dividing by zero.
-                rows.push(VRow {
-                    doc_row,
-                    start_expanded: 0,
-                    cells,
-                });
-            } else if cells.is_empty() {
-                rows.push(VRow {
-                    doc_row,
-                    start_expanded: 0,
-                    cells: Vec::new(),
-                });
-            } else {
-                let mut start = 0;
-                while start < cells.len() {
-                    let end = (start + w).min(cells.len());
-                    rows.push(VRow {
-                        doc_row,
-                        start_expanded: start,
-                        cells: cells[start..end].to_vec(),
-                    });
-                    start = end;
-                }
-            }
+    fn visual_rows(&self, line: &str, width: usize) -> usize {
+        if self.wrap {
+            expanded_width(line, self.tab_width).div_ceil(width).max(1)
+        } else {
+            1
         }
-        rows
-    }
-
-    /// The caret's position against [`layout`](Self::layout): the **global
-    /// visual-row index** and the **expanded column within that visual row**
-    /// of the model cursor, or `None` if the model is empty (no caret cell).
-    ///
-    /// The expanded column may equal the visual row's width when the caret is
-    /// one past the end of a line that exactly fills the width — it then
-    /// renders off the right edge and draws nothing, the same documented
-    /// clamp the existing "scrolled out of view → no caret" rule already
-    /// applies. Pure and total.
-    fn caret_visual(&self, rows: &[VRow]) -> Option<(usize, usize)> {
-        if self.model.is_empty() {
-            return None;
-        }
-        let (cur_row, cur_col) = self.model.cursor();
-        let line = self.model.line(cur_row).unwrap_or("");
-        let expanded = expand_line(line, self.tab_width);
-        // The expanded index of the caret: the first expanded cell that maps
-        // back to `cur_col` (a tab's first padding cell — "the caret over a
-        // tab sits at its first expanded cell"), or the end of the expanded
-        // line when the caret is at/after the line's last character.
-        let e = expanded
-            .iter()
-            .position(|c| c.col == cur_col)
-            .unwrap_or(expanded.len());
-        for (idx, vr) in rows.iter().enumerate() {
-            if vr.doc_row != cur_row {
-                continue;
-            }
-            let len = vr.cells.len();
-            let last_for_line = rows.get(idx + 1).is_none_or(|n| n.doc_row != cur_row);
-            // `e` is on this visual row when it is at/after the row's start
-            // and either before the row's end, or this is the line's *last*
-            // visual row (so a caret exactly at end-of-line lands here, at
-            // column `e - start` — possibly == the row width, the off-edge
-            // clamp documented on `wrap`).
-            if e >= vr.start_expanded && (last_for_line || e < vr.start_expanded + len) {
-                return Some((idx, e - vr.start_expanded));
-            }
-        }
-        None
     }
 
     /// Maps a buffer cell [`Position`] (e.g. a mouse click) back to the
@@ -652,26 +548,27 @@ impl<'a> Editor<'a> {
             return None;
         }
         let (row_off, col_off) = self.scroll;
-        let rows = self.layout(inner.width);
-        let last_row = self.model.row_count().saturating_sub(1);
-        let vidx = row_off + (pos.y - inner.top()) as usize;
-        let Some(vr) = rows.get(vidx) else {
-            // Clicked below the last visual row: clamp to the document end.
-            let max_col = self.model.line(last_row).map_or(0, |l| l.chars().count());
-            return Some((last_row, max_col));
-        };
-        // The cell index within this visual row: the unwrapped path adds the
-        // horizontal scroll; the wrapped path is reflowed so there is none.
-        let sx = (pos.x - inner.left()) as usize;
-        let cell_idx = if self.wrap { sx } else { col_off + sx };
-        let row = vr.doc_row;
-        let col = match vr.cells.get(cell_idx) {
-            Some(c) => c.col,
-            // Click past the last cell of the visual row → end of that
-            // logical line (the natural "click in the blank → line end").
-            None => self.model.line(row).map_or(0, |l| l.chars().count()),
-        };
-        Some((row, col))
+        let width = usize::from(inner.width);
+        let mut target = row_off.saturating_add(usize::from(pos.y - inner.top()));
+        let x = usize::from(pos.x - inner.left());
+        for (row, line) in self.model.lines().iter().enumerate() {
+            let height = self.visual_rows(line, width);
+            if target >= height {
+                target -= height;
+                continue;
+            }
+            let offset = if self.wrap {
+                target.saturating_mul(width)
+            } else {
+                col_off
+            };
+            let col = expand_line(line, self.tab_width)
+                .nth(offset.saturating_add(x))
+                .map_or_else(|| line.chars().count(), |(col, _, _)| col);
+            return Some((row, col));
+        }
+        let last = self.model.row_count().saturating_sub(1);
+        Some((last, self.model.line(last).map_or(0, |s| s.chars().count())))
     }
 
     /// Frames the editor in `block`; the document renders into
@@ -752,7 +649,7 @@ impl Widget for Editor<'_> {
             None => area,
         };
         if let Some(b) = &self.block {
-            b.clone().render(area, buf);
+            b.render_ref(area, buf);
         }
         if inner.is_empty() {
             return;
@@ -795,48 +692,13 @@ impl Widget for Editor<'_> {
             return;
         }
 
-        // The shared visual-row layout (tab-expanded, and soft-wrapped when
-        // `wrap`). `cell_to_doc` and the caret consume the *same* layout, so
-        // the projection and its inverse cannot drift. With `wrap` off this
-        // is one `VRow` per logical line carrying every expanded cell.
-        let rows = self.layout(inner.width);
-
-        // `flat` is the character index into the flattened document (rows
-        // joined by '\n', exactly `TextArea::to_string()`), which is what an
-        // extmark range *and* the `syntax` overlay are addressed in. The
-        // per-line prefix sum is built once.
-        //
-        // EDIT-1 (kept): that prefix sum and the per-cell `patch_at` /
-        // `syntax` lookup exist only for the flat-indexed overlays. With
-        // neither extmarks nor a syntax overlay it is pure per-frame waste,
-        // so skip the whole thing — the common composer/editor path.
         let marked = !extmarks.is_empty();
         let syntaxed = !syntax.is_empty();
         let flat_indexed = marked || syntaxed;
-        let line_start_flat: Vec<usize> = if flat_indexed {
-            let mut acc = 0usize;
-            let mut starts = Vec::with_capacity(model.row_count());
-            for line in model.lines() {
-                starts.push(acc);
-                acc = acc.saturating_add(line.chars().count() + 1);
-            }
-            starts
-        } else {
-            Vec::new()
-        };
-
-        // The full per-cell cascade, given a visual row's `doc_row` and a
-        // cell's logical char index `col`:
-        //   base/focus → syntax[flat] → extmark(flat) → selection(row,col)
-        // (the caret is patched last, after this, on its own cell).
-        let cell_style = |doc_row: usize, col: usize| -> Style {
+        let cell_style = |doc_row: usize, col: usize, line_start: usize| -> Style {
             let mut s = base;
             if flat_indexed {
-                let flat = line_start_flat
-                    .get(doc_row)
-                    .copied()
-                    .unwrap_or(0)
-                    .saturating_add(col);
+                let flat = line_start.saturating_add(col);
                 if syntaxed {
                     if let Some(sy) = syntax.get(flat) {
                         s = s.patch(*sy);
@@ -854,74 +716,57 @@ impl Widget for Editor<'_> {
             s
         };
 
-        let bottom = inner.bottom();
-        let (row_off, col_off) = scroll;
-
-        // Stamp the visible window: visual rows [row_off, row_off + height).
-        // With `wrap` off a cell's column is `col_off + screen_x` (horizontal
-        // scroll); with `wrap` on the line is reflowed so `screen_x` *is* the
-        // in-row index. A row or column past the document is blank base fill.
-        for screen_row in 0..inner.height {
-            let vidx = row_off + screen_row as usize;
-            let Some(vr) = rows.get(vidx) else {
-                break;
+        let width = usize::from(inner.width);
+        let (mut skip, col_off) = scroll;
+        let mut line_start = 0usize;
+        let mut y = top;
+        let (cursor_row, cursor_col) = model.cursor();
+        for (row, line) in model.lines().iter().enumerate() {
+            let height = self.visual_rows(line, width);
+            let flat = line_start;
+            if flat_indexed {
+                line_start = line_start
+                    .saturating_add(line.chars().count())
+                    .saturating_add(1);
+            }
+            if skip >= height {
+                skip -= height;
+                continue;
+            }
+            let horizontal = if wrap {
+                skip.saturating_mul(width)
+            } else {
+                col_off
             };
-            let y = top.saturating_add(screen_row);
-            let mut x = left;
-            for (i, ec) in vr.cells.iter().enumerate() {
-                // Unwrapped: skip the horizontally-scrolled-past prefix.
-                if !wrap && i < col_off {
-                    continue;
-                }
-                if x >= right {
-                    break;
-                }
-                buf.set_cell(
-                    Position::new(x, y),
-                    ec.glyph,
-                    cell_style(vr.doc_row, ec.col),
-                );
-                x = x.saturating_add(1);
-            }
-        }
-
-        // The caret: locate it against the very same layout and patch
-        // `cursor_style` last over the cascaded cell. If it is scrolled out
-        // of the visible window (or off the right edge — the documented
-        // end-of-full-wrapped-line clamp) draw nothing; keeping it in view
-        // is the caller's `scroll_into_view` job (see the module docs).
-        if focused {
-            if let Some((vidx, ecol)) = self.caret_visual(&rows) {
-                // Horizontal scroll only applies on the unwrapped path.
-                let col_in_view = if wrap {
-                    Some(ecol)
-                } else {
-                    ecol.checked_sub(col_off)
-                };
-                let row_in_view = vidx.checked_sub(row_off);
-                if let (Some(cx), Some(cy)) = (col_in_view, row_in_view) {
-                    let sx = left as usize + cx;
-                    let sy = top as usize + cy;
-                    if sx < right as usize && sy < bottom as usize {
-                        let vr = &rows[vidx];
-                        // The glyph under the caret is that cell's, or a
-                        // blank when the caret is past the row's last cell
-                        // (end of line) — exactly the prior behaviour.
-                        let (glyph, under) = match vr.cells.get(ecol) {
-                            Some(ec) => (ec.glyph, cell_style(vr.doc_row, ec.col)),
-                            None => {
-                                let col = model.line(vr.doc_row).map_or(0, |l| l.chars().count());
-                                (' ', cell_style(vr.doc_row, col))
-                            }
-                        };
-                        buf.set_cell(
-                            Position::new(sx as u16, sy as u16),
-                            glyph,
-                            under.patch(cursor_style),
-                        );
+            let mut cells = expand_line(line, self.tab_width).skip(horizontal);
+            let caret = focused && cursor_row == row;
+            for visual in skip..height {
+                let mut x = left;
+                for (col, glyph, first) in cells.by_ref().take(width) {
+                    let mut st = cell_style(row, col, flat);
+                    if caret && col == cursor_col && first {
+                        st = st.patch(cursor_style);
                     }
+                    buf.set_cell(Position::new(x, y), glyph, st);
+                    x += 1;
+                }
+                // An exact-width end-of-line caret is off the right edge,
+                // including the last full row of a wrapped logical line.
+                if caret
+                    && visual + 1 == height
+                    && x < right
+                    && cursor_col == line.chars().count()
+                    && (wrap || col_off <= expanded_width(line, self.tab_width))
+                {
+                    let st = cell_style(row, cursor_col, flat).patch(cursor_style);
+                    buf.set_cell(Position::new(x, y), ' ', st);
+                }
+                y += 1;
+                if y >= inner.bottom() {
+                    return;
                 }
             }
+            skip = 0;
         }
     }
 }

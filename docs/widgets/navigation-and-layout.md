@@ -140,6 +140,7 @@ A titled container with header/footer rows — a thin `Block` composition.
 
 ```rust
 Card::new()
+.header_str(&str) .footer_str(&str) // borrowed plain labels
 .title(impl Into<Cow<str>>) .header(impl Into<Line>) .footer(impl Into<Line>)
 .inner(area: Rect) -> Rect
 ```

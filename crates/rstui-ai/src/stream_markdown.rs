@@ -2258,7 +2258,7 @@ impl StreamCache {
             self.ingest_blocks(&blocks, width, open_fence);
         } else {
             // Static fast path: no repair/segmentation, one whole-doc pass.
-            let lines = Markdown::new(source.to_string()).lines(width);
+            let lines = Markdown::new(source).lines(width);
             self.entries = vec![(source.to_string(), lines)];
             self.width = width;
         }
@@ -2292,7 +2292,7 @@ fn render_block(source: &str, width: u16, open_fence: bool) -> Vec<Line<'static>
         // Unparseable mermaid → fall through to plain markdown (which
         // shows it as a code block); never panic.
     }
-    Markdown::new(source.to_string()).lines(width)
+    Markdown::new(source).lines(width)
 }
 
 /// Scratch-buffer height when rasterising a closed Mermaid diagram: a
@@ -2302,44 +2302,29 @@ fn render_block(source: &str, width: u16, open_fence: bool) -> Vec<Line<'static>
 const MERMAID_MAX_ROWS: u16 = 512;
 
 /// Render `widget` into a scratch `width`×`height` buffer and convert each
-/// row to a [`Line`] (one [`Span`](rstui_core::Span) per cell, preserving
+/// row to a [`Line`] (one [`Span`](rstui_core::Span) per style run, preserving
 /// fg/bg/modifier), with trailing all-blank rows trimmed. The
 /// deterministic, side-effect-free bridge from a draw-only widget to the
 /// `Vec<Line>` the cache stores.
 fn widget_to_lines<W: Widget>(widget: W, width: u16, height: u16) -> Vec<Line<'static>> {
-    use rstui_core::{Position, Span, Style};
-
     if width == 0 || height == 0 {
         return Vec::new();
     }
     let mut scratch = Buffer::empty(Rect::new(0, 0, width, height));
     widget.render(scratch.area(), &mut scratch);
 
-    let mut rows: Vec<Line<'static>> = Vec::with_capacity(height as usize);
-    for y in 0..height {
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        for x in 0..width {
-            let Some(cell) = scratch.get(Position::new(x, y)) else {
-                continue;
-            };
-            let style = Style::new()
-                .fg(cell.fg)
-                .bg(cell.bg)
-                .add_modifier(cell.modifier);
-            spans.push(Span::styled(cell.symbol.to_string(), style));
-        }
-        rows.push(Line::from(spans));
-    }
-    // Trim trailing rows that are entirely blank (a diagram rarely fills
-    // its bounding box), but always keep at least one row.
-    while rows.len() > 1
-        && rows
-            .last()
-            .is_some_and(|line| line.spans.iter().all(|span| span.content.trim().is_empty()))
-    {
-        rows.pop();
-    }
-    rows
+    let width = usize::from(width);
+    let last = scratch
+        .cells()
+        .iter()
+        .rposition(|c| !c.symbol.is_whitespace())
+        .unwrap_or(0);
+    scratch
+        .cells()
+        .chunks_exact(width)
+        .take(last / width + 1)
+        .map(Line::from_cells)
+        .collect()
 }
 
 /// If `source` is exactly a *closed* ```` ```mermaid ```` fenced block,
@@ -2545,7 +2530,7 @@ impl<'a> StreamMarkdown<'a> {
             }
             out
         } else {
-            Markdown::new(self.source.to_string()).lines(width)
+            Markdown::new(self.source).lines(width)
         }
     }
 }
@@ -2556,24 +2541,39 @@ impl Widget for StreamMarkdown<'_> {
             return;
         }
         let width = self.width.unwrap_or(area.width);
-        let rows = self.lines(width);
-        let max_rows = area.height as usize;
-        for (row_offset, line) in rows.into_iter().take(max_rows).enumerate() {
-            let y = area.top().saturating_add(row_offset as u16);
-            if y >= area.bottom() {
-                break;
+        if let Some(state) = self.state {
+            let cache = state.cache();
+            if width != 0 && cache.width == width && !cache.entries.is_empty() {
+                paint_rows(
+                    cache.entries.iter().flat_map(|(_, rows)| rows.iter()),
+                    area,
+                    buf,
+                );
+                return;
             }
-            let mut x = area.left();
-            let line_style = line.style;
-            for span in &line.spans {
-                let style = line_style.patch(span.style);
-                for character in span.content.chars() {
-                    if x >= area.right() {
-                        break;
-                    }
-                    buf.set_cell(rstui_core::Position::new(x, y), character, style);
-                    x = x.saturating_add(1);
+        }
+        let rows = self.lines(width);
+        paint_rows(rows.iter(), area, buf);
+    }
+}
+
+fn paint_rows<'a>(rows: impl Iterator<Item = &'a Line<'static>>, area: Rect, buf: &mut Buffer) {
+    let max_rows = area.height as usize;
+    for (row_offset, line) in rows.take(max_rows).enumerate() {
+        let y = area.top().saturating_add(row_offset as u16);
+        if y >= area.bottom() {
+            break;
+        }
+        let mut x = area.left();
+        let line_style = line.style;
+        for span in &line.spans {
+            let style = line_style.patch(span.style);
+            for character in span.content.chars() {
+                if x >= area.right() {
+                    break;
                 }
+                buf.set_cell(rstui_core::Position::new(x, y), character, style);
+                x = x.saturating_add(1);
             }
         }
     }

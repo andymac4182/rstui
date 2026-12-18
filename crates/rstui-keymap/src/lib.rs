@@ -679,6 +679,8 @@ pub enum Dispatch {
 #[derive(Debug, Clone)]
 pub struct Keymaps {
     sets: Vec<Keymap>,
+    /// Recompile user overrides only when the active map or its binds change.
+    customized: std::sync::OnceLock<Keymap>,
     active: usize,
     /// `(action, keys)` user customisations, applied over the active map.
     overrides: Vec<(Action, String)>,
@@ -707,6 +709,7 @@ impl Keymaps {
         Self {
             sets: vec![default_map(), vim_map(), leader_map()],
             active: 0,
+            customized: std::sync::OnceLock::new(),
             overrides: Vec::new(),
             pending: None,
             ctx: Vec::new(),
@@ -728,6 +731,7 @@ impl Keymaps {
         Self {
             sets,
             active: 0,
+            customized: std::sync::OnceLock::new(),
             overrides: Vec::new(),
             pending: None,
             ctx: Vec::new(),
@@ -749,15 +753,25 @@ impl Keymaps {
     /// The active keymap with the user overrides applied (what the UI shows
     /// and what `resolve` matches against).
     pub fn effective(&self) -> Keymap {
-        let mut km = self.sets[self.active].clone();
-        for (action, keys) in &self.overrides {
-            km.override_action(*action, keys);
+        self.effective_ref().clone()
+    }
+
+    fn effective_ref(&self) -> &Keymap {
+        if self.overrides.is_empty() {
+            return &self.sets[self.active];
         }
-        km
+        self.customized.get_or_init(|| {
+            let mut km = self.sets[self.active].clone();
+            for (action, keys) in &self.overrides {
+                km.override_action(*action, keys);
+            }
+            km
+        })
     }
 
     /// Switch to the next keymap (clears any half-typed sequence).
     pub fn cycle(&mut self) -> &'static str {
+        self.customized.take();
         self.active = (self.active + 1) % self.sets.len();
         self.pending = None;
         self.sets[self.active].name
@@ -766,6 +780,7 @@ impl Keymaps {
     /// Customise (or disable with `"none"`) one action's keys, live.
     pub fn set_override(&mut self, action: Action, keys: impl Into<String>) {
         let keys = keys.into();
+        self.customized.take();
         self.overrides.retain(|(a, _)| *a != action);
         self.overrides.push((action, keys));
     }
@@ -790,6 +805,7 @@ impl Keymaps {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .collect();
+        self.customized.take();
         for km in &mut self.sets {
             km.bind(action, &specs);
         }
@@ -805,6 +821,7 @@ impl Keymaps {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .collect();
+        self.customized.take();
         for km in &mut self.sets {
             km.bind_in(context, action, &specs);
         }
@@ -841,6 +858,7 @@ impl Keymaps {
             .iter()
             .position(|k| k.name.eq_ignore_ascii_case(name.trim()))
         {
+            self.customized.take();
             self.active = i;
             self.pending = None;
             true
@@ -903,7 +921,7 @@ impl Keymaps {
         let Some((first, _)) = self.pending else {
             return Vec::new();
         };
-        let km = self.effective();
+        let km = self.effective_ref();
         let mut out = Vec::new();
         for b in &km.binds {
             for t in &b.triggers {
@@ -924,7 +942,7 @@ impl Keymaps {
     /// can introduce — empty for a well-formed map. Cheap; call it from a
     /// test/guard or surface it in the keymap editor.
     pub fn conflicts(&self) -> Vec<(String, Vec<Action>)> {
-        let km = self.effective();
+        let km = self.effective_ref();
         let mut seen: Vec<(Trigger, Vec<Action>)> = Vec::new();
         for b in &km.binds {
             for t in &b.triggers {
@@ -1025,42 +1043,27 @@ impl Keymaps {
     /// an app whose keymap has no leader sequence can pass `0` forever.
     /// Most apps should call [`Keymaps::dispatch`] instead.
     pub fn resolve(&mut self, ev: &KeyEvent, now_ms: u64) -> Option<Action> {
-        let mut km = self.effective();
-
-        // Context eligibility (Vim modes / VS Code `when`), pure data —
-        // always applied so a context-scoped bind is invisible unless its
-        // context is active:
-        //  • top context is `Text`  → only that context's *explicit* binds
-        //    survive; every other key Falls, so the focused field gets its
-        //    raw keystrokes and `q` types `q`.
-        //  • otherwise (`Layer`/none) → context binds (anywhere on the
-        //    active stack) come first so they **shadow** globals; globals
-        //    stay as the fallback; out-of-context binds are dropped.
-        // An empty stack ⇒ globals only ⇒ byte-identical to the
-        // pre-context engine (full back-compat: the shipped maps are all
-        // global, and their order is preserved).
+        let pending = self.pending.take();
+        let km = self.effective_ref();
+        let timeout = km.leader_timeout_ms;
         let top = self.ctx.last().copied();
-        if top.is_some_and(|t| self.capture_of(t) == Capture::Text) {
-            km.binds.retain(|b| b.context == top);
-        } else {
-            let mut scoped: Vec<Bind> = Vec::new();
-            let mut global: Vec<Bind> = Vec::new();
-            for b in km.binds.drain(..) {
-                match b.context {
-                    None => global.push(b),
-                    Some(c) if self.ctx.contains(&c) => scoped.push(b),
-                    Some(_) => {} // a context that is not active — drop
-                }
+        let text = top.is_some_and(|t| self.capture_of(t) == Capture::Text);
+        // Preserve declaration order within each group. Text captures only
+        // its explicit bindings. Layered contexts shadow globals.
+        let scoped = km.binds.iter().filter(|b| {
+            if text {
+                b.context == top
+            } else {
+                b.context.is_some_and(|name| self.ctx.contains(&name))
             }
-            scoped.append(&mut global); // context binds shadow globals
-            km.binds = scoped;
-        }
+        });
+        let global = km.binds.iter().filter(|b| !text && b.context.is_none());
+        let eligible = scoped.chain(global);
 
         // An armed, un-expired leader: this key completes (or breaks) it.
-        if let Some((first, deadline)) = self.pending {
-            self.pending = None;
+        if let Some((first, deadline)) = pending {
             if now_ms <= deadline {
-                for b in &km.binds {
+                for b in eligible.clone() {
                     for t in &b.triggers {
                         if let Trigger::Chain(a, c) = t {
                             if *a == first && c.matches(ev) {
@@ -1073,11 +1076,11 @@ impl Keymaps {
             // Fell through: not a valid continuation — treat as a fresh key.
         }
 
-        match Self::match_event(&km, ev) {
+        match Self::match_event(eligible, ev) {
             Resolved::Act(a) => Some(a),
             Resolved::Pending => {
                 let c = Chord::norm(ev.code, ev.modifiers);
-                let deadline = now_ms.saturating_add(km.leader_timeout_ms);
+                let deadline = now_ms.saturating_add(timeout);
                 self.pending = Some((c, deadline));
                 None
             }
@@ -1129,8 +1132,8 @@ impl Keymaps {
 
     /// One-shot match against the *armed* state: a complete `Key` wins; a
     /// chord that only ever starts a `Chain` arms the leader.
-    fn match_event(km: &Keymap, ev: &KeyEvent) -> Resolved {
-        for b in &km.binds {
+    fn match_event<'a>(binds: impl Iterator<Item = &'a Bind> + Clone, ev: &KeyEvent) -> Resolved {
+        for b in binds.clone() {
             for t in &b.triggers {
                 if let Trigger::Key(c) = t {
                     if c.matches(ev) {
@@ -1139,7 +1142,7 @@ impl Keymaps {
                 }
             }
         }
-        for b in &km.binds {
+        for b in binds {
             for t in &b.triggers {
                 if let Trigger::Chain(a, _) = t {
                     if a.matches(ev) {

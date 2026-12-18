@@ -22,7 +22,7 @@
 //! need `chrono`/`time`; `WeekView` instead takes a caller-axis `start_day`
 //! `i64`, per-column header text the caller already formatted, and the shared
 //! [`CalendarEvent`] integer model. The hour ruler is
-//! [`time_label`](crate::event::time_label) — pure clock arithmetic on a
+//! [`time_label`](crate::event::time_label)(crate::event::clock) — pure clock arithmetic on a
 //! caller integer, the same justified-arithmetic line
 //! [`Calendar`](crate::Calendar)'s `{day:>2}` sits on — so it pulls in no
 //! dependency and needs no feature gate, staying a deterministically
@@ -407,12 +407,11 @@ impl<'a> WeekView<'a> {
         let col_x0 = body.left() + rel_col * col_w;
 
         // Re-run the exact per-column tiling `render` used.
-        let day_events: Vec<&CalendarEvent> = self
+        let day_events = self
             .events
             .iter()
-            .filter(|e| e.covers_day(col_day) && !e.all_day())
-            .collect();
-        let laid = event::pack_day(&day_events);
+            .filter(|e| e.covers_day(col_day) && !e.all_day());
+        let laid = crate::event::pack_visible(day_events.clone());
         // Last-drawn wins (matches `render`'s draw order): scan in reverse.
         for l in laid.iter().rev() {
             let s = l.start_min.clamp(win_lo, win_hi);
@@ -582,13 +581,12 @@ impl Widget for WeekView<'_> {
         for c in 0..count {
             let col_day = self.start_day + i64::from(c);
             let col_x0 = grid_x0 + c * col_w;
-            let day_events: Vec<&CalendarEvent> = self
+            let day_events = self
                 .events
                 .iter()
-                .filter(|e| e.covers_day(col_day) && !e.all_day())
-                .collect();
-            let laid = event::pack_day(&day_events);
-            for l in &laid {
+                .filter(|e| e.covers_day(col_day) && !e.all_day());
+            let laid = crate::event::pack_visible(day_events.clone());
+            for l in laid.iter() {
                 let s = l.start_min.clamp(win_lo, win_hi);
                 let e = l.end_min.clamp(win_lo, win_hi);
                 if e <= s {
@@ -637,7 +635,7 @@ impl Widget for WeekView<'_> {
                         put(buf, ev.title(), bs, lx0, y0, lx1);
                     }
                     if y1 > y0 + 1 && y0 + 1 < bottom {
-                        put(buf, &event::time_label(l.start_min), bs, lx0, y0 + 1, lx1);
+                        put(buf, &event::clock(l.start_min), bs, lx0, y0 + 1, lx1);
                     }
                 }
             }
@@ -689,7 +687,7 @@ impl WeekView<'_> {
             let y = grid_top
                 + ((u32::from(m - win_lo) * u32::from(grid_rows)) / u32::from(win_min)) as u16;
             if y < bottom {
-                put(buf, &event::time_label(m), ruler_base, left, y, ruler_right);
+                put(buf, &event::clock(m), ruler_base, left, y, ruler_right);
             }
             m = m.saturating_add(60);
         }

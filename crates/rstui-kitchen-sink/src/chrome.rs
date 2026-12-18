@@ -7,6 +7,7 @@
 //! sample — driving the app *is* the demo of the chrome.
 
 use std::borrow::Cow;
+use std::fmt::Write;
 
 use rstui_core::{Constraint, Line, Modifier, Position, Rect, Style, TextEdit, stylize::Stylize};
 use rstui_runtime::Frame;
@@ -73,9 +74,12 @@ pub(crate) fn view_header(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     let cx = area.x + area.width.saturating_sub(title.len() as u16) / 2;
     buffer.set_str(Position::new(cx, area.y), title, bar);
 
-    let right = format!(
+    let mut right = ks.header_text.borrow_mut();
+    right.clear();
+    let _ = write!(
+        right,
         "{} · {} · ◴ {:04}",
-        ks.fps_label(),
+        ks.fps,
         theme.mode.label(),
         ks.tick() % 10_000
     );
@@ -87,13 +91,9 @@ pub(crate) fn view_header(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     );
 }
 
-/// The navigation rail — a live [`Sidebar`] whose selection is the model's
-/// `nav` cursor and whose border brightens when the rail has focus.
-pub(crate) fn view_sidebar(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
-    let theme = ks.theme();
-    let focused = ks.pane() == Pane::Sidebar;
-    let items: Vec<SidebarItem> = Screen::sidebar_rows()
-        .into_iter()
+/// Screen labels and icons are static across theme and focus changes.
+pub(crate) fn sidebar_items() -> Vec<SidebarItem<'static>> {
+    Screen::sidebar_rows()
         .map(|row| match row {
             crate::screens::SidebarRow::Group(g) => SidebarItem::group(g),
             crate::screens::SidebarRow::Item(i) => {
@@ -101,7 +101,14 @@ pub(crate) fn view_sidebar(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) 
                 SidebarItem::new(s.label()).icon(s.icon())
             }
         })
-        .collect();
+        .collect()
+}
+
+/// The navigation rail — a live [`Sidebar`] whose selection is the model's
+/// `nav` cursor and whose border brightens when the rail has focus.
+pub(crate) fn view_sidebar(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
+    let theme = ks.theme();
+    let focused = ks.pane() == Pane::Sidebar;
     let inner_rows = area.height.saturating_sub(2);
     let selected = Screen::sidebar_selected_row(ks.nav());
     let offset = Screen::sidebar_offset(ks.nav(), inner_rows);
@@ -113,12 +120,13 @@ pub(crate) fn view_sidebar(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) 
     };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(Line::from(" Screens ").style(theme.heading()))
+        .title_ref(&ks.rail_title)
+        .title_style(theme.heading())
         .border_style(border)
         .style(Style::new().bg(theme.raised));
 
     frame.render_widget(
-        Sidebar::new(&items)
+        Sidebar::new(&ks.sidebar_items)
             .selected(Some(selected))
             .offset(offset)
             .block(block)
@@ -138,10 +146,10 @@ pub(crate) fn view_content(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) 
     } else {
         theme.border()
     };
-    let title = format!(" {}  ", ks.screen().label());
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(Line::from(title).style(theme.heading()))
+        .title_ref(&ks.screen_titles[ks.screen().index()])
+        .title_style(theme.heading())
         .border_style(border)
         .style(theme.body());
     let inner = block.inner(area);
@@ -150,11 +158,32 @@ pub(crate) fn view_content(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) 
         .view(ks.screen(), theme, ks.tick(), frame, inner);
 }
 
+/// Label data changes on navigation, keymap edits and theme changes.
+/// Clip the borrowed segments to the current terminal on every draw.
+#[derive(Debug)]
+pub(crate) struct Footer {
+    key: (Screen, Pane, bool, Style, Style),
+    bar: StatusBar<'static>,
+}
+
 /// The footer — a real [`StatusBar`]: focus hint left, the screen position
 /// centred, the palette mode right.
 pub(crate) fn view_footer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     let theme = ks.theme();
     let style = Style::new().fg(theme.dim).bg(theme.raised);
+    let highlight = style.fg(theme.accent).add_modifier(Modifier::BOLD);
+    let key = (
+        ks.screen(),
+        ks.pane(),
+        ks.keymaps().armed(),
+        style,
+        highlight,
+    );
+    let mut cached = ks.footer.borrow_mut();
+    if let Some(footer) = cached.as_ref().filter(|footer| footer.key == key) {
+        footer.bar.render_ref(area, frame.buffer_mut());
+        return;
+    }
     let pane = match ks.pane() {
         Pane::Sidebar => "RAIL",
         Pane::Content => "SCREEN",
@@ -175,21 +204,20 @@ pub(crate) fn view_footer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     } else {
         format!(" {} · {} ", kmname, keymap::Keymaps::os_name())
     };
-    frame.render_widget(
-        StatusBar::new()
-            .left(Line::from(left).style(style))
-            .center(
-                Line::from(format!(
-                    "[{pane}]  {} / {}",
-                    ks.screen().index() + 1,
-                    Screen::ALL.len()
-                ))
-                .style(style.fg(theme.accent).add_modifier(Modifier::BOLD)),
-            )
-            .right(Line::from(right).style(style))
-            .style(style),
-        area,
-    );
+    let bar = StatusBar::new()
+        .left(Line::from(left).style(style))
+        .center(
+            Line::from(format!(
+                "[{pane}]  {} / {}",
+                ks.screen().index() + 1,
+                Screen::ALL.len()
+            ))
+            .style(highlight),
+        )
+        .right(Line::from(right).style(style))
+        .style(style);
+    bar.render_ref(area, frame.buffer_mut());
+    *cached = Some(Footer { key, bar });
 }
 
 /// Every floating layer, drawn last so it sits above the screen. Toasts are

@@ -43,6 +43,8 @@ pub struct ThemePickerState {
     selected: usize,
     /// Case-insensitive name filter (empty = show all).
     query: String,
+    matches: Vec<usize>,
+    lowercase: Vec<String>,
 }
 
 impl Default for ThemePickerState {
@@ -63,6 +65,8 @@ impl ThemePickerState {
     #[must_use]
     pub fn from_themes(themes: Vec<Theme>) -> Self {
         Self {
+            matches: (0..themes.len()).collect(),
+            lowercase: themes.iter().map(|t| t.name.to_lowercase()).collect(),
             themes,
             selected: 0,
             query: String::new(),
@@ -70,22 +74,24 @@ impl ThemePickerState {
     }
 
     /// Indices into `themes` matching the current filter, in order.
-    fn matches(&self) -> Vec<usize> {
-        if self.query.is_empty() {
-            return (0..self.themes.len()).collect();
-        }
-        let q = self.query.to_lowercase();
-        self.themes
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.name.to_lowercase().contains(&q))
-            .map(|(i, _)| i)
-            .collect()
+    fn matches(&self) -> &[usize] {
+        &self.matches
     }
 
-    /// The highlighted theme, or `None` when the filter matches nothing.
-    /// The app reads this every frame and themes itself from its palette —
-    /// that *is* the live preview.
+    fn refilter(&mut self) {
+        let query = self.query.to_lowercase();
+        self.matches.clear();
+        self.matches.extend(
+            self.lowercase
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| name.contains(&query))
+                .map(|(idx, _)| idx),
+        );
+        self.selected = 0;
+    }
+
+    /// Returns the highlighted theme, or None for an empty filter result.
     #[must_use]
     pub fn selected_theme(&self) -> Option<&Theme> {
         let m = self.matches();
@@ -113,13 +119,13 @@ impl ThemePickerState {
     /// first match).
     pub fn push_filter(&mut self, c: char) {
         self.query.push(c);
-        self.selected = 0;
+        self.refilter();
     }
 
     /// Delete the last filter character (resets the highlight).
     pub fn pop_filter(&mut self) {
         self.query.pop();
-        self.selected = 0;
+        self.refilter();
     }
 
     /// The current filter text (for the app to echo if it wants).
@@ -190,7 +196,7 @@ impl Widget for ThemePicker<'_> {
         let w = area.width as usize;
 
         // Row 0: title + match count + filter.
-        let header = format!(
+        let header = rstui_core::format_inline!(
             "{}  ({})  ⌕ {}",
             self.title,
             self.state.match_count(),
@@ -198,7 +204,7 @@ impl Widget for ThemePicker<'_> {
         );
         buf.set_str(
             Position::new(area.x, area.y),
-            &clip(&header, w),
+            clip(&header, w),
             self.style.add_modifier(Modifier::BOLD),
         );
         if area.height <= 1 {
@@ -210,7 +216,7 @@ impl Widget for ThemePicker<'_> {
         let hint_y = area.bottom() - 1;
         buf.set_str(
             Position::new(area.x, hint_y),
-            &clip(hint, w),
+            clip(hint, w),
             self.style.add_modifier(Modifier::DIM),
         );
 
@@ -240,9 +246,9 @@ impl Widget for ThemePicker<'_> {
                 }
                 // Name of the previewed theme after the swatches.
                 if x + 1 < area.x + area.width {
-                    let label = format!(" {}", t.name);
+                    let label = rstui_core::format_inline!(" {}", t.name);
                     let avail = (area.x + area.width - x) as usize;
-                    buf.set_str(Position::new(x, sw_y), &clip(&label, avail), self.style);
+                    buf.set_str(Position::new(x, sw_y), clip(&label, avail), self.style);
                 }
                 list_bottom = sw_y;
             }
@@ -258,7 +264,7 @@ impl Widget for ThemePicker<'_> {
         if matches.is_empty() {
             buf.set_str(
                 Position::new(area.x, area.y + 1),
-                &clip("(no theme matches the filter)", w),
+                clip("(no theme matches the filter)", w),
                 self.style.add_modifier(Modifier::DIM),
             );
             return;
@@ -272,23 +278,22 @@ impl Widget for ThemePicker<'_> {
             let y = area.y + 1 + row as u16;
             let is_sel = offset + row == sel;
             let mark = if is_sel { "▸ " } else { "  " };
-            let line = format!("{mark}{}", self.state.themes[idx].name);
+            let line = rstui_core::format_inline!("{mark}{}", self.state.themes[idx].name);
             let st = if is_sel { self.highlight } else { self.style };
             if is_sel {
                 buf.set_style(Rect::new(area.x, y, area.width, 1), st);
             }
-            buf.set_str(Position::new(area.x, y), &clip(&line, w), st);
+            buf.set_str(Position::new(area.x, y), clip(&line, w), st);
         }
     }
 }
 
 /// Truncate `s` to `max` columns (char-wise; ASCII-safe for the matcher).
-fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_owned()
-    } else {
-        s.chars().take(max).collect()
+fn clip(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
     }
+    s.char_indices().nth(max).map_or(s, |(i, _)| &s[..i])
 }
 
 impl Theme {

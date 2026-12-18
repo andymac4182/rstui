@@ -16,6 +16,80 @@ cargo test -p rstui-kitchen-sink     # the same app, driven headless
 > Regenerate this and the other resolutions with `cargo xtask record
 > kitchen-sink` (see [Recording](recording.md)).
 
+## Chat
+
+Campfire is a local, Slack-style chat example with 10,000 channels. It
+generates and routes 50,000 messages per second across the workspace.
+It runs offline. Replies stay in memory for the life of the session.
+
+```sh
+cargo run --release -p rstui-kitchen-sink --example chat
+```
+
+| Keys | Action |
+|---|---|
+| `↑` / `↓` or `k` / `j` | Open the previous or next channel |
+| `/`, then type | Filter channels, use arrows to preview, press Enter to open |
+| `Tab` | Jump to the next unread channel |
+| `p` | Pin or unpin the active channel. At 180+ columns, open a second room to see both. |
+| `Enter` or `i` | Write a local reply, then press Enter to send |
+| `Esc` | Cancel search or composition, or quit from the channel list |
+| `PgUp` / `PgDn`, mouse wheel | Move through retained history |
+| `End` | Follow new messages |
+| `Space` | Pause or resume traffic |
+| `q` in the channel list, or `Ctrl+C` | Quit |
+
+Try `/team-9999` to jump to the last channel. At 72 columns or wider the
+channel list and message pane appear side by side. The minimum is 42×9.
+For a full-screen Mac workspace, press `p` in `#general`, then type
+`/team-9999` and press Enter. The pinned conversation follows new posts
+on the right while you write or scroll on the left. Narrowing the window
+hides the second pane until there is space again.
+
+The [reducer](../crates/rstui-kitchen-sink/examples/chat/main.rs) indexes
+channels by ID. Each channel keeps 64 recent messages in a preallocated
+ring. Posts contain up to 110 UTF-8 bytes. On a 64-bit build the 640,000
+post slots take about 83 MiB, plus channel names and indexes. When full,
+each ring evicts its oldest post. The clock carries fractional messages
+across ticks and limits each update to 4,096 messages after a stall.
+Search runs when the query changes. The [view](../crates/rstui-kitchen-sink/examples/chat/view.rs)
+draws only the visible channels and messages. When the preview, latest
+post and scroll offset are unchanged, it reuses the transcript from the
+last frame. The channel list, input and counters still update.
+
+Run the same app with `-- --bench` for a 284×92 memory benchmark,
+`-- --unpaced` for terminal throughput or `-- --paced` for a 1 ms
+terminal timer. The finite runs use 50 messages per update with every
+channel full. Add `--hot` after the mode to deliver a post to the open
+channel every frame, e.g. `-- --unpaced --hot`. Use `-- --unpaced --split` for the same load with
+`#general` pinned beside `#team-9999` on a wide display. Use
+`-- --check --split` for the allocation and timing check.
+[Benchmarking](benchmarking.md#frame-budgets) explains
+which work the counters include.
+
+To capture the walkthrough, build the release example and run
+`vhs vhs/chat.tape` from the workspace root with the
+[recording toolchain](recording.md). The output is `target/vhs/chat.gif`.
+
+## Measure scrolling
+
+The `frame_rate` example opens Rich Text → Markdown and alternates 32
+down and 32 up steps. It keeps the navigation rail and status bars visible.
+The example requests a 1 ms tick. The interactive tour keeps its own cadence.
+Press any key to end a terminal run early.
+
+```sh
+cargo run --release -p rstui-kitchen-sink --example frame_rate
+cargo run --release -p rstui-kitchen-sink --example frame_rate -- --unpaced
+cargo run --release -p rstui-kitchen-sink --example frame_rate -- --headless
+```
+
+The first two modes and the interactive examples use all available cells
+in your terminal and respond to resizing. On macOS, enter full screen in
+your terminal and use `python3 scripts/bench-pty.py --size current` to
+reproduce its grid. Headless [frame checks](benchmarking.md#frame-budgets)
+default to 284×92. Set `RSTUI_BENCH_SIZE=400x120` for a denser grid.
+
 ## It is just an `App`
 
 The kitchen sink follows the exact model the rest of the docs describe:

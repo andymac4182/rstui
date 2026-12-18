@@ -98,6 +98,7 @@ generalizes to.
   and an optional `&[u64]` sparkline series (auto-scaled).
 
 ```rust
+StatPanel::plain(value, caption) // borrowed strings
 StatPanel::new(value: impl Into<Line>)
 .caption(impl Into<Line>) .delta(impl Into<Line>) .trend(Trend)
 .sparkline(&[u64])

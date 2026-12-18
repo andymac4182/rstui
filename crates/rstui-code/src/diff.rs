@@ -297,9 +297,84 @@ pub struct Diff<'a> {
     /// whole-patch Tier-1 parse is read through it; `None` ⇒ the historical
     /// every-frame parse (byte-identical).
     syntax_cache: Option<&'a DiffSyntaxCache>,
+    cache: Option<&'a DiffCache>,
+}
+
+/// Single-entry cache of a patch's complete visual rows. Intended for
+/// repeated vertical scrolling. Memory is proportional to the laid-out
+/// patch. For one-shot previews leave this off to keep the viewport cap.
+#[derive(Debug, Default)]
+pub struct DiffCache(std::cell::RefCell<Option<CachedPatch>>);
+
+#[derive(Debug)]
+struct CachedPatch {
+    source: String,
+    options: RowOptions,
+    rows: Rc<[Line<'static>]>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RowOptions {
+    width: u16,
+    col: usize,
+    theme: DiffTheme,
+    layout: DiffLayout,
+    syntax: bool,
+    tree_sitter: bool,
+    language: Language,
+    tab_width: usize,
+    min_number_width: usize,
+}
+
+impl DiffCache {
+    /// Starts empty. Attach with [`Diff::cache`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Releases the patch, styles and laid-out rows.
+    pub fn clear(&self) {
+        self.0.take();
+    }
 }
 
 impl<'a> Diff<'a> {
+    /// Reuse complete layout across [`Self::row_count`] and render calls.
+    /// Vertical scroll and the outer style are applied after lookup.
+    #[must_use]
+    pub fn cache(mut self, cache: &'a DiffCache) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    fn cached_rows(&self, width: u16) -> Option<Rc<[Line<'static>]>> {
+        let cache = self.cache?;
+        let options = RowOptions {
+            width,
+            col: self.col,
+            theme: self.theme,
+            layout: self.layout,
+            syntax: self.syntax,
+            tree_sitter: self.tree_sitter,
+            language: self.language,
+            tab_width: self.tab_width,
+            min_number_width: self.min_number_width,
+        };
+        if let Some(slot) = cache.0.borrow().as_ref() {
+            if slot.options == options && slot.source == self.source {
+                return Some(Rc::clone(&slot.rows));
+            }
+        }
+        let rows = Rc::from(self.laid_out(width, usize::MAX));
+        cache.0.replace(Some(CachedPatch {
+            source: self.source.to_string(),
+            options,
+            rows: Rc::clone(&rows),
+        }));
+        Some(rows)
+    }
+
     /// A diff view of `source` with the default theme, no block, no scroll.
     pub fn new(source: impl Into<Cow<'a, str>>) -> Self {
         Self {
@@ -316,6 +391,7 @@ impl<'a> Diff<'a> {
             tab_width: 4,
             min_number_width: 0,
             syntax_cache: None,
+            cache: None,
         }
     }
 
@@ -561,7 +637,8 @@ impl<'a> Diff<'a> {
     pub fn lines(&self, width: u16) -> Vec<Line<'static>> {
         // The public contract is "every row" (a host measures `.len()` for
         // scroll math), so never cap here.
-        self.laid_out(width, usize::MAX)
+        self.cached_rows(width)
+            .map_or_else(|| self.laid_out(width, usize::MAX), |rows| rows.to_vec())
     }
 
     /// The number of composed rows at content `width` — the cheap accessor a
@@ -581,10 +658,8 @@ impl<'a> Diff<'a> {
     /// [`scroll`]: Diff::scroll
     #[must_use]
     pub fn row_count(&self, width: u16) -> usize {
-        // One layout pass, full (uncapped) count — the documented "every row"
-        // total, identical to `lines(width).len()` but without keeping the
-        // composed `Line`s around.
-        self.laid_out(width, usize::MAX).len()
+        self.cached_rows(width)
+            .map_or_else(|| self.laid_out(width, usize::MAX).len(), |rows| rows.len())
     }
 
     /// The composed rows, building at most `row_cap` of them (DIFF-1).
@@ -888,18 +963,23 @@ impl Widget for Diff<'_> {
         // `scroll` is a `usize` (gap K) — a patch may exceed `u16::MAX` rows;
         // `skip` past the end just paints nothing.
         let cap = self.scroll.saturating_add(inner.height as usize);
-        let rows = self.laid_out(inner.width, cap);
-        for (i, mut line) in rows
-            .into_iter()
+        let cached = self.cached_rows(inner.width);
+        let fresh;
+        let rows = match cached.as_deref() {
+            Some(rows) => rows,
+            None => {
+                fresh = self.laid_out(inner.width, cap);
+                &fresh
+            }
+        };
+        for (i, line) in rows
+            .iter()
             .skip(self.scroll)
             .take(inner.height as usize)
             .enumerate()
         {
-            // Each composed line inherits the widget base beneath its own
-            // (theme-derived) style — the same patch cascade Text uses.
-            line.style = self.style.patch(line.style);
             let row = Rect::new(inner.x, inner.y.saturating_add(i as u16), inner.width, 1);
-            line.render(row, buf);
+            line.render_with_style(row, buf, self.style);
         }
     }
 }
@@ -2196,6 +2276,39 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn cached_layout_matches_uncached_scroll_and_invalidates() {
+        let cache = DiffCache::new();
+        for src in ["@@ -1 +1 @@\n-old\n+new", "@@ -1 +1 @@\n-old\n+alt"] {
+            for width in [12, 36] {
+                for split in [DiffLayout::Unified, DiffLayout::Split] {
+                    for col in [0, 1] {
+                        let build = || Diff::new(src).layout(split).col(col);
+                        assert_eq!(
+                            build().cache(&cache).row_count(width),
+                            build().row_count(width)
+                        );
+                        let original = build().cache(&cache).cached_rows(width).unwrap();
+                        for off in 0..4 {
+                            let a = Rect::new(3, 1, width, 2);
+                            let mut expected = Buffer::empty(a);
+                            let mut actual = Buffer::empty(a);
+                            build().scroll(off).render(a, &mut expected);
+                            build().cache(&cache).scroll(off).render(a, &mut actual);
+                            assert_eq!(actual, expected);
+                            assert!(Rc::ptr_eq(
+                                &original,
+                                &build().cache(&cache).cached_rows(width).unwrap()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        cache.clear();
+        assert!(cache.0.borrow().is_none());
     }
 
     #[test]

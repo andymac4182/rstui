@@ -2,7 +2,7 @@
 //! field-anchored list of times at a fixed step when the caller-owned `open`
 //! flag is set: the time sibling of [`DatePicker`](crate::DatePicker).
 //!
-//! # A pure projection that reuses [`List`] and the [`Select`](crate::Select) idiom
+//! # A pure projection that follows [`List`](crate::List) and the [`Select`](crate::Select) idiom
 //!
 //! `TimePicker` owns no state. Like [`DatePicker`](crate::DatePicker) it does
 //! **no date math** — the selected `minute` of the day is a caller-owned `u16`
@@ -12,8 +12,8 @@
 //! open) and [`offset`](TimePicker::offset) (the list scroll). Dropping the
 //! list and committing a time are the reducer's job in `update`; the widget
 //! only ever reads — the read-only-state rule
-//! [`List`]/[`Select`](crate::Select) establish. Formatting a
-//! minute count as `HH:MM` ([`time_label`]) is clock
+//! [`List`](crate::List)/[`Select`](crate::Select) establish. Formatting a
+//! minute count as `HH:MM` ([`crate::event::time_label`]) is clock
 //! arithmetic on a caller integer, not calendar math, so it pulls in no
 //! dependency (the same line [`CalendarEvent`](crate::CalendarEvent) sits on).
 //!
@@ -23,9 +23,8 @@
 //! when the screen runs out), and it is **opaque**
 //! ([`clear_region`](rstui_core::Buffer::clear_region)d before drawing so the
 //! form behind it cannot bleed through, the [`Modal`](crate::Modal) opacity
-//! affordance) — then **reuses [`List`] wholesale** for the panel
-//! body (its scrolling, highlight bar, and totality inherited rather than
-//! re-implemented) and [`Block`] for the panel's optional frame. It is
+//! affordance). The panel formats only visible rows and uses
+//! [`Block`] for its optional frame. It is
 //! deliberately *not* a [`Modal`](crate::Modal): anchored, not centred, and
 //! sized to its time rows, exactly like [`DatePicker`](crate::DatePicker) and
 //! [`Select`](crate::Select).
@@ -36,7 +35,7 @@
 //! closed field whose `minute` is outside the
 //! [`range`](TimePicker::range) (the placeholder), an empty area, a one-cell
 //! field, an inverted range (an empty list), a panel that fits neither below
-//! nor above (clamped to the larger gap), and [`List`]'s own
+//! nor above (clamped to the larger gap), and [`List`](crate::List)'s own
 //! out-of-range clamping are all safe clips/no-ops — never a panic.
 //! [`panel`](TimePicker::panel) is an empty rect whenever the panel is not
 //! drawn, and [`minute_at`](TimePicker::minute_at) is `None` off the rows.
@@ -46,8 +45,7 @@ use std::borrow::Cow;
 use rstui_core::{Buffer, Position, Rect, Style, Widget};
 
 use crate::block::Block;
-use crate::event::{MINUTES_PER_DAY, time_label};
-use crate::list::List;
+use crate::event::{MINUTES_PER_DAY, clock};
 
 /// The right-aligned glyph marking the closed field as a time dropdown.
 const DISCLOSURE: char = '▾';
@@ -58,7 +56,7 @@ const DISCLOSURE: char = '▾';
 /// caller-owned [`offset`](TimePicker::offset) scrolls.
 const VISIBLE_ROWS: u16 = 8;
 
-/// A closed time field that drops an opaque [`List`] of times at
+/// A closed time field that drops an opaque [`List`](crate::List) of times at
 /// a step when [`open`](Self::open).
 ///
 /// Closed it is one row — the `minute` formatted as `HH:MM`
@@ -170,10 +168,10 @@ impl<'a> TimePicker<'a> {
     }
 
     /// Sets which row the open list highlights (the keyboard row while open),
-    /// forwarded straight to the internal [`List`]. Committed
+    /// applied to the visible time rows. Committed
     /// into `minute` by the reducer on `Enter` — never here.
     /// Out of range simply paints no bar (inherited from
-    /// [`List`]).
+    /// [`List`](crate::List)).
     #[must_use]
     pub fn highlight(mut self, highlight: usize) -> Self {
         self.highlight = highlight;
@@ -189,7 +187,7 @@ impl<'a> TimePicker<'a> {
     }
 
     /// Frames the open time list in `block` (forwarded to the embedded
-    /// [`List`]); does not frame the closed field (a leaf).
+    /// [`List`](crate::List)); does not frame the closed field (a leaf).
     #[must_use]
     pub fn block(mut self, block: Block<'a>) -> Self {
         self.block = Some(block);
@@ -214,7 +212,7 @@ impl<'a> TimePicker<'a> {
     }
 
     /// Sets the [`Style`] the open list patches over the highlighted row,
-    /// forwarded straight to the internal [`List`].
+    /// applied to the visible time rows.
     #[must_use]
     pub fn selected_style(mut self, style: Style) -> Self {
         self.selected_style = style;
@@ -230,32 +228,16 @@ impl<'a> TimePicker<'a> {
 
     /// The list of step times `start..=end`, as `HH:MM` labels. Empty when
     /// the range is inverted (total).
-    fn times(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        if self.range_start > self.range_end {
-            return out;
-        }
-        let step = self.step_min.max(1) as u32;
-        let mut m = self.range_start as u32;
-        let end = self.range_end as u32;
-        while m <= end {
-            out.push(time_label(m as u16));
-            m += step;
-        }
-        out
+    fn count(&self) -> usize {
+        self.range_end
+            .checked_sub(self.range_start)
+            .map_or(0, |range| 1 + usize::from(range / self.step_min.max(1)))
     }
 
-    /// How many rows the panel shows: the times, capped at
-    /// [`VISIBLE_ROWS`].
     fn visible_rows(&self) -> u16 {
-        (self.times().len() as u16).min(VISIBLE_ROWS)
+        self.count().min(usize::from(VISIBLE_ROWS)) as u16
     }
 
-    /// A [`Block`]'s constant vertical frame overhead (borders + padding).
-    ///
-    /// [`Block::inner`] is pure arithmetic, so a tall probe measures the
-    /// overhead exactly, letting the panel be sized so the inner [`List`]
-    /// shows `visible_rows` content rows.
     fn block_vertical_frame(block: Option<&Block<'_>>) -> u16 {
         block.map_or(0, |b| {
             let probe = Rect::new(0, 0, 1, u16::MAX);
@@ -307,24 +289,12 @@ impl<'a> TimePicker<'a> {
         if panel.is_empty() {
             return None;
         }
-        let row = self.list(self.times()).row_at(panel, pos)?;
-        let step = self.step_min.max(1) as u32;
-        let m = self.range_start as u32 + row as u32 * step;
-        (m <= self.range_end as u32).then_some(m as u16)
-    }
-
-    /// The configured internal [`List`] over the owned `times` (the panel
-    /// body). The labels are owned by the list (so it borrows nothing of
-    /// `self`); only the optional [`block`](Self::block) is cloned.
-    fn list(&self, times: Vec<String>) -> List<'a> {
-        let mut list = List::new(times)
-            .selected(Some(self.highlight))
-            .offset(self.offset)
-            .highlight_style(self.selected_style);
-        if let Some(block) = self.block.clone() {
-            list = list.block(block);
+        let inner = self.block.as_ref().map_or(panel, |b| b.inner(panel));
+        if !inner.contains(pos) {
+            return None;
         }
-        list
+        let row = self.offset.checked_add(usize::from(pos.y - inner.y))?;
+        (row < self.count()).then(|| self.range_start + row as u16 * self.step_min.max(1))
     }
 }
 
@@ -357,10 +327,12 @@ impl Widget for TimePicker<'_> {
 
         // A minute inside the range formats as the field text; anything else
         // falls back to the placeholder.
-        let text: Cow<'_, str> = if self.in_range() {
-            Cow::Owned(time_label(self.minute))
+        let label;
+        let text = if self.in_range() {
+            label = clock(self.minute);
+            label.as_str()
         } else {
-            self.placeholder.clone()
+            self.placeholder.as_ref()
         };
         let mut x = left;
         for ch in text.chars() {
@@ -376,8 +348,7 @@ impl Widget for TimePicker<'_> {
         if !self.open {
             return;
         }
-        let times = self.times();
-        let visible = (times.len() as u16).min(VISIBLE_ROWS);
+        let visible = self.visible_rows();
         if visible == 0 {
             // An open picker with no times is a no-op panel — total.
             return;
@@ -416,11 +387,37 @@ impl Widget for TimePicker<'_> {
 
         // Opaque: take exclusive ownership of the panel cells so background
         // content cannot bleed through (the Modal opacity technique — see the
-        // module docs for why this is NOT a Modal), then reuse `List`
+        // module docs for why this is NOT a Modal), then render the visible rows
         // wholesale so its scrolling, highlight bar, and totality are
         // inherited rather than re-implemented.
         buf.clear_region(panel);
-        self.list(times).render(panel, buf);
+        let inner = if let Some(b) = &self.block {
+            b.render_ref(panel, buf);
+            b.inner(panel)
+        } else {
+            panel
+        };
+        for (i, idx) in (self.offset..self.count())
+            .take(usize::from(inner.height))
+            .enumerate()
+        {
+            let y = inner.y + i as u16;
+            let st = if idx == self.highlight {
+                self.selected_style
+            } else {
+                Style::new()
+            };
+            buf.set_style(Rect::new(inner.x, y, inner.width, 1), st);
+            let label = clock(self.range_start + idx as u16 * self.step_min.max(1));
+            for (cell, c) in buf
+                .row_slice_mut(y, inner.x..inner.right())
+                .iter_mut()
+                .zip(label.chars())
+            {
+                cell.symbol = c;
+                cell.apply_style(st);
+            }
+        }
     }
 }
 

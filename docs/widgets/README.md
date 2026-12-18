@@ -13,6 +13,11 @@ worked reference for building your own widget crate
 - The flagship `gallery` composes **all** of them in one Elm-loop app:
   `cargo run -p rstui-widgets --example gallery`.
 
+For repeated draws, prepare stable content in the model. Use
+[`List::from_slice` and `Paragraph::from_text`](core-set.md) to borrow
+existing rows and spans. Attach a [`MarkdownCache`](rich-rendering.md#markdown)
+to reuse a document when measuring and painting a scrolling viewport.
+
 ## Reading a widget entry
 
 Each entry states: **purpose**, **companion types**, **state model** (what

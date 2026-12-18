@@ -12,6 +12,10 @@ description = "rstui hot-path benchmark runner: a dependency-free, deterministic
 [lints]
 workspace = true
 
+[features]
+# Keep allocator instrumentation out of normal timing runs.
+alloc = ["dep:rstui-devtools"]
+
 # No external dependency by design, mirroring `xtask` (ADR 0003 §7) and
 # ADR 0005: the benchmark runner must not pull a benchmarking framework.
 # Only **first-party rstui crates** + std are built here — never an external
@@ -28,3 +32,4 @@ rstui-widgets = { path = "../rstui-widgets" }
 # view→diff→flush frame cost — the bench-gap the audit flagged. First-party,
 # `rstui-core`-only crate, so "rstui code plus std" still holds.
 rstui-runtime = { path = "../rstui-runtime" }
+rstui-devtools = { path = "../rstui-devtools", optional = true }

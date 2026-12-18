@@ -3,7 +3,7 @@
 //! Deliberately tiny and dependency-free (ADR 0005). It is *not* a
 //! statistical benchmarking framework: no outlier rejection, no confidence
 //! intervals, no regression database. It runs an operation a fixed number of
-//! times and reports `min` / `median` / `mean` per iteration, which is enough
+//! times and reports `min` / `median` / `mean` / `p99` per iteration, enough
 //! to eyeball an order-of-magnitude regression in a hot path and is
 //! byte-for-byte reproducible across machines for the *shape* of the result.
 //! When real statistical rigor is needed, ADR 0005 records the criterion
@@ -11,6 +11,13 @@
 
 use std::hint::black_box;
 use std::time::Instant;
+
+#[cfg(feature = "alloc")]
+use rstui_devtools::alloc::{CountingAllocator, snapshot};
+
+#[cfg(feature = "alloc")]
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator::system();
 
 /// Benchmark loop configuration.
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +47,10 @@ impl Bench {
             let _ = black_box(&op());
         }
         let mut nanos: Vec<u64> = Vec::with_capacity(self.iters as usize);
+        // The benchmark binary runs one scenario at a time. Exclude fixture
+        // setup, warmup, sample storage, sorting and reporting from deltas.
+        #[cfg(feature = "alloc")]
+        let before = snapshot();
         for _ in 0..self.iters {
             let start = Instant::now();
             let out = op();
@@ -47,6 +58,16 @@ impl Bench {
             let _ = black_box(&out);
             nanos.push(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
         }
+        #[cfg(feature = "alloc")]
+        {
+            let delta = snapshot().delta(&before);
+            Stats {
+                allocs: delta.allocs,
+                bytes: delta.bytes,
+                ..Stats::from_nanos(nanos)
+            }
+        }
+        #[cfg(not(feature = "alloc"))]
         Stats::from_nanos(nanos)
     }
 }
@@ -60,10 +81,17 @@ pub(crate) struct Stats {
     /// noise, so the most stable number to compare across machines and runs
     /// when spotting a regression.
     pub(crate) min_ns: u64,
-    /// Median iteration (the lower-middle sample for an even count).
+    /// Median iteration (the upper-middle sample for an even count).
     pub(crate) median_ns: u64,
     /// Arithmetic mean across every measured iteration.
     pub(crate) mean_ns: u64,
+    /// Nearest-rank 99th percentile.
+    pub(crate) p99_ns: u64,
+    /// Totals across measured iterations, to avoid rounding away rare calls.
+    #[cfg(feature = "alloc")]
+    pub(crate) allocs: u64,
+    #[cfg(feature = "alloc")]
+    pub(crate) bytes: u64,
 }
 
 impl Stats {
@@ -86,6 +114,11 @@ impl Stats {
             min_ns: samples[0],
             median_ns: samples[n / 2],
             mean_ns: u64::try_from(sum / n as u128).unwrap_or(u64::MAX),
+            p99_ns: samples[n - 1 - n / 100],
+            #[cfg(feature = "alloc")]
+            allocs: 0,
+            #[cfg(feature = "alloc")]
+            bytes: 0,
         }
     }
 }
@@ -130,9 +163,17 @@ mod tests {
         let stats = Stats::from_nanos(vec![30, 10, 20, 50, 40]);
         assert_eq!(stats.samples, 5);
         assert_eq!(stats.min_ns, 10);
-        assert_eq!(stats.median_ns, 30, "median is the lower-middle sample");
+        assert_eq!(stats.median_ns, 30);
+        assert_eq!(Stats::from_nanos(vec![10, 20]).median_ns, 20);
         assert_eq!(stats.mean_ns, 30);
         assert!(stats.min_ns <= stats.median_ns);
+    }
+
+    #[test]
+    fn p99_uses_nearest_rank_including_small_samples() {
+        assert_eq!(Stats::from_nanos(vec![12]).p99_ns, 12);
+        assert_eq!(Stats::from_nanos((1..=100).rev().collect()).p99_ns, 99);
+        assert_eq!(Stats::from_nanos((1..=101).collect()).p99_ns, 100);
     }
 
     #[test]

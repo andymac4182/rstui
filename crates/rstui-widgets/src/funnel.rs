@@ -327,11 +327,11 @@ impl Widget for Funnel<'_> {
             // of being blanked out (the [`Badge`](crate::Badge) "paint only
             // your own glyphs" reasoning).
             let pct = if percent {
-                format!(" {}%", (stage.value.saturating_mul(100)) / top)
+                rstui_core::format_inline!(" {}%", (stage.value.saturating_mul(100)) / top)
             } else {
-                String::new()
+                rstui_core::format_inline!("")
             };
-            let value = format!("{}{pct}", stage.value);
+            let value = rstui_core::format_inline!("{}{pct}", stage.value);
             let label_w = stage.label.width() as u16;
             // One separator column between a non-empty label and the value.
             let gap = u16::from(label_w > 0);

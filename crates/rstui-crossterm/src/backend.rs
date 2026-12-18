@@ -58,7 +58,7 @@ use std::io::{self, Write};
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::queue;
 use crossterm::style::{
-    Attribute as CtAttribute, Color as CtColor, Colors as CtColors, Print, SetAttribute,
+    Attribute as CtAttribute, Color as CtColor, Colors as CtColors, SetAttribute,
     SetBackgroundColor, SetColors, SetForegroundColor,
 };
 use crossterm::terminal::{Clear, ClearType};
@@ -220,7 +220,14 @@ impl<W: Write> Backend for CrosstermBackend<W> {
                 fg = dfg;
                 bg = dbg;
             }
-            queue!(self.frame, Print(cell.symbol))?;
+            // Print(char) writes exactly the UTF-8 bytes. Append them directly
+            // to avoid a formatter and command dispatch for every glyph.
+            if cell.symbol.is_ascii() {
+                self.frame.push(cell.symbol as u8);
+            } else {
+                self.frame
+                    .extend_from_slice(cell.symbol.encode_utf8(&mut [0; 4]).as_bytes());
+            }
         }
 
         // Leave the terminal in a clean state for whatever is drawn next — but
@@ -231,8 +238,8 @@ impl<W: Write> Backend for CrosstermBackend<W> {
                 self.frame,
                 SetForegroundColor(CtColor::Reset),
                 SetBackgroundColor(CtColor::Reset),
-                SetAttribute(CtAttribute::Reset),
             )?;
+            write_attribute(&mut self.frame, CtAttribute::Reset)?;
             // Close the synchronized update opened on the first cell.
             self.frame.extend_from_slice(END_SYNC);
             // The single device write for the entire frame.
@@ -362,6 +369,23 @@ fn color_level_from(get: impl Fn(&str) -> Option<String>, is_tty: bool) -> Color
     }
 }
 
+// Crossterm 0.29 formats Attribute::sgr() into a fresh String. Cache each
+// finite SGR sequence on ANSI terminals. Keep native dispatch on Windows.
+fn write_attribute(w: &mut impl Write, attr: CtAttribute) -> io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        use std::sync::OnceLock;
+        static SGR: [OnceLock<String>; 32] = [const { OnceLock::new() }; 32];
+        if let Some(slot) = SGR.get(attr as usize) {
+            return w.write_all(
+                slot.get_or_init(|| SetAttribute(attr).to_string())
+                    .as_bytes(),
+            );
+        }
+    }
+    queue!(w, SetAttribute(attr))
+}
+
 /// Queues the minimal `SetAttribute` sequence to move the terminal from the
 /// `from` attribute set to `to`.
 ///
@@ -374,65 +398,65 @@ fn color_level_from(get: impl Fn(&str) -> Option<String>, is_tty: bool) -> Color
 fn write_modifier_diff(from: Modifier, to: Modifier, w: &mut impl Write) -> io::Result<()> {
     let removed = from.difference(to);
     if removed.contains(Modifier::REVERSED) {
-        queue!(w, SetAttribute(CtAttribute::NoReverse))?;
+        write_attribute(w, CtAttribute::NoReverse)?;
     }
 
     // Bold and Dim are both cleared only by resetting intensity; any of the
     // two that should remain on must then be re-applied.
     let reset_intensity = removed.contains(Modifier::BOLD) || removed.contains(Modifier::DIM);
     if reset_intensity {
-        queue!(w, SetAttribute(CtAttribute::NormalIntensity))?;
+        write_attribute(w, CtAttribute::NormalIntensity)?;
         if to.contains(Modifier::DIM) {
-            queue!(w, SetAttribute(CtAttribute::Dim))?;
+            write_attribute(w, CtAttribute::Dim)?;
         }
         if to.contains(Modifier::BOLD) {
-            queue!(w, SetAttribute(CtAttribute::Bold))?;
+            write_attribute(w, CtAttribute::Bold)?;
         }
     }
 
     if removed.contains(Modifier::ITALIC) {
-        queue!(w, SetAttribute(CtAttribute::NoItalic))?;
+        write_attribute(w, CtAttribute::NoItalic)?;
     }
     if removed.contains(Modifier::UNDERLINED) {
-        queue!(w, SetAttribute(CtAttribute::NoUnderline))?;
+        write_attribute(w, CtAttribute::NoUnderline)?;
     }
     if removed.contains(Modifier::CROSSED_OUT) {
-        queue!(w, SetAttribute(CtAttribute::NotCrossedOut))?;
+        write_attribute(w, CtAttribute::NotCrossedOut)?;
     }
     if removed.contains(Modifier::HIDDEN) {
-        queue!(w, SetAttribute(CtAttribute::NoHidden))?;
+        write_attribute(w, CtAttribute::NoHidden)?;
     }
     if removed.contains(Modifier::SLOW_BLINK) || removed.contains(Modifier::RAPID_BLINK) {
-        queue!(w, SetAttribute(CtAttribute::NoBlink))?;
+        write_attribute(w, CtAttribute::NoBlink)?;
     }
 
     let added = to.difference(from);
     if added.contains(Modifier::REVERSED) {
-        queue!(w, SetAttribute(CtAttribute::Reverse))?;
+        write_attribute(w, CtAttribute::Reverse)?;
     }
     if added.contains(Modifier::BOLD) && !reset_intensity {
-        queue!(w, SetAttribute(CtAttribute::Bold))?;
+        write_attribute(w, CtAttribute::Bold)?;
     }
     if added.contains(Modifier::ITALIC) {
-        queue!(w, SetAttribute(CtAttribute::Italic))?;
+        write_attribute(w, CtAttribute::Italic)?;
     }
     if added.contains(Modifier::UNDERLINED) {
-        queue!(w, SetAttribute(CtAttribute::Underlined))?;
+        write_attribute(w, CtAttribute::Underlined)?;
     }
     if added.contains(Modifier::DIM) && !reset_intensity {
-        queue!(w, SetAttribute(CtAttribute::Dim))?;
+        write_attribute(w, CtAttribute::Dim)?;
     }
     if added.contains(Modifier::CROSSED_OUT) {
-        queue!(w, SetAttribute(CtAttribute::CrossedOut))?;
+        write_attribute(w, CtAttribute::CrossedOut)?;
     }
     if added.contains(Modifier::HIDDEN) {
-        queue!(w, SetAttribute(CtAttribute::Hidden))?;
+        write_attribute(w, CtAttribute::Hidden)?;
     }
     if added.contains(Modifier::SLOW_BLINK) {
-        queue!(w, SetAttribute(CtAttribute::SlowBlink))?;
+        write_attribute(w, CtAttribute::SlowBlink)?;
     }
     if added.contains(Modifier::RAPID_BLINK) {
-        queue!(w, SetAttribute(CtAttribute::RapidBlink))?;
+        write_attribute(w, CtAttribute::RapidBlink)?;
     }
     Ok(())
 }
@@ -440,6 +464,7 @@ fn write_modifier_diff(from: Modifier, to: Modifier, w: &mut impl Write) -> io::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::style::Print;
 
     /// Encodes a crossterm command sequence into a byte buffer so a test can
     /// state its expectation in crossterm terms (robust to the exact escape
@@ -483,7 +508,7 @@ mod tests {
 
     #[test]
     fn single_cell_emits_move_attrs_colors_print_then_reset() {
-        let c = cell('x', Color::Red, Color::Blue, Modifier::BOLD);
+        let c = cell('┌', Color::Red, Color::Blue, Modifier::BOLD);
         let mut backend = CrosstermBackend::new(Vec::new());
         backend.draw([(Position::new(2, 3), &c)]).unwrap();
 
@@ -493,7 +518,7 @@ mod tests {
                 MoveTo(2, 3),
                 SetAttribute(CtAttribute::Bold),
                 SetColors(CtColors::new(CtColor::DarkRed, CtColor::DarkBlue)),
-                Print('x'),
+                Print('┌'),
                 SetForegroundColor(CtColor::Reset),
                 SetBackgroundColor(CtColor::Reset),
                 SetAttribute(CtAttribute::Reset),

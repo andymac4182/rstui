@@ -127,25 +127,20 @@ impl<'a> Suggestions<'a> {
     /// [`SuggestionIntent::Pick(offset + i)`](SuggestionIntent::Pick).
     #[must_use]
     pub fn pill_rects(&self, area: Rect) -> Vec<Rect> {
-        if area.is_empty() {
-            return Vec::new();
-        }
-        let y = area.top();
-        let right = area.right();
+        self.pills(area).map(|(rect, _)| rect).collect()
+    }
+
+    fn pills(&self, area: Rect) -> impl Iterator<Item = (Rect, &str)> {
         let mut x = area.left();
-        let mut rects = Vec::new();
-        for label in self.items.iter().skip(self.offset) {
-            let pill_w = (label.chars().count() as u16).saturating_add(2);
-            if x.saturating_add(pill_w) > right {
-                break;
+        self.items.iter().skip(self.offset).map_while(move |label| {
+            let width = u16::try_from(label.chars().count().saturating_add(2)).ok()?;
+            if area.is_empty() || width > area.right().saturating_sub(x) {
+                return None;
             }
-            rects.push(Rect::new(x, y, pill_w, 1));
-            x = x.saturating_add(pill_w).saturating_add(self.gap);
-            if x >= right {
-                break;
-            }
-        }
-        rects
+            let rect = Rect::new(x, area.top(), width, 1);
+            x = rect.right().saturating_add(self.gap);
+            Some((rect, label.as_str()))
+        })
     }
 }
 
@@ -156,9 +151,8 @@ impl Widget for Suggestions<'_> {
         }
         buf.set_style(area, self.style);
         let pill_style = self.style.patch(self.pill_style);
-        let rects = self.pill_rects(area);
-        for (rect, label) in rects.iter().zip(self.items.iter().skip(self.offset)) {
-            buf.set_style(*rect, pill_style);
+        for (rect, label) in self.pills(area) {
+            buf.set_style(rect, pill_style);
             let mut x = rect.left().saturating_add(1);
             for ch in label.chars() {
                 buf.set_cell(Position::new(x, rect.top()), ch, pill_style);

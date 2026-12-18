@@ -441,7 +441,7 @@ impl Widget for TraceWaterfall<'_> {
             // A right-aligned ` {duration}` after the bar, only if it fits
             // entirely inside the bar area (the integer is opaque — no unit).
             if duration_labels {
-                let text = format!(" {duration}", duration = span.duration);
+                let text = rstui_core::format_inline!(" {duration}", duration = span.duration);
                 let label_w = text.chars().count() as u16;
                 if label_w <= bar_w {
                     let label_x0 = span_right.saturating_sub(label_w);
@@ -449,7 +449,7 @@ impl Widget for TraceWaterfall<'_> {
                     if is_selected {
                         label_style = label_style.patch(selected_style);
                     }
-                    stamp_line(buf, &Line::raw(text), label_style, label_x0, y, span_right);
+                    crate::stamp_label(buf, &text, label_style, label_x0, y, span_right);
                 }
             }
         }

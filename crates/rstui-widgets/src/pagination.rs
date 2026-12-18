@@ -138,16 +138,15 @@ impl Pagination {
 
     /// The sorted set of zero-based page indices the strip shows: the first,
     /// the last, and `siblings` either side of the (clamped) current page.
-    fn shown(&self, page: usize) -> Vec<usize> {
+    fn shown(&self, page: usize) -> impl Iterator<Item = usize> {
         let last = self.page_count - 1;
         let lo = page.saturating_sub(self.siblings);
-        let hi = (page + self.siblings).min(last);
-        let mut idx: Vec<usize> = (lo..=hi).collect();
-        idx.push(0);
-        idx.push(last);
-        idx.sort_unstable();
-        idx.dedup();
-        idx
+        let hi = page.saturating_add(self.siblings).min(last);
+        (lo > 0)
+            .then_some(0)
+            .into_iter()
+            .chain(lo..=hi)
+            .chain((hi < last).then_some(last))
     }
 }
 

@@ -135,17 +135,17 @@ impl<'a> Flow<'a> {
     /// to a zero-area rect (it simply does not render) — never a panic.
     #[must_use]
     pub fn layout(&self, area: Rect) -> Vec<Rect> {
-        let mut rects = Vec::with_capacity(self.items.len());
-        if area.is_empty() {
-            // One zero-area slot per item: total, and still positional.
-            rects.resize(self.items.len(), Rect::new(area.x, area.y, 0, 0));
-            return rects;
-        }
+        self.slots(area).collect()
+    }
 
+    fn slots(&self, area: Rect) -> impl Iterator<Item = Rect> + '_ {
         let mut x = area.left();
         let mut y = area.top();
         let mut row_start = true;
-        for line in &self.items {
+        self.items.iter().map(move |line| {
+            if area.is_empty() {
+                return Rect::new(area.x, area.y, 0, 0);
+            }
             // A Line is one visual row, so the packed width is its display
             // width, clamped to u16 then to the row (a wider item is clipped
             // and takes a row of its own).
@@ -164,11 +164,10 @@ impl<'a> Flow<'a> {
             }
 
             let slot = Rect::new(x, y, item_w, 1).intersection(area);
-            rects.push(slot);
             x = x.saturating_add(item_w);
             row_start = false;
-        }
-        rects
+            slot
+        })
     }
 }
 
@@ -177,8 +176,8 @@ impl Widget for Flow<'_> {
         if area.is_empty() {
             return;
         }
-        let slots = self.layout(area);
-        for (line, slot) in self.items.iter().zip(&slots) {
+        let slots = self.slots(area);
+        for (line, slot) in self.items.iter().zip(slots) {
             if slot.is_empty() {
                 continue;
             }

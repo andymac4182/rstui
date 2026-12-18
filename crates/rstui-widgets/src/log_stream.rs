@@ -735,7 +735,7 @@ mod tests {
 
         // Message glyph "M": base bg, message_style underline, span fg wins.
         let m = (0..30)
-            .map(|x| buf.get(Position::new(x, 0)).unwrap().clone())
+            .map(|x| *buf.get(Position::new(x, 0)).unwrap())
             .find(|c| c.symbol == 'M')
             .unwrap();
         assert_eq!(m.fg, Color::Cyan);

@@ -86,6 +86,10 @@ fn build_artifacts(root: &Path) -> bool {
     println!("xtask record: building examples + kitchen-sink…");
     cargo(root, &["build", "-p", "rstui-widgets", "--examples"])
         && cargo(root, &["build", "-p", "rstui-kitchen-sink"])
+        && cargo(
+            root,
+            &["build", "-p", "rstui-kitchen-sink", "--example", "chat"],
+        )
         && cargo(root, &["build", "-p", "rstui-crossterm", "--examples"])
 }
 

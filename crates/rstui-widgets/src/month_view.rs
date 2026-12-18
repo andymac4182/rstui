@@ -51,8 +51,6 @@
 //! narrow or short for the grid, and out-of-range or back-to-front events are
 //! all clamped/clipped/ignored — never a panic.
 
-use std::borrow::Cow;
-
 use rstui_core::{Buffer, Color, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -392,24 +390,11 @@ impl<'a> MonthView<'a> {
         }
         let chip_row = usize::from(rel - 1);
         let axis_day = self.first_day + i64::from(dom) - 1;
-        let (rows, _hidden) = self.cell_chips(axis_day, geo.cell_h);
-
-        if chip_row < rows.len() {
-            // A chip occupies its whole row inside the cell's text columns.
-            if pos.x >= cell_x && pos.x < cell_x + geo.cell_w {
-                return Some(rows[chip_row].id());
-            }
+        let (mut rows, _) = self.cell_chips(axis_day, geo.cell_h);
+        if pos.x >= cell_x && pos.x < cell_x + geo.cell_w {
+            return rows.nth(chip_row).map(CalendarEvent::id);
         }
         None
-    }
-
-    /// The events covering caller-axis `axis_day`, in stable input order — the
-    /// order render lays chips out in.
-    fn chips_for(&self, axis_day: i64) -> Vec<&CalendarEvent<'a>> {
-        self.events
-            .iter()
-            .filter(|e| e.covers_day(axis_day))
-            .collect()
     }
 
     /// The single source of truth for a day cell's stacked rows: the events
@@ -420,29 +405,27 @@ impl<'a> MonthView<'a> {
     /// Render and [`event_at`](Self::event_at) both resolve through this so a
     /// click maps to exactly the chip the paint drew (see the
     /// [module docs](self)).
-    fn cell_chips(&self, axis_day: i64, cell_h: u16) -> (Vec<&CalendarEvent<'a>>, usize) {
-        let day_events = self.chips_for(axis_day);
-        let (spanning, single): (Vec<_>, Vec<_>) = day_events
-            .into_iter()
-            .partition(|e| e.multi_day() || e.all_day());
-
+    fn cell_chips(
+        &self,
+        axis_day: i64,
+        cell_h: u16,
+    ) -> (impl Iterator<Item = &CalendarEvent<'a>>, usize) {
+        let events = self.events.iter().filter(move |e| e.covers_day(axis_day));
+        let total = events.clone().count();
         let max_chips = self.max_chips_for(cell_h);
-        // Rows below the day number available for chips + an optional footer.
         let body_rows = cell_h.saturating_sub(1);
-        let total = spanning.len() + single.len();
-        let chip_cap = max_chips.min(body_rows) as usize;
-        // A footer is needed when not every event fits; it then costs one row.
-        let overflow = total > chip_cap;
-        let chip_rows = if overflow {
+        let cap = usize::from(max_chips.min(body_rows));
+        let visible = if total > cap {
             usize::from(body_rows.saturating_sub(1).min(max_chips))
         } else {
-            chip_cap
+            cap
         };
-
-        let rows: Vec<&CalendarEvent<'a>> =
-            spanning.into_iter().chain(single).take(chip_rows).collect();
-        let hidden = total.saturating_sub(rows.len());
-        (rows, hidden)
+        let spanning = events.clone().filter(|e| e.multi_day() || e.all_day());
+        let single = events.filter(|e| !e.multi_day() && !e.all_day());
+        (
+            spanning.chain(single).take(visible),
+            total.saturating_sub(visible),
+        )
     }
 
     /// Chips per cell before the "+N more" footer: the caller's
@@ -648,7 +631,7 @@ impl Widget for MonthView<'_> {
             let (rows, hidden) = self.cell_chips(axis_day, geo.cell_h);
 
             let chip_top = cell_y.saturating_add(1);
-            for (r, e) in rows.iter().enumerate() {
+            for (r, e) in rows.enumerate() {
                 let y = chip_top.saturating_add(r as u16);
                 if y >= bottom || y >= cell_y + geo.cell_h {
                     break;
@@ -671,15 +654,11 @@ impl Widget for MonthView<'_> {
                 } else {
                     // A chip: a leading 12h time marker then the title.
                     let st = tint(grid, e.color());
-                    let label: Cow<str> = if e.all_day() {
-                        Cow::Borrowed(e.title())
-                    } else {
-                        Cow::Owned(format!(
-                            "{} {}",
-                            crate::event::time_label_12h(e.start_min()),
-                            e.title()
-                        ))
-                    };
+                    let label = rstui_core::format_inline!(
+                        "{} {}",
+                        crate::event::clock_12h(e.start_min()),
+                        e.title()
+                    );
                     put(buf, &label, st, cell_x, y, cell_right);
                 }
             }
@@ -689,7 +668,14 @@ impl Widget for MonthView<'_> {
             if hidden > 0 {
                 let foot_y = cell_y + geo.cell_h.saturating_sub(1);
                 if foot_y < bottom && foot_y > cell_y {
-                    put(buf, &format!("+{hidden}"), grid, cell_x, foot_y, cell_right);
+                    put(
+                        buf,
+                        &rstui_core::format_inline!("+{hidden}"),
+                        grid,
+                        cell_x,
+                        foot_y,
+                        cell_right,
+                    );
                 }
             }
         }
@@ -707,7 +693,8 @@ impl MonthView<'_> {
         let span = (cell_w * 7).min(inner.width);
 
         // Row 0: "<Month> <year>", centred over the grid span.
-        let header = format!("{} {}", MONTH_NAMES[(month - 1) as usize], self.year);
+        let header =
+            rstui_core::format_inline!("{} {}", MONTH_NAMES[(month - 1) as usize], self.year);
         let hw = (header.chars().count() as u16).min(span);
         put(
             buf,

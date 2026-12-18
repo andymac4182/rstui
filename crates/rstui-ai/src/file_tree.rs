@@ -13,7 +13,7 @@
 //! expanded) and a caller-owned [`selected`](FileTree::selected) /
 //! [`offset`](FileTree::offset).
 //!
-//! It **reuses** [`Tree`]/[`TreeItem`]
+//! It reuses [`Tree::render_span_rows`]
 //! — it does not reinvent indentation/markers — adding only a folder/file
 //! glyph per row. Selection/expansion are the reducer's (splice children in
 //! on expand, the documented recipe); the host hit-tests a row against the
@@ -25,7 +25,7 @@
 //! empty tree, and an out-of-range selection are all safe — never a panic.
 
 use rstui_core::{Buffer, Rect, Style, Widget};
-use rstui_widgets::{Block, Tree, TreeGuides, TreeItem};
+use rstui_widgets::{Block, Tree, TreeGuides};
 
 /// One visible node of a [`FileTree`]: a name at an indentation `depth`, a
 /// file or an (open/closed) folder.
@@ -174,20 +174,18 @@ impl Widget for FileTree<'_> {
         if area.is_empty() {
             return;
         }
-        let items: Vec<TreeItem<'static>> = self
-            .nodes
-            .iter()
-            .map(|node| {
-                let label = format!("{}{}", node.glyph(), node.name);
-                let item = TreeItem::new(node.depth, label);
-                if node.is_dir {
-                    item.expandable(node.expanded)
-                } else {
-                    item
-                }
-            })
-            .collect();
-        let mut tree = Tree::new(items)
+        let rows = self.nodes.iter().map(|node| {
+            (
+                node.depth,
+                node.is_dir.then_some(node.expanded),
+                [
+                    rstui_core::Span::raw(node.glyph()),
+                    rstui_core::Span::raw(node.name.as_str()),
+                ],
+            )
+        });
+        let mut tree = Tree::default()
+            .indent(2)
             .guides(TreeGuides::Lines)
             .style(self.style)
             .highlight_style(self.highlight_style)
@@ -196,7 +194,7 @@ impl Widget for FileTree<'_> {
         if let Some(block) = self.block {
             tree = tree.block(block);
         }
-        tree.render(area, buf);
+        tree.render_span_rows(area, buf, rows);
     }
 }
 

@@ -379,16 +379,16 @@ impl Widget for Candlestick<'_> {
 
 /// A compact decimal label for a price-axis tick: an integer when whole, two
 /// decimals otherwise (trimmed of trailing zeros), with no thousands grouping.
-fn fmt_price(value: f64) -> String {
+fn fmt_price(value: f64) -> rstui_core::InlineText {
     if !value.is_finite() {
-        return "·".to_string();
+        return rstui_core::format_inline!("·");
     }
     if value.fract() == 0.0 {
-        return format!("{value:.0}");
+        return rstui_core::format_inline!("{value:.0}");
     }
-    let s = format!("{value:.2}");
+    let s = rstui_core::format_inline!("{value:.2}");
     let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-    trimmed.to_string()
+    rstui_core::format_inline!("{trimmed}")
 }
 
 #[cfg(test)]

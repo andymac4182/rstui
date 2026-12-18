@@ -125,6 +125,13 @@ pub fn message_body_markdown(message: &UiMessage) -> String {
         .join("\n\n")
 }
 
+pub(crate) fn body_source(message: &UiMessage) -> std::borrow::Cow<'_, str> {
+    match message.parts.as_slice() {
+        [UiPart::Text { text, .. }] => std::borrow::Cow::Borrowed(text),
+        _ => std::borrow::Cow::Owned(message_body_markdown(message)),
+    }
+}
+
 /// One chat turn rendered as a pure projection of a borrowed
 /// [`UiMessage`]: a role line then the body parts.
 ///
@@ -213,13 +220,31 @@ impl<'a> Message<'a> {
 
     /// The role line [`Line`]: `▸ You` / `▸ Assistant` / `▸ System`,
     /// accented per [`Role`].
-    fn role_line(&self, base: Style) -> Line<'static> {
+    pub(crate) fn draw_body(&self, area: Rect, buf: &mut Buffer, scroll: u16) {
+        if let Some(rows) = self.cache.and_then(|c| c.rows(self.message, area.width)) {
+            for (y, line) in (area.top()..area.bottom()).zip(rows.iter().skip(scroll as usize)) {
+                line.render_with_style(Rect::new(area.x, y, area.width, 1), buf, self.style);
+            }
+        } else {
+            Markdown::new(body_source(self.message))
+                .style(self.style)
+                .scroll(scroll)
+                .render(area, buf);
+        }
+    }
+
+    fn draw_role(&self, base: Style, area: Rect, buf: &mut Buffer) {
         let role = self.message.role;
         let accent = base.fg(role_color(role)).add_modifier(Modifier::BOLD);
-        Line::from(vec![
-            Span::styled("▸ ", base.add_modifier(Modifier::DIM)),
-            Span::styled(role_label(role), accent),
-        ])
+        Line::render_spans(
+            &[
+                Span::styled("▸ ", base.add_modifier(Modifier::DIM)),
+                Span::styled(role_label(role), accent),
+            ],
+            area,
+            buf,
+            Style::new(),
+        )
     }
 }
 
@@ -232,7 +257,7 @@ impl Widget for Message<'_> {
         buf.set_style(area, base);
 
         let role_row = Rect::new(area.left(), area.top(), area.width, 1);
-        self.role_line(base).render(role_row, buf);
+        self.draw_role(base, role_row, buf);
 
         if area.height < 2 {
             return;
@@ -243,9 +268,7 @@ impl Widget for Message<'_> {
             area.width,
             area.height.saturating_sub(1),
         );
-        Markdown::new(message_body_markdown(self.message))
-            .style(base)
-            .render(body, buf);
+        self.draw_body(body, buf, 0);
     }
 }
 
@@ -371,13 +394,13 @@ impl MessageBranch {
     }
 
     /// The `‹ n/m ›` text (`‹ 0/0 ›` when there are no branches).
-    fn label(&self) -> String {
+    fn label(&self) -> rstui_core::InlineText {
         let shown = if self.state.total == 0 {
             0
         } else {
             self.state.current + 1
         };
-        format!("‹ {shown}/{} ›", self.state.total)
+        rstui_core::format_inline!("‹ {shown}/{} ›", self.state.total)
     }
 }
 
@@ -386,7 +409,7 @@ impl Widget for MessageBranch {
         if area.is_empty() {
             return;
         }
-        Line::styled(self.label(), self.style).render(area, buf);
+        Line::render_spans(&[Span::raw(self.label().as_str())], area, buf, self.style);
     }
 }
 

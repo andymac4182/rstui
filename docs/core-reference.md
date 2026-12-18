@@ -118,7 +118,11 @@ Layout::new(dir, constraints) / Layout::vertical(cs) / Layout::horizontal(cs)
 .horizontal_margin(n) .vertical_margin(n) .spacing(n)
 .split(area) -> Vec<Rect>
 .areas::<N>(area) -> [Rect; N]      // destructure into a fixed array
+.for_each_rect(area, |rect| { ... }) // visit in order without collecting
 ```
+
+Layouts store up to four constraints inline. Keep larger layouts in the
+model to amortize their construction. `split` returns an owned vector.
 
 The resolution algorithm (documented and reproducible): reserve spacing →
 resolve fixed constraints and `Min` floors → distribute leftover by weight →
@@ -155,6 +159,7 @@ buf.set_str(pos, text, style) -> Position      // clips at right edge
 buf.set_style(area, style)                     // restyle a region
 buf.clear_region(area)                         // the opaque-overlay primitive
 
+buf.blit(&other, source_rect, dest_position) // row copies clipped at both ends
 buf.reset() / buf.resize(area)
 buf.diff(&previous) -> Vec<(Position, &Cell)>  // changed cells only
 ```
@@ -162,6 +167,8 @@ buf.diff(&previous) -> Vec<(Position, &Cell)>  // changed cells only
 `clear_region` is what makes modals/drawers/popovers opaque: blank the overlay
 rect, then render the overlay into it. `diff` is what makes rendering cheap:
 the terminal only receives the cells that changed since last frame.
+`Terminal::flush` streams equal-sized frame changes directly to the
+backend. Use `Buffer::diff` when you need to collect the changes into a vector.
 
 ## Backend
 
@@ -201,6 +208,7 @@ frame.size() -> Size
 frame.count() -> usize        // zero-based frame number: the animation clock
 frame.buffer_mut() -> &mut Buffer
 frame.render_widget(widget, area)
+frame.reuse_region(area) -> bool
 frame.set_cursor_position(pos)
 
 struct Terminal<B: Backend> { /* two buffers, front/back */ }
@@ -216,6 +224,12 @@ closure → diff against the previous buffer → send the diff to the backend �
 position/hide the cursor → flush → swap buffers. `frame.count()` is the
 deterministic animation clock that `Spinner`, `Skeleton` and friends project
 (no wall clock anywhere).
+
+`Frame::reuse_region` copies a region from the previous presented frame.
+Use it only if the content, styles and any overlays are unchanged. Draw
+normally when it returns `false`, including on first paint, resize or clear.
+Call it last to also skip comparisons in that region. Later writes through
+`buffer_mut` or `render_widget` restore the full comparison.
 
 ## Event
 
@@ -291,6 +305,20 @@ zero-area `area` by returning early, and snapshot-test against `TestBackend`.
 Every widget in [`rstui-widgets`](widgets/README.md) is a worked example of
 this and nothing more.
 
+### Caching an opaque panel
+
+Keep one `WidgetCache<K>` in the model for each panel. Its key should
+cover content revision, theme, focus, scroll and every other visual input.
+The cache automatically checks the area and destination clip. On a miss
+it renders to an empty buffer, so the panel must supply its own background.
+A hit copies the raster without calling the builder. `clear()` frees it.
+
+```rust
+cache.render((revision, theme_id), panel, frame.buffer_mut(), || {
+    Mermaid::new(source.as_str())
+});
+```
+
 ## Text
 
 `module rstui_core::text`. The styled-text model.
@@ -302,6 +330,9 @@ Span::raw(s) / ::styled(s, style) / .style(s) / .patch_style(s) / .width()
 struct Line<'a> { style: Style, alignment: Option<Alignment>, spans: Vec<Span> }
 Line::raw(s) / ::styled(s, style) / .spans(iter) / .push_span(s)
 .style(s) .alignment(a) .left_aligned() .centered() .right_aligned() .width()
+Line::from_cells(cells)                // own one span per run of equal styles
+Line::render_spans(&spans, area, &mut buf, base) // accepts a stack array
+line.render_with_style(area, &mut buf, base) // borrow the line, inherit base beneath its style
 
 struct Text<'a> { style: Style, alignment: Option<Alignment>, lines: Vec<Line> }
 Text::raw(s)   // splits on '\n'
@@ -313,6 +344,11 @@ Text::raw(s)   // splits on '\n'
 `Span`, `Line` and `Text` all implement `Widget` and `Styled` (so `Stylize`
 shorthands apply). Many widgets accept `impl Into<Line>` / `impl Into<Text>`,
 so `"plain"`, a styled `Span`, or a multi-span `Line` are all valid arguments.
+
+Use `rstui_core::format_inline!("row {index}")` for short labels. Borrow its
+`as_str()` while drawing. `InlineText` holds 128 UTF-8 bytes by default and
+spills to a string on overflow. `InlineText::<256>::new(format_args!(...))`
+changes the inline capacity.
 
 ## TextEdit
 

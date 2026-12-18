@@ -124,32 +124,28 @@ impl<'a> StatusBar<'a> {
     }
 }
 
-/// Flattens `line` into per-column `(char, Style)` cells, resolving each glyph
-/// through the base → line → span cascade (identical to `List`'s rule).
-fn cells<'a>(line: &Line<'a>, base: Style) -> Vec<(char, Style)> {
+/// Stream styled glyphs so a redraw needs no temporary segment buffers.
+fn cells<'a>(line: &'a Line<'_>, base: Style) -> impl Iterator<Item = (char, Style)> + 'a {
     let line_base = base.patch(line.style);
-    let mut out = Vec::new();
-    for span in &line.spans {
-        let span_style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            out.push((ch, span_style));
-        }
-    }
-    out
+    line.spans.iter().flat_map(move |span| {
+        let style = line_base.patch(span.style);
+        span.content.chars().map(move |ch| (ch, style))
+    })
 }
 
 impl Widget for StatusBar<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf);
+    }
+}
+
+impl StatusBar<'_> {
+    /// Draws a prepared status bar by reference, reusing the segment labels.
+    pub fn render_ref(&self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
-        let StatusBar {
-            left,
-            center,
-            right,
-            style,
-        } = self;
-
+        let style = self.style;
         let y = area.top();
         let x0 = area.left();
         let width = area.width as usize;
@@ -158,28 +154,31 @@ impl Widget for StatusBar<'_> {
         // (List's selection-bar idiom); segment glyphs layer on top.
         buf.set_style(Rect::new(x0, y, area.width, 1), style);
 
-        let left = cells(&left, style);
-        let center = cells(&center, style);
-        let right = cells(&right, style);
+        let right_width = self.right.width();
+        let center_width = self.center.width();
 
         // Right is anchored to the right edge and drawn first. When it is too
         // wide for the bar its **tail** is kept (the rightmost glyphs — the
         // `Col 12` of `Ln 128, Col 12`, which is what the user reads), not its
         // head: skip the overflow prefix so the right edge stays intact.
-        let right_len = right.len().min(width);
+        let right_len = right_width.min(width);
         let right_start = width - right_len; // column index within the area
-        let right_skip = right.len().saturating_sub(right_len);
-        for (i, (ch, st)) in right.iter().skip(right_skip).take(right_len).enumerate() {
+        let right_skip = right_width.saturating_sub(right_len);
+        for (i, (ch, st)) in cells(&self.right, style)
+            .skip(right_skip)
+            .take(right_len)
+            .enumerate()
+        {
             let col = x0.saturating_add((right_start + i) as u16);
-            buf.set_cell(Position::new(col, y), *ch, *st);
+            buf.set_cell(Position::new(col, y), ch, st);
         }
 
         // Left is clipped *before* the right segment so it never overlaps it.
         let left_limit = right_start; // exclusive column (within the area)
-        let left_len = left.len().min(left_limit);
-        for (i, (ch, st)) in left.iter().take(left_len).enumerate() {
+        let left_len = self.left.width().min(left_limit);
+        for (i, (ch, st)) in cells(&self.left, style).take(left_len).enumerate() {
             let col = x0.saturating_add(i as u16);
-            buf.set_cell(Position::new(col, y), *ch, *st);
+            buf.set_cell(Position::new(col, y), ch, st);
         }
 
         // Centre is centred in the *full* width, then clamped into the gap
@@ -187,15 +186,15 @@ impl Widget for StatusBar<'_> {
         // it can never overwrite the anchored segments.
         let gap_start = left_len;
         let gap_end = right_start;
-        if gap_end > gap_start && !center.is_empty() {
+        if gap_end > gap_start && center_width > 0 {
             let gap = gap_end - gap_start;
-            let c_len = center.len().min(gap);
+            let c_len = center_width.min(gap);
             // Ideal centred start in the full width, then clamped to the gap.
-            let ideal = width.saturating_sub(center.len()) / 2;
+            let ideal = width.saturating_sub(center_width) / 2;
             let start = ideal.clamp(gap_start, gap_end - c_len);
-            for (i, (ch, st)) in center.iter().take(c_len).enumerate() {
+            for (i, (ch, st)) in cells(&self.center, style).take(c_len).enumerate() {
                 let col = x0.saturating_add((start + i) as u16);
-                buf.set_cell(Position::new(col, y), *ch, *st);
+                buf.set_cell(Position::new(col, y), ch, st);
             }
         }
     }

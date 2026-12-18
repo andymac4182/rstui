@@ -210,17 +210,58 @@ impl From<u16> for Constraint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     direction: Direction,
-    constraints: Vec<Constraint>,
+    constraints: Constraints,
     horizontal_margin: u16,
     vertical_margin: u16,
     spacing: u16,
+}
+
+// Most views build two- or three-way splits inline. Keep those constraints
+// with the layout even when the app constructs a fresh layout on each draw.
+const INLINE_CONSTRAINTS: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Constraints {
+    Inline([Constraint; INLINE_CONSTRAINTS], usize),
+    Heap(Vec<Constraint>),
+}
+
+impl FromIterator<Constraint> for Constraints {
+    fn from_iter<I: IntoIterator<Item = Constraint>>(items: I) -> Self {
+        let mut items = items.into_iter();
+        if items.size_hint().0 > INLINE_CONSTRAINTS {
+            return Self::Heap(items.collect());
+        }
+        let mut data = [Constraint::Length(0); INLINE_CONSTRAINTS];
+        for (i, slot) in data.iter_mut().enumerate() {
+            let Some(item) = items.next() else {
+                return Self::Inline(data, i);
+            };
+            *slot = item;
+        }
+        match items.next() {
+            None => Self::Inline(data, INLINE_CONSTRAINTS),
+            Some(next) => Self::Heap(data.into_iter().chain([next]).chain(items).collect()),
+        }
+    }
+}
+
+impl std::ops::Deref for Constraints {
+    type Target = [Constraint];
+
+    fn deref(&self) -> &[Constraint] {
+        match self {
+            Self::Inline(data, len) => &data[..*len],
+            Self::Heap(data) => data,
+        }
+    }
 }
 
 impl Default for Layout {
     fn default() -> Self {
         Self {
             direction: Direction::Vertical,
-            constraints: Vec::new(),
+            constraints: Constraints::from_iter([]),
             horizontal_margin: 0,
             vertical_margin: 0,
             spacing: 0,
@@ -345,7 +386,7 @@ impl Layout {
     /// pushes into a `Vec`, [`areas`](Self::areas) writes into a stack array,
     /// and neither path allocates here (the scratch is stack-backed for the
     /// small-N common case via `ScratchBuf`).
-    fn for_each_rect(&self, area: Rect, mut emit: impl FnMut(Rect)) {
+    pub fn for_each_rect(&self, area: Rect, mut emit: impl FnMut(Rect)) {
         let n = self.constraints.len();
         if n == 0 {
             return;
@@ -777,6 +818,16 @@ mod tests {
             .margin(2)
             .split(Rect::new(0, 0, 20, 20));
         assert_eq!(r, vec![Rect::new(2, 2, 16, 16)]);
+    }
+
+    #[test]
+    fn inline_constraints_spill_for_unknown_length_iterators() {
+        for n in 0..=8 {
+            let exact = Layout::horizontal((0..n).map(Constraint::Length));
+            let filtered = Layout::horizontal((0..n).filter(|_| true).map(Constraint::Length));
+            assert_eq!(exact, filtered);
+            assert_eq!(exact.constraints.len(), usize::from(n));
+        }
     }
 
     #[test]

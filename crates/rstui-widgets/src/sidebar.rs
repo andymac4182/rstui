@@ -19,9 +19,9 @@
 //! A sidebar is an in-layout navigation pane, **not** a float over unrelated
 //! content, so — unlike [`Modal`](crate::Modal)/[`Menu`](crate::Menu) — it does
 //! **not** [`clear_region`](rstui_core::Buffer::clear_region); it draws into
-//! the area it is laid out in like any container. Each item is projected to one
-//! [`Line`] (the icon, a space, then the label when expanded; just the icon —
-//! or the label's first character as a fallback — when collapsed) and handed to
+//! the area it is laid out in like any container. Each item projects a borrowed
+//! row (the icon, a space, then the label when expanded; just the icon —
+//! or the label's first character as a fallback — when collapsed) for
 //! an internal [`List`], so scrolling ([`offset`](Sidebar::offset)), the
 //! full-row selection bar, the optional framing [`Block`], and totality are
 //! **inherited**, never re-implemented — the same wholesale reuse
@@ -36,10 +36,10 @@
 //! glyph), and a rail narrower than its labels (clipped by `List`) are all safe
 //! clips/no-ops — never a panic.
 
-use rstui_core::{Buffer, Line, Rect, Span, Style, Widget};
+use rstui_core::{Buffer, Line, Rect, Style, Widget};
 
 use crate::block::Block;
-use crate::list::List;
+use crate::list::{List, ListRow};
 
 /// The glyph a collapsed [`SidebarItem::group`] header is shown as in the
 /// narrow rail (a label is meaningless one character wide, so a divider keeps
@@ -225,81 +225,53 @@ impl<'a> Sidebar<'a> {
         self
     }
 
-    /// Projects one [`SidebarItem`] to its [`Line`] row: a group header is its
-    /// label (a divider rule when collapsed); a normal item is `icon label`
-    /// expanded, or just the icon (or the label's first character) collapsed.
-    fn row(&self, item: &SidebarItem<'a>) -> Line<'a> {
+    fn row(&self, item: &'a SidebarItem<'a>) -> ListRow<'a> {
+        let label = (!self.collapsed).then_some(item.label.spans.as_slice());
         if item.is_group {
-            if self.collapsed {
-                return Line::raw(COLLAPSED_GROUP_RULE.to_string()).style(self.group_style);
-            }
-            return item
-                .label
-                .clone()
-                .style(item.label.style.patch(self.group_style));
+            return ListRow {
+                hint: None,
+                separator: None,
+                style: if self.collapsed {
+                    self.group_style
+                } else {
+                    item.label.style.patch(self.group_style)
+                },
+                icon: self.collapsed.then_some(COLLAPSED_GROUP_RULE),
+                label,
+            };
         }
-
-        if self.collapsed {
-            let glyph = item.icon.or_else(|| {
+        let icon = if self.collapsed {
+            item.icon.or_else(|| {
                 item.label
                     .spans
                     .iter()
                     .flat_map(|s| s.content.chars())
                     .next()
-            });
-            return match glyph {
-                Some(c) => Line::raw(c.to_string()).style(item.label.style),
-                None => Line::default(),
-            };
+            })
+        } else {
+            item.icon
+        };
+        ListRow {
+            hint: None,
+            separator: None,
+            style: item.label.style,
+            icon,
+            label,
         }
-
-        let mut spans = Vec::new();
-        if let Some(icon) = item.icon {
-            spans.push(Span::raw(format!("{icon} ")));
-        }
-        spans.extend(item.label.spans.iter().cloned());
-        Line::from(spans).style(item.label.style)
     }
 }
 
 impl Widget for Sidebar<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        if area.is_empty() {
-            return;
-        }
-
-        // Project every item to a row, then reuse `List` wholesale: scrolling,
-        // the full-row selection bar, the frame, and totality are inherited,
-        // never re-implemented (the Menu/Select precedent). Not opaque — a
-        // sidebar is an in-layout pane, not a float.
-        // SB-1: build only the window `List` will actually show — it
-        // renders `items[offset, offset + inner.height)` from a pure
-        // projection of `(items, selected, offset)` (no `len()`-derived
-        // state), so the windowed slice + zero offset + rebased selection
-        // is byte-identical (the offset/selection snapshot tests
-        // gate-enforce it) while a long collapsed nav tree never builds
-        // its off-screen rows. `inner` mirrors what `List::render` derives
-        // from the block it is hereafter given.
-        let h = match &self.block {
-            Some(b) => b.inner(area),
-            None => area,
-        }
-        .height as usize;
-        let start = self.offset.min(self.items.len());
-        let end = self.offset.saturating_add(h).min(self.items.len());
-        let rows: Vec<Line<'_>> = self.items[start..end]
-            .iter()
-            .map(|it| self.row(it))
-            .collect();
-        let mut list = List::new(rows)
-            .selected(self.selected.and_then(|s| s.checked_sub(start)))
-            .offset(0)
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
+        let mut list = List::default()
+            .selected(self.selected)
+            .offset(self.offset)
             .style(self.style)
             .highlight_style(self.highlight_style);
-        if let Some(block) = self.block {
+        if let Some(block) = self.block.take() {
             list = list.block(block);
         }
-        list.render(area, buf);
+        list.render_rows(area, buf, self.items.iter().map(|item| self.row(item)));
     }
 }
 
@@ -331,6 +303,49 @@ mod tests {
         ];
         // Icon + space + label; an icon-less item is just the label.
         assert_eq!(lines(Sidebar::new(&items), 8, 2), "* Files \nSearch  \n");
+    }
+
+    #[test]
+    fn borrowed_icons_and_styled_labels_match_owned_rows() {
+        use rstui_core::Span;
+        let area = Rect::new(2, 1, 8, 2);
+        let head = Style::new().fg(Color::DarkGray);
+        let label = Style::new().fg(Color::Red);
+        let bar = Style::new().bg(Color::Blue);
+        let bold = Span::styled("Go", Style::new().fg(Color::Green));
+        let items = [
+            SidebarItem::group("GROUP"),
+            SidebarItem::new(Line::from(vec![bold.clone(), Span::raw("!")]).style(label)).icon('→'),
+        ];
+        for collapsed in [false, true] {
+            let rows = if collapsed {
+                [Line::styled("─", head), Line::styled("→", label)]
+            } else {
+                [
+                    Line::styled("GROUP", head),
+                    Line::from(vec![Span::raw("→ "), bold.clone(), Span::raw("!")]).style(label),
+                ]
+            };
+            let mut expected = Buffer::filled(
+                area,
+                rstui_core::Cell {
+                    symbol: '.',
+                    ..Default::default()
+                },
+            );
+            let mut actual = expected.clone();
+            List::new(rows)
+                .selected(Some(1))
+                .highlight_style(bar)
+                .render(area, &mut expected);
+            Sidebar::new(&items)
+                .collapsed(collapsed)
+                .group_style(head)
+                .selected(Some(1))
+                .highlight_style(bar)
+                .render(area, &mut actual);
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]
@@ -414,7 +429,7 @@ mod tests {
                 .selected(sel)
                 .offset(off)
                 .highlight_style(hl);
-            let full: Vec<Line<'_>> = items.iter().map(|it| sb.row(it)).collect();
+            let full: Vec<Line<'_>> = items.iter().map(|it| it.label.clone()).collect();
             let mut want = Buffer::empty(area);
             List::new(full)
                 .selected(sel)
@@ -422,11 +437,7 @@ mod tests {
                 .highlight_style(hl)
                 .render(area, &mut want);
             let mut got = Buffer::empty(area);
-            Sidebar::new(&items)
-                .selected(sel)
-                .offset(off)
-                .highlight_style(hl)
-                .render(area, &mut got);
+            sb.render(area, &mut got);
             assert_eq!(
                 got.cells(),
                 want.cells(),

@@ -14,7 +14,7 @@ use crate::geometry::{Position, Rect};
 use crate::style::{Color, Modifier, Style};
 
 /// A single addressable terminal cell: one symbol plus its styling.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {
     /// The glyph drawn in this cell.
     pub symbol: char,
@@ -48,6 +48,7 @@ impl Cell {
     ///
     /// Set colors override; unset colors are left as-is. Modifier add/remove
     /// sets are applied so attributes can be both turned on and cleared.
+    #[inline]
     pub fn apply_style(&mut self, style: Style) -> &mut Self {
         if let Some(fg) = style.fg {
             self.fg = fg;
@@ -220,6 +221,7 @@ impl Buffer {
     /// simply by drawing out of bounds. This is the public cell-stamping
     /// contract third-party widget crates build on, exactly as the first-party
     /// `rstui-widgets` crate does.
+    #[inline]
     pub fn set_cell(&mut self, position: Position, symbol: char, style: Style) {
         if let Some(cell) = self.get_mut(position) {
             cell.symbol = symbol;
@@ -229,11 +231,38 @@ impl Buffer {
 
     /// Applies `style` to every cell in `area` that overlaps this buffer.
     pub fn set_style(&mut self, area: Rect, style: Style) {
+        if style == Style::new() {
+            return;
+        }
         // The overlap is already clipped to the buffer, so every row span is
         // fully in bounds: one flat index per row, then a slice walk —
         // instead of the per-cell `index_of` the `positions()` loop paid.
-        for (y, xs) in area.intersection(self.area).rows() {
-            for cell in self.row_slice_mut(y, xs) {
+        let clipped = area.intersection(self.area);
+        if clipped.is_empty() {
+            return;
+        }
+        let stride = usize::from(self.area.width);
+        let start = usize::from(clipped.y - self.area.y) * stride;
+        let x = usize::from(clipped.x - self.area.x);
+        let rows = self.cells[start..]
+            .chunks_exact_mut(stride)
+            .take(usize::from(clipped.height));
+        // A background fill is common for full-screen panels. Leave
+        // foreground, glyph and modifier data untouched in that case.
+        for row in rows {
+            let cells = &mut row[x..x + usize::from(clipped.width)];
+            if let Some(bg) = style.bg {
+                if style.fg.is_none()
+                    && style.add_modifier.is_empty()
+                    && style.sub_modifier.is_empty()
+                {
+                    for cell in cells {
+                        cell.bg = bg;
+                    }
+                    continue;
+                }
+            }
+            for cell in cells {
                 cell.apply_style(style);
             }
         }
@@ -290,7 +319,7 @@ impl Buffer {
             let dst = next.row_slice_mut(y, xs);
             // Both spans are the clipped overlap on row `y`, so they are the
             // same length; `clone_from_slice` keeps `Cell`'s value clone.
-            dst.clone_from_slice(src);
+            dst.copy_from_slice(src);
         }
         *self = next;
     }
@@ -309,26 +338,104 @@ impl Buffer {
     /// reported, since a resize invalidates the whole surface.
     #[must_use]
     pub fn diff<'a>(&'a self, previous: &Buffer) -> Vec<(Position, &'a Cell)> {
-        // `width == 0` implies `area() == 0`, so `cells` is empty and the
-        // iterators below yield nothing before any `% w` / `/ w` runs.
-        let w = self.area.width as usize;
-        let (ox, oy) = (self.area.x, self.area.y);
-        let pos_of = move |i: usize| Position::new(ox + (i % w) as u16, oy + (i / w) as u16);
         if self.area != previous.area {
+            let position = self.position_mapper();
             return self
                 .cells
                 .iter()
                 .enumerate()
-                .map(|(i, c)| (pos_of(i), c))
+                .map(|(i, c)| (position(i), c))
                 .collect();
         }
+        self.changes_since(previous).collect()
+    }
+
+    /// Streams a same-area diff straight into a backend. Keeping the zip
+    /// separate from the resize case avoids a bounds check per cell.
+    pub(crate) fn changes_since<'a>(
+        &'a self,
+        previous: &Buffer,
+    ) -> impl Iterator<Item = (Position, &'a Cell)> {
+        debug_assert_eq!(self.area, previous.area);
+        let position = self.position_mapper();
         self.cells
             .iter()
-            .zip(previous.cells.iter())
+            .zip(&previous.cells)
             .enumerate()
             .filter(|(_, (current, prev))| current != prev)
-            .map(|(i, (current, _))| (pos_of(i), current))
-            .collect()
+            .map(move |(i, (current, _))| (position(i), current))
+    }
+    // The caller checked containment in both grids.
+    /// Copies a rectangle of cells from another buffer, preserving styles.
+    /// The source rectangle's top left maps to `dest`. Both buffers clip
+    /// the copy without shifting the visible cells.
+    pub fn blit(&mut self, other: &Self, source: Rect, dest: Position) {
+        let src = source.intersection(other.area);
+        if src.is_empty() {
+            return;
+        }
+        let target = Rect::new(
+            dest.x.saturating_add(src.x - source.x),
+            dest.y.saturating_add(src.y - source.y),
+            src.width,
+            src.height,
+        );
+        let visible = target.intersection(self.area);
+        if visible.is_empty() {
+            return;
+        }
+        let stride = usize::from(self.area.width);
+        let start =
+            usize::from(visible.y - self.area.y) * stride + usize::from(visible.x - self.area.x);
+        let src_stride = usize::from(other.area.width);
+        let x = src.x - other.area.x + (visible.x - target.x);
+        let y = src.y - other.area.y + (visible.y - target.y);
+        let from = usize::from(y) * src_stride + usize::from(x);
+        let width = usize::from(visible.width);
+        for row in 0..usize::from(visible.height) {
+            let dst = start + row * stride;
+            let src = from + row * src_stride;
+            self.cells[dst..dst + width].copy_from_slice(&other.cells[src..src + width]);
+        }
+    }
+
+    pub(crate) fn copy_region(&mut self, other: &Self, area: Rect) {
+        self.blit(other, area, Position::new(area.x, area.y));
+    }
+
+    pub(crate) fn changes_outside<'a>(
+        &'a self,
+        previous: &Buffer,
+        reused: Rect,
+    ) -> impl Iterator<Item = (Position, &'a Cell)> {
+        let area = self.area;
+        let width = usize::from(area.width);
+        self.cells
+            .chunks_exact(width)
+            .zip(previous.cells.chunks_exact(width))
+            .enumerate()
+            .flat_map(move |(i, (row, old))| {
+                let y = area.y + i as u16;
+                let (left, right) = if y >= reused.top() && y < reused.bottom() {
+                    (
+                        usize::from(reused.x - area.x),
+                        usize::from(reused.right() - area.x),
+                    )
+                } else {
+                    (width, width)
+                };
+                (0..left)
+                    .chain(right..width)
+                    .filter(move |&x| row[x] != old[x])
+                    .map(move |x| (Position::new(area.x + x as u16, y), &row[x]))
+            })
+    }
+
+    fn position_mapper(&self) -> impl Fn(usize) -> Position {
+        // Zero width implies no cells, so the mapper is never called.
+        let w = self.area.width as usize;
+        let (ox, oy) = (self.area.x, self.area.y);
+        move |i| Position::new(ox + (i % w) as u16, oy + (i / w) as u16)
     }
 }
 
@@ -438,6 +545,22 @@ mod tests {
     }
 
     #[test]
+    fn blit_clips_both_origins_without_moving_content() {
+        let mut src = Buffer::empty(Rect::new(5, 5, 5, 3));
+        src.set_str(Position::new(5, 6), "ABCDE", Style::new().bg(Color::Red));
+        let mut dst = Buffer::filled(Rect::new(3, 3, 5, 2), Cell::new('.'));
+        dst.blit(&src, Rect::new(4, 4, 10, 3), Position::new(1, 1));
+        assert_eq!(
+            dst.cells().iter().map(|c| c.symbol).collect::<String>(),
+            "BCDE......"
+        );
+        assert_eq!(dst.cells()[0].bg, Color::Red);
+        let before = dst.clone();
+        dst.blit(&src, src.area(), Position::new(u16::MAX, 0));
+        assert_eq!(dst, before);
+    }
+
+    #[test]
     fn diff_reports_only_changed_cells() {
         let previous = Buffer::empty(Rect::new(0, 0, 3, 1));
         let mut current = previous.clone();
@@ -447,6 +570,20 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].0, Position::new(1, 0));
         assert_eq!(changes[0].1.symbol, 'A');
+    }
+
+    #[test]
+    fn streamed_changes_keep_absolute_row_order_and_include_erased_cells() {
+        let mut prev = Buffer::empty(Rect::new(5, 8, 3, 2));
+        prev.set_cell(Position::new(6, 8), 'x', Style::new());
+        let mut now = Buffer::empty(prev.area());
+        now.set_cell(Position::new(5, 9), ' ', Style::new().bg(Color::Blue));
+        let changes = now.changes_since(&prev).collect::<Vec<_>>();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0], (Position::new(6, 8), &Cell::EMPTY));
+        assert_eq!(changes[1].0, Position::new(5, 9));
+        assert_eq!(changes[1].1.bg, Color::Blue);
+        assert_eq!(now.diff(&prev), changes);
     }
 
     #[test]

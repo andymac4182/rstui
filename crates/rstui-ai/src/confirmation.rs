@@ -171,13 +171,13 @@ impl<'a> Confirmation<'a> {
     }
 
     /// The single line a resolved/responded/errored gate shows.
-    fn resolved_line(&self) -> String {
+    fn resolved_line(&self) -> rstui_core::InlineText {
         let verb = match self.approval {
             Some(true) => "Approved",
             Some(false) => "Denied",
             None => self.tool.state.label(),
         };
-        format!("{} · {}", self.tool.tool_name, verb)
+        rstui_core::format_inline!("{} · {}", self.tool.tool_name, verb)
     }
 }
 
@@ -202,7 +202,7 @@ impl Widget for Confirmation<'_> {
         let top = area.top();
 
         if self.is_asking() {
-            let prompt = format!("Approve {}?", self.tool.tool_name);
+            let prompt = rstui_core::format_inline!("Approve {}?", self.tool.tool_name);
             draw(buf, area.left(), top, right, &prompt, self.style);
             if let Some(ar) = self.approve_rect(area) {
                 draw(

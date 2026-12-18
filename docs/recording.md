@@ -33,7 +33,7 @@ scripts/record-demos.sh [all|widgets|gallery|kitchen-sink|e2e] [--check]
 | `widgets` | one GIF per `rstui-widgets` example → `docs/widgets/media/<name>.gif` |
 | `gallery` | the flagship hero GIF → `docs/widgets/media/gallery.gif` |
 | `kitchen-sink` | the showcase at ~80×24 / ~120×40 / ~160×50 / ~200×60 → `docs/media/` |
-| `e2e` | drives the real `rstui-kitchen-sink` binary, captures terminal text |
+| `e2e` | drives the kitchen sink, chat and terminal fixtures, captures terminal text |
 | `e2e --check` | the above **plus** a regression assertion (see below) |
 | `themes [name]` | one walkthrough per gpui-component theme (optional name filter) |
 | `themes --check` | the above **plus** the per-theme marker assertion (see below) |
@@ -75,9 +75,10 @@ vhs/
 ## The end-to-end regression gate
 
 `record e2e --check` is the third testing layer (see [Testing](testing.md)).
-It drives the **real `rstui-kitchen-sink` crossterm binary** through a fixed
-keystroke script, captures the terminal text VHS produces, and asserts every
-marker in the sibling `.expect` file is present in the final frame.
+It drives real crossterm binaries through fixed keystroke scripts and
+checks the final terminal text against the markers in each `.expect` file.
+The chat test pauses incoming messages, finds `team-9999` and sends a
+local reply in the last channel.
 
 This catches what the headless `Harness` cannot — crossterm event
 translation, the panic-safe lifecycle, real terminal sizing — end to end. The

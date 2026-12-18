@@ -357,7 +357,7 @@ impl Widget for Toast<'_> {
             // Height = wrapped line count at the inner width (+ frame rows),
             // clamped into the overlay — reusing Paragraph's wrap, never a
             // second algorithm.
-            let wrapped = Paragraph::new(message.body.clone())
+            let wrapped = Paragraph::from_lines(std::slice::from_ref(&message.body))
                 .wrap(TOAST_WRAP)
                 .line_count(inner_w);
             let lines = u16::try_from(wrapped).unwrap_or(u16::MAX);
@@ -385,15 +385,17 @@ impl Widget for Toast<'_> {
             // Opaque box (Modal's clear_region affordance), then the
             // accent-tinted, soft-wrapped body through Paragraph.
             buf.clear_region(box_rect);
-            let mut paragraph = Paragraph::new(message.body.clone())
+            let paragraph = Paragraph::from_lines(std::slice::from_ref(&message.body))
                 .wrap(TOAST_WRAP)
                 .style(self.style.patch(self.accent(message.level)));
-            if let Some(b) = &self.block {
-                paragraph = paragraph.block(b.clone());
-            }
-            paragraph.render(box_rect, buf);
+            let inner = if let Some(b) = &self.block {
+                b.render_ref(box_rect, buf);
+                b.inner(box_rect)
+            } else {
+                box_rect
+            };
+            paragraph.render(inner, buf);
 
-            // Step away from the corner, leaving `gap` blank rows.
             if top_anchored {
                 cursor = start_y.saturating_add(box_h).saturating_add(self.gap);
             } else {

@@ -22,20 +22,50 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
     let cargo = cargo_bin();
     let mut cmd = Command::new(&cargo);
     cmd.current_dir(root)
-        .args([
+        .args(["run", "--quiet", "--release", "--package", "rstui-bench"]);
+    if extra
+        .iter()
+        .any(|a| a == "--alloc" || a == "--check-frames")
+    {
+        cmd.args(["--features", "alloc"]);
+    }
+    cmd.arg("--").args(extra);
+    // The real application uses the terminal stack and its own global
+    // allocator. Run it separately so normal benchmarks stay lightweight.
+    let mut status = execute(&mut cmd);
+    if extra != ["--check-frames"] {
+        return status;
+    }
+    for (example, hot) in [("frame_rate", false), ("chat", false), ("chat", true)] {
+        let mut check = Command::new(&cargo);
+        check.current_dir(root).args([
             "run",
             "--quiet",
             "--release",
             "--package",
-            "rstui-bench",
+            "rstui-kitchen-sink",
+            "--example",
+            example,
             "--",
-        ])
-        .args(extra);
+            "--check",
+        ]);
+        if hot {
+            check.arg("--hot");
+        }
+        let result = execute(&mut check);
+        if result != ExitCode::SUCCESS {
+            status = result;
+        }
+    }
+    status
+}
+
+fn execute(cmd: &mut Command) -> ExitCode {
     match cmd.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(err) => {
-            eprintln!("xtask bench: could not launch `{cargo}`: {err}");
+            eprintln!("xtask bench: could not launch cargo: {err}");
             ExitCode::FAILURE
         }
     }

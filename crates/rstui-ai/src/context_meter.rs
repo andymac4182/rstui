@@ -195,7 +195,7 @@ impl Widget for ContextMeter {
         }
         Gauge::default()
             .ratio(self.fraction())
-            .label(self.readout())
+            .label(rstui_core::format_inline!("{} / {}", self.used(), self.max).as_str())
             .style(self.style)
             .gauge_style(self.gauge_style)
             .render(area, buf);

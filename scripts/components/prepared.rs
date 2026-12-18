@@ -1,0 +1,93 @@
+// Check cache reuse separately. None of these samples contribute to the
+// direct widget measurements, even when the cache warms up.
+fn prepared() {
+    use rstui_code::{Diff, DiffCache};
+    use rstui_core::{Buffer, Rect, Widget, WidgetCache};
+    use rstui_widgets::{JsonCanvas, Markdown, MarkdownCache, Mermaid, Structurizr};
+
+    let area = Rect::new(0, 0, 284, 92);
+    let mut screen = Buffer::empty(area);
+    let mut reference = Buffer::empty(area);
+    macro_rules! replay {
+        ($widget:expr) => {{
+            let cache = WidgetCache::new();
+            reference.reset();
+            $widget.render(area, &mut reference);
+            cache.render(0, area, &mut screen, || $widget);
+            let start = snapshot();
+            for _ in 0..20 {
+                screen.reset();
+                cache.render(0, area, &mut screen, || $widget);
+                assert_eq!(screen.cells(), reference.cells());
+            }
+            check_allocations(start, stringify!($widget));
+        }};
+    }
+    replay!(Mermaid::new(mermaid_demo::DIAGRAMS[0].1));
+    replay!(Structurizr::new(structurizr_demo::WORKSPACE));
+    replay!(JsonCanvas::new(json_canvas_demo::CANVAS));
+
+    // Exercise a clipped first message, complete turns and a streaming
+    // tail. Repeated reducer syncs must reuse the completed rows too.
+    let turns = (0..40)
+        .map(|i| {
+            let text = if i == 39 {
+                "Ready"
+            } else {
+                "Review **results**\n\n- one\n- two"
+            };
+            rstui_ai::UiMessage::from_value(&serde_json::json!({
+                "id": i.to_string(), "role": "assistant", "parts": [{"type": "text", "text": text}]
+            }))
+        })
+        .collect::<Vec<_>>();
+    let mut cache = rstui_ai::ConversationCache::new();
+    let mut scroll = rstui_core::ScrollState::new();
+    cache.sync_rows(&turns, area.width);
+    for offset in [0, 1, 2, 22, 175, 201] {
+        scroll.set_offset(offset);
+        let transcript = rstui_ai::Conversation::new(&turns, &scroll);
+        reference.reset();
+        transcript.clone().render(area, &mut reference);
+        screen.reset();
+        let start = snapshot();
+        cache.sync_rows(&turns, area.width);
+        transcript.cache(&cache).render(area, &mut screen);
+        check_allocations(start, "Conversation sync and scroll");
+        assert_eq!(screen.cells(), reference.cells());
+    }
+
+    // Compare moving viewports against uncached output, including styles.
+    let document = "# Header\n\nSome **bold** text.\n\n".repeat(100);
+    let patch = format!("@@ -1,100 +1,100 @@\n{}", "-old\n+new\n".repeat(100));
+    let diff = DiffCache::new();
+    let markdown = MarkdownCache::new();
+    for offset in 0..20 {
+        let md = Markdown::new(document.as_str()).scroll(offset);
+        let change = Diff::new(patch.as_str()).scroll(usize::from(offset));
+        reference.reset();
+        md.clone().render(area, &mut reference);
+        screen.reset();
+        let start = snapshot();
+        md.cache(&markdown).render(area, &mut screen);
+        if offset > 0 {
+            check_allocations(start, "Markdown scroll");
+        }
+        assert_eq!(screen.cells(), reference.cells());
+        reference.reset();
+        change.clone().render(area, &mut reference);
+        screen.reset();
+        let start = snapshot();
+        change.cache(&diff).render(area, &mut screen);
+        if offset > 0 {
+            check_allocations(start, "Diff scroll");
+        }
+        assert_eq!(screen.cells(), reference.cells());
+    }
+}
+
+fn check_allocations(start: rstui_devtools::alloc::AllocSnapshot, label: &str) {
+    let end = snapshot();
+    assert_eq!(start.total_allocs, end.total_allocs, "{label} allocated");
+    assert_eq!(start.total_bytes, end.total_bytes, "{label} grew storage");
+}

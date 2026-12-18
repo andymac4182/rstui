@@ -375,19 +375,13 @@ impl Widget for ScrollView<'_> {
 
         // Copy only the visible window out of the caller's content buffer —
         // the clip. Out-of-content cells stay as the base fill.
-        for p in Rect::new(0, 0, window.width, window.height).positions() {
-            let src = Position::new(
-                area_box.x.saturating_add(col).saturating_add(p.x),
-                area_box.y.saturating_add(row).saturating_add(p.y),
-            );
-            if let Some(cell) = content.get(src) {
-                let cell = cell.clone();
-                let dst = Position::new(window.x.saturating_add(p.x), window.y.saturating_add(p.y));
-                if let Some(slot) = buf.get_mut(dst) {
-                    *slot = cell;
-                }
-            }
-        }
+        let src = Rect::new(
+            area_box.x.saturating_add(col),
+            area_box.y.saturating_add(row),
+            window.width,
+            window.height,
+        );
+        buf.blit(content, src, Position::new(window.x, window.y));
 
         // A bar per overflowing axis, over the strip reserved in `geometry`.
         if show_v {

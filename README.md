@@ -610,7 +610,22 @@ context, the options weighed, the decision, and the evidence behind it.
   TTY-free) — **Follow-up §3 is complete**. Terminal
   `FocusGained`/`FocusLost` stay distinct from widget focus.
 
+## High-throughput chat example
+
+Run `cargo run --release -p rstui-kitchen-sink --example chat` for a
+[local chat workspace](docs/kitchen-sink.md#chat) with 10,000 channels
+and 50,000 simulated messages per second. Press `/` to find a channel,
+`Enter` to write a reply, `Space` to pause and `q` to exit. Press `p` to pin a
+room and open another beside it on terminals at least 180 columns wide.
+
 ## Build & test
+
+Run `cargo xtask bench --check-frames` to enforce a 1 ms mean and p99
+and zero heap allocations after warmup at 284×92 cells. To benchmark
+the size of your full-screen terminal, run
+`python3 scripts/bench-pty.py --size current`. See the
+[full-screen results](docs/benchmarking.md#frame-budgets) and
+[widget allocation audit](docs/component-performance.md).
 
 ```sh
 cargo test --all-features

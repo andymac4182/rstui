@@ -27,7 +27,7 @@
 //! event's whole "19–21 May" string is the caller's to format), exactly the
 //! [no-date-math](crate::event) stance the model takes. The only clock work is
 //! turning the event's caller-owned minute counts into `HH:MM` via
-//! [`time_label`] — clock arithmetic on an integer,
+//! [`time_label`](crate::event::time_label) — clock arithmetic on an integer,
 //! not calendar math, so no dependency is pulled in.
 //!
 //! # Total, never a panic
@@ -44,7 +44,7 @@ use std::borrow::Cow;
 use rstui_core::{Buffer, Position, Rect, Style, Widget};
 
 use crate::block::Block;
-use crate::event::{CalendarEvent, time_label};
+use crate::event::{CalendarEvent, clock};
 use crate::paragraph::{Paragraph, Wrap};
 
 /// The soft-wrap mode the description uses (keep the author's indentation,
@@ -59,7 +59,7 @@ const DESC_WRAP: Wrap = Wrap { trim: false };
 /// * `● Title` — a swatch tinted the event's [`color`](crate::CalendarEvent::color)
 ///   then the title in [`title_style`](Self::title_style) (bold by default).
 /// * `<day_label> · HH:MM–HH:MM`, or `<day_label> · All day` for an all-day
-///   event (times via [`time_label`]).
+///   event (times via [`time_label`](crate::event::time_label)).
 /// * `📍 <location>` — only when [`location`](crate::CalendarEvent::location)
 ///   is non-empty.
 /// * a divider rule.
@@ -189,20 +189,20 @@ impl<'a> EventCard<'a> {
     /// The date·time line: `<day_label> · HH:MM–HH:MM`, or
     /// `<day_label> · All day` for an all-day event. An empty day label drops
     /// the separator so an all-day event with no label is just `"All day"`.
-    fn time_line(&self) -> String {
+    fn time_line(&self) -> rstui_core::InlineText {
         let when = if self.event.all_day() {
-            "All day".to_string()
+            rstui_core::format_inline!("All day")
         } else {
-            format!(
+            rstui_core::format_inline!(
                 "{}–{}",
-                time_label(self.event.start_min()),
-                time_label(self.event.end_min())
+                clock(self.event.start_min()),
+                clock(self.event.end_min())
             )
         };
         if self.day_label.is_empty() {
             when
         } else {
-            format!("{} · {}", self.day_label, when)
+            rstui_core::format_inline!("{} · {}", self.day_label, when)
         }
     }
 }
@@ -217,7 +217,7 @@ impl Widget for EventCard<'_> {
         // the whole content so a background reads as one card.
         let inner = self.content(area);
         if let Some(block) = &self.block {
-            block.clone().render(area, buf);
+            block.render_ref(area, buf);
         }
         if inner.is_empty() {
             return;
@@ -259,7 +259,7 @@ impl Widget for EventCard<'_> {
 
         // Row 3: "📍 <location>" — only when there is a location.
         if y < bottom && !self.event.location().is_empty() {
-            let line = format!("📍 {}", self.event.location());
+            let line = rstui_core::format_inline!("📍 {}", self.event.location());
             buf.set_str(Position::new(left, y), &line, loc_base);
             y = y.saturating_add(1);
         }
@@ -269,8 +269,10 @@ impl Widget for EventCard<'_> {
         // to the header even when the description is empty, so draw it
         // whenever a row remains).
         if y < bottom {
-            let rule: String = "─".repeat(inner.width as usize);
-            buf.set_str(Position::new(left, y), &rule, div_base);
+            for cell in buf.row_slice_mut(y, left..right) {
+                cell.symbol = '─';
+                cell.apply_style(div_base);
+            }
             y = y.saturating_add(1);
         }
 
@@ -278,10 +280,7 @@ impl Widget for EventCard<'_> {
         // Paragraph's soft wrap — never a second wrap algorithm.
         if y < bottom && !self.event.description().is_empty() {
             let rest = Rect::new(left, y, inner.width, bottom.saturating_sub(y));
-            Paragraph::new(self.event.description())
-                .wrap(DESC_WRAP)
-                .style(time_base)
-                .render(rest, buf);
+            Paragraph::render_wrapped(self.event.description(), DESC_WRAP, time_base, rest, buf);
         }
     }
 }

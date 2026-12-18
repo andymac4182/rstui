@@ -46,13 +46,19 @@ Crate: `rstui-code` (ADR 0024) — `use rstui_code::…`
 A unified-diff parser with a line-number gutter, a three-colour scheme and
 intra-line word highlighting. Unified or split (side-by-side) layout.
 
-- **Companion types:** `DiffLayout` (`Unified`/`Split`), `DiffTheme`
+- **Companion types:** `DiffLayout` (`Unified`/`Split`), `DiffTheme`, `DiffCache`
 - **State model:** pure projection of caller-owned diff source text.
 
 ```rust
 Diff::new(src: &str)
-.layout(DiffLayout) .side_by_side() .syntax(bool) .theme(DiffTheme)
+.layout(DiffLayout) .side_by_side() .syntax(bool) .theme(DiffTheme) .cache(&cache) .scroll(offset)
+.row_count(width)
 ```
+
+Keep a `DiffCache::new()` alongside the patch for repeated draws.
+Vertical scrolling and `row_count` reuse the prepared rows. Changes to
+the source, width or layout options invalidate the single stored entry.
+`lines(width)` still returns an owned copy.
 
 Crate: `rstui-code` (ADR 0024) — `use rstui_code::…`
 

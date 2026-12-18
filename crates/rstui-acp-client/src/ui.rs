@@ -676,16 +676,11 @@ fn render_form_pane(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
     // hit map (pane-local coords).
     let (scratch, hits) = doc.render_pane(inner.width, inner.height);
     let buf = frame.buffer_mut();
-    for y in 0..inner.height.min(scratch.area().height) {
-        for x in 0..inner.width.min(scratch.area().width) {
-            if let (Some(src), Some(dst)) = (
-                scratch.get(Position::new(x, y)),
-                buf.get_mut(Position::new(inner.x + x, inner.y + y)),
-            ) {
-                *dst = src.clone();
-            }
-        }
-    }
+    buf.blit(
+        &scratch,
+        Rect::new(0, 0, inner.width, inner.height),
+        Position::new(inner.x, inner.y),
+    );
 
     // The focus ring is the recorded interactive rects in draw order;
     // highlight the focused one (clamped, so a re-projection that

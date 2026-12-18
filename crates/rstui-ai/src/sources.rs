@@ -150,7 +150,7 @@ impl Widget for Sources<'_> {
         let mut x = area.left();
         buf.set_cell(Position::new(x, y), chevron, header_base);
         x = x.saturating_add(2);
-        let title = format!("Used {} sources", self.sources.len());
+        let title = rstui_core::format_inline!("Used {} sources", self.sources.len());
         for ch in title.chars() {
             if x >= area.right() {
                 break;

@@ -139,17 +139,9 @@ impl<'a> Conversation<'a> {
         self
     }
 
-    /// Attaches a caller-owned [`ConversationCache`] (the UI-1/MD-1
-    /// model). The per-frame windowing math —
-    /// [`content_rows`](Self::content_rows), `turn_starts`, and the render
-    /// loop — measures **every** turn's [`Message::height`] every frame; a
-    /// transcript of *N* turns otherwise pays *N* full Markdown re-parses
-    /// per frame regardless of how few are on screen (perf-review-2
-    /// R2-AI-1). With a cache the reducer measures each immutable turn
-    /// **once** (in `update`, via [`ConversationCache::sync`]); the widget
-    /// only reads it here. A miss measures fresh and yields the same
-    /// number, so a cached transcript renders **byte-identically** — this
-    /// is a pure, opt-in optimization (ADR 0012 §P1).
+    /// Reads the completed-turn heights held by [`ConversationCache`].
+    /// Use [`ConversationCache::sync_rows`] in the reducer to also
+    /// reuse their formatted Markdown rows as the viewport scrolls.
     #[must_use]
     pub fn cache(mut self, cache: &'a ConversationCache) -> Self {
         self.cache = Some(cache);
@@ -186,6 +178,7 @@ impl<'a> Conversation<'a> {
     /// [`Message::height`] + the one-row turn gap). Internal layout shared
     /// by [`content_rows`](Self::content_rows) and
     /// [`render`](Widget::render) so they never disagree.
+    #[cfg(test)]
     fn turn_starts(&self, width: u16) -> Vec<u16> {
         let mut starts = Vec::with_capacity(self.messages.len());
         let mut y: u32 = 0;
@@ -221,22 +214,19 @@ impl Widget for Conversation<'_> {
         let offset = self.scroll.offset();
         let view_top = offset;
         let view_bottom = offset.saturating_add(area.height as usize);
-        let starts = self.turn_starts(width);
-
-        // Caller-side windowing: render only the turns that intersect the
-        // visible row window [view_top, view_bottom). A turn above/below
-        // it is skipped entirely (no Markdown layout) — the pure
-        // virtualization model (docs/composition.md).
-        for (i, message) in self.messages.iter().enumerate() {
-            let start = starts[i] as usize;
+        let mut next = 0usize;
+        for message in self.messages {
+            let start = next;
+            if start >= view_bottom {
+                break;
+            }
             let h = Message::new(message).cache_opt(self.cache).height(width) as usize;
-            let end = start + h;
-            if end <= view_top || start >= view_bottom {
+            let end = start.saturating_add(h);
+            next = end.saturating_add(usize::from(TURN_GAP));
+            if end <= view_top {
                 continue;
             }
 
-            // Where this turn lands on screen relative to the offset.
-            // `clip_top` rows of the turn are above the viewport.
             let clip_top = view_top.saturating_sub(start);
             let screen_y = area.top() as usize + start.saturating_sub(view_top);
             let visible_h = h
@@ -247,48 +237,15 @@ impl Widget for Conversation<'_> {
             }
 
             let turn_area = Rect::new(area.left(), screen_y as u16, width, visible_h as u16);
-            // A turn partly scrolled off the top: render it at full
-            // height into a scratch rect, then blit the visible slice.
+            let turn = Message::new(message).style(base).cache_opt(self.cache);
             if clip_top == 0 {
-                Message::new(message).style(base).render(turn_area, buf);
+                turn.render(turn_area, buf);
             } else {
-                render_clipped_turn(message, base, clip_top as u16, turn_area, buf);
+                // Row zero is the role. The remaining offset is in body rows.
+                turn.draw_body(turn_area, buf, clip_top as u16 - 1);
             }
         }
     }
-}
-
-/// Renders `message` skipping its first `clip_top` rows, into `dest`.
-///
-/// A turn scrolled partly off the top still shows its lower rows. There
-/// is no public "render with a row offset" on [`Message`]; the role line
-/// is row 0 and the body is a [`Markdown`](rstui_widgets::Markdown) whose
-/// `scroll` skips composed rows, so the slice is reconstructed here from
-/// those two pieces. Total: a `clip_top` past the turn draws nothing.
-fn render_clipped_turn(
-    message: &UiMessage,
-    base: Style,
-    clip_top: u16,
-    dest: Rect,
-    buf: &mut Buffer,
-) {
-    use rstui_widgets::Markdown;
-
-    buf.set_style(dest, base);
-    // Row 0 of a turn is the role line; rows 1.. are the markdown body.
-    let body = message_body_markdown(message);
-    if clip_top == 0 {
-        // (Unreachable via render, but keeps this fn total on its own.)
-        Message::new(message).style(base).render(dest, buf);
-        return;
-    }
-    // The role line is clipped away; show the body scrolled by
-    // (clip_top - 1) of its own rows.
-    let body_scroll = clip_top - 1;
-    Markdown::new(body)
-        .style(base)
-        .scroll(body_scroll)
-        .render(dest, buf);
 }
 
 #[cfg(test)]
@@ -495,7 +452,7 @@ mod tests {
         ];
         let width = 18;
         let mut cache = ConversationCache::new();
-        cache.sync(&msgs, width);
+        cache.sync_rows(&msgs, width);
 
         let scroll = ScrollState::new();
         let plain = Conversation::new(&msgs, &scroll);

@@ -6,18 +6,12 @@
 //!
 //! # The cost this removes
 //!
-//! [`Message::height`](crate::message::Message::height) is
-//! `1 + Markdown::new(message_body_markdown(msg)).lines(width).len()` — it
-//! builds the body `String` from the parts **and runs the full Markdown
-//! parser + line layout**. `Conversation` calls it for **every** message,
-//! **every frame**: [`content_rows`](crate::conversation::Conversation::content_rows),
-//! the private `turn_starts` prefix sum, and the render loop's windowing
-//! math each walk the whole slice. So an *N*-message transcript pays *N* ×
-//! a `widget/markdown/render`-class parse (~1.48 ms each) per frame just to
-//! place the scroll window — unbounded in *N*, independent of how few turns
-//! are on screen (perf-review-2 finding R2-AI-1; the review-1 root-cause B
-//! re-introduced). The *rendering* of visible turns is already windowed;
-//! only this **measurement** pass is not.
+//! Calculating a turn height can require a complete Markdown parse and
+//! layout. The renderer walks the transcript until it reaches the bottom
+//! of the viewport. Measuring the total height visits all messages.
+//! [`sync`](ConversationCache::sync) retains only the heights.
+//! [`sync_rows`](ConversationCache::sync_rows) also keeps the laid-out
+//! Markdown rows for completed turns, so scrolling can borrow them.
 //!
 //! # The contract (acp-client `refresh_md_cache`, verbatim)
 //!
@@ -49,7 +43,7 @@ use std::hash::{Hash, Hasher};
 
 use rstui_widgets::Markdown;
 
-use crate::message::message_body_markdown;
+use crate::message::body_source;
 use crate::model::{Role, UiMessage, UiPart};
 
 /// One memoized measurement: the message identity it was computed for and
@@ -63,6 +57,25 @@ struct Slot {
     width: u16,
     /// `Message::height(width)` for the message at that width.
     height: u16,
+    live: bool,
+    prepared: Option<Box<Prepared>>,
+}
+
+#[derive(Debug, Clone)]
+struct Prepared {
+    parts: Vec<UiPart>,
+    rows: Vec<rstui_core::Line<'static>>,
+}
+
+impl Slot {
+    fn matches(&self, message: &UiMessage, width: u16) -> bool {
+        self.width == width
+            && self.fp == fingerprint(message)
+            && self
+                .prepared
+                .as_ref()
+                .is_none_or(|p| p.parts == message.parts)
+    }
 }
 
 /// A coarse, allocation-free fingerprint of a message: its role, part
@@ -117,8 +130,8 @@ pub(crate) fn measure_height(message: &UiMessage, width: u16) -> u16 {
     if width == 0 {
         return 1;
     }
-    let body = message_body_markdown(message);
-    let body_rows = Markdown::new(body).lines(width).len();
+    let body = body_source(message);
+    let body_rows = Markdown::new(body).line_count(width);
     u16::try_from(1 + body_rows).unwrap_or(u16::MAX)
 }
 
@@ -179,32 +192,67 @@ impl ConversationCache {
     /// is no longer a non-last message are dropped (a history trim or an
     /// edit), so the cache never unboundedly grows or serves a stale id.
     pub fn sync(&mut self, messages: &[UiMessage], width: u16) {
-        let n = messages.len();
-        let last_cacheable = n.saturating_sub(1); // [0, n-1): every non-last
+        self.update(messages, width, false);
+    }
 
-        // Drop slots for ids that are no longer a cacheable message.
-        let live: std::collections::HashSet<&str> = messages[..last_cacheable]
-            .iter()
-            .map(|m| m.id.as_str())
-            .filter(|s| !s.is_empty())
-            .collect();
-        self.slots.retain(|id, _| live.contains(id.as_str()));
+    /// Caches heights and styled Markdown rows for every non-last turn
+    /// with a stable ID. Each slot retains the original parts for an exact
+    /// content check, plus the laid-out rows. Use with a bounded transcript
+    /// when the memory cost is preferable to parsing again on scroll.
+    /// Calling [`sync`](Self::sync) switches back to heights only.
+    pub fn sync_rows(&mut self, messages: &[UiMessage], width: u16) {
+        self.update(messages, width, true);
+    }
 
-        for message in &messages[..last_cacheable] {
+    fn update(&mut self, messages: &[UiMessage], width: u16, prepare: bool) {
+        // Mark retained slots in place. Avoid constructing a set of IDs for
+        // every streamed token, even when only the tail has changed.
+        for message in &messages[..messages.len().saturating_sub(1)] {
             if message.id.is_empty() {
-                continue; // no stable key — always measured fresh
+                continue;
             }
-            let fp = fingerprint(message);
-            let fresh = self
-                .slots
-                .get(&message.id)
-                .is_some_and(|s| s.fp == fp && s.width == width);
-            if !fresh {
-                let height = measure_height(message, width);
-                self.slots
-                    .insert(message.id.clone(), Slot { fp, width, height });
+            if let Some(slot) = self.slots.get_mut(&message.id) {
+                if slot.matches(message, width) && (!prepare || slot.prepared.is_some()) {
+                    slot.live = true;
+                    if !prepare {
+                        slot.prepared = None;
+                    }
+                    continue;
+                }
             }
+            let prepared = prepare.then(|| {
+                Box::new(Prepared {
+                    parts: message.parts.clone(),
+                    rows: Markdown::new(body_source(message)).lines(width),
+                })
+            });
+            let height = prepared.as_ref().map_or_else(
+                || measure_height(message, width),
+                |p| u16::try_from(1 + p.rows.len()).unwrap_or(u16::MAX),
+            );
+            self.slots.insert(
+                message.id.clone(),
+                Slot {
+                    fp: fingerprint(message),
+                    width,
+                    height,
+                    live: true,
+                    prepared,
+                },
+            );
         }
+        self.slots.retain(|_, slot| std::mem::take(&mut slot.live));
+    }
+
+    pub(crate) fn rows(
+        &self,
+        message: &UiMessage,
+        width: u16,
+    ) -> Option<&[rstui_core::Line<'static>]> {
+        let slot = self.slots.get(&message.id)?;
+        let prepared = slot.prepared.as_ref()?;
+        slot.matches(message, width)
+            .then_some(prepared.rows.as_slice())
     }
 
     /// The memoized `Message::height(width)` for `message`, or `None` for
@@ -218,7 +266,7 @@ impl ConversationCache {
             return None;
         }
         let s = self.slots.get(&message.id)?;
-        (s.width == width && s.fp == fingerprint(message)).then_some(s.height)
+        s.matches(message, width).then_some(s.height)
     }
 
     /// How many messages are currently memoized (the cacheable history
@@ -310,6 +358,29 @@ mod tests {
         assert_eq!(narrow, Some(Message::new(&msgs[0]).height(12)));
         assert_eq!(wide, Some(Message::new(&msgs[0]).height(40)));
         assert!(narrow.unwrap() >= wide.unwrap(), "narrower wraps taller");
+    }
+
+    #[test]
+    fn cached_rows_track_equal_length_edits_and_are_released_in_height_mode() {
+        let mut turns = [msg("a", "user", "abc def"), msg("b", "assistant", "tail")];
+        let mut cache = ConversationCache::new();
+        cache.sync_rows(&turns, 20);
+        assert!(cache.rows(&turns[1], 20).is_none());
+        assert!(cache.rows(&turns[0], 10).is_none());
+        let rows = cache.rows(&turns[0], 20).unwrap().as_ptr();
+        cache.sync_rows(&turns, 20);
+        assert_eq!(cache.rows(&turns[0], 20).unwrap().as_ptr(), rows);
+        turns[0] = msg("a", "user", "abc\ndef");
+        assert_eq!(cache.height(&turns[0], 20), None);
+        assert!(cache.rows(&turns[0], 20).is_none());
+        cache.sync_rows(&turns, 20);
+        assert_eq!(
+            cache.height(&turns[0], 20),
+            Some(Message::new(&turns[0]).height(20))
+        );
+        cache.sync(&turns, 20);
+        assert!(cache.rows(&turns[0], 20).is_none());
+        assert!(cache.height(&turns[0], 20).is_some());
     }
 
     #[test]

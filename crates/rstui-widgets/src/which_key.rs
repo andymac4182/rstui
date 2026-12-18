@@ -138,7 +138,7 @@ impl<'a> WhichKey<'a> {
     fn key_col(&self) -> u16 {
         self.rows
             .iter()
-            .map(|(k, _)| Kbd::new([k.clone()]).width())
+            .map(|(k, _)| Kbd::from_slice(std::slice::from_ref(k)).width())
             .max()
             .unwrap_or(0)
     }
@@ -191,7 +191,7 @@ fn line_width(line: &Line<'_>) -> u16 {
 }
 
 impl Widget for WhichKey<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() || self.rows.is_empty() {
             return;
         }
@@ -208,8 +208,8 @@ impl Widget for WhichKey<'_> {
             Some(b) => b.inner(dialog),
             None => dialog,
         };
-        if let Some(b) = self.block.clone() {
-            b.title(self.title.clone()).render(dialog, buf);
+        if let Some(b) = self.block.take() {
+            b.title_ref(&self.title).render(dialog, buf);
         }
         if inner.is_empty() {
             return;
@@ -228,7 +228,7 @@ impl Widget for WhichKey<'_> {
                 .saturating_add(u16::try_from(i).unwrap_or(u16::MAX));
 
             // The key cap, via the reused `Kbd`, in its own column.
-            Kbd::new([key.clone()])
+            Kbd::from_slice(std::slice::from_ref(key))
                 .style(self.style)
                 .key_style(self.key_style)
                 .render(Rect::new(inner.left(), y, key_col, 1), buf);

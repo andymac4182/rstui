@@ -407,6 +407,7 @@ pub mod radar_chart;
 pub mod radio;
 pub mod sankey;
 pub mod scatter_plot;
+mod scratch;
 pub mod scroll_view;
 pub mod scrollbar;
 pub mod select;
@@ -434,6 +435,7 @@ pub mod violin_chart;
 pub mod waterfall;
 pub mod week_view;
 pub mod which_key;
+mod widget_data;
 pub mod year_view;
 
 pub use accordion::{Accordion, AccordionSection};
@@ -545,3 +547,23 @@ pub use month_view::MonthView;
 pub use time_picker::TimePicker;
 pub use week_view::WeekView;
 pub use year_view::YearView;
+
+/// Writes a short label with the same horizontal clipping as a span.
+fn stamp_label(
+    buf: &mut rstui_core::Buffer,
+    text: &str,
+    style: rstui_core::Style,
+    x: u16,
+    y: u16,
+    right: u16,
+) {
+    let skip = usize::from(buf.area().left().saturating_sub(x));
+    for (cell, c) in buf
+        .row_slice_mut(y, x..right)
+        .iter_mut()
+        .zip(text.chars().skip(skip))
+    {
+        cell.symbol = c;
+        cell.apply_style(style);
+    }
+}

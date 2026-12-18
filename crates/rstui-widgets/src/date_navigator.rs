@@ -77,7 +77,7 @@ pub enum NavTarget {
 
 /// One laid-out cell span `[start, end)` (columns within the strip) and the
 /// control it belongs to (`None` for the label, dividers, and slack).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 struct Seg {
     start: u16,
     end: u16,
@@ -237,8 +237,8 @@ impl<'a> DateNavigator<'a> {
     /// switch and `›` next anchored to the right edge. A segment is dropped
     /// (not clipped) when it would not fit, so the layout never half-draws a
     /// label and the hit-test stays exact.
-    fn segments(&self, strip: Rect) -> Vec<Seg> {
-        let mut segs: Vec<Seg> = Vec::new();
+    fn segments(&self, strip: Rect) -> crate::scratch::Scratch<Seg> {
+        let mut segs: crate::scratch::Scratch<Seg> = Default::default();
         if strip.is_empty() {
             return segs;
         }
@@ -249,19 +249,20 @@ impl<'a> DateNavigator<'a> {
         let mut x = left;
         // Pushes a `␣text␣`-padded control of `target` if it fits before the
         // running right boundary; advances `x`. Returns whether it fit.
-        let push_left = |segs: &mut Vec<Seg>, x: &mut u16, label_w: u16, t: NavTarget| {
-            let w = label_w.saturating_add(2); // one pad each side
-            if x.saturating_add(w) > right {
-                return false;
-            }
-            segs.push(Seg {
-                start: *x,
-                end: *x + w,
-                target: Some(t),
-            });
-            *x += w;
-            true
-        };
+        let push_left =
+            |segs: &mut crate::scratch::Scratch<Seg>, x: &mut u16, label_w: u16, t: NavTarget| {
+                let w = label_w.saturating_add(2); // one pad each side
+                if x.saturating_add(w) > right {
+                    return false;
+                }
+                segs.push(Seg {
+                    start: *x,
+                    end: *x + w,
+                    target: Some(t),
+                });
+                *x += w;
+                true
+            };
         // Prev `‹` is one glyph (`␣‹␣`).
         push_left(&mut segs, &mut x, 1, NavTarget::Prev);
         if self.show_today {
@@ -296,7 +297,7 @@ impl<'a> DateNavigator<'a> {
 
         // The mode switch: `␣Day␣│␣Week␣…` — measure its full width, then
         // place it just left of `›` only if it fits in the remaining gap.
-        let mut mode_segs: Vec<Seg> = Vec::new();
+        let mut mode_segs: crate::scratch::Scratch<Seg> = Default::default();
         if !self.modes.is_empty() {
             let mut total: u32 = 0;
             for (i, m) in self.modes.iter().enumerate() {
@@ -349,7 +350,9 @@ impl<'a> DateNavigator<'a> {
             }
         }
 
-        segs.extend(mode_segs);
+        for &seg in mode_segs.iter() {
+            segs.push(seg);
+        }
         if let Some(seg) = next_seg {
             segs.push(seg);
         }
@@ -373,7 +376,7 @@ impl<'a> DateNavigator<'a> {
         if pos.x < strip.left() || pos.x >= strip.right() {
             return None;
         }
-        self.segments(strip).into_iter().find_map(|s| {
+        self.segments(strip).iter().find_map(|s| {
             (s.target.is_some() && pos.x >= s.start && pos.x < s.end).then_some(s.target)?
         })
     }
@@ -387,7 +390,7 @@ impl Widget for DateNavigator<'_> {
 
         // The block (if any) frames the strip and reserves the inner area.
         if let Some(b) = &self.block {
-            b.clone().render(area, buf);
+            b.render_ref(area, buf);
         }
         let strip = self.strip(area);
         if strip.is_empty() {
@@ -433,13 +436,25 @@ impl Widget for DateNavigator<'_> {
                 }
             };
 
-        for seg in self.segments(strip) {
+        for seg in self.segments(strip).iter() {
             match seg.target {
                 Some(NavTarget::Prev) => {
-                    stamp_padded(buf, seg.start, seg.end, &PREV.to_string(), button_base);
+                    stamp_padded(
+                        buf,
+                        seg.start,
+                        seg.end,
+                        PREV.encode_utf8(&mut [0; 4]),
+                        button_base,
+                    );
                 }
                 Some(NavTarget::Next) => {
-                    stamp_padded(buf, seg.start, seg.end, &NEXT.to_string(), button_base);
+                    stamp_padded(
+                        buf,
+                        seg.start,
+                        seg.end,
+                        NEXT.encode_utf8(&mut [0; 4]),
+                        button_base,
+                    );
                 }
                 Some(NavTarget::Today) => {
                     stamp_padded(buf, seg.start, seg.end, "Today", button_base);
@@ -799,7 +814,7 @@ mod tests {
         let label = segs.iter().find(|s| s.target.is_none());
         if let Some(l) = label {
             // The label span does not overlap any interactive segment.
-            for s in &segs {
+            for s in segs.iter() {
                 if s.target.is_some() {
                     assert!(
                         l.end <= s.start || l.start >= s.end,

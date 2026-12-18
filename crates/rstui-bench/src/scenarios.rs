@@ -13,17 +13,18 @@
 //! - `buffer/clear_region` — the opaque-overlay reclaim a modal/popup runs.
 //! - `layout/split/nested` — solving a realistic nested app layout.
 //!
-//! Frame size is a fixed 160×48 (a large-but-ordinary terminal, 7 680 cells)
+//! Frame size defaults to 284×92 (26,128 cells), set via RSTUI_BENCH_SIZE,
 //! so numbers are comparable run to run.
 
 use rstui_core::{
-    Buffer, Cell, Constraint, Event, KeyModifiers, Layout, MouseEvent, MouseEventKind, Position,
-    Rect, Selection, Style, TextArea, Widget, selected_text,
+    Buffer, Cell, Color, Constraint, Event, KeyModifiers, Layout, MouseEvent, MouseEventKind,
+    Position, Rect, Selection, Style, Text, TextArea, Widget, selected_text,
 };
 use rstui_runtime::{App, Cmd, Frame, Harness};
 use rstui_widgets::{
     DataColumn, DataRow, DataTable, DataTableState, JsonCanvas, List, ListItem, Markdown,
-    Paragraph, ProjectionCache, Row, SortDirection, Structurizr, Table, Tree, TreeItem, Wrap,
+    MarkdownCache, Paragraph, ProjectionCache, Row, SortDirection, Structurizr, Table, Tree,
+    TreeItem, Wrap,
     data_table::{project, project_cached},
 };
 
@@ -35,14 +36,9 @@ use crate::measure::{Bench, Stats};
 /// `type_complexity` violation everywhere it appears.
 pub(crate) type Scenario = fn(&Bench) -> Stats;
 
-/// Width of the benchmark frame, in cells.
-const FRAME_W: u16 = 160;
-/// Height of the benchmark frame, in cells.
-const FRAME_H: u16 = 48;
-
-/// A fixed large-but-ordinary terminal frame, at the origin.
+/// Full-screen terminal grid, at the origin.
 fn frame() -> Rect {
-    Rect::new(0, 0, FRAME_W, FRAME_H)
+    Rect::from_size(crate::screen::size())
 }
 
 /// A representative mixed-glyph line. `set_str` clips at the right edge, so a
@@ -52,7 +48,7 @@ const PATTERN: &str = "the quick brown fox jumps over the lazy dog 0123456789 �
 /// Fill every row of `buf` with [`PATTERN`] in the default style.
 fn paint(buf: &mut Buffer) {
     let style = Style::new();
-    for y in 0..FRAME_H {
+    for y in 0..frame().height {
         buf.set_str(Position::new(0, y), PATTERN, style);
     }
 }
@@ -73,7 +69,7 @@ fn buffer_diff_sparse(bench: &Bench) -> Stats {
     paint(&mut previous);
     let mut current = previous.clone();
     current.set_str(
-        Position::new(0, FRAME_H / 2),
+        Position::new(0, frame().height / 2),
         "── changed row ──",
         Style::new(),
     );
@@ -91,7 +87,7 @@ fn buffer_diff_full(bench: &Bench) -> Stats {
 /// and re-emitted (the resize path, distinct from a same-size diff).
 fn buffer_diff_resized(bench: &Bench) -> Stats {
     let previous = Buffer::empty(frame());
-    let current = Buffer::empty(Rect::new(0, 0, FRAME_W + 1, FRAME_H));
+    let current = Buffer::empty(Rect::new(0, 0, frame().width + 1, frame().height));
     bench.run(|| current.diff(&previous))
 }
 
@@ -107,7 +103,7 @@ fn buffer_set_str(bench: &Bench) -> Stats {
     let style = Style::new();
     bench.run(|| {
         let mut last = Position::ORIGIN;
-        for y in 0..FRAME_H {
+        for y in 0..frame().height {
             last = buf.set_str(Position::new(0, y), PATTERN, style);
         }
         last
@@ -165,13 +161,13 @@ fn edit_textarea_insert(bench: &Bench) -> Stats {
 
 /// `selection/extract` — the copy path: read a large drag-selected region
 /// out of the content buffer as text (BN03). A full-frame selection over a
-/// painted 160×48 buffer, the worst case `selected_text` walks.
+/// painted full-screen buffer, the worst case `selected_text` walks.
 fn selection_extract(bench: &Bench) -> Stats {
     let mut buf = Buffer::empty(frame());
     paint(&mut buf);
     let mut sel = Selection::new();
     sel.start(Position::new(0, 0));
-    sel.extend(Position::new(FRAME_W - 1, FRAME_H - 1));
+    sel.extend(Position::new(frame().width - 1, frame().height - 1));
     bench.run(|| selected_text(&buf, &sel))
 }
 
@@ -355,14 +351,14 @@ fn widget_markdown_render(bench: &Bench) -> Stats {
 }
 
 /// `widget/markdown/cached` — the same document rendered with a
-/// caller-owned [`MarkdownCache`](rstui_widgets::MarkdownCache) attached:
+/// caller-owned [`MarkdownCache`] attached:
 /// the whole CommonMark parse + width-aware layout happens on the first
-/// frame (a miss) and every later frame is an `O(1)` keyed lookup + a row
-/// clone. This is the steady-state cost after R3-2 — it must collapse from
+/// frame (a miss) and later frames borrow just the visible rows.
+/// This is the steady-state cost after R3-2 — it must collapse from
 /// the ~1.5 ms `widget/markdown/render` class to the windowed-widget class.
 fn widget_markdown_cached(bench: &Bench) -> Stats {
     let src = markdown_doc();
-    let cache = rstui_widgets::MarkdownCache::new();
+    let cache = MarkdownCache::new();
     let mut buf = Buffer::empty(frame());
     // Warm the cache once (the first real frame's miss) so the measured
     // loop is the steady state every later idle frame actually pays.
@@ -509,14 +505,29 @@ fn widget_json_canvas_cached(bench: &Bench) -> Stats {
     })
 }
 
-/// A representative multi-widget app: a selectable `List` beside a wrapped
-/// `Paragraph`, split by `Layout` — the shape a real screen's `view`
-/// projects every frame. State is caller-owned (immediate-mode); the
-/// widgets are rebuilt from borrowed data each `view`.
+/// The same two-pane app with either freshly-built or reusable view inputs.
+/// Both paths lay out and paint all visible rows on every frame.
 struct FrameApp {
-    rows: Vec<String>,
-    para: String,
+    content: FrameContent,
     sel: usize,
+}
+
+const LIST_LEN: usize = 500;
+
+enum FrameContent {
+    Rebuild {
+        rows: Vec<String>,
+        para: String,
+    },
+    Prepared {
+        rows: Vec<ListItem<'static>>,
+        para: Text<'static>,
+        layout: Layout,
+    },
+}
+
+fn frame_layout() -> Layout {
+    Layout::horizontal([Constraint::Percentage(40), Constraint::Fill(1)])
 }
 
 /// `Bump` moves the selection one row — the "one widget changed" frame.
@@ -530,30 +541,56 @@ impl App for FrameApp {
     fn update(&mut self, message: FrameMsg) -> Cmd<FrameMsg> {
         match message {
             FrameMsg::Bump => {
-                self.sel = (self.sel + 1) % self.rows.len().max(1);
+                self.sel = (self.sel + 1) % LIST_LEN;
             }
         }
         Cmd::none()
     }
 
     fn view(&self, frame: &mut Frame<'_>) {
-        let cols = Layout::horizontal([Constraint::Percentage(40), Constraint::Fill(1)])
-            .split(frame.area());
+        let ([left, right], list, para) = match &self.content {
+            FrameContent::Rebuild { rows, para } => {
+                let cols = frame_layout().split(frame.area());
+                (
+                    [cols[0], cols[1]],
+                    List::new(rows.iter().map(|s| ListItem::new(s.as_str()))),
+                    Paragraph::new(para.as_str()),
+                )
+            }
+            FrameContent::Prepared { rows, para, layout } => (
+                layout.areas::<2>(frame.area()),
+                List::from_slice(rows),
+                Paragraph::from_text(para),
+            ),
+        };
+        let page = usize::from(left.height).max(1);
         frame.render_widget(
-            List::new(self.rows.iter().map(|s| ListItem::new(s.as_str()))).selected(Some(self.sel)),
-            cols[0],
+            list.selected(Some(self.sel))
+                .highlight_style(Style::new().bg(Color::Blue))
+                .offset(self.sel / page * page),
+            left,
         );
-        frame.render_widget(
-            Paragraph::new(self.para.as_str()).wrap(Wrap { trim: false }),
-            cols[1],
-        );
+        frame.render_widget(para.wrap(Wrap { trim: false }), right);
     }
 }
 
 fn frame_app() -> FrameApp {
     FrameApp {
-        rows: rows_data(500),
-        para: rows_data(120).join("\n"),
+        content: FrameContent::Prepared {
+            rows: rows_data(LIST_LEN).into_iter().map(ListItem::new).collect(),
+            para: Text::from(rows_data(120).join("\n")),
+            layout: frame_layout(),
+        },
+        sel: 0,
+    }
+}
+
+fn rebuilding_app() -> FrameApp {
+    FrameApp {
+        content: FrameContent::Rebuild {
+            rows: rows_data(LIST_LEN),
+            para: rows_data(120).join("\n"),
+        },
         sel: 0,
     }
 }
@@ -564,7 +601,7 @@ fn frame_app() -> FrameApp {
 /// animated/idle app, and what `Buffer::diff`/`Terminal::reset` ultimately
 /// pay into (BN01). `Harness::tick` re-renders even with no state change.
 fn runtime_frame_idle(bench: &Bench) -> Stats {
-    let mut h = Harness::new(frame_app(), FRAME_W, FRAME_H);
+    let mut h = Harness::new(frame_app(), frame().width, frame().height);
     bench.run(|| {
         h.tick();
         h.app().sel
@@ -575,10 +612,63 @@ fn runtime_frame_idle(bench: &Bench) -> Stats {
 /// message, `view` re-projects, `Buffer::diff` emits the small delta, the
 /// backend flushes it. The realistic interactive frame cost (BN01).
 fn runtime_frame_changed(bench: &Bench) -> Stats {
-    let mut h = Harness::new(frame_app(), FRAME_W, FRAME_H);
+    changing_frames(bench, frame_app())
+}
+
+/// Same pixels, including the highlighted selection and page changes, with
+/// the original per-view conversions retained as a control.
+fn runtime_frame_rebuild(bench: &Bench) -> Stats {
+    changing_frames(bench, rebuilding_app())
+}
+
+fn changing_frames(bench: &Bench, app: FrameApp) -> Stats {
+    let mut h = Harness::new(app, frame().width, frame().height);
     bench.run(|| {
         h.message(FrameMsg::Bump);
-        h.app().sel
+        let y = (h.app().sel % usize::from(frame().height)) as u16;
+        h.backend().buffer().get(Position::new(0, y)).map(|c| c.bg)
+    })
+}
+
+/// A document stays open while the viewport scrolls one row on each input.
+/// Includes the full update, render, diff and in-memory backend write.
+struct DocumentApp {
+    source: String,
+    cache: MarkdownCache,
+    offset: u16,
+}
+
+impl App for DocumentApp {
+    type Message = ();
+
+    fn update(&mut self, (): ()) -> Cmd<()> {
+        self.offset = (self.offset + 1) % 200;
+        Cmd::none()
+    }
+
+    fn view(&self, frame: &mut Frame<'_>) {
+        frame.render_widget(
+            Markdown::new(self.source.as_str())
+                .cache(&self.cache)
+                .scroll(self.offset),
+            frame.area(),
+        );
+    }
+}
+
+fn runtime_frame_markdown(bench: &Bench) -> Stats {
+    let mut h = Harness::new(
+        DocumentApp {
+            source: markdown_doc(),
+            cache: MarkdownCache::new(),
+            offset: 0,
+        },
+        frame().width,
+        frame().height,
+    );
+    bench.run(|| {
+        h.message(());
+        h.backend().buffer().get(Position::ORIGIN).map(|c| c.symbol)
     })
 }
 
@@ -590,10 +680,10 @@ fn runtime_frame_changed(bench: &Bench) -> Stats {
 /// a regression here is exactly the freeze-while-moving class. The cursor
 /// advances each iteration so it is real motion, not a repeated no-op cell.
 fn runtime_input_mouse_move(bench: &Bench) -> Stats {
-    let mut h = Harness::new(frame_app(), FRAME_W, FRAME_H);
+    let mut h = Harness::new(frame_app(), frame().width, frame().height);
     let mut x: u16 = 0;
     bench.run(|| {
-        x = (x + 1) % FRAME_W;
+        x = (x + 1) % frame().width;
         h.handle(Event::Mouse(MouseEvent::new(
             MouseEventKind::Moved,
             Position::new(x, 1),
@@ -647,12 +737,30 @@ pub(crate) const SCENARIOS: &[(&str, Scenario)] = &[
     ("widget/json_canvas/cached", widget_json_canvas_cached),
     ("runtime/frame/idle", runtime_frame_idle),
     ("runtime/frame/changed", runtime_frame_changed),
+    ("runtime/frame/rebuild", runtime_frame_rebuild),
+    ("runtime/frame/markdown", runtime_frame_markdown),
     ("runtime/input/mouse_move", runtime_input_mouse_move),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepared_selection_matches_rebuild_and_changes_the_screen() {
+        let mut prepared = Harness::new(frame_app(), frame().width, frame().height);
+        let mut rebuild = Harness::new(rebuilding_app(), frame().width, frame().height);
+        // Cross a page boundary as well as moving the selection in place.
+        for step in 1..=frame().height.min(498) + 1 {
+            prepared.message(FrameMsg::Bump);
+            rebuild.message(FrameMsg::Bump);
+            let screen = prepared.backend().buffer();
+            assert_eq!(screen, rebuild.backend().buffer());
+            let bg = |y| screen.get(Position::new(0, y)).unwrap().bg;
+            assert_eq!(bg(step % frame().height), Color::Blue);
+            assert_eq!(bg((step - 1) % frame().height), Color::Reset);
+        }
+    }
 
     /// A 1-iteration run of every registered scenario: proves each one
     /// compiles against the public API, runs, and produces a sane summary —

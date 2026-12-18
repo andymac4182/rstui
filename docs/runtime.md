@@ -97,26 +97,29 @@ not the end).
 `EventSource`, so the same app runs on crossterm, on a channel, or on a test
 double with no code change.
 
-### Frame budget & cadence (120 fps)
+### Frame budget and cadence (1,000 fps)
 
-The loop is **event-driven — there is no fixed-FPS pacing**. It blocks on
-`poll_event`, renders only when an event produced a change (an idle screen
-or a no-op event repaints nothing), and is otherwise bounded by how fast
-`view → diff → flush` runs. So "fps" is just *one event → one frame*
-latency, not a cap to lift: a representative whole-app frame is ~80 µs
-(`runtime/frame/idle`), ≈ 1 % of a 120 fps frame — the engine has ~100×
-headroom (see [`docs/perf-review-3.md`](perf-review-3.md)).
+The runtime is event-driven. Set `App::tick_rate` while an animation is
+active and return `None` to stop it. For a 1,000 fps animation, request the
+1 ms frame budget and use `on_tick` to emit an update message.
 
-The loop's two *time* budgets derive from one `FRAME_BUDGET` =
-`1 / TARGET_FPS` (120 fps ≈ 8.33 ms), not magic millisecond literals:
-the input-flood coalesce drain breaks after **one frame** (so even under a
-continuous event flood the loop still presents at ≈ the target rate), and
-`run_threaded`'s idle command-result poll wakes **once per frame** (a
-finished background `Cmd` repaints within a frame). Move `TARGET_FPS` and
-both follow. The only thing bounding a real screen's frame rate is the
-heaviest widget on it; cache a heavy content widget's parse with a
-caller-owned `MarkdownCache`/`DiagramCache`
-([ADR 0025](adr/0025-caller-owned-line-cache.md)) and 120 fps holds.
+```rust
+fn tick_rate(&self) -> Option<std::time::Duration> {
+    Some(rstui_runtime::FRAME_BUDGET)
+}
+```
+
+The synchronous loop checks the clock between events and stops draining a
+burst after 500 µs or 1,024 additional events. This leaves time for rendering
+and output. Threaded and pooled loops wait at most 1 ms between idle checks
+for command results. An empty check adds no tick or repaint. The inline loop
+can still block indefinitely on input with no timer.
+
+Small timer overruns shorten the next wait. A stall that misses a full
+period coalesces missed ticks. Changing the requested period resets the
+deadline. OS scheduling, slow reducers, a cold document parse and terminal
+I/O can all reduce the delivered rate. Use the [frame benchmarks](benchmarking.md#frame-budgets)
+to measure rendering cost and terminal throughput separately.
 
 ## The `Harness`: deterministic, TTY-free
 

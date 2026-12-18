@@ -19,7 +19,7 @@ takes an optional `Block`.
 ```rust
 Block::new() / Block::bordered()
 .borders(Borders) .border_type(BorderType) .border_style(Style)
-.title(impl Into<Line>) .style(Style) .padding(Padding)
+.title(impl Into<Line>) .title_ref(&line) .title_str(&str) .style(Style) .padding(Padding)
 .inner(area: Rect) -> Rect          // the content rect inside borders+padding
 ```
 
@@ -42,6 +42,9 @@ Multi-line text with soft word-wrap, scroll, alignment and an optional framing
 
 ```rust
 Paragraph::new(impl Into<Text>)
+Paragraph::from_lines(&lines)         // borrow a slice of styled rows
+Paragraph::render_wrapped(text, wrap, style, area, buf) // plain, left aligned
+Paragraph::from_text(&text)          // borrow a prepared Text across frames
 .block(Block) .wrap(Wrap) .scroll(impl Into<Position>) .alignment(Alignment)
 .line_count(width: u16) -> usize     // wrapped line count, for scroll math
 ```
@@ -62,6 +65,8 @@ A vertical scrollable single-select column with a highlight bar/gutter. The
 
 ```rust
 List::new(items: impl IntoIterator)
+List::default().render_span_rows(area, buf, labels) // iterator of span arrays
+List::from_slice(&items)             // borrow prepared ListItem rows
 .highlight_symbol(impl Into<Cow<str>>) .highlight_style(Style)
 .selected(Option<usize>) .offset(usize)
 .row_at(area: Rect, pos: Position) -> Option<usize>  // click/drag hit seam (border+offset aware)
@@ -165,10 +170,9 @@ per frame is the whole feature.
 
 - **State model:** pure projection of a caller-owned `FpsMeter` (the §P1
   interior-mutable caller-owned-state pattern, like `ScrollState`).
-- **Deterministic under test:** sub-4ms gaps (the synchronous `Harness`
-  loop) report a stable `--- fps` placeholder, never a nondeterministic
-  number — so the demo doubles as a snapshot test, and live shows the real
-  rate.
+- **Sampling** groups fast frames into intervals of at least 4 ms. The
+  label starts at `--- fps` and grows past three digits at 1,000 fps.
+  Format the meter with `Display` to write into a reusable string.
 
 ```rust
 FpsMeter::new()              // own one on your model
@@ -320,6 +324,7 @@ multi-anchor layout primitive (used by the kitchen sink footer).
 ```rust
 StatusBar::new()
 .left(impl Into<Line>) .center(impl Into<Line>) .right(impl Into<Line>)
+bar.render_ref(area, &mut buf) // reuse all three prepared labels
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example status_bar_demo`
@@ -358,6 +363,7 @@ live in your model.
 - **State model:** pure projection of caller-owned flattened `TreeItem`s + `selected`/`offset`.
 
 ```rust
+Tree::default().indent(2).render_span_rows(area, buf, rows) // (depth, Option<bool>, spans)
 Tree::new(items: impl IntoIterator)
 .selected(Option<usize>) .offset(usize) .guides(TreeGuides)
 .row_at(area: Rect, pos: Position) -> Option<usize>  // flattened-visible click hit seam

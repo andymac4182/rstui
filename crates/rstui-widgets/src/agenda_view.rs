@@ -31,7 +31,7 @@
 //! [`Calendar`](crate::Calendar) caller-owned-date-facts discipline. The day
 //! axis is an opaque `i64` (days since the caller's epoch, a column index — the
 //! view never interprets the unit, the [`Gantt`](crate::Gantt) axis rule), and
-//! a time range is formatted only via [`time_label`] — pure clock arithmetic
+//! a time range is formatted only via [`time_label`](crate::event::time_label) — pure clock arithmetic
 //! on a caller integer, not calendar math. So it adds
 //! no dependency and needs no feature gate.
 //!
@@ -48,7 +48,7 @@ use std::borrow::Cow;
 use rstui_core::{Buffer, Position, Rect, Style, Widget};
 
 use crate::block::Block;
-use crate::event::{CalendarEvent, time_label};
+use crate::event::{CalendarEvent, clock};
 
 /// One flattened row of the agenda: either a day header or a single event.
 ///
@@ -221,21 +221,22 @@ impl<'a> AgendaView<'a> {
     /// [`Row::Header`] before each day's run. The single shared projection
     /// `render` / [`event_at`](Self::event_at) / [`row_count`](Self::row_count)
     /// all walk, so the geometry can never desync.
-    fn rows(&self) -> Vec<Row> {
+    fn rows(&self) -> crate::scratch::Scratch<Row> {
         // Stable sort of event *indices* by (day, start_min, id): stable so
         // equal keys keep input order, deterministic regardless of input.
-        let mut order: Vec<usize> = (0..self.events.len()).collect();
-        order.sort_by(|&a, &b| {
+        let mut order: crate::scratch::Scratch<usize> = (0..self.events.len()).collect();
+        order.sort_unstable_by(|&a, &b| {
             let (ea, eb) = (&self.events[a], &self.events[b]);
             ea.day()
                 .cmp(&eb.day())
                 .then(ea.start_min().cmp(&eb.start_min()))
                 .then(ea.id().cmp(&eb.id()))
+                .then(a.cmp(&b))
         });
 
-        let mut rows = Vec::with_capacity(order.len() + 8);
+        let mut rows = crate::scratch::Scratch::filled(Row::Header(0), 0);
         let mut last_day: Option<i64> = None;
-        for idx in order {
+        for &idx in order.iter() {
             let day = self.events[idx].day();
             if last_day != Some(day) {
                 rows.push(Row::Header(day));
@@ -248,40 +249,28 @@ impl<'a> AgendaView<'a> {
 
     /// One event row's display string, e.g. `"09:00–09:30  ● Standup  @Room 4"`
     /// or `"all day  ● Holiday"`, with a `→ +2d` hint for a multi-day event.
-    fn event_text(&self, e: &CalendarEvent<'a>) -> String {
-        let mut s = if e.all_day() {
-            "all day  ".to_string()
+    fn event_text(&self, e: &CalendarEvent<'a>) -> rstui_core::InlineText {
+        use std::fmt::Write;
+        let mut text = if e.all_day() {
+            rstui_core::format_inline!("all day  ● {}", e.title())
         } else {
-            // En dash between the two clock labels (clock arithmetic on a
-            // caller integer — not date math; see the module docs).
-            format!(
-                "{}\u{2013}{}  ",
-                time_label(e.start_min()),
-                time_label(e.end_min())
+            rstui_core::format_inline!(
+                "{}–{}  ● {}",
+                clock(e.start_min()),
+                clock(e.end_min()),
+                e.title()
             )
         };
-        s.push('\u{25cf}'); // ● accent bullet
-        s.push(' ');
-        s.push_str(e.title());
         if !e.location().is_empty() {
-            s.push_str("  @");
-            s.push_str(e.location());
+            let _ = write!(text, "  @{}", e.location());
         }
         if e.multi_day() {
-            // `span_days` is >= 1; a multi-day event spans 2+, so this is >= 1.
-            s.push_str(&format!("  \u{2192} +{}d", e.span_days().saturating_sub(1)));
+            let _ = write!(text, "  → +{}d", e.span_days().saturating_sub(1));
         }
-        s
+        text
     }
 
-    /// The event [`id`](CalendarEvent::id) under cell `pos` for `area`, if a
-    /// (non-header) event row is there.
-    ///
-    /// The pure inverse of the render layout — clicking what you see picks
-    /// that event. It accounts for the framing [`block`](Self::block) and the
-    /// caller-owned scroll [`offset`](Self::offset) once, here, instead of
-    /// every app re-deriving it. `None` over a day-header row, the empty-state
-    /// text, or off the populated rows.
+    /// Returns the ID of the event under the pointer, excluding group headers.
     #[must_use]
     pub fn event_at(&self, area: Rect, pos: Position) -> Option<u64> {
         let inner = match &self.block {
@@ -356,7 +345,7 @@ impl Widget for AgendaView<'_> {
             None => area,
         };
         if let Some(b) = &self.block {
-            b.clone().render(area, buf);
+            b.render_ref(area, buf);
         }
         if inner.is_empty() {
             return;
@@ -400,7 +389,14 @@ impl Widget for AgendaView<'_> {
                     // fallback.
                     match self.label_for(*day) {
                         Some(t) => put(buf, t, header_base, left, y, right),
-                        None => put(buf, &format!("Day {day}"), header_base, left, y, right),
+                        None => put(
+                            buf,
+                            &rstui_core::format_inline!("Day {day}"),
+                            header_base,
+                            left,
+                            y,
+                            right,
+                        ),
                     }
                 }
                 Row::Event(i) => {
@@ -416,16 +412,7 @@ impl Widget for AgendaView<'_> {
                     // The leading time/`all day` column carries `time_style`
                     // (under any accent colour the event itself sets); the
                     // selection patch wins last on both segments.
-                    let time_len = if e.all_day() {
-                        "all day  ".chars().count()
-                    } else {
-                        // "HH:MM–HH:MM  " — both labels are clamped HH:MM.
-                        time_label(e.start_min()).chars().count()
-                            + 1
-                            + time_label(e.end_min()).chars().count()
-                            + 2
-                    };
-
+                    let time_len = if e.all_day() { 9 } else { 13 };
                     let mut time_st = time_base;
                     let mut body_st = self.style;
                     if e.color() != rstui_core::Color::Reset {

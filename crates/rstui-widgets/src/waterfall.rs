@@ -290,6 +290,7 @@ impl<'a> Waterfall<'a> {
 /// The cumulative span of one step: the value its bar starts at and the value
 /// it ends at (in cumulative units, before scaling), plus its
 /// [`WaterfallKind`].
+#[derive(Clone, Copy)]
 struct StepSpan {
     start: i64,
     end: i64,
@@ -299,11 +300,18 @@ struct StepSpan {
 /// Walks `steps` into per-step start/end cumulative spans (a total spans
 /// `0..cumulative`), returned with the overall `(lo, hi)` cumulative range
 /// including the `0` baseline.
-fn walk(steps: &[WaterfallStep]) -> (Vec<StepSpan>, i64, i64) {
+fn walk(steps: &[WaterfallStep]) -> (crate::scratch::Scratch<StepSpan>, i64, i64) {
     let mut cum: i64 = 0;
     let mut lo: i64 = 0;
     let mut hi: i64 = 0;
-    let mut spans = Vec::with_capacity(steps.len());
+    let mut spans = crate::scratch::Scratch::filled(
+        StepSpan {
+            start: 0,
+            end: 0,
+            kind: WaterfallKind::Delta,
+        },
+        0,
+    );
     for step in steps {
         let span = match step.kind {
             WaterfallKind::Delta => {

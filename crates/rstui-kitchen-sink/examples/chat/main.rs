@@ -1,0 +1,451 @@
+//! A local, simulated chat workspace. Run with --bench for an unpaced
+//! full-screen load test, or --check to enforce the warmed-up frame budgets.
+
+#[path = "../measurement/mod.rs"]
+mod measurement;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use rstui_core::{KeyCode, KeyModifiers, MouseEventKind};
+use rstui_runtime::{App, Cmd, Event, FRAME_BUDGET, Frame};
+
+#[cfg(test)]
+use rstui_runtime::Harness;
+
+const CHANNELS: usize = 10_000;
+const HISTORY: usize = 64;
+const BODY_BYTES: usize = 110;
+const RATE: u64 = 50_000;
+const USERS: [&str; 8] = ["maya", "leo", "nina", "kai", "ava", "theo", "sam", "you"];
+const POSTS: [&str; 12] = [
+    "First pass on the new sidebar is up for review.",
+    "The migration finished. All regions are reporting.",
+    "Does anyone have the link to the launch checklist?",
+    "I'll take the next support shift.",
+    "Just pushed the revised keyboard shortcuts.",
+    "The build is green. Ready when you are.",
+    "Thanks for the notes. Trying the smaller layout now.",
+    "Can we pin the release schedule here?",
+    "Saved a recording of the demo in the project folder.",
+    "The new latency chart looks good on mobile.",
+    "I'll pair on the importer after lunch.",
+    "The staging workspace is ready for testing.",
+];
+
+// Copy the payload into the ring. The producer can immediately reuse its
+// input buffer. Display only validated text and never forward control codes.
+struct Post {
+    id: u64,
+    author: usize,
+    len: usize,
+    body: [u8; BODY_BYTES],
+}
+
+impl Post {
+    fn new(id: u64, author: usize, text: &str) -> Self {
+        let mut len = text.len().min(BODY_BYTES);
+        while !text.is_char_boundary(len) {
+            len -= 1;
+        }
+        let mut body = [0; BODY_BYTES];
+        body[..len].copy_from_slice(&text.as_bytes()[..len]);
+        Self {
+            id,
+            author,
+            len,
+            body,
+        }
+    }
+
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.body[..self.len]).expect("copied a complete UTF-8 prefix")
+    }
+}
+
+struct Channel {
+    name: String,
+    unread: u32,
+    posts: VecDeque<Post>,
+}
+
+impl Channel {
+    fn new(id: usize) -> Self {
+        let name = match id {
+            0 => "general".to_owned(),
+            1 => "announcements".to_owned(),
+            2 => "engineering".to_owned(),
+            3 => "design".to_owned(),
+            4 => "random".to_owned(),
+            _ => format!("team-{id:04}"),
+        };
+        Self {
+            name,
+            unread: 0,
+            posts: VecDeque::with_capacity(HISTORY),
+        }
+    }
+
+    fn push(&mut self, post: Post) {
+        if self.posts.len() == HISTORY {
+            self.posts.pop_front();
+        }
+        self.posts.push_back(post);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Browse,
+    Search,
+    Compose,
+}
+
+enum Msg {
+    Tick,
+    Batch(usize),
+    Key(KeyCode),
+    Paste(String),
+    Quit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PaneKey {
+    active: usize,
+    last: Option<u64>,
+    scroll: usize,
+    pinned: Option<(usize, Option<u64>)>,
+}
+
+struct Chat {
+    channels: Vec<Channel>,
+    active: usize,
+    pinned: Option<usize>,
+    // Number of newer posts below the viewport. Zero follows the live tail.
+    scroll: usize,
+    mode: Mode,
+    draft: String,
+    matches: Vec<usize>,
+    selected: usize,
+    received: u64,
+    sent: u64,
+    paused: bool,
+    last: Option<Instant>,
+    credit: u128,
+    scratch: RefCell<String>,
+    // Geometry changes also invalidate reuse in the terminal.
+    pane: std::cell::Cell<Option<PaneKey>>,
+}
+
+impl Chat {
+    fn new(count: usize) -> Self {
+        assert!(count >= 2);
+        let mut chat = Self {
+            channels: (0..count).map(Channel::new).collect(),
+            active: 0,
+            pinned: None,
+            scroll: 0,
+            mode: Mode::Browse,
+            draft: String::with_capacity(BODY_BYTES),
+            matches: Vec::with_capacity(count),
+            selected: 0,
+            received: 0,
+            sent: 0,
+            paused: false,
+            last: None,
+            credit: 0,
+            scratch: RefCell::new(String::with_capacity(256)),
+            pane: std::cell::Cell::new(None),
+        };
+        for i in 0..HISTORY {
+            chat.channels[0].push(Post::new(
+                i as u64 + 1,
+                i % (USERS.len() - 1),
+                POSTS[i % POSTS.len()],
+            ));
+        }
+        chat
+    }
+
+    // A transport adapter can pass each decoded (channel id, author, body)
+    // here on the reducer thread, then draw once for the whole batch.
+    fn receive(&mut self, channel: usize, author: usize, body: &str) {
+        self.received += 1;
+        let room = &mut self.channels[channel];
+        room.push(Post::new(
+            HISTORY as u64 + self.received + self.sent,
+            author,
+            body,
+        ));
+        if channel != self.active {
+            room.unread = room.unread.saturating_add(1);
+        } else if self.scroll > 0 {
+            self.scroll = (self.scroll + 1).min(room.posts.len() - 1);
+        }
+    }
+
+    fn ingest(&mut self, count: usize) {
+        // General gets 10 posts/s. The rest visit every other channel in
+        // order, including channels far outside the visible list.
+        for _ in 0..count {
+            let n = self.received;
+            let channel = if n % 5000 == 0 {
+                0
+            } else {
+                1 + ((n - n / 5000 - 1) % (self.channels.len() - 1) as u64) as usize
+            };
+            self.receive(
+                channel,
+                (n % 7) as usize,
+                POSTS[(n % POSTS.len() as u64) as usize],
+            );
+        }
+    }
+
+    fn advance(&mut self, now: Instant) {
+        let Some(prev) = self.last.replace(now) else {
+            return;
+        };
+        // Keep fractional messages and carry work across delayed ticks.
+        // Limit one update so the UI stays interactive after a long stall.
+        self.credit += (now - prev).as_nanos() * u128::from(RATE);
+        let count = (self.credit / 1_000_000_000).min(4096);
+        self.credit -= count * 1_000_000_000;
+        self.ingest(count as usize);
+    }
+
+    fn open(&mut self, index: usize) {
+        self.active = index;
+        self.channels[index].unread = 0;
+        self.scroll = 0;
+        self.mode = Mode::Browse;
+        self.draft.clear();
+    }
+
+    fn filter(&mut self) {
+        self.matches.clear();
+        let needle = self.draft.trim_start_matches('#');
+        self.matches.extend(
+            self.channels
+                .iter()
+                .enumerate()
+                .filter(|(_, ch)| ch.name.contains(needle))
+                .map(|(id, _)| id),
+        );
+        self.selected = 0;
+    }
+
+    fn type_text(&mut self, text: &str) {
+        if self.mode == Mode::Browse {
+            return;
+        }
+        for mut ch in text.chars().filter(|c| !c.is_control()) {
+            if self.draft.len() + ch.len_utf8() > BODY_BYTES {
+                break;
+            }
+            if self.mode == Mode::Search {
+                ch.make_ascii_lowercase();
+            }
+            self.draft.push(ch);
+        }
+        if self.mode == Mode::Search {
+            self.filter();
+        }
+    }
+
+    fn key(&mut self, key: KeyCode) -> Cmd<Msg> {
+        use KeyCode::*;
+        if self.mode != Mode::Browse {
+            match key {
+                Esc => {
+                    self.mode = Mode::Browse;
+                    self.draft.clear();
+                }
+                Up if self.mode == Mode::Search => self.selected = self.selected.saturating_sub(1),
+                Down if self.mode == Mode::Search => {
+                    self.selected = (self.selected + 1).min(self.matches.len().saturating_sub(1))
+                }
+                Enter if self.mode == Mode::Search => {
+                    if let Some(&id) = self.matches.get(self.selected) {
+                        self.open(id);
+                    }
+                }
+                Enter if !self.draft.trim().is_empty() => {
+                    self.sent += 1;
+                    let id = HISTORY as u64 + self.received + self.sent;
+                    self.channels[self.active].push(Post::new(id, USERS.len() - 1, &self.draft));
+                    self.open(self.active);
+                }
+                Backspace => {
+                    self.draft.pop();
+                    if self.mode == Mode::Search {
+                        self.filter();
+                    }
+                }
+                Char(ch) => self.type_text(ch.encode_utf8(&mut [0; 4])),
+                _ => {}
+            }
+            return Cmd::none();
+        }
+        match key {
+            Char('p') => {
+                self.pinned = if self.pinned.is_some() {
+                    None
+                } else {
+                    Some(self.active)
+                };
+            }
+            Char('q') | Esc => return Cmd::quit(),
+            Char('/') => {
+                self.mode = Mode::Search;
+                self.filter();
+            }
+            Enter | Char('i') => self.mode = Mode::Compose,
+            Up | Char('k') => self.open(self.active.saturating_sub(1)),
+            Down | Char('j') => self.open((self.active + 1).min(self.channels.len() - 1)),
+            Tab => {
+                if let Some(id) = (1..self.channels.len())
+                    .map(|i| (self.active + i) % self.channels.len())
+                    .find(|&id| self.channels[id].unread > 0)
+                {
+                    self.open(id);
+                }
+            }
+            PageUp => {
+                self.scroll =
+                    (self.scroll + 10).min(self.channels[self.active].posts.len().saturating_sub(1))
+            }
+            PageDown => self.scroll = self.scroll.saturating_sub(10),
+            End => self.scroll = 0,
+            Char(' ') => {
+                self.paused = !self.paused;
+                self.last = None;
+            }
+            _ => {}
+        }
+        Cmd::none()
+    }
+}
+
+impl App for Chat {
+    type Message = Msg;
+
+    fn tick_rate(&self) -> Option<Duration> {
+        (!self.paused).then_some(FRAME_BUDGET)
+    }
+
+    fn on_tick(&self) -> Option<Msg> {
+        (!self.paused).then_some(Msg::Tick)
+    }
+
+    fn on_event(&self, event: Event) -> Option<Msg> {
+        match event {
+            Event::Paste(text) => Some(Msg::Paste(text)),
+            Event::Mouse(m) if self.mode == Mode::Browse => match m.kind {
+                MouseEventKind::ScrollUp => Some(Msg::Key(KeyCode::PageUp)),
+                MouseEventKind::ScrollDown => Some(Msg::Key(KeyCode::PageDown)),
+                _ => None,
+            },
+            _ => {
+                let key = event.as_key_press()?;
+                Some(
+                    if key.modifiers.contains(KeyModifiers::CONTROL)
+                        && key.code == KeyCode::Char('c')
+                    {
+                        Msg::Quit
+                    } else {
+                        Msg::Key(key.code)
+                    },
+                )
+            }
+        }
+    }
+
+    fn update(&mut self, msg: Msg) -> Cmd<Msg> {
+        match msg {
+            Msg::Tick if !self.paused => self.advance(Instant::now()),
+            Msg::Tick => {}
+            Msg::Batch(n) => self.ingest(n),
+            Msg::Key(key) => return self.key(key),
+            Msg::Paste(text) => self.type_text(&text),
+            Msg::Quit => return Cmd::quit(),
+        }
+        Cmd::none()
+    }
+
+    fn view(&self, frame: &mut Frame<'_>) {
+        view::draw(self, frame);
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    let mode = args.next();
+    let (hot, split) = match (args.next().as_deref(), args.next()) {
+        (Some("--hot"), None) => (true, false),
+        (Some("--split"), None) => (true, true),
+        (None, None) => (false, false),
+        _ => return Err("expected --hot or --split after the benchmark mode".into()),
+    };
+    let period = match mode.as_deref() {
+        None => {
+            rstui_crossterm::run_app(Chat::new(CHANNELS))?;
+            return Ok(());
+        }
+        Some("--bench" | "--check") => None,
+        Some("--unpaced") => Some(Duration::ZERO),
+        Some("--paced") => Some(FRAME_BUDGET),
+        _ => return Err("expected --bench, --check, --paced or --unpaced".into()),
+    };
+    const BATCH: usize = 50;
+    let mut chat = Chat::new(CHANNELS);
+    // Fill even the coldest channels so every measured insertion evicts.
+    chat.ingest(CHANNELS * (HISTORY + 1));
+    assert!(chat.channels.iter().all(|ch| ch.posts.len() == HISTORY));
+    if split {
+        chat.pinned = Some(0);
+        chat.open(CHANNELS - 1);
+    }
+    // Force an actual transcript shift each frame in the hot-room case.
+    let advance: fn(&mut Chat, u32) = if hot {
+        |chat, step| {
+            let start = chat.received;
+            let _ = chat.update(Msg::Batch(BATCH - 1));
+            chat.receive(
+                chat.active,
+                step as usize % 7,
+                POSTS[step as usize % POSTS.len()],
+            );
+            assert_eq!(chat.received - start, BATCH as u64);
+        }
+    } else {
+        |chat, _| {
+            let start = chat.received;
+            let _ = chat.update(Msg::Batch(BATCH));
+            assert_eq!(chat.received - start, BATCH as u64);
+        }
+    };
+    let report = measurement::run(
+        chat,
+        period,
+        advance,
+        "Campfire",
+        mode.as_deref() == Some("--check"),
+    )?;
+    if split {
+        println!("Pinned general alongside the active channel on wide grids");
+    }
+    if hot {
+        println!("Active channel updated every frame");
+    }
+    let messages = u64::from(report.frames) * BATCH as u64;
+    println!(
+        "{CHANNELS} channels, {messages} messages, {:.0} messages/s",
+        messages as f64 / report.seconds
+    );
+    Ok(())
+}

@@ -53,6 +53,8 @@ Tasks:
   bench [F]    Build and run the rstui-bench hot-path benchmarks in
                release (F = scenario substring filter). NOT a ci gate —
                the fast loop stays fast. See docs/benchmarking.md.
+               --alloc adds counts, --check-frames checks 1 ms and zero
+               warmed-up allocations including the kitchen sink and chat.
   perf [F] [--save|--check]
                Repeatable perf review (ADR 0018): run the benches in
                release and diff vs docs/perf-baseline.json. --save

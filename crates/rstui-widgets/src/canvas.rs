@@ -368,12 +368,6 @@ impl<'a> Context<'a> {
             line: line.into(),
         });
     }
-
-    fn finish(&mut self) {
-        let next = Grid::new(self.grid.width, self.grid.height);
-        let done = std::mem::replace(&mut self.grid, next);
-        self.layers.push(done);
-    }
 }
 
 /// A Cartesian plotting surface: a [`paint`](Self::paint) closure draws
@@ -576,12 +570,11 @@ where
 
         let mut ctx = Context::new(px_w, px_h, x_bounds, y_bounds);
         painter(&mut ctx);
-        ctx.finish();
 
         // Stamp layers oldest-first so a later layer overpaints an earlier
         // cell (Context::layer's whole purpose).
         let glyph_base = background;
-        for layer in &ctx.layers {
+        for layer in ctx.layers.iter().chain(std::iter::once(&ctx.grid)) {
             if !layer.any_set() {
                 continue;
             }
@@ -605,7 +598,7 @@ where
         // Labels last, on top of every layer, clipped to the content edge.
         for label in &ctx.labels {
             let painter = Painter {
-                grid: &mut Grid::new(px_w, px_h),
+                grid: &mut ctx.grid,
                 x_bounds,
                 y_bounds,
             };

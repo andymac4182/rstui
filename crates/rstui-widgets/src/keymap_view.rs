@@ -360,13 +360,9 @@ impl<'a> KeymapView<'a> {
 
     /// The reused [`Kbd`] for a row's keys, carrying this view's separator
     /// and (state-patched) key style.
-    fn kbd<I, T>(&self, keys: I, base: Style) -> Kbd<'_>
-    where
-        I: IntoIterator<Item = T>,
-        T: Into<Cow<'a, str>>,
-    {
-        Kbd::new(keys.into_iter().map(Into::into).collect::<Vec<_>>())
-            .separator(self.separator.clone())
+    fn kbd<'b>(&'b self, keys: &'b [Cow<'b, str>], base: Style) -> Kbd<'b> {
+        Kbd::from_slice(keys)
+            .separator(self.separator.as_ref())
             .style(base)
             .key_style(self.key_style)
     }
@@ -420,8 +416,8 @@ impl Widget for KeymapView<'_> {
 
         // 2. Optional frame; everything else goes into `inner`.
         let inner = self.inner(area);
-        if let Some(b) = self.block.clone() {
-            b.render(area, buf);
+        if let Some(b) = &self.block {
+            b.render_ref(area, buf);
         }
         if inner.is_empty() {
             return;
@@ -518,12 +514,12 @@ impl Widget for KeymapView<'_> {
                 let kw = right - keys_x;
                 if row.state == RowState::Capturing {
                     self.kbd(
-                        [self.capture_label.clone()],
+                        std::slice::from_ref(&self.capture_label),
                         base.patch(self.capturing_style),
                     )
                     .render(Rect::new(keys_x, y, kw, 1), buf);
                 } else {
-                    self.kbd(row.keys.iter().cloned(), base)
+                    self.kbd(&row.keys, base)
                         .render(Rect::new(keys_x, y, kw, 1), buf);
                 }
             }

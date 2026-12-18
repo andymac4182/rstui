@@ -224,13 +224,17 @@ impl<'a> ChainOfThought<'a> {
     }
 
     /// The header [`Line`]: a 🧠 glyph, the title, a ▾/▸ marker.
-    fn header_line(&self, base: Style) -> Line<'static> {
-        let marker = if self.open { '▾' } else { '▸' };
-        Line::from(vec![
-            Span::raw("🧠 "),
-            Span::styled(self.title.to_owned(), base),
-            Span::raw(format!(" {marker}")),
-        ])
+    fn draw_header(&self, base: Style, area: Rect, buf: &mut Buffer) {
+        Line::render_spans(
+            &[
+                Span::raw("🧠 "),
+                Span::styled(self.title, base),
+                Span::raw(if self.open { " ▾" } else { " ▸" }),
+            ],
+            area,
+            buf,
+            Style::new(),
+        )
     }
 }
 
@@ -242,7 +246,7 @@ impl Widget for ChainOfThought<'_> {
         let header_base = self.style.patch(self.header_style);
         if let Some(header) = self.header_rect(area) {
             buf.set_style(header, self.style);
-            self.header_line(header_base).render(header, buf);
+            self.draw_header(header_base, header, buf);
         }
 
         let Some(body) = self.body_rect(area) else {
@@ -266,8 +270,12 @@ impl Widget for ChainOfThought<'_> {
 
             // The label on the dot's row.
             if label_w > 0 {
-                Line::styled(step.label.clone(), accent)
-                    .render(Rect::new(label_x, y, label_w, 1), buf);
+                Line::render_spans(
+                    &[Span::raw(step.label.as_str())],
+                    Rect::new(label_x, y, label_w, 1),
+                    buf,
+                    accent,
+                );
             }
 
             // The optional description on the next (indented) row.
@@ -283,11 +291,12 @@ impl Widget for ChainOfThought<'_> {
                         );
                     }
                     if label_w > 0 {
-                        Line::styled(
-                            desc.clone(),
+                        Line::render_spans(
+                            &[Span::raw(desc.as_str())],
+                            Rect::new(label_x, next_y, label_w, 1),
+                            buf,
                             self.style.fg(Color::DarkGray).add_modifier(Modifier::DIM),
-                        )
-                        .render(Rect::new(label_x, next_y, label_w, 1), buf);
+                        );
                     }
                     next_y = next_y.saturating_add(1);
                 }

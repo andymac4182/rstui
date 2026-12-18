@@ -86,7 +86,7 @@ pub mod syntax;
 pub mod treesitter;
 
 pub use changeset::{Changeset, DiffFile, FileStatus, HunkRef};
-pub use diff::{Diff, DiffLayout, DiffTheme};
+pub use diff::{Diff, DiffCache, DiffLayout, DiffTheme};
 pub use diff_syntax_cache::DiffSyntaxCache;
 pub use editor::Editor;
 pub use line_number_gutter::LineNumberGutter;

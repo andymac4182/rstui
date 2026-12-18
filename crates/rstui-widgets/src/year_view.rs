@@ -317,7 +317,7 @@ impl Widget for YearView<'_> {
             None => area,
         };
         if let Some(b) = &self.block {
-            b.clone().render(area, buf);
+            b.render_ref(area, buf);
         }
         if inner.is_empty() {
             return;
@@ -327,7 +327,7 @@ impl Widget for YearView<'_> {
         buf.set_style(inner, self.style);
 
         // Row 0: the "Year <year>" title, centred over the inner width.
-        let title = format!("Year {}", self.year);
+        let title = rstui_core::format_inline!("Year {}", self.year);
         let tw = (title.chars().count() as u16).min(inner.width);
         let mut tx = inner.left() + (inner.width - tw) / 2;
         let title_st = self.style.patch(self.title_style);

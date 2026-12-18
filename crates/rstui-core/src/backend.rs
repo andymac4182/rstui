@@ -194,7 +194,7 @@ impl Backend for TestBackend {
     {
         for (position, cell) in cells {
             if let Some(slot) = self.buffer.get_mut(position) {
-                *slot = cell.clone();
+                *slot = *cell;
             }
         }
         Ok(())

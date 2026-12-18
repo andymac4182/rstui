@@ -65,7 +65,7 @@
 use std::borrow::Cow;
 
 use crate::buffer::Buffer;
-use crate::geometry::{Position, Rect};
+use crate::geometry::Rect;
 use crate::layout::Alignment;
 use crate::style::Style;
 use crate::widget::Widget;
@@ -148,7 +148,7 @@ impl<'a> From<Cow<'a, str>> for Span<'a> {
 
 impl Widget for Span<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        Line::from(self).render(area, buf);
+        Line::render_spans(std::slice::from_ref(&self), area, buf, Style::new());
     }
 }
 
@@ -270,19 +270,42 @@ impl<'a> From<Vec<Span<'a>>> for Line<'a> {
     }
 }
 
+impl Line<'static> {
+    /// Copies adjacent cells of the same style into one span per run.
+    /// Useful when embedding a rasterised diagram in a text document.
+    #[must_use]
+    pub fn from_cells(cells: &[crate::Cell]) -> Self {
+        let mut spans = Vec::new();
+        for run in cells.chunk_by(|a, b| a.fg == b.fg && a.bg == b.bg && a.modifier == b.modifier) {
+            let mut text = String::with_capacity(run.len());
+            text.extend(run.iter().map(|c| c.symbol));
+            spans.push(Span::styled(text, run[0].style()));
+        }
+        Self::from(spans)
+    }
+}
+
 impl Widget for Line<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_with_style(area, buf, Style::new());
+    }
+}
+
+impl Line<'_> {
+    /// Paints this row by reference, inheriting `base` beneath its own
+    /// style. Useful for drawing cached lines without cloning their spans
+    /// or modifying the cached style.
+    pub fn render_with_style(&self, area: Rect, buf: &mut Buffer, base: Style) {
         if area.is_empty() {
             return;
         }
+        let line_style = base.patch(self.style);
         let row = area.top();
         // Fill just this row with the line style so a background/selection
         // highlight covers the full width, including alignment padding. An
         // empty style would patch every cell with all-`None`/all-`EMPTY` — a
         // per-cell no-op — so the whole row scan is skippable when unstyled.
-        if self.style != Style::new() {
-            buf.set_style(Rect::new(area.x, row, area.width, 1), self.style);
-        }
+        buf.set_style(Rect::new(area.x, row, area.width, 1), line_style);
 
         // The drawn width is only needed to offset Right/Center; a Left line
         // starts at the area's left edge, so skip the extra char pre-scan
@@ -302,17 +325,36 @@ impl Widget for Line<'_> {
             }
         };
 
-        let right = area.right();
-        let mut x = start;
-        for span in self.spans {
-            let style = self.style.patch(span.style);
-            for ch in span.content.chars() {
-                if x >= right {
-                    return;
-                }
-                buf.set_cell(Position::new(x, row), ch, style);
-                x = x.saturating_add(1);
-            }
+        Self::write_spans(&self.spans, buf, row, start, area.right(), line_style);
+    }
+
+    /// Paints a left-aligned row from borrowed spans, including stack arrays.
+    /// The base style covers the full row, just as for a styled [`Line`].
+    pub fn render_spans(spans: &[Span<'_>], area: Rect, buf: &mut Buffer, base: Style) {
+        if area.is_empty() {
+            return;
+        }
+        buf.set_style(Rect::new(area.x, area.y, area.width, 1), base);
+        Self::write_spans(spans, buf, area.y, area.x, area.right(), base);
+    }
+
+    fn write_spans(
+        spans: &[Span<'_>],
+        buf: &mut Buffer,
+        row: u16,
+        start: u16,
+        end: u16,
+        line_style: Style,
+    ) {
+        let skip = usize::from(buf.area().left().saturating_sub(start));
+        let cells = buf.row_slice_mut(row, start..end);
+        let glyphs = spans.iter().flat_map(|span| {
+            let style = line_style.patch(span.style);
+            span.content.chars().map(move |ch| (ch, style))
+        });
+        for (cell, (ch, style)) in cells.iter_mut().zip(glyphs.skip(skip)) {
+            cell.symbol = ch;
+            cell.apply_style(style);
         }
     }
 }

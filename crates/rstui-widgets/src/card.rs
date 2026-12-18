@@ -32,9 +32,10 @@
 //! not smuggled in here. Degenerate tiny areas clip to an empty body, never a
 //! panic.
 
-use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
+use rstui_core::{Buffer, Line, Rect, Style, Widget};
 
 use crate::Block;
+use crate::widget_data::{Caption, WidgetData};
 
 /// A titled container framing a header, a body, and a footer.
 ///
@@ -72,8 +73,8 @@ use crate::Block;
 #[derive(Debug, Clone)]
 pub struct Card<'a> {
     block: Block<'a>,
-    header: Option<Line<'a>>,
-    footer: Option<Line<'a>>,
+    header: Option<Caption<'a>>,
+    footer: Option<Caption<'a>>,
     style: Style,
     header_style: Style,
     footer_style: Style,
@@ -117,14 +118,28 @@ impl<'a> Card<'a> {
     /// Sets the header [`Line`] drawn on the first inner row.
     #[must_use]
     pub fn header(mut self, header: impl Into<Line<'a>>) -> Self {
-        self.header = Some(header.into());
+        self.header = Some(Caption::Rich(WidgetData::Owned(header.into())));
         self
     }
 
     /// Sets the footer [`Line`] drawn on the last inner row.
     #[must_use]
     pub fn footer(mut self, footer: impl Into<Line<'a>>) -> Self {
-        self.footer = Some(footer.into());
+        self.footer = Some(Caption::Rich(WidgetData::Owned(footer.into())));
+        self
+    }
+
+    /// Reserves a header row with a borrowed plain label.
+    #[must_use]
+    pub fn header_str(mut self, text: &'a str) -> Self {
+        self.header = Some(Caption::Text(text));
+        self
+    }
+
+    /// Reserves a footer row with a borrowed plain label.
+    #[must_use]
+    pub fn footer_str(mut self, text: &'a str) -> Self {
+        self.footer = Some(Caption::Text(text));
         self
     }
 
@@ -172,23 +187,6 @@ impl<'a> Card<'a> {
     }
 }
 
-/// Stamps one [`Line`] left-to-right from `(x0, y)`, clipped at `right`,
-/// resolving each glyph through `base` → line → span.
-fn paint_line(buf: &mut Buffer, line: &Line, x0: u16, y: u16, right: u16, base: Style) {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    for span in &line.spans {
-        let span_style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                return;
-            }
-            buf.set_cell(Position::new(x, y), ch, span_style);
-            x = x.saturating_add(1);
-        }
-    }
-}
-
 impl Widget for Card<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
@@ -217,26 +215,20 @@ impl Widget for Card<'_> {
 
         let header_rows = u16::from(header.is_some());
         if let Some(header) = header {
-            paint_line(
+            header.paint(
                 buf,
-                &header,
-                bi.left(),
-                bi.top(),
-                bi.right(),
+                Rect::new(bi.x, bi.y, bi.width, 1),
                 style.patch(header_style),
+                None,
             );
         }
-        // The footer takes the last row only when it is distinct from the
-        // header row (a one-row box gives the header priority).
         if let Some(footer) = footer {
             if bi.height > header_rows {
-                paint_line(
+                footer.paint(
                     buf,
-                    &footer,
-                    bi.left(),
-                    bi.bottom().saturating_sub(1),
-                    bi.right(),
+                    Rect::new(bi.x, bi.bottom() - 1, bi.width, 1),
                     style.patch(footer_style),
+                    None,
                 );
             }
         }
@@ -246,7 +238,7 @@ impl Widget for Card<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstui_core::{Color, Modifier, Span};
+    use rstui_core::{Color, Modifier, Position, Span};
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row.

@@ -222,9 +222,8 @@ anchored-panel idiom.
 
 - **State model:** pure projection of caller-owned `minute`/`open`/`focused`/
   `highlight` (the keyboard row while open)/`offset` (the list scroll); no
-  date math. It reuses [`List`](core-set.md#list) wholesale for the panel body
-  (scrolling, highlight, totality inherited) and is opaque
-  (`clear_region`d), anchored not centred — never a [`Modal`](core-set.md#modal).
+  date math. It computes the visible labels and hit positions directly from
+  the time range and step. The opaque panel is anchored to the field.
 
 ```rust
 TimePicker::new(minute: u16)

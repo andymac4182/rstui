@@ -375,16 +375,11 @@ impl Widget for Histogram<'_> {
 
         // Each bucket's column origin, recorded so a percentile marker can land
         // on the same column the bar occupies.
-        let mut bucket_x = vec![0u16; buckets.len()];
-        let mut bucket_drawn = vec![false; buckets.len()];
-
         let mut x0 = inner.left();
-        for (i, bucket) in buckets.iter().enumerate() {
+        for bucket in buckets {
             if x0 >= right {
                 break;
             }
-            bucket_x[i] = x0;
-            bucket_drawn[i] = true;
             let total_e = eighths(bucket.count, ceiling, bar_rows);
             let full = (total_e / 8) as u16;
             let rem = (total_e % 8) as u16;
@@ -436,11 +431,10 @@ impl Widget for Histogram<'_> {
             let idx = percentile_bucket(buckets, percentile.fraction, total);
             // Only buckets that actually fit on screen were drawn; skip a
             // marker whose bucket was clipped past the right edge.
-            if !bucket_drawn[idx] {
-                continue;
-            }
             let marker_style = style.patch(percentile.style);
-            let mx = bucket_x[idx];
+            let stride = usize::from(bar_w) + usize::from(bar_gap);
+            let dx = u16::try_from(idx.saturating_mul(stride)).unwrap_or(u16::MAX);
+            let mx = inner.left().saturating_add(dx);
             if mx >= right {
                 continue;
             }

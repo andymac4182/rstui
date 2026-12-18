@@ -134,31 +134,8 @@ impl<'a> AgentCard<'a> {
         Card::new().block(
             Block::bordered()
                 .style(self.style)
-                .title(self.agent.name.clone()),
+                .title_str(&self.agent.name),
         )
-    }
-
-    /// The body lines (after the model badge row) — instructions, the tools
-    /// list, then the fenced schema.
-    fn body_lines(&self) -> Vec<(String, Style)> {
-        let plain = self.style;
-        let bold = self.style.add_modifier(Modifier::BOLD);
-        let dim = self.style.add_modifier(Modifier::DIM);
-        let mut out = vec![(self.agent.instructions.clone(), plain)];
-        if !self.agent.tools.is_empty() {
-            out.push(("Tools:".to_string(), bold));
-            for tool in &self.agent.tools {
-                out.push((format!("· {} — {}", tool.name, tool.description), plain));
-            }
-        }
-        if let Some(schema) = &self.agent.output_schema {
-            out.push(("```".to_string(), dim));
-            for line in schema.lines() {
-                out.push((line.to_string(), dim));
-            }
-            out.push(("```".to_string(), dim));
-        }
-        out
     }
 }
 
@@ -175,25 +152,42 @@ impl Widget for AgentCard<'_> {
         }
 
         // Row 0: the model badge.
-        Badge::new(format!("model: {}", self.agent.model))
+        Badge::plain(rstui_core::format_inline!("model: {}", self.agent.model).as_str())
             .level(BadgeLevel::Info)
             .info_style(Style::new().fg(Color::Black).bg(Color::Cyan))
             .render(Rect::new(body.left(), body.top(), body.width, 1), buf);
 
         // Rows 1..: the body lines.
-        for (n, (text, style)) in self.body_lines().iter().enumerate() {
-            let row = 1u16.saturating_add(n as u16);
-            if row >= body.height {
-                break;
+        let mut rows = body.top().saturating_add(1)..body.bottom();
+        let mut draw = |text: &str, style| {
+            let Some(y) = rows.next() else {
+                return false;
+            };
+            for (x, ch) in (body.left()..body.right()).zip(text.chars()) {
+                buf.set_cell(Position::new(x, y), ch, style);
             }
-            let y = body.top().saturating_add(row);
-            let mut x = body.left();
-            for ch in text.chars() {
-                if x >= body.right() {
-                    break;
+            true
+        };
+        if !draw(&self.agent.instructions, self.style) {
+            return;
+        }
+        if !self.agent.tools.is_empty() {
+            if !draw("Tools:", self.style.add_modifier(Modifier::BOLD)) {
+                return;
+            }
+            for tool in &self.agent.tools {
+                let label = rstui_core::format_inline!("· {} — {}", tool.name, tool.description);
+                if !draw(&label, self.style) {
+                    return;
                 }
-                buf.set_cell(Position::new(x, y), ch, *style);
-                x = x.saturating_add(1);
+            }
+        }
+        if let Some(schema) = &self.agent.output_schema {
+            let dim = self.style.add_modifier(Modifier::DIM);
+            for line in std::iter::once("```").chain(schema.lines()).chain(["```"]) {
+                if !draw(line, dim) {
+                    return;
+                }
             }
         }
     }

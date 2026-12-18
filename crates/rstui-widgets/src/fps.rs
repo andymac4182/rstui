@@ -28,15 +28,9 @@
 //! FpsCounter::new(&app.fps).render(Rect::new(0, 0, 12, 1), &mut buf);
 //! ```
 //!
-//! # Honest under test
-//!
-//! A widget demo is a deterministic `TestBackend` snapshot test, and the
-//! synchronous `Harness` drives frames with no real delay. A naive
-//! wall-clock rate would make every such snapshot nondeterministic.
-//! [`FpsMeter`] therefore ignores sub-4ms gaps (the synchronous-loop
-//! signature) and reports the fixed placeholder `"--- fps"` until it has a
-//! real cadence — so the same code shows a true rate live and a stable
-//! string in tests.
+//! The meter groups fast frames into samples spanning at least four
+//! milliseconds. It reports the placeholder `"--- fps"` until the first
+//! complete sample and can display rates above 999 fps.
 
 use rstui_core::{Buffer, Position, Rect, Style, Widget};
 use std::cell::Cell;
@@ -53,8 +47,9 @@ use std::time::Instant;
 /// the widget drives itself.
 #[derive(Debug, Default)]
 pub struct FpsMeter {
-    /// When the previous frame was recorded.
+    /// Beginning of the current sampling window.
     last: Cell<Option<Instant>>,
+    intervals: Cell<u32>,
     /// EMA of the inter-frame interval, in seconds (`0.0` = no usable sample).
     ema: Cell<f32>,
 }
@@ -66,23 +61,28 @@ impl FpsMeter {
         Self::default()
     }
 
-    /// Record that a frame was painted *now*. Call exactly once per frame
-    /// ([`FpsCounter`] does this for you). Sub-4ms gaps are treated as the
-    /// synchronous test loop and ignored, so snapshots stay deterministic
-    /// and a near-zero interval can't spike the rate.
+    /// Record one painted frame. Fast frames contribute to the next sample
+    /// instead of being discarded when their interval is under 4 ms.
     pub fn record(&self) {
-        let now = Instant::now();
-        if let Some(prev) = self.last.get() {
-            let dt = now.duration_since(prev).as_secs_f32();
-            if dt >= 0.004 {
-                let cur = self.ema.get();
-                // 0.2 smoothing: responsive without jitter.
-                self.ema.set(if cur == 0.0 {
-                    dt
-                } else {
-                    cur + 0.2 * (dt - cur)
-                });
+        self.record_at(Instant::now());
+    }
+
+    fn record_at(&self, now: Instant) {
+        if let Some(start) = self.last.get() {
+            let n = self.intervals.get().saturating_add(1);
+            let elapsed = now.duration_since(start);
+            if elapsed < std::time::Duration::from_millis(4) {
+                self.intervals.set(n);
+                return;
             }
+            let dt = elapsed.as_secs_f32() / n as f32;
+            let cur = self.ema.get();
+            self.ema.set(if cur == 0.0 {
+                dt
+            } else {
+                cur + 0.2 * (dt - cur)
+            });
+            self.intervals.set(0);
         }
         self.last.set(Some(now));
     }
@@ -95,18 +95,19 @@ impl FpsMeter {
         (ema > 0.0).then(|| 1.0 / ema)
     }
 
-    /// A fixed-width `"NNN fps"` label, or `"--- fps"` before the first
-    /// usable sample. ASCII-only, so it is safe in terminal captures and
-    /// snapshot tests.
+    /// An ASCII label with at least three digits of space, or `"--- fps"`
+    /// before the first complete sample. Use `Display` to reuse a buffer.
     #[must_use]
     pub fn label(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl std::fmt::Display for FpsMeter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.fps() {
-            Some(f) => {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let n = f.round().clamp(0.0, 999.0) as u32;
-                format!("{n:>3} fps")
-            }
-            None => "--- fps".to_owned(),
+            Some(rate) => write!(f, "{:>3.0} fps", rate.round()),
+            None => f.write_str("--- fps"),
         }
     }
 }
@@ -161,7 +162,7 @@ impl Widget for FpsCounter<'_> {
         if area.is_empty() {
             return;
         }
-        let text = format!("{}{}", self.prefix, self.meter.label());
+        let text = rstui_core::format_inline!("{}{}", self.prefix, self.meter);
         buf.set_str(Position::new(area.x, area.y), &text, self.style);
     }
 }
@@ -177,13 +178,24 @@ mod tests {
         assert_eq!(m.label(), "--- fps");
         // Two sub-4ms samples (the synchronous-test signature) stay None,
         // so a single-shot snapshot is deterministic.
-        m.record();
-        m.record();
+        let start = Instant::now();
+        m.record_at(start);
+        m.record_at(start);
         assert_eq!(m.label(), "--- fps");
         // A synthesized real cadence reads back as a plausible rate.
         m.ema.set(1.0 / 60.0);
         assert_eq!(m.fps().map(f32::round), Some(60.0));
         assert_eq!(m.label(), " 60 fps");
+    }
+
+    #[test]
+    fn kilohertz_frames_count_toward_the_rate() {
+        let meter = FpsMeter::new();
+        let start = Instant::now();
+        for i in 0..=4 {
+            meter.record_at(start + std::time::Duration::from_millis(i));
+        }
+        assert_eq!(meter.label(), "1000 fps");
     }
 
     #[test]

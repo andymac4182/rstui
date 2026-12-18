@@ -511,33 +511,26 @@ impl Widget for Table<'_> {
         }
         // Manual (default) is unchanged: caller widths, or an equal Fill when
         // none. The two auto-fit modes are opt-in and override `widths`.
-        let constraints: Vec<Constraint> = match column_fit {
-            TableColumnFit::Manual => {
-                if widths.is_empty() {
-                    vec![Constraint::Fill(1); col_count]
-                } else {
-                    widths
-                }
+        let layout = match column_fit {
+            TableColumnFit::Manual if !widths.is_empty() => Layout::horizontal(widths),
+            TableColumnFit::Manual | TableColumnFit::Balanced => {
+                Layout::horizontal(std::iter::repeat_n(Constraint::Fill(1), col_count))
             }
-            TableColumnFit::Balanced => vec![Constraint::Fill(1); col_count],
             TableColumnFit::Proportional => {
-                // Each column's widest cell (header included) as a Length; the
-                // divider scales them down if their sum overflows the area.
-                let mut max_w = vec![0u16; col_count];
+                let mut max_w = crate::scratch::Scratch::filled(0u16, col_count);
                 for r in sized_rows() {
                     for (i, cell) in r.cells.iter().enumerate().take(col_count) {
                         let w = u16::try_from(cell.width()).unwrap_or(u16::MAX);
                         max_w[i] = max_w[i].max(w);
                     }
                 }
-                max_w.into_iter().map(Constraint::Length).collect()
+                Layout::horizontal(max_w.iter().copied().map(Constraint::Length))
             }
         };
-        let column_rects = Layout::horizontal(constraints)
+        let mut column_rects = crate::scratch::Scratch::<Rect>::default();
+        layout
             .spacing(column_spacing)
-            .split(columns_area);
-
-        // An optional header takes the top inner row; data scrolls below it.
+            .for_each_rect(columns_area, |r| column_rects.push(r));
         let has_header = header.is_some();
         let header_rows = u16::from(has_header);
         if let Some(header) = header {
@@ -568,32 +561,25 @@ impl Widget for Table<'_> {
                     break;
                 }
                 let row_base = style.patch(row.style);
-                // T1: build each cell's Paragraph ONCE (one Line clone) and
-                // reuse the same instance for the height measure *and* the
-                // render. The two-pass shape (measure every cell → render all
-                // at the shared row_h) previously deep-cloned every visible
-                // cell's `Line` (Vec<Span> + Cow) TWICE per frame; stashing
-                // the Paragraphs halves that to one clone/cell. The extra
-                // per-row Vec is column-count sized (tiny, bounded).
-                let mut paras: Vec<Paragraph<'_>> = Vec::with_capacity(row.cells.len());
+                // Measure and draw through the same borrowed rows, without
+                // cloning spans or storing a vector of Paragraph widgets.
                 let mut row_h: u16 = 1;
-                for (cell, col) in row.cells.iter().zip(&column_rects) {
-                    let p = Paragraph::new(cell.clone()).wrap(Wrap { trim: false });
+                for (cell, col) in row.cells.iter().zip(column_rects.iter()) {
+                    let p = Paragraph::from_lines(std::slice::from_ref(cell))
+                        .wrap(Wrap { trim: false });
                     let h = u16::try_from(p.line_count(col.width))
                         .unwrap_or(u16::MAX)
                         .max(1);
                     row_h = row_h.max(h);
-                    paras.push(p);
                 }
                 let row_h = row_h.min(data_bottom.saturating_sub(y));
                 let is_selected = selected == Some(idx);
 
-                for (p, col) in paras.into_iter().zip(&column_rects) {
+                for (cell, col) in row.cells.iter().zip(column_rects.iter()) {
                     let cell_w = col.width.min(inner.right().saturating_sub(col.x));
                     let cell_area = Rect::new(col.x, y, cell_w, row_h);
-                    // Paragraph cascades base → line(cell) → span itself, so
-                    // the table → row base is enough here. `p` already has
-                    // `wrap` set (built above) — same config as before.
+                    let p = Paragraph::from_lines(std::slice::from_ref(cell))
+                        .wrap(Wrap { trim: false });
                     p.style(row_base).render(cell_area, buf);
                 }
 

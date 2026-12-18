@@ -257,8 +257,8 @@ impl Widget for Sankey<'_> {
 
         // Each node's throughput is max(inbound, outbound); an out-of-range
         // link index is skipped (the totality rule), never indexed.
-        let mut in_flow = vec![0u64; nodes.len()];
-        let mut out_flow = vec![0u64; nodes.len()];
+        let mut in_flow = crate::scratch::Scratch::filled(0u64, nodes.len());
+        let mut out_flow = crate::scratch::Scratch::filled(0u64, nodes.len());
         for link in links {
             if link.from < nodes.len() {
                 out_flow[link.from] = out_flow[link.from].saturating_add(link.value);
@@ -267,7 +267,7 @@ impl Widget for Sankey<'_> {
                 in_flow[link.to] = in_flow[link.to].saturating_add(link.value);
             }
         }
-        let throughput: Vec<u64> = (0..nodes.len())
+        let throughput: crate::scratch::Scratch<u64> = (0..nodes.len())
             .map(|i| in_flow[i].max(out_flow[i]))
             .collect();
 
@@ -279,8 +279,8 @@ impl Widget for Sankey<'_> {
 
         // The busiest column's total flow scales every bar so the tallest
         // column fills the height (minus inter-node gaps). Never zero.
-        let mut col_total = vec![0u64; col_count as usize];
-        let mut col_nodes = vec![0u32; col_count as usize];
+        let mut col_total = crate::scratch::Scratch::filled(0u64, col_count as usize);
+        let mut col_nodes = crate::scratch::Scratch::filled(0u32, col_count as usize);
         for (i, n) in nodes.iter().enumerate() {
             let c = usize::from(n.column);
             col_total[c] = col_total[c].saturating_add(throughput[i]);
@@ -297,7 +297,8 @@ impl Widget for Sankey<'_> {
         // Place every node as a vertical bar. X is the column's left edge;
         // columns are spread so the first hugs the left and the last the right.
         let span_x = inner.width.saturating_sub(node_w);
-        let mut boxes: Vec<Option<NodeBox>> = vec![None; nodes.len()];
+        let mut boxes: crate::scratch::Scratch<Option<NodeBox>> =
+            crate::scratch::Scratch::filled(None, nodes.len());
         for col in 0..col_count {
             let cx = if col_count <= 1 {
                 inner.left()
@@ -341,8 +342,8 @@ impl Widget for Sankey<'_> {
         let band_color = link_style.fg.unwrap_or(Color::DarkGray);
         // Track how much of each node's edge is already consumed by earlier
         // links so stacked links do not all overlap on the same row.
-        let mut src_used = vec![0u16; nodes.len()];
-        let mut dst_used = vec![0u16; nodes.len()];
+        let mut src_used = crate::scratch::Scratch::filled(0u16, nodes.len());
+        let mut dst_used = crate::scratch::Scratch::filled(0u16, nodes.len());
         let w = inner.width;
         let h = inner.height;
         let boxes_ref = &boxes;

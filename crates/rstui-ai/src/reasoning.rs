@@ -53,12 +53,16 @@ use rstui_widgets::Markdown;
 /// the ai-elements copy implies).
 #[must_use]
 pub fn thinking_message(is_streaming: bool, elapsed_secs: u64) -> String {
+    thinking_label(is_streaming, elapsed_secs).to_string()
+}
+
+fn thinking_label(is_streaming: bool, elapsed_secs: u64) -> rstui_core::InlineText {
     if is_streaming || elapsed_secs == 0 {
-        "Thinking…".to_owned()
+        rstui_core::format_inline!("Thinking…")
     } else if elapsed_secs == 1 {
-        "Thought for 1 second".to_owned()
+        rstui_core::format_inline!("Thought for 1 second")
     } else {
-        format!("Thought for {elapsed_secs} seconds")
+        rstui_core::format_inline!("Thought for {elapsed_secs} seconds")
     }
 }
 
@@ -178,21 +182,25 @@ impl<'a> Reasoning<'a> {
 
     /// The header [`Line`]: a brain glyph, the [`thinking_message`], and a
     /// ▾ (open) / ▸ (collapsed) disclosure marker.
-    fn header_line(&self, base: Style) -> Line<'static> {
-        let marker = if self.open { '▾' } else { '▸' };
+    fn draw_header(&self, base: Style, area: Rect, buf: &mut Buffer) {
         let msg_style = if self.is_streaming {
             base.add_modifier(Modifier::DIM | Modifier::ITALIC)
         } else {
             base
         };
-        Line::from(vec![
-            Span::raw("🧠 "),
-            Span::styled(
-                thinking_message(self.is_streaming, self.elapsed_secs),
-                msg_style,
-            ),
-            Span::raw(format!(" {marker}")),
-        ])
+        Line::render_spans(
+            &[
+                Span::raw("🧠 "),
+                Span::styled(
+                    thinking_label(self.is_streaming, self.elapsed_secs).as_str(),
+                    msg_style,
+                ),
+                Span::raw(if self.open { " ▾" } else { " ▸" }),
+            ],
+            area,
+            buf,
+            Style::new(),
+        )
     }
 }
 
@@ -204,7 +212,7 @@ impl Widget for Reasoning<'_> {
         let base = self.style.patch(self.header_style);
         if let Some(header) = self.header_rect(area) {
             buf.set_style(header, self.style);
-            self.header_line(base).render(header, buf);
+            self.draw_header(base, header, buf);
         }
         if let Some(body) = self.body_rect(area) {
             buf.set_style(body, self.style);

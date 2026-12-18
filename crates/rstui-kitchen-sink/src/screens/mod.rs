@@ -419,24 +419,25 @@ impl Screen {
     /// The rail rows: a `Group` header wherever the section changes, then an
     /// `Item` per screen. The renderer and the click hit-test both build
     /// from this, so what is drawn and what a click selects cannot drift.
-    pub(crate) fn sidebar_rows() -> Vec<SidebarRow> {
-        let mut rows = Vec::new();
+    pub(crate) fn sidebar_rows() -> impl Iterator<Item = SidebarRow> {
         let mut section = "";
-        for (i, s) in Self::ALL.iter().enumerate() {
-            if s.group() != section {
-                section = s.group();
-                rows.push(SidebarRow::Group(section));
-            }
-            rows.push(SidebarRow::Item(i));
-        }
-        rows
+        Self::ALL
+            .into_iter()
+            .enumerate()
+            .flat_map(move |(i, screen)| {
+                let group = screen.group();
+                let header = (section != group).then_some(SidebarRow::Group(group));
+                section = group;
+                header
+                    .into_iter()
+                    .chain(std::iter::once(SidebarRow::Item(i)))
+            })
     }
 
     /// The visual rail row of the entry for screen index `nav`.
     pub(crate) fn sidebar_selected_row(nav: usize) -> usize {
         Self::sidebar_rows()
-            .iter()
-            .position(|r| matches!(r, SidebarRow::Item(i) if *i == nav))
+            .position(|r| matches!(r, SidebarRow::Item(i) if i == nav))
             .unwrap_or(0)
     }
 
@@ -451,8 +452,8 @@ impl Screen {
     /// The screen index for the rail row at visual position `row`
     /// (accounting for `offset`), or `None` if it is a section header.
     pub(crate) fn screen_at_row(row: usize, offset: usize) -> Option<usize> {
-        match Self::sidebar_rows().get(row + offset)? {
-            SidebarRow::Item(i) => Some(*i),
+        match Self::sidebar_rows().nth(row + offset)? {
+            SidebarRow::Item(i) => Some(i),
             SidebarRow::Group(_) => None,
         }
     }

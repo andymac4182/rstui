@@ -75,8 +75,8 @@ impl InlineCitation {
     }
 
     /// The text the marker occupies (`[n]`).
-    fn text(&self) -> String {
-        format!("[{}]", self.number)
+    fn text(&self) -> rstui_core::InlineText {
+        rstui_core::format_inline!("[{}]", self.number)
     }
 
     /// The marker's own cells within `area` (clipped to the area), or `None`

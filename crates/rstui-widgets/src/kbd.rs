@@ -28,6 +28,7 @@
 //! wider than the area (clipped at the right edge), and a multi-row area
 //! (only the top row is touched) are all safe clips/no-ops — never a panic.
 
+use crate::widget_data::WidgetData;
 use std::borrow::Cow;
 
 use rstui_core::{Buffer, Position, Rect, Style, Widget};
@@ -60,7 +61,7 @@ use rstui_core::{Buffer, Position, Rect, Style, Widget};
 /// ```
 #[derive(Debug, Clone)]
 pub struct Kbd<'a> {
-    keys: Vec<Cow<'a, str>>,
+    keys: WidgetData<'a, Vec<Cow<'a, str>>, [Cow<'a, str>]>,
     open: Cow<'a, str>,
     close: Cow<'a, str>,
     separator: Cow<'a, str>,
@@ -78,7 +79,7 @@ const DEFAULT_CLOSE: &str = "]";
 impl Default for Kbd<'_> {
     fn default() -> Self {
         Self {
-            keys: Vec::new(),
+            keys: WidgetData::Borrowed(&[]),
             open: Cow::Borrowed(DEFAULT_OPEN),
             close: Cow::Borrowed(DEFAULT_CLOSE),
             separator: Cow::Borrowed(" "),
@@ -97,7 +98,16 @@ impl<'a> Kbd<'a> {
         T: Into<Cow<'a, str>>,
     {
         Self {
-            keys: keys.into_iter().map(Into::into).collect(),
+            keys: WidgetData::Owned(keys.into_iter().map(Into::into).collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrows key labels across repeated draws.
+    #[must_use]
+    pub fn from_slice(keys: &'a [Cow<'a, str>]) -> Self {
+        Self {
+            keys: WidgetData::Borrowed(keys),
             ..Self::default()
         }
     }

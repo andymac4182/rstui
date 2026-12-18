@@ -1,0 +1,98 @@
+//! Short formatted labels for immediate-mode rendering.
+
+use std::fmt::{self, Write};
+
+/// UTF-8 scratch space for a single label. Keeps up to `N` bytes inline (128 by default),
+/// spilling to a string for longer labels without truncating the text.
+/// Use [`crate::format_inline!`] to construct one from formatting arguments.
+#[derive(Debug)]
+pub struct InlineText<const N: usize = 128> {
+    bytes: [u8; N],
+    len: usize,
+    overflow: Option<String>,
+}
+
+impl<const N: usize> InlineText<N> {
+    /// Formats a label. The inline path needs no allocator.
+    #[must_use]
+    pub fn new(args: fmt::Arguments<'_>) -> Self {
+        let mut text = Self {
+            bytes: [0; N],
+            len: 0,
+            overflow: None,
+        };
+        text.write_fmt(args).expect("formatting a label failed");
+        text
+    }
+
+    /// Borrows the complete label.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.overflow.as_deref().unwrap_or_else(|| {
+            // Only complete &str fragments are copied into this prefix.
+            std::str::from_utf8(&self.bytes[..self.len]).expect("valid UTF-8")
+        })
+    }
+}
+
+impl<const N: usize> Write for InlineText<N> {
+    fn write_str(&mut self, part: &str) -> fmt::Result {
+        if let Some(s) = &mut self.overflow {
+            s.push_str(part);
+        } else if part.len() <= self.bytes.len() - self.len {
+            self.bytes[self.len..self.len + part.len()].copy_from_slice(part.as_bytes());
+            self.len += part.len();
+        } else {
+            let mut s = String::with_capacity(self.len + part.len());
+            s.push_str(self.as_str());
+            s.push_str(part);
+            self.overflow = Some(s);
+        }
+        Ok(())
+    }
+}
+
+impl<const N: usize> std::ops::Deref for InlineText<N> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl<const N: usize> PartialEq<&str> for InlineText<N> {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl<const N: usize> fmt::Display for InlineText<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.as_str())
+    }
+}
+
+/// Like [`format!`], with stack storage for short labels.
+///
+/// ```
+/// let page = 4;
+/// let label = rstui_core::format_inline!("Page {page:02}");
+/// assert_eq!(&*label, "Page 04");
+/// ```
+#[macro_export]
+macro_rules! format_inline {
+    ($($arg:tt)*) => { $crate::InlineText::<128>::new(format_args!($($arg)*)) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spills_only_after_capacity_and_keeps_unicode() {
+        let mut label = format_inline!("{}", "é".repeat(64));
+        assert!(label.overflow.is_none());
+        write!(label, "🦀").unwrap();
+        write!(label, " tail").unwrap();
+        assert_eq!(label.as_str(), format!("{}🦀 tail", "é".repeat(64)));
+    }
+}

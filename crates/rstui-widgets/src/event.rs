@@ -277,7 +277,7 @@ impl<'a> CalendarEvent<'a> {
 /// Where [`pack_day`] placed one timed event: its column and the total
 /// column count of the overlap *cluster* it belongs to, so a view draws it at
 /// `column / columns` of the day's width.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EventLayout {
     /// The packed event's [`CalendarEvent::id`].
     pub id: u64,
@@ -326,20 +326,25 @@ pub struct EventLayout {
 /// ```
 #[must_use]
 pub fn pack_day(events: &[&CalendarEvent<'_>]) -> Vec<EventLayout> {
+    pack_visible(events.iter().copied()).to_vec()
+}
+
+pub(crate) fn pack_visible<'a, 'b: 'a>(
+    events: impl Iterator<Item = &'a CalendarEvent<'b>>,
+) -> crate::scratch::Scratch<EventLayout> {
     // Timed events only, normalised to clamped (start, end), kept with their
     // original handle so the output is keyed by id.
-    let mut timed: Vec<(u16, u16, u64)> = events
-        .iter()
+    let mut timed: crate::scratch::Scratch<(u16, u16, u64)> = events
         .filter(|e| !e.all_day())
         .map(|e| (e.start_min(), e.end_min(), e.id()))
         .collect();
     // Deterministic order: by start, then end, then id (ties can't reorder).
     timed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
 
-    let mut out: Vec<EventLayout> = Vec::with_capacity(timed.len());
+    let mut out = crate::scratch::Scratch::<EventLayout>::default();
     // `lane_end[i]` = the end minute of the event currently occupying lane i
     // within the open cluster (empty between clusters).
-    let mut lane_end: Vec<u16> = Vec::new();
+    let mut lane_end = crate::scratch::Scratch::<u16>::default();
     // The half-open range of `out` indices forming the current cluster, and
     // the peak lane count seen in it (its eventual `columns`).
     let mut cluster_start = 0usize;
@@ -348,7 +353,7 @@ pub fn pack_day(events: &[&CalendarEvent<'_>]) -> Vec<EventLayout> {
     // after it, every lane has freed and a new cluster begins.
     let mut cluster_end: u16 = 0;
 
-    for (s, e, id) in timed {
+    for &(s, e, id) in timed.iter() {
         if !lane_end.is_empty() && s >= cluster_end {
             // Gap: close the cluster, stamping its peak column count onto
             // every member, then start a fresh one.
@@ -393,8 +398,12 @@ pub fn pack_day(events: &[&CalendarEvent<'_>]) -> Vec<EventLayout> {
 /// [module docs](self)); minutes past midnight clamp to `24:00`.
 #[must_use]
 pub fn time_label(minute: u16) -> String {
+    clock(minute).to_string()
+}
+
+pub(crate) fn clock(minute: u16) -> rstui_core::InlineText {
     let m = minute.min(MINUTES_PER_DAY);
-    format!("{:02}:{:02}", m / 60, m % 60)
+    rstui_core::format_inline!("{:02}:{:02}", m / 60, m % 60)
 }
 
 /// Formats a minute-of-day as compact 12-hour `9am`/`1:05pm` — the label the
@@ -402,6 +411,10 @@ pub fn time_label(minute: u16) -> String {
 /// `12:00am`.
 #[must_use]
 pub fn time_label_12h(minute: u16) -> String {
+    clock_12h(minute).to_string()
+}
+
+pub(crate) fn clock_12h(minute: u16) -> rstui_core::InlineText {
     let m = minute.min(MINUTES_PER_DAY) % MINUTES_PER_DAY;
     let (h24, mm) = (m / 60, m % 60);
     let period = if h24 < 12 { "am" } else { "pm" };
@@ -410,9 +423,9 @@ pub fn time_label_12h(minute: u16) -> String {
         h => h,
     };
     if mm == 0 {
-        format!("{h12}{period}")
+        rstui_core::format_inline!("{h12}{period}")
     } else {
-        format!("{h12}:{mm:02}{period}")
+        rstui_core::format_inline!("{h12}:{mm:02}{period}")
     }
 }
 

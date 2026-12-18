@@ -189,6 +189,7 @@ An inline padded level-accented pill. No `Block`; it fills only the pill cells.
 - **State model:** pure projection of caller-owned label + level.
 
 ```rust
+Badge::plain(label) // borrowed string
 Badge::new(impl Into<Line>)
 .level(BadgeLevel) .padding(u16)
 ```

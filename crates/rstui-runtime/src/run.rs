@@ -138,28 +138,16 @@ use rstui_core::{Backend, EventSource, Terminal};
 use crate::app::App;
 use crate::cmd::{Cmd, CommandExecutor, InlineExecutor};
 
-/// The frame-rate the loop's time-based budgets are sized for. One number
-/// so the cadence tracks the target instead of two unexplained magic
-/// millisecond literals (perf-review-3 R3-4). 120 fps: the loop is
-/// event-driven (no fixed-FPS pacing — it renders when something changed),
-/// so this is not a cap on how *fast* it runs; it is the unit the
-/// flood/poll budgets below are expressed in, so they stay one frame even
-/// if the target moves.
-const TARGET_FPS: u64 = 120;
+/// Rendering is event-driven. This target sizes the polling and input
+/// budgets independently of the application's animation rate.
+const TARGET_FPS: u64 = 1000;
 
-/// One frame's wall-clock budget at [`TARGET_FPS`] — 1/120 s ≈ 8.33 ms.
-/// The single source the time budgets below derive from.
-const FRAME_BUDGET: Duration = Duration::from_micros(1_000_000 / TARGET_FPS);
+/// The 1 ms frame budget at 1,000 fps. An animation can request this interval
+/// via [`App::tick_rate`]. Actual presentation depends on render and I/O cost.
+pub const FRAME_BUDGET: Duration = Duration::from_micros(1_000_000 / TARGET_FPS);
 
-/// How often [`run_threaded`] wakes to drain off-loop command results when
-/// nothing else (input or a tick) would wake it.
-///
-/// **One [`FRAME_BUDGET`]** (≈ 8.33 ms at 120 fps): a finished background
-/// `Cmd::perform`/`Cmd::tick` repaints within a single frame, cheap enough
-/// to be invisible (an empty channel drain plus an empty cell diff is a
-/// handful of microseconds — `buffer/diff/identical` ≈ 12 µs, ~0.1 % of
-/// the budget). The default inline [`run`] never uses this — it still
-/// blocks purely on input.
+/// Maximum idle wait for command results in the threaded and pooled loops.
+/// Inline [`run`] still blocks on input when the app has no tick subscription.
 const COMMAND_POLL_INTERVAL: Duration = FRAME_BUDGET;
 
 /// Max input events folded in one burst before forcing a repaint, so a
@@ -174,20 +162,16 @@ const COMMAND_POLL_INTERVAL: Duration = FRAME_BUDGET;
 /// skipped intermediate frames are never observable.
 const COALESCE_LIMIT: usize = 1024;
 
-/// Wall-clock cap on a single input-coalescing drain. A *count* cap alone
-/// (`COALESCE_LIMIT`) does not bound the *time* the loop spends folding a
-/// never-ending flood, so under continuous input (e.g. the per-sample
-/// mouse-move reports any-motion mouse capture emits while the pointer
-/// moves) the loop could stay in the drain long enough to starve the tick
-/// deadline and the steady repaint cadence — the "frames freeze while I move
-/// the mouse" report. Breaking the drain after **one [`FRAME_BUDGET`]**
-/// guarantees the loop returns to re-check the tick and present at a
-/// bounded cadence (≈ [`TARGET_FPS`] under a continuous flood) no matter
-/// how fast input arrives; state is still exact (every event was folded),
-/// only the *batch* is time-sliced. Deriving it from the budget makes the
-/// "present at least once per frame even while flooded" guarantee explicit
-/// rather than a coincidence of an `8` that happened to ≈ a 120 fps frame.
-const COALESCE_TIME_BUDGET: Duration = FRAME_BUDGET;
+/// Spend at most half a frame collecting a burst, leaving the other half
+/// for drawing and flushing. A single slow reducer can still overrun.
+const COALESCE_TIME_BUDGET: Duration = Duration::from_micros(500_000 / TARGET_FPS);
+
+/// Keep the phase across small timer overshoots. Coalesce missed periods
+/// after a stall, and allow a scripted source to simulate a timeout early.
+fn advance_tick(deadline: Instant, now: Instant, period: Duration) -> Instant {
+    let next = deadline.min(now) + period;
+    if next <= now { now + period } else { next }
+}
 
 /// The default cap on `update`/`perform` steps a single input may produce
 /// before the command loop gives up. Generous enough for real cascades, low
@@ -1144,7 +1128,7 @@ where
     // (`App::tick_rate` is `Some`). This `Instant` is the *live loop's* own
     // wall clock; it never reaches the shared `settle` core or the headless
     // `Harness`, both of which stay clock-free.
-    let mut next_tick: Option<Instant> = None;
+    let mut ticker: Option<(Duration, Instant)> = None;
 
     while running {
         // Threaded mode: fold every off-loop command result that has arrived,
@@ -1173,18 +1157,11 @@ where
         // returns. `None` + inline is exactly the pre-tick loop: block on
         // input with no clock so end-of-input is still observed.
         let rate = app.tick_rate();
-        let tick_wait = match rate {
-            Some(rate) => {
-                let deadline = *next_tick.get_or_insert_with(|| Instant::now() + rate);
-                // A past deadline (a frame slower than the rate) yields `ZERO`:
-                // poll without blocking, then tick. Missed ticks coalesce.
-                Some(deadline.saturating_duration_since(Instant::now()))
-            }
-            None => {
-                next_tick = None;
-                None
-            }
-        };
+        if rate != ticker.map(|(period, _)| period) {
+            ticker = rate.map(|period| (period, Instant::now() + period));
+        }
+        let tick_wait =
+            ticker.map(|(_, deadline)| deadline.saturating_duration_since(Instant::now()));
         let timeout = if results.is_some() {
             // Never block unbounded: a result may arrive with no input/tick, so
             // wake at least every `COMMAND_POLL_INTERVAL` to drain it.
@@ -1244,10 +1221,10 @@ where
                 // freeze for the whole duration of the move even though the
                 // repaint backlog is already gone. Folding it here keeps the
                 // cadence; the single repaint below covers it.
-                if let Some(rate) = rate {
-                    let deadline = *next_tick.get_or_insert_with(|| Instant::now() + rate);
-                    if Instant::now() >= deadline {
-                        next_tick = Some(Instant::now() + rate);
+                if let Some((period, deadline)) = &mut ticker {
+                    let now = Instant::now();
+                    if running && now >= *deadline {
+                        *deadline = advance_tick(*deadline, now, *period);
                         if let Some(message) = app.on_tick() {
                             if step(&mut app, message, exec) == Settled::Quit {
                                 running = false;
@@ -1307,14 +1284,16 @@ where
                     frame_no += 1;
                 }
             }
-            None => match rate {
-                // A *bounded* wait returned `None`: the timer elapsed (or the
-                // source had nothing this tick). Re-arm from now so missed
-                // ticks coalesce, then route the tick through the **same**
-                // `update`/`settle` path as input.
-                Some(rate) => {
-                    let tick_t0 = observer.as_ref().map(|_| Instant::now());
-                    next_tick = Some(Instant::now() + rate);
+            None => match &mut ticker {
+                Some((period, deadline)) => {
+                    let now = Instant::now();
+                    // A command poll can time out long before the app's next
+                    // tick. Drain the channel without ticking or repainting.
+                    if results.is_some() && now < *deadline {
+                        continue;
+                    }
+                    let tick_t0 = observer.as_ref().map(|_| now);
+                    *deadline = advance_tick(*deadline, now, *period);
                     if let Some(message) = app.on_tick() {
                         if step(&mut app, message, exec) == Settled::Quit {
                             running = false;
@@ -1492,6 +1471,59 @@ mod tests {
             }
         }
         fn view(&self, _: &mut rstui_core::Frame<'_>) {}
+    }
+
+    #[test]
+    fn frame_budget_and_tick_phase() {
+        assert_eq!(FRAME_BUDGET, Duration::from_millis(1));
+        assert_eq!(COALESCE_TIME_BUDGET * 2, FRAME_BUDGET);
+        let due = Instant::now();
+        let late = due + Duration::from_micros(300);
+        assert_eq!(advance_tick(due, late, FRAME_BUDGET), due + FRAME_BUDGET);
+        let stalled = due + FRAME_BUDGET * 3;
+        assert_eq!(
+            advance_tick(due, stalled, FRAME_BUDGET),
+            stalled + FRAME_BUDGET
+        );
+    }
+
+    #[test]
+    fn command_poll_does_not_advance_a_slower_animation() {
+        struct SlowAnimation;
+        impl App for SlowAnimation {
+            type Message = ();
+            fn tick_rate(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
+            fn on_tick(&self) -> Option<()> {
+                panic!("command poll fired an early tick")
+            }
+            fn on_event(&self, _: Event) -> Option<()> {
+                Some(())
+            }
+            fn update(&mut self, (): ()) -> Cmd<()> {
+                Cmd::quit()
+            }
+            fn view(&self, _: &mut rstui_core::Frame<'_>) {}
+        }
+        struct PollThenQuit(bool);
+        impl EventSource for PollThenQuit {
+            type Error = Infallible;
+            fn poll_event(&mut self, wait: Option<Duration>) -> Result<Option<Event>, Self::Error> {
+                assert_eq!(wait, Some(FRAME_BUDGET));
+                if self.0 {
+                    return Ok(Some(key('q')));
+                }
+                self.0 = true;
+                Ok(None)
+            }
+        }
+        run_threaded(
+            SlowAnimation,
+            TestBackend::new(1, 1),
+            &mut PollThenQuit(false),
+        )
+        .unwrap();
     }
 
     #[test]

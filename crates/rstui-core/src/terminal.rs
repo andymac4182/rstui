@@ -62,6 +62,8 @@ pub struct Frame<'a> {
     area: Rect,
     count: usize,
     buffer: &'a mut Buffer,
+    previous: Option<&'a Buffer>,
+    reused: &'a mut Option<Rect>,
 }
 
 impl Frame<'_> {
@@ -89,7 +91,31 @@ impl Frame<'_> {
 
     /// The buffer this frame draws into.
     pub fn buffer_mut(&mut self) -> &mut Buffer {
+        *self.reused = None;
         self.buffer
+    }
+
+    /// Restores a rectangle from the last presented frame. Returns false
+    /// on the first draw, after a clear or resize, or if the rectangle
+    /// does not fit. Draw the region normally on a miss.
+    ///
+    /// The caller decides when the visible content (including styling and
+    /// overlays) is unchanged. Calling this last also skips diffing the
+    /// rectangle. Later writes remain safe and restore the full comparison.
+    #[must_use]
+    pub fn reuse_region(&mut self, area: Rect) -> bool {
+        let Some(previous) = self.previous else {
+            return false;
+        };
+        if area.is_empty()
+            || self.buffer.area() != previous.area()
+            || area.intersection(previous.area()) != area
+        {
+            return false;
+        }
+        self.buffer.copy_region(previous, area);
+        *self.reused = Some(area);
+        true
     }
 
     /// Draws `widget` into `area` of this frame.
@@ -101,7 +127,7 @@ impl Frame<'_> {
     /// set lives in the `rstui-widgets` crate, and a custom widget plugs in
     /// here identically.
     pub fn render_widget<W: Widget>(&mut self, widget: W, area: Rect) {
-        widget.render(area, self.buffer);
+        widget.render(area, self.buffer_mut());
     }
 
     /// Requests that the cursor be shown at `position` after this frame is
@@ -144,6 +170,8 @@ pub struct Terminal<B: Backend> {
     current: usize,
     last_known_area: Rect,
     frame_count: usize,
+    presented: bool,
+    reused: Option<Rect>,
 }
 
 impl<B: Backend> Terminal<B> {
@@ -164,6 +192,8 @@ impl<B: Backend> Terminal<B> {
             current: 0,
             last_known_area: area,
             frame_count: 0,
+            presented: false,
+            reused: None,
         })
     }
 
@@ -198,11 +228,15 @@ impl<B: Backend> Terminal<B> {
     pub fn get_frame(&mut self) -> Frame<'_> {
         let count = self.frame_count;
         let area = self.last_known_area;
+        let [a, b] = &mut self.buffers;
+        let (buffer, previous) = if self.current == 0 { (a, b) } else { (b, a) };
         Frame {
             cursor_position: None,
             area,
             count,
-            buffer: &mut self.buffers[self.current],
+            buffer,
+            previous: self.presented.then_some(previous),
+            reused: &mut self.reused,
         }
     }
 
@@ -241,6 +275,8 @@ impl<B: Backend> Terminal<B> {
 
         self.backend.flush()?;
         self.swap_buffers();
+        self.presented = true;
+        self.reused = None;
         self.frame_count = self.frame_count.wrapping_add(1);
 
         let area = self.last_known_area;
@@ -266,8 +302,15 @@ impl<B: Backend> Terminal<B> {
         // `backend`) can coexist without an intermediate allocation.
         let previous = &self.buffers[1 - self.current];
         let current = &self.buffers[self.current];
-        let updates = current.diff(previous);
-        self.backend.draw(updates)
+        if let Some(area) = self.reused {
+            self.backend.draw(current.changes_outside(previous, area))
+        } else if current.area() == previous.area() {
+            self.backend.draw(current.changes_since(previous))
+        } else {
+            // A caller can explicitly resize just the frame buffer. Normal
+            // terminal resizes keep both slots the same size.
+            self.backend.draw(current.diff(previous))
+        }
     }
 
     /// Clears the screen and forces the next frame to redraw in full.
@@ -279,6 +322,8 @@ impl<B: Backend> Terminal<B> {
     ///
     /// Returns [`B::Error`](Backend::Error) if the backend clear fails.
     pub fn clear(&mut self) -> Result<(), B::Error> {
+        self.presented = false;
+        self.reused = None;
         self.backend.clear()?;
         self.buffers[1 - self.current].reset();
         Ok(())
@@ -329,6 +374,47 @@ mod tests {
     use crate::style::Style;
     use crate::{Color, TestBackend};
     use std::convert::Infallible;
+
+    #[test]
+    fn reuse_preserves_the_region_and_clears_everything_else() {
+        let mut term = Terminal::new(TestBackend::new(7, 4)).unwrap();
+        let region = Rect::new(1, 1, 4, 2);
+        term.draw(|f| {
+            assert!(!f.reuse_region(region));
+            for y in 0..4 {
+                f.buffer_mut().set_str(
+                    Position::new(0, y),
+                    "你好abcd!",
+                    Style::new().fg(Color::Red),
+                );
+            }
+        })
+        .unwrap();
+        term.draw(|f| {
+            assert!(!f.reuse_region(Rect::new(6, 1, 4, 3)));
+            assert!(f.reuse_region(region));
+        })
+        .unwrap();
+        assert_eq!(
+            term.backend().to_string(),
+            "       \n 好abc  \n 好abc  \n       \n"
+        );
+        term.draw(|f| {
+            assert!(f.reuse_region(region));
+            f.render_widget("x", region);
+            f.buffer_mut()
+                .set_cell(Position::new(2, 2), 'y', Style::new());
+        })
+        .unwrap();
+        assert_eq!(
+            term.backend().to_string(),
+            "       \n xabc  \n 好ybc  \n       \n"
+        );
+        term.clear().unwrap();
+        term.draw(|f| assert!(!f.reuse_region(region))).unwrap();
+        term.backend_mut().resize(10, 10);
+        term.draw(|f| assert!(!f.reuse_region(region))).unwrap();
+    }
 
     #[test]
     fn new_sizes_buffers_to_the_backend() {

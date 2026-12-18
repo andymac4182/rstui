@@ -164,6 +164,12 @@ pub struct KitchenSink {
     geom: Cell<ShellGeom>,
     /// The screen the sidebar has selected.
     screen: Screen,
+    /// Prepared once from the screen registry and borrowed on each redraw.
+    sidebar_items: Vec<rstui_widgets::SidebarItem<'static>>,
+    rail_title: rstui_core::Line<'static>,
+    screen_titles: Vec<rstui_core::Line<'static>>,
+    header_text: RefCell<String>,
+    footer: RefCell<Option<chrome::Footer>>,
     /// The sidebar cursor (may differ from [`screen`](Self::screen) until
     /// `Enter`).
     nav: usize,
@@ -253,6 +259,14 @@ impl KitchenSink {
             // geometry on the very first frame (before any click).
             geom: Cell::new(Self::compute_geom(Rect::from_size(size))),
             screen: Screen::Welcome,
+            sidebar_items: chrome::sidebar_items(),
+            rail_title: " Screens ".into(),
+            screen_titles: Screen::ALL
+                .iter()
+                .map(|s| rstui_core::Line::from(format!(" {}  ", s.label())))
+                .collect(),
+            header_text: RefCell::new(String::with_capacity(64)),
+            footer: RefCell::new(None),
             nav: 0,
             pane: Pane::Sidebar,
             overlay: Overlay::None,
@@ -387,10 +401,10 @@ impl KitchenSink {
     pub fn with_keymap(mut self, name_or_path: &str) -> Self {
         if std::path::Path::new(name_or_path).is_file() {
             if let Ok(text) = std::fs::read_to_string(name_or_path) {
-                self.keymaps.load_overrides(&text);
+                self.edit_keymap().load_overrides(&text);
             }
         } else {
-            self.keymaps.set_active(name_or_path);
+            self.edit_keymap().set_active(name_or_path);
         }
         self
     }
@@ -513,7 +527,7 @@ impl KitchenSink {
                 }
             }
             Action::CycleKeymap => {
-                let name = self.keymaps.cycle();
+                let name = self.edit_keymap().cycle();
                 self.notify(ToastLevel::Info, format!("Keymap → {name}"));
             }
             Action::Copy => {
@@ -664,7 +678,7 @@ impl KitchenSink {
                         self.drawer_sel = (self.drawer_sel + 1).min(shown.len() - 1);
                     }
                     KeyCode::Char('c') => {
-                        let name = self.keymaps.cycle();
+                        let name = self.edit_keymap().cycle();
                         self.notify(ToastLevel::Info, format!("Keymap → {name}"));
                     }
                     KeyCode::Char('r') | KeyCode::Enter => {
@@ -679,7 +693,7 @@ impl KitchenSink {
                     }
                     KeyCode::Char('x') => {
                         let act = shown[self.drawer_sel.min(shown.len() - 1)];
-                        self.keymaps.set_override(act, "none");
+                        self.edit_keymap().set_override(act, "none");
                         self.notify(ToastLevel::Warning, format!("Disabled “{}”", act.help()));
                     }
                     _ => {}
@@ -830,7 +844,7 @@ impl App for KitchenSink {
                         self.notify(ToastLevel::Info, "Rebind cancelled");
                     } else {
                         let chord = keymap::Chord::from_event(&KeyEvent::new(code, mods));
-                        self.keymaps.set_override(act, chord.spec());
+                        self.edit_keymap().set_override(act, chord.spec());
                         self.notify(
                             ToastLevel::Success,
                             format!("Bound {} → {}", act.help(), chord.display()),
@@ -1127,8 +1141,10 @@ impl KitchenSink {
     pub(crate) fn theme_picker(&self) -> &rstui_theme::ThemePickerState {
         &self.theme_picker
     }
-    pub(crate) fn fps_label(&self) -> String {
-        self.fps.label()
+    // Rebuild footer key hints after a remap, even within the same map.
+    fn edit_keymap(&mut self) -> &mut keymap::Keymaps {
+        self.footer.get_mut().take();
+        &mut self.keymaps
     }
     pub(crate) fn screen(&self) -> Screen {
         self.screen

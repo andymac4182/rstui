@@ -157,6 +157,7 @@ An inline keycap cluster (`[Ctrl]+[K]`). No `Block`, no label. Reused by
 
 ```rust
 Kbd::new(keys: impl IntoIterator)
+Kbd::from_slice(&keys) // borrow existing Cow<str> labels
 .separator(impl Into<Cow<str>>)
 .delimiters(open: impl Into<Cow<str>>, close: impl Into<Cow<str>>)
 .key_style(Style)

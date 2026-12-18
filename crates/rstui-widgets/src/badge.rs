@@ -30,7 +30,8 @@
 //! framing [`Block`](crate::Block) is intentionally absent: a pill is a leaf
 //! adornment, like [`StatusBar`](crate::StatusBar), not a container.
 
-use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
+use crate::widget_data::{Caption, WidgetData};
+use rstui_core::{Buffer, Line, Rect, Style, Widget};
 
 /// The accent level of a [`Badge`], selecting which accent [`Style`] the pill
 /// is drawn with (mirrors [`ToastLevel`](crate::ToastLevel), with a
@@ -76,7 +77,7 @@ pub enum BadgeLevel {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Badge<'a> {
-    label: Line<'a>,
+    label: Caption<'a>,
     level: BadgeLevel,
     padding: u16,
     style: Style,
@@ -90,7 +91,7 @@ pub struct Badge<'a> {
 impl Default for Badge<'_> {
     fn default() -> Self {
         Self {
-            label: Line::default(),
+            label: Caption::Text(""),
             level: BadgeLevel::Neutral,
             padding: 1,
             style: Style::default(),
@@ -108,7 +109,16 @@ impl<'a> Badge<'a> {
     /// convertible to a [`Line`]) with one space of padding each side.
     pub fn new(label: impl Into<Line<'a>>) -> Self {
         Self {
-            label: label.into(),
+            label: Caption::Rich(WidgetData::Owned(label.into())),
+            ..Self::default()
+        }
+    }
+
+    /// A badge with a borrowed, unstyled label and no span allocation.
+    #[must_use]
+    pub fn plain(label: &'a str) -> Self {
+        Self {
+            label: Caption::Text(label),
             ..Self::default()
         }
     }
@@ -195,7 +205,7 @@ impl Widget for Badge<'_> {
         let right = area.right();
         // The pill is padding + label + padding, clipped to the area width;
         // only those cells are painted (inline, not a bar).
-        let label_w = label.width() as u16;
+        let label_w = label.width().min(usize::from(area.width)) as u16;
         let pill_w = label_w
             .saturating_add(padding.saturating_mul(2))
             .min(area.width);
@@ -205,25 +215,20 @@ impl Widget for Badge<'_> {
 
         // Then the label glyphs after the left padding, label→span cascade
         // over the accent, clipped at the pill's (and the area's) right edge.
-        let line_base = accent.patch(label.style);
-        let mut x = area.left().saturating_add(padding);
-        'pill: for span in &label.spans {
-            let style = line_base.patch(span.style);
-            for ch in span.content.chars() {
-                if x >= right {
-                    break 'pill;
-                }
-                buf.set_cell(Position::new(x, y), ch, style);
-                x = x.saturating_add(1);
-            }
-        }
+        let x = area.left().saturating_add(padding);
+        label.paint(
+            buf,
+            Rect::new(x, y, right.saturating_sub(x), 1),
+            accent,
+            None,
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstui_core::{Color, Modifier, Span};
+    use rstui_core::{Color, Modifier, Position, Span};
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row.
