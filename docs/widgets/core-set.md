@@ -55,7 +55,13 @@ Paragraph::from_text(&text)          // borrow a prepared Text across frames
 Paragraph::plain(&str)
 ```
 
-Use `plain` for one borrowed string and `from_text` for a prepared styled document.
+Use `plain` for one borrowed string and `from_text` for a prepared styled
+document. For large indexed logs, `from_lines(&lines).scroll_rows(first)`
+jumps directly to the first visible source row when wrapping is off.
+Wrapped paragraphs scroll by visual row and need to find the preceding
+breaks. Use `Buffer::set_runs` to draw a single row from borrowed
+`(&str, Style)` pairs with a horizontal offset. `Buffer::set_str_clipped`
+returns the logical next column even when part of the row is off screen.
 
 **Demo:** `cargo run -p rstui-widgets --example paragraph_demo`
 

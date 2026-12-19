@@ -129,13 +129,9 @@ impl<'a> Caption<'a> {
             });
         }
         let mut draw = |text: &str, style: Style| {
-            for ch in text.chars() {
-                if x >= row.right() {
-                    return false;
-                }
-                buf.set_cell(Position::new(x, row.y), ch, style);
-                x += 1;
-            }
+            x = buf
+                .set_str_clipped(Position::new(x, row.y), row.right() - x, text, style)
+                .x;
             x < row.right()
         };
         match self {

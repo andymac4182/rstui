@@ -310,28 +310,10 @@ impl Paragraph<'_> {
     /// Paints plain, left-aligned wrapped text without preparing a Text tree.
     /// The same row breaks apply as with a wrapped paragraph.
     pub fn render_wrapped(text: &str, wrap: Wrap, style: Style, area: Rect, buf: &mut Buffer) {
-        let area = Rect::new(area.x, area.y, area.width, area.height);
-        if area.is_empty() {
-            return;
-        }
-        buf.set_style(area, style);
-        let mut y = area.top();
-        for line in text.split('\n') {
-            let mut glyphs = line.chars().enumerate().peekable();
-            wrap_chars(line.chars(), area.width.into(), wrap.trim, |range| {
-                while glyphs.next_if(|(i, _)| *i < range.start).is_some() {}
-                for (x, (_, ch)) in
-                    (area.left()..area.right()).zip(glyphs.by_ref().take(range.len()))
-                {
-                    buf.set_cell(Position::new(x, y), ch, style);
-                }
-                y += 1;
-                y < area.bottom()
-            });
-            if y == area.bottom() {
-                break;
-            }
-        }
+        Paragraph::plain(text)
+            .style(style)
+            .wrap(wrap)
+            .render(area, buf);
     }
 }
 
@@ -374,8 +356,13 @@ impl Widget for Paragraph<'_> {
         };
         if let Source::Plain(plain) = text {
             let align = alignment.unwrap_or_default();
-            for line in plain.split('\n') {
-                rows.line(std::iter::once((line, style)), align);
+            let skip = if wrap.is_none() {
+                std::mem::take(&mut rows.scroll.1)
+            } else {
+                0
+            };
+            for line in plain.split('\n').skip(skip) {
+                rows.plain_line(line, style, align);
                 if rows.area.is_empty() {
                     break;
                 }
@@ -384,6 +371,13 @@ impl Widget for Paragraph<'_> {
         }
         let (lines, text_style, text_alignment) = text.parts();
         let base = style.patch(text_style);
+        // A source line is one output row without wrapping. Slice the
+        // borrowed index once, even when the scroll is millions of rows.
+        let lines = if wrap.is_none() {
+            &lines[std::mem::take(&mut rows.scroll.1).min(lines.len())..]
+        } else {
+            lines
+        };
         for line in lines {
             let align = line
                 .alignment
@@ -428,8 +422,9 @@ impl Paragraph<'_> {
             if rows.area.is_empty() {
                 break;
             }
-            rows.line(
-                std::iter::once((line.strip_suffix('\r').unwrap_or(line), style)),
+            rows.plain_line(
+                line.strip_suffix('\r').unwrap_or(line),
+                style,
                 Alignment::Left,
             );
         }
@@ -465,8 +460,87 @@ struct Rows<'a> {
     buf: &'a mut Buffer,
 }
 
+fn aligned_start(area: Rect, align: Alignment, drawn: u16) -> u16 {
+    match align {
+        Alignment::Left => area.x,
+        Alignment::Right => area.right() - drawn,
+        Alignment::Center => area.x + (area.width - drawn) / 2,
+    }
+}
+
 impl Rows<'_> {
+    // A plain ASCII line has byte indices equal to source columns, so the
+    // row ranges yielded by the wrapper can be written directly.
+    fn plain_line(&mut self, text: &str, style: Style, align: Alignment) {
+        let Some(wrap) = self.wrap.filter(|_| text.is_ascii()) else {
+            self.line(std::iter::once((text, style)), align);
+            return;
+        };
+        let width = usize::from(self.area.width);
+        wrap_chars(text.bytes().map(char::from), width, wrap.trim, |range| {
+            if self.scroll.1 > 0 {
+                self.scroll.1 -= 1;
+                return true;
+            }
+            let drawn = range.len().min(width) as u16;
+            let start = aligned_start(self.area, align, drawn);
+            self.buf.set_str(
+                Position::new(start, self.area.y),
+                &text[range.start..range.start + usize::from(drawn)],
+                style,
+            );
+            self.area.y += 1;
+            self.area.height -= 1;
+            self.area.height > 0
+        });
+    }
+
+    fn unwrapped<'a>(
+        &mut self,
+        runs: impl Iterator<Item = (&'a str, Style)> + Clone,
+        align: Alignment,
+    ) {
+        if self.scroll.1 > 0 {
+            self.scroll.1 -= 1;
+            return;
+        }
+        let skip = usize::from(self.scroll.0);
+        let area = self.area;
+        let x = if align == Alignment::Left {
+            area.x
+        } else {
+            let limit = skip + usize::from(area.width);
+            let mut len = 0;
+            for (text, _) in runs.clone() {
+                if text.len() >= limit - len {
+                    // Only count to the point where alignment no longer
+                    // changes the origin, even on a multi-megabyte line.
+                    let remaining = limit - len;
+                    if text.as_bytes()[..remaining].is_ascii() {
+                        len = limit;
+                        break;
+                    }
+                    len += text.chars().take(remaining).count();
+                    if len == limit {
+                        break;
+                    }
+                } else {
+                    len += text.chars().count();
+                }
+            }
+            aligned_start(area, align, len.saturating_sub(skip) as u16)
+        };
+        self.buf
+            .set_runs(Position::new(x, area.y), area.right() - x, skip, runs);
+        self.area.y += 1;
+        self.area.height -= 1;
+    }
+
     fn line<'a>(&mut self, runs: impl Iterator<Item = (&'a str, Style)> + Clone, align: Alignment) {
+        let Some(w) = self.wrap else {
+            self.unwrapped(runs, align);
+            return;
+        };
         let inner = &mut self.area;
         let width = usize::from(inner.width);
         let mut glyphs = runs
@@ -475,17 +549,13 @@ impl Rows<'_> {
         // Advance through the styled glyphs once, including skipped
         // whitespace and horizontally clipped columns between rows.
         let mut consumed = 0;
-        let mut paint = |range: Range<usize>| {
+        let paint = |range: Range<usize>| {
             if self.scroll.1 > 0 {
                 self.scroll.1 -= 1;
                 return true;
             }
             let drawn = range.len().min(width) as u16;
-            let x = match align {
-                Alignment::Left => inner.left(),
-                Alignment::Right => inner.right() - drawn,
-                Alignment::Center => inner.left() + (inner.width - drawn) / 2,
-            };
+            let x = aligned_start(*inner, align, drawn);
             let clipped = self.buf.area().left().saturating_sub(x);
             let cells = self.buf.row_slice_mut(inner.y, x..x + drawn);
             if !cells.is_empty() {
@@ -501,17 +571,12 @@ impl Rows<'_> {
             inner.height -= 1;
             inner.height > 0
         };
-        if let Some(w) = self.wrap {
-            wrap_chars(
-                runs.flat_map(|(text, _)| text.chars()),
-                width,
-                w.trim,
-                paint,
-            );
-        } else {
-            let len = runs.map(|(text, _)| text.chars().count()).sum();
-            paint(usize::from(self.scroll.0).min(len)..len);
-        }
+        wrap_chars(
+            runs.flat_map(|(text, _)| text.chars()),
+            width,
+            w.trim,
+            paint,
+        );
     }
 }
 
@@ -533,6 +598,84 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn scrolled_aligned_runs_match_individual_character_positions() {
+        let spans = [
+            Span::styled("aΔ", Style::new().fg(Color::Cyan)),
+            Span::raw("  test  "),
+            Span::styled(
+                "🙂end",
+                Style::new().bg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        let lines = [
+            Line::raw("do not draw"),
+            Line::from(spans.to_vec()),
+            Line::raw(""),
+        ];
+        let area = Rect::new(2, 1, 20, 2);
+        for x in [0, 2, 5, 10] {
+            for width in [1, 3, 9, 19, 22] {
+                for shift in [0, 1, 2, 7, 11, 12, 16, 30, u16::MAX] {
+                    for align in [Alignment::Left, Alignment::Right, Alignment::Center] {
+                        let mut actual = Buffer::empty(Rect::new(x, 1, width, 2));
+                        let mut expected = actual.clone();
+                        Paragraph::from_lines(&lines)
+                            .alignment(align)
+                            .scroll((shift, 1))
+                            .render(area, &mut actual);
+                        let text = spans
+                            .iter()
+                            .flat_map(|s| s.content.chars().map(|ch| (ch, s.style)))
+                            .skip(usize::from(shift))
+                            .take(20)
+                            .collect::<Vec<_>>();
+                        let pad = 20 - text.len() as u16;
+                        let start = 2 + match align {
+                            Alignment::Left => 0,
+                            Alignment::Right => pad,
+                            Alignment::Center => pad / 2,
+                        };
+                        for (i, (ch, style)) in text.into_iter().enumerate() {
+                            expected.set_cell(Position::new(start + i as u16, 1), ch, style);
+                        }
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
+        }
+        let mut buf = Buffer::empty(area);
+        Paragraph::from_lines(&lines)
+            .scroll_rows(usize::MAX)
+            .render(area, &mut buf);
+        assert_eq!(buf, Buffer::empty(area));
+    }
+
+    #[test]
+    fn plain_wrapped_clips_like_styled_spans_with_ascii_whitespace_and_unicode() {
+        for s in [
+            "ab\t c  d   \n    j",
+            "ab\u{b}cd \u{c} ghi\nend\n",
+            "   \nABC    DEF\n",
+            "123456789  x\n🙂 🙂",
+        ] {
+            for width in 1..=14 {
+                for trim in [true, false] {
+                    let area = Rect::new(0, 0, width, 6);
+                    let style = Style::new().fg(Color::Yellow).bg(Color::Green);
+                    let mut a = Buffer::empty(Rect::new(2, 1, 9, 4));
+                    let mut b = a.clone();
+                    Paragraph::render_wrapped(s, Wrap { trim }, style, area, &mut a);
+                    Paragraph::new(s)
+                        .style(style)
+                        .wrap(Wrap { trim })
+                        .render(area, &mut b);
+                    assert_eq!(a, b);
+                }
+            }
+        }
     }
 
     #[test]

@@ -32,6 +32,31 @@ pub struct Cell {
     pub modifier: Modifier,
 }
 
+// The visible bytes have already been checked. Select the common style
+// paths once per run, leaving the existing background and modifiers intact.
+#[inline]
+fn write_ascii(cells: &mut [Cell], text: &[u8], style: Style) {
+    debug_assert!(text.is_ascii());
+    debug_assert_eq!(text.len(), cells.len());
+    if style.bg.is_none() && style.add_modifier.is_empty() && style.sub_modifier.is_empty() {
+        if let Some(fg) = style.fg {
+            for (cell, &ch) in cells.iter_mut().zip(text) {
+                cell.symbol = char::from(ch);
+                cell.fg = fg;
+            }
+        } else {
+            for (cell, &ch) in cells.iter_mut().zip(text) {
+                cell.symbol = char::from(ch);
+            }
+        }
+    } else {
+        for (cell, &ch) in cells.iter_mut().zip(text) {
+            cell.symbol = char::from(ch);
+            cell.apply_style(style);
+        }
+    }
+}
+
 impl Cell {
     /// Set a common symbol and patch the style of each cell. This preserves
     /// unspecified attributes and works with [`Buffer::row_slice_mut`].
@@ -266,6 +291,58 @@ impl Buffer {
         start..end
     }
 
+    /// Write borrowed runs into a single row without creating spans. Skip
+    /// `offset` source characters, then clip to both `width` and the buffer.
+    /// Each run patches the style already in the cell. Short runs leave
+    /// the remaining columns unchanged.
+    ///
+    /// ```
+    /// use rstui_core::{Buffer,Color,Position,Rect,Style};
+    /// let mut buf=Buffer::empty(Rect::new(2,0,4,1));
+    /// buf.set_runs(Position::new(1,0),4,1,[("aΔc",Style::new()),("def",Style::new().fg(Color::Red))]);
+    /// assert_eq!(buf.get(Position::new(2,0)).unwrap().symbol,'c');
+    /// assert_eq!(buf.get(Position::new(3,0)).unwrap().fg,Color::Red);
+    /// assert_eq!(buf.get(Position::new(5,0)).unwrap().symbol,' ');
+    /// ```
+    #[inline]
+    pub fn set_runs<'a>(
+        &mut self,
+        position: Position,
+        width: u16,
+        offset: usize,
+        runs: impl IntoIterator<Item = (&'a str, Style)>,
+    ) {
+        let mut x = position.x.max(self.area.left());
+        let right = position.x.saturating_add(width).min(self.area.right());
+        if x >= right || position.y < self.area.top() || position.y >= self.area.bottom() {
+            return;
+        }
+        let mut skip = offset.saturating_add(usize::from(x - position.x));
+        for (mut text, style) in runs {
+            if skip > 0 {
+                let n = skip.min(text.len());
+                if text.as_bytes()[..n].is_ascii() {
+                    text = &text[n..];
+                    skip -= n;
+                } else {
+                    let mut rest = text.chars();
+                    while skip > 0 && rest.next().is_some() {
+                        skip -= 1;
+                    }
+                    text = rest.as_str();
+                }
+            }
+            // Bound each dirty span by the length of its run. Short labels on a
+            // wide surface must not invalidate an entire cached row.
+            x = self
+                .set_str_until(Position::new(x, position.y), text, style, right)
+                .x;
+            if x >= right {
+                break;
+            }
+        }
+    }
+
     /// Write a formatted label directly into a clipped row. Like
     /// [`Self::set_str`], each character occupies one cell. The label
     /// uses at most `width` columns and never wraps. Returns the next
@@ -325,6 +402,27 @@ impl Buffer {
         self.set_str_until(position, text, style, self.area.right())
     }
 
+    /// Write one styled string into at most `width` columns. Return the
+    /// logical end of the run even when the drawing surface clips part
+    /// of it. This preserves the alignment of later runs in a viewport.
+    ///
+    /// ```
+    /// use rstui_core::{Buffer,Position,Rect,Style};
+    /// let mut buf=Buffer::empty(Rect::new(2,0,3,1));
+    /// let next=buf.set_str_clipped(Position::new(0,0),6,"ABCDEF!",Style::new());
+    /// assert_eq!(next.x,6);
+    /// assert_eq!(buf.cells()[0].symbol,'C');
+    /// ```
+    pub fn set_str_clipped(
+        &mut self,
+        position: Position,
+        width: u16,
+        text: &str,
+        style: Style,
+    ) -> Position {
+        self.set_str_until(position, text, style, position.x.saturating_add(width))
+    }
+
     fn set_str_until(
         &mut self,
         position: Position,
@@ -332,37 +430,34 @@ impl Buffer {
         style: Style,
         right: u16,
     ) -> Position {
-        let left = self.area.left();
-        // One flat index for the whole row instead of one `index_of` per
-        // glyph. The slice is empty when the row is off-screen or the span
-        // lies outside the area — in which case nothing is written, exactly
-        // as the per-cell `get_mut` path skipped each cell. Its first cell
-        // is column `max(position.x, left)`; a glyph whose column is left
-        // of the area advances `x` without consuming a cell, so glyph N
-        // still lands in column `position.x + N`. The returned `x` is
-        // computed by the same saturating advance regardless of whether a
-        // cell was written, preserving the out-of-bounds return value.
-        // A byte count is an upper bound on the touched character cells.
-        // Keep short writes from marking the rest of a wide row.
-        let end = position
-            .x
-            .saturating_add(text.len().min(usize::from(u16::MAX)) as u16)
-            .min(right);
-        let mut cells = self.row_slice_mut(position.y, position.x..end).iter_mut();
-        let mut x = position.x;
-        for ch in text.chars() {
-            if x >= right {
-                break;
+        if position.x >= right || text.is_empty() {
+            return position;
+        }
+        let max = usize::from(right - position.x).min(text.len());
+        let prefix = &text.as_bytes()[..max];
+        let end = position.x + max as u16;
+        let skip = usize::from(self.area.left().saturating_sub(position.x));
+        let cells = self.row_slice_mut(position.y, position.x..end);
+        if prefix.is_ascii() {
+            if !cells.is_empty() {
+                write_ascii(cells, &prefix[skip..skip + cells.len()], style);
             }
-            if x >= left {
+            return Position::new(end, position.y);
+        }
+        // Account for clipped glyphs too. The returned column always
+        // advances, including when the whole row is outside this buffer.
+        let mut drawn = 0;
+        let mut cells = cells.iter_mut();
+        for ch in text.chars().take(max) {
+            if drawn >= skip {
                 if let Some(cell) = cells.next() {
                     cell.symbol = ch;
                     cell.apply_style(style);
                 }
             }
-            x = x.saturating_add(1);
+            drawn += 1;
         }
-        Position::new(x, position.y)
+        Position::new(position.x + drawn as u16, position.y)
     }
 
     /// Writes `symbol` at `position` and patches its [`Style`], skipping an
@@ -818,6 +913,95 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrowed_runs_match_scalar_writes_across_clipped_unicode_and_styles() {
+        let runs = [
+            ("ab", Style::new()),
+            ("", Style::new().fg(Color::Red)),
+            ("Δé1", Style::new().fg(Color::Cyan)),
+            (
+                "styled text",
+                Style::new()
+                    .bg(Color::Green)
+                    .remove_modifier(Modifier::ITALIC),
+            ),
+            ("🦀🚲 xyz", Style::new().add_modifier(Modifier::BOLD)),
+        ];
+        let area = Rect::new(3, 6, 18, 2);
+        let mut base = Cell::new('.');
+        base.apply_style(
+            Style::new()
+                .fg(Color::Red)
+                .bg(Color::Blue)
+                .add_modifier(Modifier::ITALIC),
+        );
+        for x in [0, 2, 3, 6, 16, 20, 21, 27, 65535] {
+            for y in [5, 6, 7, 9] {
+                for width in [0, 1, 3, 8, 17, 19, 256, u16::MAX] {
+                    for offset in [0, 1, 3, 4, 7, 11, 16, 20, 40, usize::MAX] {
+                        let mut actual = Buffer::filled(area, base);
+                        let mut expected = actual.clone();
+                        actual.set_runs(Position::new(x, y), width, offset, runs);
+                        for (i, (c, style)) in runs
+                            .iter()
+                            .flat_map(|(s, t)| s.chars().map(move |c| (c, *t)))
+                            .skip(offset)
+                            .take(usize::from(width))
+                            .enumerate()
+                        {
+                            expected.set_cell(
+                                Position::new(x.saturating_add(i as u16), y),
+                                c,
+                                style,
+                            );
+                        }
+                        assert_eq!(
+                            actual, expected,
+                            "x {x} y {y} width {width} offset {offset}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn writing_clipped_strings_preserves_style_and_advances_offscreen() {
+        let origin = Rect::new(3, 6, 18, 2);
+        for text in [
+            "",
+            "a",
+            "ASCII only",
+            "🦀x尾",
+            "abcdefghijklmnopqrstuvwxyz012345ό",
+            "A 𐄀 xy🙂z",
+        ] {
+            for x in [0u16, 1, 2, 3, 6, 20, 21, 22, u16::MAX] {
+                for y in [5, 6, 7, 9] {
+                    for style in [
+                        Style::new(),
+                        Style::new().fg(Color::Green),
+                        Style::new().bg(Color::Blue).add_modifier(Modifier::BOLD),
+                    ] {
+                        let mut actual = Buffer::empty(origin);
+                        let mut expected = actual.clone();
+                        let end = actual.set_str(Position::new(x, y), text, style);
+                        let mut next = x;
+                        for ch in text.chars() {
+                            if next >= origin.right() {
+                                break;
+                            }
+                            expected.set_cell(Position::new(next, y), ch, style);
+                            next += 1;
+                        }
+                        assert_eq!(actual, expected);
+                        assert_eq!(end, Position::new(next, y));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn empty_buffer_has_blank_cells() {

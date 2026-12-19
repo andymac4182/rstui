@@ -276,6 +276,31 @@ method above.
 | Keymap, ANSI sink | 1,384,132 | 852,959 | 38.4% |
 | Help, ANSI sink | 2,758,744 | 1,198,712 | 56.5% |
 
+### Full-screen text and jumps into a long log
+
+```sh
+python3 scripts/bench-cpu.py --text --size 400x120 --runs 5
+```
+
+The memory and ANSI sink cases both redraw 120 rows of 400 ASCII
+characters with a changing label and marker. Rows repeat to isolate
+text preparation, clipping, painting and diff costs. The log uses an
+index of borrowed lines and changes its starting row from 9,000 through
+9,999. Preparing the text and index is outside the timed loop. The
+figures are median instructions per complete frame on the M1 Pro,
+comparing the same workload on `537100c` and the optimized code.
+
+| Workload | Before | After | Reduction |
+|---|---:|---:|---:|
+| Paragraph, memory | 2,527,189 | 540,982 | 78.6% |
+| Styled labels, memory | 1,365,009 | 463,547 | 66.0% |
+| Word wrap, memory | 6,136,712 | 1,423,734 | 76.8% |
+| Log jump, memory | 6,486,684 | 480,831 | 92.6% |
+| Paragraph, ANSI sink | 4,161,902 | 2,176,054 | 47.7% |
+| Styled labels, ANSI sink | 3,000,428 | 2,100,025 | 30.0% |
+| Word wrap, ANSI sink | 7,772,425 | 3,062,753 | 60.6% |
+| Log jump, ANSI sink | 8,122,874 | 2,118,770 | 73.9% |
+
 ### Chart instructions on a full screen
 
 ```sh

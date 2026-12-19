@@ -373,47 +373,12 @@ impl Line<'_> {
     fn write_spans(spans: &[Span<'_>], buf: &mut Buffer, row: u16, start: u16, end: u16) {
         // The row already has the base and line styles. Only apply each
         // span's overrides, keeping plain ASCII runs to one glyph store.
-        let mut skip = usize::from(buf.area().left().saturating_sub(start));
-        let mut cells = buf.row_slice_mut(row, start..end);
-        for span in spans {
-            if cells.is_empty() {
-                break;
-            }
-            let text = span.content.as_ref();
-            let prefix = &text.as_bytes()[..text.len().min(skip + cells.len())];
-            if prefix.is_ascii() {
-                let clipped = skip.min(prefix.len());
-                skip -= clipped;
-                let text = &prefix[clipped..];
-                let (run, rest) = cells.split_at_mut(text.len());
-                cells = rest;
-                if span.style == Style::new() {
-                    for (cell, &ch) in run.iter_mut().zip(text) {
-                        cell.symbol = char::from(ch)
-                    }
-                } else {
-                    for (cell, &ch) in run.iter_mut().zip(text) {
-                        cell.symbol = char::from(ch);
-                        cell.apply_style(span.style);
-                    }
-                }
-            } else {
-                let mut written = 0;
-                for ch in text.chars() {
-                    if skip > 0 {
-                        skip -= 1;
-                        continue;
-                    }
-                    if written == cells.len() {
-                        break;
-                    }
-                    cells[written].symbol = ch;
-                    cells[written].apply_style(span.style);
-                    written += 1;
-                }
-                cells = &mut cells[written..];
-            }
-        }
+        buf.set_runs(
+            crate::Position::new(start, row),
+            end.saturating_sub(start),
+            0,
+            spans.iter().map(|span| (span.content.as_ref(), span.style)),
+        );
     }
 }
 

@@ -337,6 +337,32 @@ mod tests {
     }
 
     #[test]
+    fn short_runs_on_wide_rows_do_not_mark_the_padded_columns() {
+        let area = Rect::new(8, 2, 400, 120);
+        let mut frame = Buffer::frame(area);
+        let mut old = Buffer::frame(area);
+        for y in area.top()..area.bottom() {
+            let pos = Position::new(area.left(), y);
+            let style = Style::new().fg(Color::Green);
+            frame.set_runs(
+                pos,
+                area.width,
+                2,
+                [("🙂É中", style), (" ab", Style::new())],
+            );
+            old.set_str(pos, "中 ab", style);
+        }
+        assert_eq!(frame.damage.rows, old.damage.rows);
+        verify_pair(&old, &frame);
+        frame.reset();
+        for y in area.top()..area.bottom() {
+            let pos = Position::new(6, y);
+            frame.set_str_clipped(pos, 6, "aδ😃zzz", Style::new().bg(Color::Blue));
+        }
+        verify_pair(&old, &frame);
+    }
+
+    #[test]
     fn repeated_overlays_match_cell_diffs_when_moved_restyled_nested_or_removed() {
         let area = Rect::new(17, 3, 400, 120);
         let mut previous = Buffer::frame(area);

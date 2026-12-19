@@ -4,7 +4,9 @@ use rstui_core::{
     Backend, Color, Constraint, Modifier, Position, Rect, Size, Style, Terminal, TestBackend,
 };
 use rstui_crossterm::CrosstermBackend;
-use rstui_widgets::{Block, Drawer, HelpEntry, HelpOverlay, KeymapRow, KeymapView, Modal};
+use rstui_widgets::{
+    Block, Drawer, HelpEntry, HelpOverlay, KeymapRow, KeymapView, Modal, Paragraph, Wrap,
+};
 use std::{
     hint::black_box,
     io::{self, Write},
@@ -27,6 +29,10 @@ enum Pattern {
     Modal,
     Help,
     Keymap,
+    Paragraph,
+    Labels,
+    Wrapped,
+    Log,
 }
 fn run<B: Backend>(backend: B, pattern: Pattern) {
     let mut terminal = Terminal::new(backend).unwrap();
@@ -38,12 +44,49 @@ fn run<B: Backend>(backend: B, pattern: Pattern) {
         HelpEntry::new(["Ctrl", "K"], "Search"),
         HelpEntry::new(["?"], "Toggle help"),
     ];
+    let area = terminal.area();
+    let height = usize::from(area.height);
+    let width = usize::from(area.width);
+    const SAMPLE: &str = "build complete  release at 09.45  status ready  tests passed  ";
+    let ascii = SAMPLE.repeat(width.div_ceil(SAMPLE.len()));
+    let line = &ascii[..width];
+    let paragraph = format!("{line}\n").repeat(height);
+    let log = if matches!(pattern, Pattern::Log) {
+        // Fixed test data. Jump across 10,000 indexed log lines before painting.
+        (0..10_000 + height)
+            .map(|_| rstui_core::Line::raw(line))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut draw = |i: u16| {
         let frame = terminal
             .draw(|frame| {
                 let area = frame.area();
                 match pattern {
                     Pattern::Field => (),
+                    Pattern::Paragraph => {
+                        frame.render_widget(Paragraph::plain(black_box(&paragraph)), area)
+                    }
+                    Pattern::Log => frame.render_widget(
+                        Paragraph::from_lines(black_box(&log)).scroll_rows(9000 + usize::from(i)),
+                        area,
+                    ),
+                    Pattern::Labels => {
+                        let style = Style::new().fg(Color::Cyan);
+                        for y in 0..area.height {
+                            frame
+                                .buffer_mut()
+                                .set_str(Position::new(0, y), black_box(line), style);
+                        }
+                    }
+                    Pattern::Wrapped => Paragraph::render_wrapped(
+                        black_box(&paragraph),
+                        Wrap { trim: true },
+                        Style::new(),
+                        area,
+                        frame.buffer_mut(),
+                    ),
                     Pattern::Help | Pattern::Keymap => {
                         frame.render_widget(Block::bordered().title_str(" Workspace "), area);
                         let block = Block::bordered().title_str(" Shortcuts ");
@@ -182,8 +225,14 @@ fn main() {
         Some("modal") => Pattern::Modal,
         Some("keymap") => Pattern::Keymap,
         Some("help") => Pattern::Help,
+        Some("paragraph") => Pattern::Paragraph,
+        Some("labels") => Pattern::Labels,
+        Some("wrapped") => Pattern::Wrapped,
+        Some("log") => Pattern::Log,
         Some("snapshot") => return snapshot(size),
-        _ => panic!("expected field, frame, dense, drawer, modal, keymap, help or snapshot"),
+        _ => panic!(
+            "expected field, frame, dense, drawer, modal, keymap, help, paragraph, labels, wrapped, log or snapshot"
+        ),
     };
     if args.any(|a| a == "--ansi") {
         run(
