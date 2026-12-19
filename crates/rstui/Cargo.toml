@@ -89,3 +89,7 @@ required-features = ["data"]
 [[example]]
 name = "routes"
 required-features = ["data"]
+
+[[example]]
+name = "questionnaire"
+required-features = ["data"]

@@ -64,6 +64,8 @@ def prepare(source, folder, repeats):
         f.write('\n[dev-dependencies.rstui-ai]\npath = "../rstui-ai"\n')
         if (crates / "rstui-ai/src/ag_ui").is_dir():
             f.write('features = ["ag-ui"]\n')
+        if (crates / "rstui/src/json_form").is_dir():
+            f.write('\n[dev-dependencies.rstui]\npath = "../rstui"\ndefault-features = false\nfeatures = ["data"]\n')
     modules, runs = [], []
     for path in sorted(crates.glob("*/examples/*_demo.rs")):
         package = path.relative_to(crates).parts[0]
@@ -87,6 +89,8 @@ def prepare(source, folder, repeats):
                   for path in sorted(crates.glob("*/examples/*_demo.rs"))]
         if (crates / "rstui-widgets/tests/calendar_layout.rs").exists():
             states.append(HERE / "calendar_states.rs")
+        if (crates / "rstui/src/json_form").is_dir():
+            states.append(HERE / "json_form_states.rs")
         extra = extra.replace("// EXTRA_WIDGET_STATES",
                               "\n".join(p.read_text() for p in states if p.exists()))
         modules.append(extra)
@@ -176,7 +180,8 @@ fn main() {
                                 ("../rstui-jsonui/tests/wire.rs", "wire"),
                                 ("../rstui-data/tests/delta.rs", "delta"),
                                 ("../rstui-jsonui/tests/standard.rs", "standard"),
-                                ("../rstui-ai/tests/ag_ui.rs", "ag_ui")]:
+                                ("../rstui-ai/tests/ag_ui.rs", "ag_ui"),
+                                ("../rstui/src/json_form", "json_form")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

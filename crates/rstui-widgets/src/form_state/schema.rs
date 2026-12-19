@@ -36,6 +36,13 @@ pub enum FieldKind {
         /// Largest accepted value.
         max: i64,
     },
+    /// A finite floating-point value with inclusive bounds.
+    Number {
+        /// Smallest accepted value.
+        min: f64,
+        /// Largest accepted value.
+        max: f64,
+    },
     /// A checkbox. A required checkbox must be checked.
     Toggle,
     /// Fixed nonempty choices. Use [`crate::Combobox`] for remote sets.
@@ -60,6 +67,7 @@ pub struct FieldSpec {
     kind: FieldKind,
     step: usize,
     required: bool,
+    length: Option<(usize, usize)>,
     initial: String,
     hint: String,
     matches: Option<u64>,
@@ -76,6 +84,7 @@ impl FieldSpec {
             kind,
             step: 0,
             required: false,
+            length: None,
             initial: String::new(),
             hint: String::new(),
             matches: None,
@@ -95,6 +104,14 @@ impl FieldSpec {
         self.required = true;
         self
     }
+    /// Inclusive character limits for a nonempty text entry, measured in
+    /// Unicode scalar values. An optional field can still be left blank.
+    #[must_use]
+    pub fn length(mut self, min: usize, max: usize) -> Self {
+        self.length = Some((min, max));
+        self
+    }
+
     /// Starting value and reset baseline. Use "true" or "false" for a toggle.
     #[must_use]
     pub fn initial(mut self, value: impl Into<String>) -> Self {
@@ -169,6 +186,35 @@ struct Item {
     spec: FieldSpec,
     edit: TextEdit,
     submitted: String,
+    choice: Option<usize>,
+}
+
+impl Item {
+    fn selected(kind: &FieldKind, value: &str) -> Option<usize> {
+        if let FieldKind::Choice(options) = kind {
+            options.iter().position(|v| v == value)
+        } else {
+            None
+        }
+    }
+}
+
+fn choices_valid(values: &[String]) -> bool {
+    if values.is_empty()
+        || values
+            .iter()
+            .any(|v| v.trim().is_empty() || v.chars().any(char::is_control))
+    {
+        return false;
+    }
+    if values.len() <= 12 {
+        return values
+            .iter()
+            .enumerate()
+            .all(|(i, v)| !values[..i].contains(v));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(values.len());
+    values.iter().all(|value| seen.insert(value.as_str()))
 }
 
 /// An editable schema with one [`FormState`] for validation and submission.
@@ -191,9 +237,22 @@ impl FormModel {
                 if matches!(spec.kind, FieldKind::Toggle) && spec.initial.is_empty() {
                     spec.initial.push_str("false");
                 }
+                let choice = Item::selected(&spec.kind, &spec.initial);
+                // Menus and toggles have a known largest edit. Also reserve
+                // both submission buffers so the first save can swap them.
+                let capacity = match &spec.kind {
+                    FieldKind::Toggle => 5,
+                    FieldKind::Choice(values) => values.iter().map(String::len).max().unwrap_or(0),
+                    _ => 0,
+                }
+                .max(spec.initial.len());
+                spec.initial.reserve(capacity - spec.initial.len());
+                let mut value = String::with_capacity(capacity);
+                value.push_str(&spec.initial);
                 Item {
-                    submitted: String::with_capacity(spec.initial.len()),
-                    edit: TextEdit::from_value(spec.initial.clone()),
+                    submitted: String::with_capacity(capacity),
+                    edit: TextEdit::from_value(value),
+                    choice,
                     spec,
                 }
             })
@@ -208,17 +267,12 @@ impl FormModel {
             }
             let valid = match &spec.kind {
                 FieldKind::Integer { min, max } => min <= max,
-                FieldKind::Choice(values) => {
-                    !values.is_empty()
-                        && values
-                            .iter()
-                            .enumerate()
-                            .all(|(i, v)| !v.trim().is_empty() && !values[..i].contains(v))
-                }
+                FieldKind::Number { min, max } => min.is_finite() && max.is_finite() && min <= max,
+                FieldKind::Choice(values) => choices_valid(values),
                 FieldKind::Toggle => matches!(spec.initial.as_str(), "true" | "false"),
                 _ => true,
             };
-            if !valid {
+            if !valid || spec.length.is_some_and(|(min, max)| min > max) {
                 return Err(SchemaError::Definition(spec.id));
             }
             state.register(spec.id, std::mem::take(&mut spec.label));
@@ -273,6 +327,26 @@ impl FormModel {
             .ok()
             .filter(|n| (*min..=*max).contains(n))
     }
+    /// Zero-based index into a fixed choice, updated as the selection moves.
+    #[must_use]
+    pub fn selected(&self, id: u64) -> Option<usize> {
+        self.items[*self.state.positions.get(&id)?].choice
+    }
+
+    /// A finite number in the configured range.
+    #[must_use]
+    pub fn number(&self, id: u64) -> Option<f64> {
+        let item = &self.items[*self.state.positions.get(&id)?];
+        let FieldKind::Number { min, max } = item.spec.kind else {
+            return None;
+        };
+        item.edit
+            .value()
+            .parse()
+            .ok()
+            .filter(|n| (min..=max).contains(n))
+    }
+
     /// Value of a toggle field.
     #[must_use]
     pub fn checked(&self, id: u64) -> Option<bool> {
@@ -293,6 +367,7 @@ impl FormModel {
         for item in &mut self.items {
             item.edit.clear();
             item.edit.insert_str(&item.spec.initial);
+            item.choice = Item::selected(&item.spec.kind, &item.spec.initial);
         }
     }
     /// Accept raw text, including temporarily invalid numbers. Choices
@@ -307,10 +382,12 @@ impl FormModel {
         }
         match &item.spec.kind {
             FieldKind::Toggle if !matches!(value, "true" | "false") => return false,
-            FieldKind::Choice(values)
-                if !value.is_empty() && !values.iter().any(|s| s == value) =>
-            {
-                return false;
+            FieldKind::Choice(_) => {
+                let selected = Item::selected(&item.spec.kind, value);
+                if !value.is_empty() && selected.is_none() {
+                    return false;
+                }
+                item.choice = selected;
             }
             _ => {}
         }
@@ -340,7 +417,22 @@ impl FormModel {
         {
             return Some("Values do not match");
         }
+        if !text.is_empty()
+            && spec
+                .length
+                .is_some_and(|(min, max)| !(min..=max).contains(&item.edit.len()))
+        {
+            return Some("Text length outside allowed range");
+        }
         match &spec.kind {
+            FieldKind::Number { min, max } if !text.is_empty() => {
+                if !text
+                    .parse::<f64>()
+                    .is_ok_and(|v| (*min..=*max).contains(&v))
+                {
+                    return Some("Enter a number in range");
+                }
+            }
             FieldKind::Integer { min, max } if !text.is_empty() => {
                 if !text
                     .parse::<i64>()
@@ -349,7 +441,7 @@ impl FormModel {
                     return Some("Enter a whole number in range");
                 }
             }
-            FieldKind::Choice(values) if !text.is_empty() && !values.iter().any(|s| s == text) => {
+            FieldKind::Choice(_) if !text.is_empty() && item.choice.is_none() => {
                 return Some("Choose an available option");
             }
             _ => {}
@@ -429,6 +521,33 @@ impl FormModel {
         }
         Ok(())
     }
+    /// Invalidate a compound rule presented at `dependent` when `input`
+    /// changes. Use with [Self::reject] for a group of related fields.
+    pub fn link(&mut self, input: u64, dependent: u64) -> bool {
+        self.state.link(input, dependent)
+    }
+
+    /// Display a local cross-field failure until this value or a linked
+    /// input changes. Only applies after the field's own checks pass.
+    pub fn reject(&mut self, id: u64, message: &'static str) -> bool {
+        let Some(&i) = self.state.positions.get(&id) else {
+            return false;
+        };
+        self.check(i);
+        let meta = &mut self.state.fields[i];
+        if meta.needs_validation() || meta.validating() || meta.error.is_some() {
+            return false;
+        }
+        meta.error = Some(std::borrow::Cow::Borrowed(message));
+        meta.touched = true;
+        self.focus(id)
+    }
+
+    /// Check every step and focus the first blocker without starting a save.
+    pub fn validate(&mut self) -> Result<(), SubmitBlocked> {
+        self.validate_range(0..self.items.len())
+    }
+
     /// Validate this step and move to the next. Returns false at the
     /// last step. A failed or pending check moves focus to the blocker.
     pub fn advance(&mut self) -> Result<bool, SubmitBlocked> {
@@ -454,7 +573,7 @@ impl FormModel {
         if self.state.submitting() {
             return Err(SubmitBlocked::Busy);
         }
-        self.validate_range(0..self.items.len())?;
+        self.validate()?;
         let ticket = self.state.begin_submit()?;
         for item in &mut self.items {
             item.submitted.clear();
@@ -528,7 +647,7 @@ impl FormModel {
                 item.edit.insert_str(value);
             }
             FieldKind::Choice(choices) => {
-                let current = choices.iter().position(|s| s == item.edit.value());
+                let current = item.choice;
                 let next = match key {
                     Home => Some(0),
                     End => Some(choices.len() - 1),
@@ -549,6 +668,7 @@ impl FormModel {
                 }
                 item.edit.clear();
                 item.edit.insert_str(text);
+                item.choice = next;
             }
             _ => {
                 if !item.edit.edit_key(key) {

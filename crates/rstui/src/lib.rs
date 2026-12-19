@@ -37,6 +37,10 @@ pub use rstui_theme as theme;
 pub use rstui_widgets as widgets;
 
 #[cfg(feature = "data")]
+pub mod json_form;
+#[cfg(feature = "data")]
+pub use json_form::{JsonAnswers, JsonForm, JsonFormError};
+#[cfg(feature = "data")]
 mod reading_session;
 #[cfg(feature = "data")]
 pub use reading_session::ReadingSession;
@@ -117,7 +121,10 @@ pub mod prelude {
         VirtualTable, WaffleChart, WeekView, Wrap, fuzzy_rank,
     };
     #[cfg(feature = "data")]
-    pub use crate::{ReadingSession, TableSettings, render_work_status, sync_status};
+    pub use crate::{
+        JsonAnswers, JsonForm, JsonFormError, ReadingSession, TableSettings, render_work_status,
+        sync_status,
+    };
     #[cfg(all(feature = "data", feature = "keymap"))]
     pub use crate::{ShortcutSettings, ShortcutSettingsError};
 }

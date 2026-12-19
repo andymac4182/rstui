@@ -1166,6 +1166,59 @@ strings and serialization can allocate. Rendering borrows existing controls
 and feedback. Render `ErrorSummary::new(model.state())` alongside a compact
 form to include validation messages.
 
+### Build a form from JSON Schema
+
+`cargo run -p rstui --example questionnaire` opens a notification form.
+Pass `-- ./questions.json` to load your own schema. Change fields with Tab
+and Shift-Tab, cycle a choice with the arrow keys and toggle a check with
+Space. Enter validates and opens a confirmation. Y exits and prints the
+answers as JSON. N returns to editing and Esc cancels from the editor.
+
+`rstui::JsonForm` is part of the default `data` feature. Compile the schema
+once, draw `form.view()` as a [GeneratedForm](widgets/forms-and-data.md#generatedform)
+and forward keys to `form.key`. Look up a field by the original property
+name. `fields` returns an ID range so checkboxes can share a property.
+
+```rust
+use rstui::{JsonForm, data::json::{json, to_writer}};
+
+let mut form = JsonForm::new(&json!({
+    "type": "object",
+    "properties": {
+        "budget": {"type": "number", "minimum": 0.0, "default": 1.25},
+        "notify": {"type": "boolean"},
+        "rooms": {
+            "type": "array",
+            "items": {"enum": ["build", "support"]},
+            "minItems": 1
+        }
+    },
+    "required": ["notify", "rooms"]
+}))?;
+form.set(form.fields("notify").unwrap().start, "No");
+form.set(form.fields("rooms").unwrap().start, "true");
+let mut payload = Vec::with_capacity(256);
+to_writer(&mut payload, &form.answers()?)?;
+```
+
+The adapter supports a [JSON Schema](https://json-schema.org/draft/2020-12/json-schema-validation)
+subset for flat objects. Use integer or finite number fields with inclusive
+bounds, booleans, single-line strings with Unicode character limits, and
+string choices with `enum` or titled `oneOf` constants. Arrays take fixed
+string `items.enum` or `items.anyOf` constants. Each value can be checked
+once. `minItems` and `maxItems` apply to the whole group. A required boolean
+accepts an explicit No. Required text needs a nonblank value. Optional blank
+controls are omitted. The adapter treats `format` as a hint and rejects
+unsupported constraints such as patterns and nested objects. Check the
+result against application rules before acting on it.
+
+To restore a draft, use `JsonForm::from_values` with saved JSON. A missing
+key takes the schema default. To save asynchronously, serialize the
+borrowed answers returned by `begin_submit` before sending bytes to a worker.
+Pass its ticket and result to `finish_submit`. Later edits stay dirty. Reuse
+the byte buffer with `clear` for repeated submissions. Compiling a form,
+growing an edit and constructing an owned JSON document can allocate.
+
 ## Schedule dependent field checks
 
 Register stable field IDs on [FormState](widgets/forms-and-data.md#fieldfeedback).
