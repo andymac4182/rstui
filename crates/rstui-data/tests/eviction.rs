@@ -174,3 +174,82 @@ fn a_sparse_cache_can_refill_after_pruning_without_cloning_keys() {
     assert!((0..101).all(|i| cache.info(&Key(i), now).is_none()));
     assert!((101..1126).all(|i| cache.info(&Key(i), now).is_some()));
 }
+
+#[test]
+fn observers_validate_the_cached_key_after_moving_swapping_and_reusing_slots() {
+    use rstui_data::QueryObserver;
+    let now = Instant::now();
+    let mut cache = ResourceCache::<u64, u64>::new(policy(100));
+    let mut observer = QueryObserver::new(99);
+    assert!(observer.read(&cache, now).value.is_none());
+    for i in 0..99 {
+        cache.insert(i, i, now).unwrap();
+    }
+    let job = observer.request(&mut cache, now).unwrap().unwrap();
+    assert!(observer.read(&cache, now).pending);
+    cache.apply(job.finish(Ok(123)), now);
+    assert_eq!(observer.read(&cache, now).value, Some(&123));
+    let mut other = observer.clone();
+    assert!(cache.remove(&0)); // last entry now occupies slot zero
+    cache.insert(100, 200, now).unwrap();
+    assert_eq!(other.read(&cache, now).value, Some(&123));
+    let write = cache.optimistic(99, 456, now).unwrap();
+    other.refresh();
+    assert!(other.request(&mut cache, now).unwrap().is_none());
+    assert!(other.read(&cache, now).saving);
+    assert!(cache.apply(write.finish(Ok(789)), now));
+    let job = other.request(&mut cache, now).unwrap().unwrap();
+    cache.remove(&99);
+    cache.insert(101, 888, now).unwrap();
+    assert!(!cache.apply(job.finish(Ok(102)), now));
+    assert!(other.read(&cache, now).value.is_none());
+    assert!(observer.read(&cache, now).value.is_none());
+    let mut next = ResourceCache::<u64, u64>::new(policy(100));
+    next.restore((0..100).rev().map(|i| (i, i + 1000)), now);
+    assert_eq!(observer.read(&next, now).value, Some(&1099));
+    observer.select(34);
+    assert_eq!(observer.read(&next, now).value, Some(&1034));
+    assert!(observer.read(&next, now).stale);
+    let job = observer.request(&mut next, now).unwrap().unwrap();
+    assert!(observer.read(&next, now).pending);
+    next.clear();
+    next.restore((0..100).map(|i| (i, 3 * i)), now);
+    assert!(!next.apply(job.finish(Ok(999)), now));
+    assert_eq!(observer.read(&next, now).value, Some(&102));
+    next.prune(now + Duration::from_secs(20));
+    assert!(observer.read(&next, now).value.is_none());
+}
+
+#[test]
+fn mounted_observers_do_not_hash_on_draw_or_fresh_focus_hits() {
+    use rstui_data::QueryObserver;
+    use std::{
+        hash::{Hash, Hasher},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    static HASHES: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Clone, PartialEq, Eq)]
+    struct Key(usize);
+    impl Hash for Key {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            HASHES.fetch_add(1, Ordering::Relaxed);
+            self.0.hash(state);
+        }
+    }
+    let now = Instant::now();
+    let mut cache = ResourceCache::<Key, usize>::new(policy(100));
+    let mut watch = QueryObserver::new(Key(45));
+    for i in 0..100 {
+        cache.insert(Key(i), i, now).unwrap()
+    }
+    assert!(watch.request(&mut cache, now).unwrap().is_none());
+    HASHES.store(0, Ordering::Relaxed);
+    for _ in 0..100 {
+        watch.set_focused(false);
+        watch.set_focused(true);
+        assert!(watch.request(&mut cache, now).unwrap().is_none());
+        assert_eq!(watch.read(&cache, now).value, Some(&45));
+    }
+    assert_eq!(HASHES.load(Ordering::Relaxed), 0);
+    assert_eq!(cache.stats().hits, 101);
+}

@@ -435,6 +435,26 @@ zero allocations after the fill. The [eviction tests](../crates/rstui-data/tests
 compare each replacement against a full scan after 36,000 mixed edits,
 including removals, cancellations and changes in timestamp order.
 
+#### Repeated reads of visible rows
+
+For a screen displaying the same 100 keys out of 100,000, `--queries`
+also measures [mounted observers](building-apps.md#follow-a-resource-while-its-screen-is-active).
+All four cases use the same keys. An observer checks its position against
+the current key before each read. It falls back to a hash lookup after
+an eviction or move. The following medians are per 100 rows over seven
+M1 Pro runs. The focus case includes a focus loss and regain per row.
+
+| Case | Instructions | Cycles |
+|---|---:|---:|
+| `fixed` · read by key | 26,765 | 7,614 |
+| `watch` · read through an observer | 12,144 | 1,839 |
+| `active` · check freshness by key and record access | 32,165 | 9,461 |
+| `focus` · check freshness through an observer and record access | 25,646 | 3,681 |
+
+Only the entries visible on the screen need observers. These results
+apply to repeated reads of a stable window. The separate `read` and
+`hit` workloads visit a different set of keys in each batch.
+
 ### Full-screen text and jumps into a long log
 
 ```sh

@@ -575,6 +575,12 @@ the cache. `QueryObserver::new(key).every(Duration::from_secs(15))`
 starts with a freshness check. Call `request(&mut cache, now)` in the
 reducer and dispatch any job with `perform` or `retrying`.
 
+In `view`, call `observer.read(&cache, now)`. After a request this
+checks the observed key in place, avoiding a hash lookup while the row
+stays in its slot. A moved or evicted row falls back to lookup by key.
+The observer keeps neither a copy of the value nor a lock on the entry.
+Reading the row leaves freshness, eviction order and counters unchanged.
+
 - Return `observer.tick_rate()` from the app timer subscription. Call
   `tick()` on each timer event. Multiple ticks coalesce.
 - Forward focus changes to `set_focused` and transport reachability to

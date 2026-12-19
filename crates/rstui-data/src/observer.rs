@@ -9,6 +9,7 @@
 //! let now = Instant::now();
 //! let first = watch.request(&mut cache, now).unwrap().unwrap();
 //! assert!(cache.apply(first.finish(Ok("current".into())), now));
+//! assert_eq!(watch.read(&cache, now).value.map(String::as_str), Some("current"));
 //! watch.set_focused(false);
 //! assert_eq!(watch.tick_rate(), None);
 //! watch.set_focused(true);
@@ -17,7 +18,7 @@
 //! assert!(watch.request(&mut cache, now).unwrap().is_some());
 //! ```
 
-use crate::{Busy, Fetch, Request, ResourceCache};
+use crate::{Busy, Fetch, Request, Resource, ResourceCache, resource::Observed};
 use std::{
     hash::Hash,
     time::{Duration, Instant},
@@ -35,6 +36,7 @@ use std::{
 #[derive(Debug, Clone)]
 pub struct QueryObserver<K> {
     key: K,
+    slot: Option<usize>,
     period: Option<Duration>,
     enabled: bool,
     focused: bool,
@@ -47,6 +49,7 @@ impl<K> QueryObserver<K> {
     pub fn new(key: K) -> Self {
         Self {
             key,
+            slot: None,
             period: None,
             enabled: true,
             focused: true,
@@ -74,6 +77,7 @@ impl<K> QueryObserver<K> {
     {
         if key != self.key {
             self.key = key;
+            self.slot = None;
             self.pending = Some(Fetch::IfStale);
         }
     }
@@ -131,6 +135,20 @@ impl<K> QueryObserver<K> {
 }
 
 impl<K: Clone + Eq + Hash> QueryObserver<K> {
+    /// Read the latest value without touching the eviction order. After a
+    /// request, repeated draws can reuse the position of the observed key.
+    /// A moved or absent key falls back to a normal lookup. No value or
+    /// error is copied into the observer.
+    #[inline]
+    #[must_use]
+    pub fn read<'a, V, E>(
+        &self,
+        cache: &'a ResourceCache<K, V, E>,
+        now: Instant,
+    ) -> Resource<'a, V, E> {
+        cache.read_observed(&self.key, self.slot, now)
+    }
+
     /// Consume pending triggers only when able to make progress. An active
     /// read is shared. A write or full cache defers this trigger until the
     /// next call. An idle call does not clone the key or access the cache.
@@ -142,11 +160,15 @@ impl<K: Clone + Eq + Hash> QueryObserver<K> {
         let Some(mode) = self.pending else {
             return Ok(None);
         };
-        if !self.active() || cache.read(&self.key, now).saving {
+        if !self.active() {
             return Ok(None);
         }
-        let work = cache.request_ref(&self.key, now, mode)?;
-        self.pending = None;
-        Ok(work)
+        match cache.observe(&self.key, &mut self.slot, now, mode)? {
+            Observed::Deferred => Ok(None),
+            Observed::Accepted(work) => {
+                self.pending = None;
+                Ok(work)
+            }
+        }
     }
 }

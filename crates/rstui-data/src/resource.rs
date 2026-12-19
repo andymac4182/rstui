@@ -405,6 +405,12 @@ pub struct QueryInfo<'a, K, V, E> {
     pub idle: Duration,
 }
 
+// A pending write defers the trigger. A shared read consumes it.
+pub(crate) enum Observed<K> {
+    Deferred,
+    Accepted(Option<Request<K>>),
+}
+
 /// One typed bounded cache. Reads in the view borrow values and never
 /// allocate. The reducer owns request, cancellation and reply ordering.
 /// At capacity, insertion skips in-flight entries and evicts a least
@@ -454,7 +460,12 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
     #[must_use]
     #[inline]
     pub fn read(&self, key: &K, now: Instant) -> Resource<'_, V, E> {
-        self.entries.get(key).map_or(
+        self.resource(self.entries.get(key), now)
+    }
+
+    #[inline]
+    fn resource<'a>(&self, entry: Option<&'a Entry<V, E>>, now: Instant) -> Resource<'a, V, E> {
+        entry.map_or(
             Resource {
                 value: None,
                 error: None,
@@ -464,6 +475,32 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
             },
             |entry| entry.resource(now, self.policy.fresh_for),
         )
+    }
+
+    // A key can move after swap removal, pruning or restoration. Every
+    // shortcut must verify it, even for a cloned observer or a new cache.
+    #[inline]
+    fn locate(&self, key: &K, hint: Option<usize>) -> Option<usize> {
+        if let Some(i) = hint {
+            if self
+                .entries
+                .get_index(i)
+                .is_some_and(|(current, _)| current == key)
+            {
+                return Some(i);
+            }
+        }
+        self.entries.get_index_of(key)
+    }
+
+    #[inline]
+    pub(crate) fn read_observed(
+        &self,
+        key: &K,
+        hint: Option<usize>,
+        now: Instant,
+    ) -> Resource<'_, V, E> {
+        self.resource(self.locate(key, hint).map(|i| &self.entries[i]), now)
     }
 
     /// Inspect one key in constant expected time. This does not update
@@ -513,7 +550,19 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
     // is known. A hit borrows the original key and performs one lookup.
     #[inline]
     fn reserve(&mut self, key: Cow<'_, K>, now: Instant) -> Result<(usize, bool), Busy> {
-        if let Some((i, _, entry)) = self.entries.get_full_mut(key.as_ref()) {
+        let slot = self.entries.get_index_of(key.as_ref());
+        self.reserve_at(key, now, slot)
+    }
+
+    #[inline]
+    fn reserve_at(
+        &mut self,
+        key: Cow<'_, K>,
+        now: Instant,
+        slot: Option<usize>,
+    ) -> Result<(usize, bool), Busy> {
+        if let Some(i) = slot {
+            let entry = &mut self.entries[i];
             let later = now >= entry.used.at;
             entry.used = Stamp::new(now);
             return Ok((i, later));
@@ -559,8 +608,41 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
         now: Instant,
         mode: Fetch,
     ) -> Result<Option<Request<K>>, Busy> {
+        let slot = self.reserve(Cow::Borrowed(key.as_ref()), now)?;
+        Ok(self.start_at(key, now, mode, slot))
+    }
+
+    #[inline]
+    pub(crate) fn observe(
+        &mut self,
+        key: &K,
+        hint: &mut Option<usize>,
+        now: Instant,
+        mode: Fetch,
+    ) -> Result<Observed<K>, Busy> {
+        let slot = self.locate(key, *hint);
+        if slot.is_some_and(|i| self.entries[i].saving()) {
+            return Ok(Observed::Deferred);
+        }
+        let reserved = self.reserve_at(Cow::Borrowed(key), now, slot)?;
+        *hint = Some(reserved.0);
+        Ok(Observed::Accepted(self.start_at(
+            Cow::Borrowed(key),
+            now,
+            mode,
+            reserved,
+        )))
+    }
+
+    #[inline]
+    fn start_at(
+        &mut self,
+        key: Cow<'_, K>,
+        now: Instant,
+        mode: Fetch,
+        (i, later): (usize, bool),
+    ) -> Option<Request<K>> {
         let ttl = self.policy.fresh_for;
-        let (i, later) = self.reserve(Cow::Borrowed(key.as_ref()), now)?;
         let entry = &mut self.entries[i];
         let result = if entry.pending.is_some() && (mode != Fetch::Replace || entry.saving()) {
             self.stats.shared += 1;
@@ -587,7 +669,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
         } else {
             self.replay(i);
         }
-        Ok(result)
+        result
     }
 
     /// Start a worker command or return an empty command on a hit.

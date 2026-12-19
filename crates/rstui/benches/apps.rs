@@ -96,7 +96,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     archive_queries();
-    for stage in ["read", "hit", "replace"] {
+    for stage in [
+        "read", "fixed", "watch", "hit", "active", "focus", "replace",
+    ] {
         query_benchmark(stage, false);
     }
     let mut queue = Outbox::new(2);
@@ -819,6 +821,21 @@ fn query_benchmark(stage: &str, counters: bool) {
             .insert(i, i, start + Duration::from_micros(i as u64))
             .unwrap();
     }
+    // Mount a screen of 100 active rows selected from the entire cache.
+    // The comparison cases use the exact same keys and timestamps.
+    let mut watches = Vec::new();
+    if matches!(stage, "watch" | "focus" | "fixed" | "active") {
+        for j in 0..100 {
+            let mut watch = QueryObserver::new(j * 997);
+            assert!(
+                watch
+                    .request(&mut results, start + Duration::from_micros(N as u64))
+                    .unwrap()
+                    .is_none()
+            );
+            watches.push(watch);
+        }
+    }
     cpu_checkpoint(counters, "start");
     let before = snapshot();
     let timer = Instant::now();
@@ -828,6 +845,33 @@ fn query_benchmark(stage: &str, counters: bool) {
             "replace" => {
                 results.insert(N + i, i, now).unwrap();
                 assert!(results.read(&i, now).value.is_none());
+            }
+            "fixed" => {
+                for watch in &watches {
+                    black_box(results.read(watch.key(), now));
+                }
+            }
+            "watch" => {
+                for watch in &watches {
+                    black_box(watch.read(&results, now));
+                }
+            }
+            "active" => {
+                for watch in &watches {
+                    assert!(
+                        results
+                            .request_ref(watch.key(), now, Fetch::IfStale)
+                            .unwrap()
+                            .is_none()
+                    );
+                }
+            }
+            "focus" => {
+                for watch in &mut watches {
+                    watch.set_focused(false);
+                    watch.set_focused(true);
+                    assert!(watch.request(&mut results, now).unwrap().is_none());
+                }
             }
             "read" => {
                 for j in 0..100 {

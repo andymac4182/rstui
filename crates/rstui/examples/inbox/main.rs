@@ -84,7 +84,11 @@ impl Inbox {
         }
     }
     fn resource(&self) -> Resource<'_, Board, DataError> {
-        self.data.read(&(), Instant::now())
+        let now = Instant::now();
+        match &self.observer {
+            Some(watch) => watch.read(&self.data, now),
+            None => self.data.read(&(), now),
+        }
     }
     fn restored(
         &mut self,

@@ -151,7 +151,7 @@ def main():
         if args.input:
             workloads = [("input_cpu", [case]) for case in ("quit", "arrow", "unbound", "sequence", "inactive", "reply", "groups", "edits", "submit")]
         if args.queries:
-            workloads = [("apps", ["--query-" + stage]) for stage in ("read", "hit", "replace")]
+            workloads = [("apps", ["--query-" + stage]) for stage in ("read", "fixed", "watch", "hit", "active", "focus", "replace")]
         unit = "batch" if batched else "frame"
         for name, flags in workloads:
             label = " ".join(flags if specialized else [name, *flags[1:]])
