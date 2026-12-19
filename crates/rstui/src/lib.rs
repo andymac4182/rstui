@@ -68,10 +68,11 @@ pub mod prelude {
     pub use crate::data::HttpClient;
     #[cfg(feature = "data")]
     pub use crate::data::{
-        AppDir, CachePolicy, Change, Collection, DataError, DeliveryReply, DeliveryRequest,
-        Document, DocumentRevision, DurableOutbox, EnqueueError, Feed, FeedState, Fetch, JsonFile,
-        JsonLines, Location, Outbox, Page, PageChange, PageLoader, PageReply, PageShift,
-        PageTarget, Pages, Persisted, PrefetchQueue, Projection, QueryObserver, Reply,
+        AppDir, CachePolicy, Change, Collection, ConnectionState, Contact, ContactTicket,
+        DataError, DeliveryReply, DeliveryRequest, Document, DocumentRevision, DurableOutbox,
+        EnqueueError, Feed, FeedState, Fetch, JsonFile, JsonLines, Location, Outbox, Page,
+        PageChange, PageLoader, PageReply, PageShift, PageTarget, Pages, Persisted, PrefetchQueue,
+        Projection, QueryGraph, QueryGraphError, QueryObserver, QueryStep, Reachability, Reply,
         ResourceCache, RouteStack, SaveReply, SaveStatus, SecondaryIndex, Store,
     };
     #[cfg(feature = "sqlite")]
@@ -93,12 +94,12 @@ pub mod prelude {
         FormState, Frontmatter, GeneratedForm, Input, LaneLayout, List, ListItem, Markdown,
         MarkdownDocument, MarkdownExamples, MessageFeed, MessageRow, NumberField, NumberInput,
         PageAction, PageControls, PageState, Paragraph, PasteError, Pin, Predicate, RangeSlider,
-        RangeState, RangeTick, RenderCache, ResourcePhase, ResourceStatus, Row, RowLink,
-        RowOutline, RowScope, SchemaError, SearchMode, SortDirection, SortKey, Submission,
-        SubmitBlocked, Table, TableControls, TableEditor, TableLayout, TableModel, TablePaste,
-        TableQuery, TableTarget, TableTree, Tabs, TextMark, TextMarks, TreeError, TreeMarker,
-        TreeRows, TreeSource, Validation, VirtualGrid, VirtualList, VirtualMasonry, VirtualTable,
-        Wrap, fuzzy_rank,
+        RangeState, RangeTick, RenderCache, ResourceAction, ResourcePhase, ResourceStatus,
+        ResourceView, Row, RowLink, RowOutline, RowScope, SchemaError, SearchMode, SortDirection,
+        SortKey, Submission, SubmitBlocked, Table, TableControls, TableEditor, TableLayout,
+        TableModel, TablePaste, TableQuery, TableTarget, TableTree, Tabs, TextMark, TextMarks,
+        TreeError, TreeMarker, TreeRows, TreeSource, Validation, VirtualGrid, VirtualList,
+        VirtualMasonry, VirtualTable, Wrap, fuzzy_rank,
     };
     #[cfg(feature = "data")]
     pub use crate::{ReadingSession, TableSettings};

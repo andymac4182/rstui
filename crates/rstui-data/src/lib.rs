@@ -21,6 +21,8 @@ pub mod pages;
 pub mod paths;
 pub mod persisted;
 pub mod prefetch;
+pub mod query_graph;
+pub mod reachability;
 pub mod resource;
 pub mod route;
 pub mod schedule;
@@ -42,6 +44,8 @@ pub use pages::{Page, PageShift, Pages};
 pub use paths::AppDir;
 pub use persisted::{Persisted, SaveReply, SaveRequest, SaveStatus};
 pub use prefetch::PrefetchQueue;
+pub use query_graph::{QueryGraph, QueryGraphError, QueryStep};
+pub use reachability::{ConnectionState, Contact, ContactTicket, Reachability};
 pub use resource::{
     Busy, CachePolicy, CacheStats, Cancellation, Fetch, QueryInfo, Reply, Request, Resource,
     ResourceCache, Retry,

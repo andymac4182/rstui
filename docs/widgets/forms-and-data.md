@@ -629,3 +629,24 @@ let controls = view.fields(area);
 ```
 
 **Demo** `cargo run -p rstui-widgets --example generated_form_demo`
+
+---
+
+## ResourceView
+
+![ResourceView demo](media/resource_view_demo.gif)
+
+Wrap a content widget with a loading placeholder, empty message, live refresh status and retry button. A failed refresh preserves the prior content. `rstui::phase` maps a cache resource to the presentation state.
+
+- **Companion types** `ResourcePhase`, `ResourceStatus`, `ResourceAction` and `Skeleton`
+- **State model** The application owns the request, value and tick. Handle `ResourceAction::Retry` in the reducer. The view returns content and retry rectangles for mouse and scroll alignment.
+
+```rust
+ResourceView::new(phase, content).detail(message).tick(tick)
+    .empty(empty_label).retry("[Retry]")
+pane.content_area(area)
+pane.hit_test(area, position)
+pane.key(event)
+```
+
+**Demo** `cargo run -p rstui-widgets --example resource_view_demo`

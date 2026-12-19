@@ -74,3 +74,6 @@ required-features = ["data"]
 [[example]]
 name = "shortcuts"
 required-features = ["data", "keymap"]
+[[example]]
+name = "queries"
+required-features = ["data"]

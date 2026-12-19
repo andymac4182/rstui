@@ -127,3 +127,34 @@ fn stream_checks_chunked_body_and_record_limits() {
         });
     }
 }
+
+#[test]
+fn monitor_distinguishes_a_connection_timeout_from_http_errors() {
+    use rstui_data::{ConnectionState, Reachability};
+    use std::time::Instant;
+    let t = Instant::now();
+    let mut health = Reachability::new(1, Duration::from_secs(1), Duration::from_secs(5));
+    let attempt = health.start(t).unwrap();
+    // The port is held by our test but no response is sent.
+    let slow = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = HttpClient::from_client(
+        reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(40))
+            .build()
+            .unwrap(),
+    );
+    let response = client.get(&format!("http://{}/slow", slow.local_addr().unwrap()));
+    assert!(matches!(&response,Err(DataError::Http(e)) if e.is_timeout()));
+    assert!(health.finish_http(attempt, &response, t));
+    assert_eq!(health.state(), ConnectionState::Offline);
+    let t = t + Duration::from_secs(1);
+    let next = health.start(t).unwrap();
+    let (reply, _) = request(
+        "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n",
+        |c, url| c.get(url),
+    );
+    assert!(matches!(&reply, Err(DataError::Status(503))));
+    assert!(health.finish_http(next, &reply, t));
+    assert!(health.online());
+}

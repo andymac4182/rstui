@@ -90,6 +90,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let mut graph = QueryGraph::<u32, u32, ()>::new(
+        CachePolicy::default(),
+        [1, 2, 3, 4],
+        [(1, 2), (1, 3), (2, 4), (3, 4)],
+    )?;
+    graph.watch(&[4], now)?;
+    let mut sync = || {
+        assert!(graph.invalidate(&1, now));
+        let mut loaded = 0;
+        while let Some(request) = graph.request(now) {
+            let key = *request.key();
+            let total = graph
+                .inputs(&key)
+                .map(|parent| *graph.cache().read(parent, now).value.unwrap())
+                .sum::<u32>();
+            assert!(graph.apply(request.finish(Ok(total + key)), now));
+            loaded += 1;
+        }
+        assert_eq!(loaded, 4);
+        assert_eq!(graph.cache().read(&4, now).value, Some(&11));
+    };
+    sync();
+    measure("40,000 dependent query starts and completions", &mut || {
+        for _ in 0..10_000 {
+            sync()
+        }
+    });
+
     let mut prefetch = PrefetchQueue::new(128, 4);
     let mut hot = ResourceCache::<usize, usize>::new(CachePolicy::default());
     for key in 0..128 {

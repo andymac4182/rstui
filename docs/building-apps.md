@@ -24,6 +24,8 @@ Private notes stay in the reading pane and editor.
 
 | Start here | What it demonstrates |
 |---|---|
+| [Queries](../crates/rstui/examples/queries.rs) | Dependent file loads, parallel branches, cached results and retry |
+| [Shortcuts](../crates/rstui/examples/shortcuts.rs) | Profile switching, scoped shortcuts, alternatives and background persistence |
 | [Tally](../crates/rstui/examples/tally.rs) | One persisted value, edits during a write, retry and graceful exit |
 | [Reader](../crates/rstui/examples/reader.rs) | Indexed Markdown, mouse and keyboard jumps, and resumable reading sessions |
 | [Settings](../crates/rstui/examples/settings.rs) | A generated wizard with local validation, typed values and JSON saves |
@@ -457,6 +459,64 @@ reducer and dispatch any job with `perform` or `retrying`.
   Inspection leaves eviction order intact. [The inbox](../crates/rstui/examples/inbox/view.rs)
   displays metadata without revealing request keys, notes, URLs or values
   in the inspector itself.
+
+### Load related data in parallel
+
+Run `cargo run -p rstui --example queries -- .` in a Cargo project. The
+[project viewer](../crates/rstui/examples/queries.rs) resolves a directory,
+loads README.md and Cargo.toml in parallel and totals their bytes only when
+both succeed. A failed reload preserves the previous document. Press R to
+retry. Each file is limited to 4 MiB.
+
+Use [QueryGraph](../crates/rstui-data/src/query_graph.rs) for a finite set
+of dependent resources. Supply all keys and directed pairs from each input
+to its consumer. The graph checks for cycles and requires enough cache
+slots for every registered key. For an open-ended stream of rows use
+`PageLoader`, `Feed` or `ResourceCache` directly.
+
+```rust
+let mut queries = QueryGraph::<_, usize, DataError>::new(
+    CachePolicy::default(),
+    ["account", "rooms", "mentions"],
+    [("account", "rooms"), ("account", "mentions")],
+)?;
+queries.set_limit(4);
+queries.watch(&["rooms", "mentions"], now)?;
+```
+
+1. Drain `request(now)` and send each job through `Request::perform`
+   or `retrying`. Pass owned inputs into the worker. Return every reply
+   through `apply(reply, now)`, then drain again. A cancelled worker
+   keeps its slot until its request or reply drops.
+2. Render `queries.cache().read(key, now)` with
+   [ResourceView](widgets/forms-and-data.md#resourceview). Use
+   `step(key)` and `inputs(key)` to explain a blocked dependency.
+3. `watch` changes the active set. `insert` publishes a live value.
+   `invalidate` cancels obsolete reads through the dependent subtree,
+   including hidden screens. A refresh failure keeps old values available
+   for display and blocks dependent work. Call `revalidate` to recheck
+   watched dependencies on retry, focus or a timer.
+
+With integer keys and values, `cargo bench -p rstui --bench apps`
+checks 40,000 dependent query starts and completions for zero allocations
+after setup. The graph scans nodes and edges when planning, then visits
+only direct dependents on a successful reply.
+
+### Detect service availability
+
+Keep one [Reachability](../crates/rstui-data/src/reachability.rs) per
+provider. Call `start(now)` before dispatch. If it returns a ticket,
+return the ticket and transport result together. Call `finish` in your
+reducer, or `finish_http` with the `http` feature. A response such as 503
+proves the server answered and can still justify retrying the request.
+Classify cancellations and local errors with `Contact::Unknown`.
+
+Propagate `online()` to observers or the graph. When offline, set a timer
+for `deadline()`. On that timer, call `start` again. Use the ticket for
+one idempotent check against the same service, independently of the paused
+graph. Reschedule the timer even if an abandoned probe has just expired.
+The monitor uses bounded exponential backoff, rejects stale tickets and
+never polls third-party endpoints.
 
 ### Limit work during fast scrolling
 
