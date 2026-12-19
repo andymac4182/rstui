@@ -23,6 +23,17 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(run.profile_order(),
                          [(False, False, False)])
 
+    def test_reject_invalid_timing_rounds_before_copying_sources(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+        for flags in [["--rounds", "2"], ["--check-frames", "--rounds", "0"],
+                      ["--check-frames", "--rounds", "101"]]:
+            with self.subTest(flags=flags), redirect_stderr(StringIO()) as stderr:
+                with patch("sys.argv", ["run.py", *flags]), self.assertRaises(SystemExit):
+                    run.main()
+                self.assertIn("--rounds needs", stderr.getvalue())
+
 
 class TimingTests(unittest.TestCase):
     def check(self, *samples):

@@ -128,33 +128,77 @@ impl Drop for Sample {
     }
 }
 
+// Merge all measured samples after a batch, outside any draw. Keeping the
+// raw timings is essential: the p99 of pooled samples cannot be computed
+// from the p99 of each round.
+#[derive(Default)]
+pub struct Aggregate {
+    records: Vec<Record>,
+    times: Vec<Vec<u64>>,
+}
+
+impl Aggregate {
+    pub fn capture(&mut self) {
+        STATE.with_borrow_mut(|batch| {
+            batch.measuring = false;
+            self.records.resize(batch.records.len(), Record::default());
+            self.times.resize_with(batch.times.len(), Vec::new);
+            for (i, r) in batch.records.iter().enumerate().filter(|(_, r)| r.n > 0) {
+                let all = &mut self.records[i];
+                if all.n == 0 || r.min_ns < all.min_ns {
+                    all.min_ns = r.min_ns;
+                }
+                all.n += r.n;
+                all.full_screen += r.full_screen;
+                all.allocs += r.allocs;
+                all.bytes += r.bytes;
+                all.own_allocs += r.own_allocs;
+                all.own_bytes += r.own_bytes;
+                all.ns += r.ns;
+                all.max_ns = all.max_ns.max(r.max_ns);
+                all.max_allocs = all.max_allocs.max(r.max_allocs);
+                all.over_budget += r.over_budget;
+                self.times[i].extend_from_slice(&batch.times[i]);
+            }
+        });
+    }
+
+    pub fn report(&mut self, label: &str) {
+        print_samples(label, &self.records, &mut self.times);
+    }
+}
+
 pub fn report(label: &str) {
     STATE.with_borrow_mut(|s| {
         s.measuring = false;
-        for (id, r) in s.records.iter().enumerate().filter(|(_, r)| r.n != 0) {
-            let times = &mut s.times[id];
-            let n = times.len();
-            assert_eq!(n as u64, r.full_screen);
-            let total: u64 = times.iter().sum();
-            let p99 = if n == 0 {
-                0
-            } else {
-                *times.select_nth_unstable(n - 1 - n / 100).1
-            };
-            eprintln!(
-                "RSTUI_SAMPLE,{label},{id},{},{},{},{},{},{},{},{},{},{},{},{total},{p99}",
-                r.n,
-                r.allocs,
-                r.max_allocs,
-                r.bytes,
-                r.ns,
-                r.min_ns,
-                r.own_allocs,
-                r.own_bytes,
-                r.max_ns,
-                r.over_budget,
-                r.full_screen
-            );
-        }
+        print_samples(label, &s.records, &mut s.times);
     });
+}
+
+fn print_samples(label: &str, records: &[Record], samples: &mut [Vec<u64>]) {
+    for (id, r) in records.iter().enumerate().filter(|(_, r)| r.n != 0) {
+        let times = &mut samples[id];
+        let n = times.len();
+        assert_eq!(n as u64, r.full_screen);
+        let total: u64 = times.iter().sum();
+        let p99 = if n == 0 {
+            0
+        } else {
+            *times.select_nth_unstable(n - 1 - n / 100).1
+        };
+        eprintln!(
+            "RSTUI_SAMPLE,{label},{id},{},{},{},{},{},{},{},{},{},{},{},{total},{p99}",
+            r.n,
+            r.allocs,
+            r.max_allocs,
+            r.bytes,
+            r.ns,
+            r.min_ns,
+            r.own_allocs,
+            r.own_bytes,
+            r.max_ns,
+            r.over_budget,
+            r.full_screen
+        );
+    }
 }

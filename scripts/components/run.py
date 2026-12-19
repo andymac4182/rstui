@@ -109,15 +109,39 @@ fn main() {
         REPEATS
     };
     let fixtures = [FIXTURES];
-    for (name, run) in fixtures {
-        let measure = || {
-            rstui_core::probe::reset(SLOTS);
-            run();
-            rstui_core::probe::measure(repeats);
-            for _ in 0..repeats { run(); }
-            rstui_core::probe::report(name);
-        };
-        PROFILE
+    let rounds: usize = std::env::args()
+        .find_map(|s| s.strip_prefix("--rounds=").map(|r| r.parse().unwrap()))
+        .unwrap_or(1);
+    assert!((1..=repeats).contains(&rounds));
+    let mut totals: Vec<_> = (0..if rounds > 1 { fixtures.len() } else { 0 })
+        .map(|_| rstui_core::probe::Aggregate::default()).collect();
+    let mut measured = 0;
+    for round in 0..rounds {
+        let batch = repeats / rounds + usize::from(round < repeats % rounds);
+        measured += batch;
+        for i in 0..fixtures.len() {
+            // Alternate direction so the same fixture is not always last.
+            let index = if round % 2 == 0 { i } else { fixtures.len() - 1 - i };
+            let (name, run) = fixtures[index];
+            let measure = || {
+                rstui_core::probe::reset(SLOTS);
+                run();
+                rstui_core::probe::measure(batch);
+                for _ in 0..batch { run(); }
+            };
+            PROFILE
+            if rounds == 1 {
+                rstui_core::probe::report(name);
+            } else {
+                totals[index].capture();
+            }
+        }
+    }
+    assert_eq!(measured, repeats);
+    if rounds > 1 {
+        for ((name, _), mut results) in fixtures.into_iter().zip(totals) {
+            results.report(name);
+        }
     }
     rstui_core::probe::FULL_SCREEN.store(false, std::sync::atomic::Ordering::Relaxed);
     prepared();
@@ -224,6 +248,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT)
     parser.add_argument("--repeats", type=int, help="default 20, or 100 with --check-frames")
+    parser.add_argument("--rounds", type=int, default=1,
+                        help="interleave the timing pass over this many batches, pooling every sample")
     parser.add_argument("--check-frames", action="store_true",
                         help="require zero allocations, mean <1 ms and p99 ≤1 ms on 400x120")
     parser.add_argument("--check", action="store_true",
@@ -242,6 +268,8 @@ def main():
         parser.error("--check-frames requires a warmed cache and at least 100 repeats")
     if args.repeats < 1:
         parser.error("--repeats must be positive")
+    if not 1 <= args.rounds <= args.repeats or (args.rounds != 1 and not args.check_frames):
+        parser.error("--rounds needs --check-frames and a value from 1 to --repeats")
     target = TARGET / "components"
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as tmp:
@@ -259,6 +287,8 @@ def main():
                                  timed=args.check_frames)
         for position, (uncached, wide, timed) in enumerate(profiles):
             flags = ["--cold"] if uncached else []
+            if timed:
+                flags.append(f"--rounds={args.rounds}")
             if combined and not timed:
                 flags.append("--allocation-profile")
             if wide:

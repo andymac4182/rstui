@@ -124,6 +124,14 @@ each complete draw, must have a mean **below** 1 ms and a nearest-rank p99
 The command still requires coverage for every implementation. It excludes
 samples on smaller intermediate buffers from the timing calculation.
 
+For longer runs, add `--repeats 1000 --rounds 10`. This runs every
+fixture in ten batches of 100 measured repetitions each, reversing
+the order between passes. Each batch has one warmup. The probe pools
+every raw sample for the same fixture and component before selecting
+the percentile. Short system load spikes still count. The three
+allocation profiles in a combined run remain separate. The default
+is a single batch.
+
 The separate `total_ns_400x120` and `p99_ns_400x120` columns record inclusive
 time. Timing storage is reserved after warmup and cannot grow under the
 allocator probe. Input parsing, initial allocation and an emulator presenting
