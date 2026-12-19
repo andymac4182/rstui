@@ -42,7 +42,7 @@ caller-owned state it projects — this is the part that matters most), the
 | **Core set** | Block, Paragraph, List, Tabs, Gauge, Scrollbar, Spinner, FpsCounter, Table, Checkbox, Button, Radio, Input, Modal, StatusBar, Toast, Tree, Select | [core-set.md](core-set.md) |
 | **Rich rendering** | Markdown, Link, Mermaid, Structurizr, JsonCanvas, Extmark, DocumentView | [rich-rendering.md](rich-rendering.md) |
 | **Code** | Editor, Diff, LineNumberGutter | [code.md](code.md) |
-| **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable | [forms-and-data.md](forms-and-data.md) |
+| **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable, FacetMenu, FilterBar | [forms-and-data.md](forms-and-data.md) |
 | **Calendar app** | MonthView, WeekView, DayView, AgendaView, YearView, TimePicker, EventCard, EventEditor, DateNavigator | [calendar-app.md](calendar-app.md) |
 | **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination | [navigation-and-layout.md](navigation-and-layout.md) |
 | **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed | [overlays-and-control.md](overlays-and-control.md) |
@@ -90,7 +90,9 @@ caller-owned state it projects — this is the part that matters most), the
 | [EventCard](calendar-app.md#eventcard) | calendar | `event_card_demo` |
 | [EventEditor](calendar-app.md#eventeditor) | calendar | `event_editor_demo` |
 | [Extmark](rich-rendering.md#extmark) | rich | `extmark_demo` |
+| [FacetMenu](forms-and-data.md#facetmenu) | forms/data | `facet_menu_demo` |
 | [FieldFeedback](forms-and-data.md#fieldfeedback) | forms/data | `field_feedback_demo` |
+| [FilterBar](forms-and-data.md#filterbar) | forms/data | `filter_bar_demo` |
 | [FlameGraph](observability.md#flamegraph) | observability | `flame_graph_demo` |
 | [Flow](overlays-and-control.md#flow) | overlays | `flow_demo` |
 | [Form](forms-and-data.md#form) | forms/data | `form_demo` |

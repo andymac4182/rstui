@@ -121,6 +121,10 @@ impl SortKey {
 pub enum Predicate<'a> {
     /// Case-insensitive for ASCII. Other characters match exactly.
     Contains(&'a str),
+    /// Ordered subsequence with ASCII case folding.
+    Fuzzy(&'a str),
+    /// Match any checked label or missing value. An empty selection accepts all.
+    Facet(&'a super::FacetSelection),
     /// Compare typed values. Dates compare timestamps.
     Equal(CellValue<'a>),
     /// Inclusive bounds for a typed value.
@@ -129,7 +133,7 @@ pub enum Predicate<'a> {
     Missing(bool),
 }
 
-fn includes(text: &str, needle: &str) -> bool {
+pub(super) fn includes(text: &str, needle: &str) -> bool {
     needle.is_empty()
         || text
             .as_bytes()
@@ -141,6 +145,8 @@ impl Predicate<'_> {
     #[must_use]
     pub fn accepts(self, v: CellValue<'_>) -> bool {
         match self {
+            Self::Fuzzy(needle) => v.with_text(|text| fuzzy_rank(text, needle).is_some()),
+            Self::Facet(checked) => checked.accepts(v),
             Self::Contains(needle) => v.with_text(|text| includes(text, needle)),
             Self::Equal(target) => v.compare(target).is_eq(),
             Self::Between(lo, hi) => {
@@ -152,6 +158,56 @@ impl Predicate<'_> {
             Self::Missing(yes) => matches!(v, CellValue::Empty) == yes,
         }
     }
+}
+
+/// Global comparison used consistently for rows and facet counts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMode {
+    /// ASCII case-insensitive substring.
+    #[default]
+    Substring,
+    /// Prefer exact labels, then prefixes, contained text and ordered matches.
+    Ranked,
+}
+
+/// Rank a search without constructing a normalized string. ASCII ignores
+/// case, other characters compare literally. Lower scores are better. Greedy
+/// subsequence matches favor shorter gaps, then earlier starts.
+#[must_use]
+pub fn fuzzy_rank(text: &str, query: &str) -> Option<u32> {
+    if query.is_empty() || text.eq_ignore_ascii_case(query) {
+        return Some(0);
+    }
+    if text.len() < query.len() {
+        return None;
+    }
+    if let Some(i) = text
+        .as_bytes()
+        .windows(query.len())
+        .position(|w| w.eq_ignore_ascii_case(query.as_bytes()))
+    {
+        return Some(if i == 0 {
+            1
+        } else {
+            2 + i.min(0x3fff_ffff) as u32
+        });
+    }
+    let mut remaining = query.chars();
+    let mut next = remaining.next()?;
+    let mut first = None;
+    let mut gaps = 0u32;
+    for (i, ch) in text.chars().enumerate() {
+        if ch.eq_ignore_ascii_case(&next) {
+            let start = *first.get_or_insert(i);
+            let Some(want) = remaining.next() else {
+                return Some(0x8000_0000 | (gaps.min(0x7fff) << 16) | start.min(0xffff) as u32);
+            };
+            next = want;
+        } else if first.is_some() {
+            gaps = gaps.saturating_add(1);
+        }
+    }
+    None
 }
 
 /// Local table operations. Supply a server-ordered source and an empty
@@ -168,26 +224,44 @@ pub struct TableQuery<'a> {
     pub sort: &'a [SortKey],
 }
 impl TableQuery<'_> {
-    pub(super) fn matches(
+    pub(super) fn score(
         self,
         source: &dyn CellSource,
         row: usize,
         columns: &[u64],
         skip: Option<u64>,
-    ) -> bool {
+        mode: SearchMode,
+    ) -> Option<u32> {
+        if !self
+            .filters
+            .iter()
+            .all(|&(id, rule)| Some(id) == skip || rule.accepts(source.cell(row, id)))
+        {
+            return None;
+        }
+        if self.search.is_empty() {
+            return Some(0);
+        }
         let columns = if self.search_columns.is_empty() {
             columns
         } else {
             self.search_columns
         };
-        (self.search.is_empty()
-            || columns
-                .iter()
-                .any(|&c| Predicate::Contains(self.search).accepts(source.cell(row, c))))
-            && self
-                .filters
-                .iter()
-                .all(|&(id, rule)| Some(id) == skip || rule.accepts(source.cell(row, id)))
+        let mut score = None;
+        for &column in columns {
+            let cell = source.cell(row, column);
+            if mode == SearchMode::Substring {
+                if Predicate::Contains(self.search).accepts(cell) {
+                    return Some(0);
+                }
+            } else if let Some(rank) = cell.with_text(|text| fuzzy_rank(text, self.search)) {
+                if rank == 0 {
+                    return Some(0);
+                }
+                score = Some(score.map_or(rank, |old: u32| old.min(rank)));
+            }
+        }
+        score
     }
     pub(super) fn compare(self, src: &dyn CellSource, a: usize, b: usize) -> Ordering {
         use CellValue::Empty;
@@ -251,8 +325,32 @@ impl<'a> Facets<'a> {
         query: TableQuery<'_>,
     ) -> Self {
         let mut out = Self::default();
+        out.rebuild(source, column, columns, query, SearchMode::Substring);
+        out
+    }
+
+    /// Recompute after a query or revision change. Surviving keys keep
+    /// their strings and tree nodes. Use the same mode as the row model.
+    pub fn rebuild(
+        &mut self,
+        source: &'a dyn CellSource,
+        column: u64,
+        columns: &[u64],
+        query: TableQuery<'_>,
+        mode: SearchMode,
+    ) {
+        let out = self;
+        out.min = None;
+        out.max = None;
+        out.missing = 0;
+        for count in out.counts.values_mut() {
+            *count = 0;
+        }
         for i in 0..source.row_count() {
-            if !query.matches(source, i, columns, Some(column)) {
+            if query
+                .score(source, i, columns, Some(column), mode)
+                .is_none()
+            {
                 continue;
             }
             let v = source.cell(i, column);
@@ -273,6 +371,6 @@ impl<'a> Facets<'a> {
                 }
             });
         }
-        out
+        out.counts.retain(|_, n| *n != 0);
     }
 }

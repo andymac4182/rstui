@@ -534,3 +534,40 @@ Use `toggle_row` for an individual `TableTarget::Row`.
 See [editing and clipboard handling](../building-apps.md#edit-and-paste-cells).
 
 **Demo** `cargo run -p rstui-widgets --example sheet_demo`
+
+---
+
+## FacetMenu
+
+![FacetMenu demo](media/facet_menu_demo.gif)
+
+List each distinct value with a count and check mark. Missing values have a separate entry. The menu draws just the visible choices.
+
+- **Companion types** `Facets`, `FacetSelection`, `FacetIndex`, `FacetValue`, `FilterStyle`, `SearchMode`.
+- **State model** Rebuild counts and the filtered index on changes. Toggle `hit_test` results in the selection. An empty selection includes every row.
+
+```rust
+let index = FacetIndex::new(&counts);
+let menu = FacetMenu::new(index.rows(), &selection).window(top, focus);
+```
+
+**Demo** `cargo run -p rstui-widgets --example facet_menu_demo`
+
+---
+
+## FilterBar
+
+![FilterBar demo](media/filter_bar_demo.gif)
+
+Display filter choices, grouping levels or sort priorities on one line. Each field has a close button. The same layout handles drawing and hit testing.
+
+- **Companion types** `TableControls`, `FilterHit`, `Predicate`, `FilterStyle`.
+- **State model** Supply ordered predicates from your form. Use `move_group` and `move_sort` to reorder rules and focus the returned index. Refresh the projection after a change.
+
+```rust
+let filters = FilterBar::new(&model.columns, predicates);
+let groups = FilterBar::grouping(&model.columns, rules.groups());
+let sorts = FilterBar::sorting(&model.columns, rules.sorts());
+```
+
+**Demo** `cargo run -p rstui-widgets --example filter_bar_demo`

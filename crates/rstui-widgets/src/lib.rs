@@ -60,7 +60,8 @@
 //!   [`AxisWindow`], with measurements in [`rstui_core::VirtualAxis`].
 //! - [`VirtualTable`] and [`ColumnMenu`] display a borrowed [`CellSource`]
 //!   with stable IDs, [`TableModel`] selection, [`TableGroups`] summaries and
-//!   [`PageState`].
+//!   [`PageState`]. [`FilterBar`] and [`FacetMenu`] display active rules
+//!   and matching values for a [`TableQuery`].
 //! - [`Combobox`] supports search and multiple selection in [`ComboState`].
 //! - [`FormState`] links fields and validates async replies by ticket.
 //!   [`FieldFeedback`] and [`ErrorSummary`] display the results.
@@ -570,10 +571,11 @@ pub use treemap::{Treemap, TreemapTile};
 pub use violin_chart::{Violin, ViolinChart, ViolinOrientation};
 pub use virtual_table::{
     Aggregate, CellEdit, CellEdits, CellKey, CellRange, CellSource, CellValue, Column, ColumnMenu,
-    ColumnSetting, Columns, DuplicateColumn, EditError, EditableCells, Facets, GroupError,
-    GroupHeader, GroupView, PasteError, Pin, Predicate, RowScope, SortKey, SpanError, TableEditor,
-    TableGroups, TableHit, TableLayout, TableModel, TablePaste, TableQuery, TableStyle,
-    TableTarget, VirtualTable,
+    ColumnSetting, Columns, DuplicateColumn, EditError, EditableCells, FacetIndex, FacetMenu,
+    FacetSelection, FacetValue, Facets, FilterBar, FilterHit, FilterStyle, GroupError, GroupHeader,
+    GroupView, PasteError, Pin, Predicate, RowScope, SearchMode, SortKey, SpanError, TableControls,
+    TableEditor, TableGroups, TableHit, TableLayout, TableModel, TablePaste, TableQuery,
+    TableStyle, TableTarget, VirtualTable, fuzzy_rank,
 };
 pub use virtual_view::{AxisWindow, LaneLayout, VirtualGrid, VirtualList, VirtualMasonry};
 pub use waterfall::{Waterfall, WaterfallDirection, WaterfallKind, WaterfallStep};

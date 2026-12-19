@@ -388,4 +388,5 @@ fn group_statistics_use_typed_values_and_skip_missing_cells() {
 }
 
 mod editing;
+mod filters;
 mod spanning;

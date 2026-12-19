@@ -69,14 +69,16 @@ pub mod prelude {
     pub use crate::keymap::{Action, Dispatch, KeySequence, Keymaps, Recording, ShortcutRecorder};
     pub use crate::runtime::{App, Cmd, Harness};
     pub use crate::widgets::{
-        AxisWindow, Block, Borders, Button, CellEdit, CellEdits, CellSource, CellValue, Channel,
-        ChannelList, ChannelStyle, CheckState, Checkbox, Choice, Column, ComboAction, ComboState,
-        Combobox, EditError, EditableCells, ErrorSummary, FeedEntry, FeedHistory, FeedHit,
-        FeedStyle, FieldFeedback, Form, FormState, Input, LaneLayout, List, ListItem, Markdown,
-        MarkdownDocument, MessageFeed, MessageRow, NumberField, NumberInput, Paragraph, PasteError,
-        RangeSlider, RangeState, RenderCache, ResourcePhase, ResourceStatus, Row, RowScope, Table,
-        TableEditor, TableLayout, TableModel, TablePaste, TableTarget, Tabs, VirtualGrid,
-        VirtualList, VirtualMasonry, VirtualTable, Wrap,
+        AxisWindow, Block, Borders, Button, CellEdit, CellEdits, CellKey, CellSource, CellValue,
+        Channel, ChannelList, ChannelStyle, CheckState, Checkbox, Choice, Column, ComboAction,
+        ComboState, Combobox, EditError, EditableCells, ErrorSummary, FacetIndex, FacetMenu,
+        FacetSelection, FacetValue, Facets, FeedEntry, FeedHistory, FeedHit, FeedStyle,
+        FieldFeedback, FilterBar, FilterHit, FilterStyle, Form, FormState, Input, LaneLayout, List,
+        ListItem, Markdown, MarkdownDocument, MessageFeed, MessageRow, NumberField, NumberInput,
+        Paragraph, PasteError, Pin, Predicate, RangeSlider, RangeState, RenderCache, ResourcePhase,
+        ResourceStatus, Row, RowScope, SearchMode, SortDirection, SortKey, Table, TableControls,
+        TableEditor, TableLayout, TableModel, TablePaste, TableQuery, TableTarget, Tabs,
+        VirtualGrid, VirtualList, VirtualMasonry, VirtualTable, Wrap, fuzzy_rank,
     };
 }
 

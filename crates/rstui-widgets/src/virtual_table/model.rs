@@ -39,6 +39,7 @@ pub struct TableModel {
     revision: u64,
     identity: bool,
     order: Vec<usize>,
+    ranks: Vec<u32>,
     sort: Vec<SortKey>,
     selected: HashSet<u64>,
     cells: Option<CellRange>,
@@ -57,6 +58,7 @@ impl TableModel {
             revision: source.revision(),
             identity: true,
             order: Vec::new(),
+            ranks: Vec::new(),
             sort: Vec::new(),
             selected: HashSet::new(),
             cells: None,
@@ -71,6 +73,17 @@ impl TableModel {
     /// Recompute in `update`. Filter first, then stably sort the retained
     /// indices. Reapply the query after changes to visible search columns.
     pub fn project(&mut self, source: &dyn CellSource, query: TableQuery<'_>) {
+        self.project_search(source, query, super::SearchMode::Substring);
+    }
+
+    /// Reproject using a ranked or substring global search. Each candidate
+    /// is scored just once. Typed sorts then source order resolve ties.
+    pub fn project_search(
+        &mut self,
+        source: &dyn CellSource,
+        query: TableQuery<'_>,
+        mode: super::SearchMode,
+    ) {
         self.order.clear();
         self.count = source.row_count();
         self.revision = source.revision();
@@ -79,11 +92,26 @@ impl TableModel {
         self.identity =
             query.search.is_empty() && query.filters.is_empty() && query.sort.is_empty();
         if !self.identity {
-            self.order.extend(
-                (0..self.count)
-                    .filter(|&i| query.matches(source, i, self.columns.visible_ids(), None)),
-            );
-            if !self.sort.is_empty() {
+            let ranked = mode == super::SearchMode::Ranked && !query.search.is_empty();
+            if ranked {
+                self.ranks.resize(self.count, 0);
+            }
+            for i in 0..self.count {
+                if let Some(score) = query.score(source, i, self.columns.visible_ids(), None, mode)
+                {
+                    self.order.push(i);
+                    if ranked {
+                        self.ranks[i] = score;
+                    }
+                }
+            }
+            if ranked {
+                self.order.sort_unstable_by(|&a, &b| {
+                    self.ranks[a]
+                        .cmp(&self.ranks[b])
+                        .then_with(|| query.compare(source, a, b))
+                });
+            } else if !self.sort.is_empty() {
                 self.order
                     .sort_unstable_by(|&a, &b| query.compare(source, a, b));
             }

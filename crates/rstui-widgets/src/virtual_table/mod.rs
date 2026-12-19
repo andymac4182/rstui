@@ -18,11 +18,15 @@
 //! ```
 
 mod columns;
+mod controls;
+pub use controls::{FilterBar, FilterHit, TableControls};
 mod edit;
 pub use edit::{
     CellEdit, CellEdits, EditError, EditableCells, PasteError, TableEditor, TablePaste,
 };
+mod facets;
 mod groups;
+pub use facets::{FacetIndex, FacetMenu, FacetSelection, FacetValue, FilterStyle};
 mod model;
 mod source;
 mod spans;
@@ -31,7 +35,9 @@ pub use spans::{SpanError, TableLayout, TableTarget};
 pub use columns::{Column, ColumnSetting, Columns, DuplicateColumn, Pin};
 pub use groups::{Aggregate, GroupError, GroupHeader, GroupView, TableGroups};
 pub use model::{CellKey, CellRange, RowScope, TableModel};
-pub use source::{CellSource, CellValue, Facets, Predicate, SortKey, TableQuery};
+pub use source::{
+    CellSource, CellValue, Facets, Predicate, SearchMode, SortKey, TableQuery, fuzzy_rank,
+};
 
 use crate::{AxisWindow, CheckState, PageState, SortDirection};
 use rstui_core::{Buffer, Color, Modifier, Position, Rect, Reveal, Style, VirtualAxis, Widget};

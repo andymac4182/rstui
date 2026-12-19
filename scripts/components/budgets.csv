@@ -78,7 +78,9 @@ rstui-widgets,Drawer,0
 rstui-widgets,ErrorSummary,0
 rstui-widgets,EventCard,0
 rstui-widgets,EventEditor,0
+rstui-widgets,FacetMenu,0
 rstui-widgets,FieldFeedback,0
+rstui-widgets,FilterBar,0
 rstui-widgets,FlameGraph,0
 rstui-widgets,Flow,0
 rstui-widgets,Form,0

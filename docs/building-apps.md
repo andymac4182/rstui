@@ -592,6 +592,45 @@ The group index uses space proportional to records, groups and summaries.
 Filtering, sorting and regrouping run in the reducer. Collapsing uses the
 existing totals. Drawing requests only the visible cells.
 
+### Filter and rank results
+
+Use [FilterBar](widgets/forms-and-data.md#filterbar) to display the columns
+from `TableControls::groups` or `sorts` in priority order. Pass the updated
+slices into `TableGroups::project` and `TableQuery` in the reducer.
+`toggle_sort` cycles ascending, descending and cleared. Keep other columns
+with its additive flag. Bind left and right to `move_sort` or `move_group`.
+Each returns the new focus position.
+
+Build [FacetMenu](widgets/forms-and-data.md#facetmenu) from the same query
+as the table. Recompute its counts on source, filter and search changes.
+For example, a team filter on column 1 can be combined with a search on
+column 0. Each team count includes the search and ignores the team filter.
+
+```rust
+let filters = [(1, Predicate::Facet(&teams))];
+let query = TableQuery {
+    search: input,
+    search_columns: &[0],
+    filters: &filters,
+    sort: controls.sorts(),
+};
+model.project_search(source, query, SearchMode::Ranked);
+counts.rebuild(source, 1, model.columns.visible_ids(), query, SearchMode::Ranked);
+let mut options = FacetIndex::default();
+options.rebuild(&counts, "", true);
+let menu = FacetMenu::new(options.rows(), &teams).window(top, focus);
+```
+
+Ranking scores each match once. Exact labels precede prefixes, followed by
+substrings and ordered subsequences. ASCII comparisons ignore case. Each
+matching rank uses the typed sort keys, then source order. Use
+`SearchMode::Substring` to preserve the usual global filter behavior.
+`FacetSelection` compares display labels and represents absent values
+separately from empty strings. Filter by typed values with `Equal` or
+`Between` when two records can have the same label. Indexing new labels
+and growing a selection can allocate in the reducer. Drawing checks and
+counts borrows the prepared slices.
+
 ## Edit and paste cells
 
 The [staffing sheet](../crates/rstui-widgets/examples/sheet_demo.rs)
