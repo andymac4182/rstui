@@ -173,6 +173,35 @@ The current path uses about 77% fewer. Chat copies unchanged rows from
 the previous buffer and draws the exposed edge. A write invalidates any
 overlapping reuse hint. See [ADR 0028](adr/0028-reusable-render-storage.md).
 
+### Chart instructions on a full screen
+
+```sh
+python3 scripts/bench-cpu.py --charts --size 400x120 --runs 5 --csv target/charts.csv
+```
+
+The [chart driver](../crates/rstui-bench/examples/chart_cpu.rs) includes
+clearing the buffer and drawing one chart at 400×120. It reuses prepared
+data and render storage. The interval excludes terminal diffing, ANSI
+output and the warmup. These are median instructions per frame over five
+1,000-frame runs on an Apple M1 Pro. Both builds used the same driver.
+For the baseline, the driver ran against the widget and core code at
+`6ac3d8f`. Use `--bin-dir` with a previously built `chart_cpu` executable
+to remeasure a baseline.
+
+| Chart | Before | After | Fewer instructions |
+|---|---:|---:|---:|
+| Horizontal bullet | 8,548,066 | 239,774 | 97.2% |
+| Vertical bullet | 8,671,342 | 239,533 | 97.2% |
+| Pie | 5,333,189 | 448,699 | 91.6% |
+| Donut | 4,206,614 | 379,210 | 91.0% |
+| Sankey | 5,868,051 | 693,807 | 88.2% |
+
+Bullet charts paint each visible interval once, then overlay the target.
+Pie charts find wedge boundaries on each half of a row. Single-color
+Sankey connectors use two bits per visible cell. Their horizontal runs
+follow the same rounding rules as the pixel renderer. Tests compare
+the optimized paths with cell-by-cell drawing, including partial clips.
+
 ### Historical comparison with 4cca62c
 
 In a separate comparison, five runs alternated the order of the original

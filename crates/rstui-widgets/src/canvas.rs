@@ -136,6 +136,13 @@ impl Shape for CanvasLine {
         let Some((x2, y2)) = painter.to_pixel(self.x2, self.y2) else {
             return;
         };
+        // Shallow left-to-right ribbons have long runs on a single
+        // pixel row. Resolve each run with one mask per touched word.
+        if painter.ink.is_some() && x2 >= x1 && x2 - x1 >= 2 * y1.abs_diff(y2) {
+            debug_assert_eq!(painter.ink, Some(self.color));
+            painter.ribbon(x1, y1, x2, y2);
+            return;
+        }
         let (mut x1, mut y1) = (x1 as i64, y1 as i64);
         let (x2, y2) = (x2 as i64, y2 as i64);
         let dx = (x2 - x1).abs();
@@ -230,6 +237,7 @@ pub struct Painter<'a> {
     inner: Rect,
     visible: Rect,
     marker: Marker,
+    ink: Option<Color>,
     background: Style,
     width: usize,
     height: usize,
@@ -284,7 +292,71 @@ impl Painter<'_> {
 
     /// Paints sub-cell pixel `(px, py)` directly (used by rasterising shapes
     /// that already work in pixel space); a no-op if out of range.
+    #[inline]
     pub fn paint_pixel(&mut self, px: usize, py: usize, color: Color) {
+        if let Some(ink) = self.ink {
+            debug_assert_eq!(ink, color);
+            if self.visible.is_empty() {
+                return;
+            }
+            let x = px.wrapping_sub(usize::from(self.visible.x - self.inner.x));
+            let y = (py / 2).wrapping_sub(usize::from(self.visible.y - self.inner.y));
+            let width = usize::from(self.visible.width);
+            if x < width && y < usize::from(self.visible.height) {
+                let index = y * width + x;
+                self.touched[index / 32] |= 1u64 << ((index % 32) * 2 + py % 2);
+            }
+            return;
+        }
+        self.paint_coloured(px, py, color);
+    }
+
+    fn ribbon(&mut self, x1: usize, y1: usize, x2: usize, y2: usize) {
+        if self.visible.is_empty() {
+            return;
+        }
+        let left = usize::from(self.visible.x - self.inner.x);
+        let top = usize::from(self.visible.y - self.inner.y);
+        let width = usize::from(self.visible.width);
+        let height = usize::from(self.visible.height);
+        let dx = x2 - x1;
+        let dy = y1.abs_diff(y2);
+        let mut start = x1;
+        for k in 0..=dy {
+            let y = if y1 < y2 { y1 + k } else { y1 - k };
+            // Bresenham assigns x to floor((x*dy + dx/2)/dx).
+            // Invert that tie rule to locate the next row's first x.
+            let end = if k == dy {
+                x2 + 1
+            } else {
+                x1 + ((k + 1) * dx - dx / 2).div_ceil(dy)
+            };
+            let lo = start.max(left);
+            let hi = end.min(left + width);
+            start = end;
+            let row = (y / 2).wrapping_sub(top);
+            if row >= height || lo >= hi {
+                continue;
+            }
+            let a = row * width + (lo - left);
+            let b = row * width + (hi - left) - 1;
+            let mask = 0x5555_5555_5555_5555u64 << (y % 2);
+            let first = mask & (u64::MAX << ((a % 32) * 2));
+            let last = mask & (u64::MAX >> (62 - (b % 32) * 2));
+            let (i, j) = (a / 32, b / 32);
+            if i == j {
+                self.touched[i] |= first & last;
+            } else {
+                self.touched[i] |= first;
+                for word in &mut self.touched[i + 1..j] {
+                    *word |= mask;
+                }
+                self.touched[j] |= last;
+            }
+        }
+    }
+
+    fn paint_coloured(&mut self, px: usize, py: usize, color: Color) {
         if px >= self.width || py >= self.height {
             return;
         }
@@ -333,6 +405,33 @@ impl Painter<'_> {
 
     fn commit(&mut self) {
         let width = usize::from(self.visible.width);
+        if let Some(ink) = self.ink {
+            // The background was applied when the canvas was opened.
+            let mut index = 0;
+            let rect = self.visible;
+            for y in rect.y..rect.bottom() {
+                let row = self.buf.row_slice_mut(y, rect.x..rect.right());
+                let mut rest = row;
+                while !rest.is_empty() {
+                    let n = rest.len().min(32 - index % 32);
+                    let mut bits = self.touched[index / 32] >> ((index % 32) * 2);
+                    if bits != 0 {
+                        for cell in &mut rest[..n] {
+                            let half = bits & 3;
+                            if half != 0 {
+                                cell.symbol = [' ', '▀', '▄', '█'][half as usize];
+                                cell.fg = ink;
+                            }
+                            bits >>= 2;
+                        }
+                    }
+                    rest = &mut rest[n..];
+                    index += n;
+                }
+            }
+            self.touched.fill(0);
+            return;
+        }
         for (i, lower) in self.lower.iter_mut().enumerate() {
             let Some(color) = lower.take() else { continue };
             let pos = Position::new(
@@ -447,6 +546,7 @@ pub struct Canvas<'a, F> {
     x_bounds: [f64; 2],
     y_bounds: [f64; 2],
     marker: Marker,
+    ink: Option<Color>,
     background: Style,
     painter: Option<F>,
 }
@@ -458,6 +558,7 @@ impl<F> std::fmt::Debug for Canvas<'_, F> {
             .field("x_bounds", &self.x_bounds)
             .field("y_bounds", &self.y_bounds)
             .field("marker", &self.marker)
+            .field("ink", &self.ink)
             .field("background", &self.background)
             .field("painter", &self.painter.as_ref().map(|_| "<closure>"))
             .finish()
@@ -471,6 +572,7 @@ impl<F> Default for Canvas<'_, F> {
             x_bounds: [0.0, 0.0],
             y_bounds: [0.0, 0.0],
             marker: Marker::Braille,
+            ink: None,
             background: Style::default(),
             painter: None,
         }
@@ -511,6 +613,14 @@ where
         self
     }
 
+    // All shapes in this canvas use a single colour. Store two occupancy
+    // bits per visible cell and resolve each cell once at the layer boundary.
+    pub(crate) fn single_ink(mut self, color: Color) -> Self {
+        self.ink = Some(color);
+        self.marker = Marker::HalfBlock;
+        self
+    }
+
     /// Sets the base [`Style`]; it fills the content area so a background
     /// covers the whole pane beneath the plotted glyphs.
     #[must_use]
@@ -541,6 +651,7 @@ where
             x_bounds,
             y_bounds,
             marker,
+            ink,
             background,
             painter,
         } = self;
@@ -568,12 +679,15 @@ where
         // Index scratch by the intersection, never by off-screen dimensions.
         let visible = inner.intersection(buf.area());
         let cells = usize::from(visible.width) * usize::from(visible.height);
-        let words = if matches!(marker, Marker::Braille | Marker::HalfBlock) {
+        let ink = ink.filter(|_| marker == Marker::HalfBlock);
+        let words = if ink.is_some() {
+            cells.div_ceil(32)
+        } else if matches!(marker, Marker::Braille | Marker::HalfBlock) {
             cells.div_ceil(64)
         } else {
             0
         };
-        let lower_len = if marker == Marker::HalfBlock {
+        let lower_len = if ink.is_none() && marker == Marker::HalfBlock {
             cells
         } else {
             0
@@ -585,6 +699,7 @@ where
                     inner,
                     visible,
                     marker,
+                    ink,
                     background,
                     width: px_w,
                     height: px_h,
@@ -615,8 +730,8 @@ where
             }
         };
         const LOCAL: usize = 1024;
-        if words <= LOCAL && lower_len <= LOCAL {
-            let mut bits = [0u64; LOCAL];
+        if words <= 2 * LOCAL && lower_len <= LOCAL {
+            let mut bits = [0u64; 2 * LOCAL];
             let mut colors = [None; LOCAL];
             render(&mut bits[..words], &mut colors[..lower_len]);
         } else {
@@ -655,6 +770,88 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn horizontal_runs_match_stepping_across_word_and_half_row_boundaries() {
+        let area = Rect::new(7, 5, 104, 17);
+        for dx in [0, 1, 4, 5, 31, 32, 33, 63, 64, 73, 97] {
+            for dy in -16..=16 {
+                for start in [0, 1, 5] {
+                    let draw = |mono: bool| {
+                        let mut buf = Buffer::empty(Rect::new(9, 7, 97, 14));
+                        let ink = Color::Magenta;
+                        let c = Canvas::default()
+                            .marker(Marker::HalfBlock)
+                            .x_bounds([0., 103.])
+                            .y_bounds([0., 33.])
+                            .paint(|ctx| {
+                                ctx.draw(&CanvasLine {
+                                    x1: f64::from(start),
+                                    x2: f64::from(start + dx),
+                                    y1: 16.,
+                                    y2: f64::from(16 + dy),
+                                    color: ink,
+                                })
+                            });
+                        let c = if mono { c.single_ink(ink) } else { c };
+                        c.render(area, &mut buf);
+                        buf
+                    };
+                    assert_eq!(
+                        draw(true),
+                        draw(false),
+                        "{start} + {dx} cells, {dy} half rows"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_ink_is_identical_to_two_colour_half_blocks() {
+        for (w, h) in [(1, 1), (2, 4), (31, 9), (33, 11), (400, 120), (512, 130)] {
+            let area = Rect::new(3, 7, w, h);
+            for clip in [area, Rect::new(7, 9, 63, 61), Rect::new(0, 0, 1, 1)] {
+                let paint = |mono: bool| {
+                    let mut buf = Buffer::filled(clip, rstui_core::Cell::new('x'));
+                    let color = Color::Blue;
+                    let chart = Canvas::default()
+                        .marker(Marker::HalfBlock)
+                        .background(Style::new().bg(Color::Green))
+                        .x_bounds([0., 100.])
+                        .y_bounds([0., 100.])
+                        .paint(|ctx| {
+                            for layer in 0..2 {
+                                for x in (0..=usize::from(w)).step_by(2 + layer) {
+                                    for y in (0..=2 * usize::from(h)).step_by(1 + x % 3) {
+                                        ctx.painter.paint_pixel(x, y, color);
+                                    }
+                                }
+                                ctx.draw(&CanvasLine {
+                                    x1: 0.,
+                                    y1: 11.,
+                                    x2: 100.,
+                                    y2: 11.,
+                                    color,
+                                });
+                                ctx.draw(&CanvasLine {
+                                    x1: 99.,
+                                    y1: 0.,
+                                    x2: 0.,
+                                    y2: 100.,
+                                    color,
+                                });
+                                ctx.layer();
+                            }
+                        });
+                    let chart = if mono { chart.single_ink(color) } else { chart };
+                    chart.render(area, &mut buf);
+                    buf
+                };
+                assert_eq!(paint(true), paint(false));
+            }
+        }
     }
 
     #[test]

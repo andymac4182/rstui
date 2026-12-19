@@ -188,6 +188,19 @@ fn stamp_line(buf: &mut Buffer, line: &Line, base: Style, x0: u16, y: u16, right
     }
 }
 
+// First coordinate in [lo, hi) for which a monotone predicate is false.
+fn partition(mut lo: u16, mut hi: u16, mut before: impl FnMut(u16) -> bool) -> u16 {
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if before(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
 impl Widget for PieChart<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
@@ -266,35 +279,65 @@ impl Widget for PieChart<'_> {
                     acc += u128::from(s.value);
                     bounds.push(acc as f64 / total as f64);
                 }
-                let tau = std::f64::consts::TAU;
-
-                for ry in 0..disc.height {
-                    for rx in 0..disc.width {
-                        // The cell centre relative to the disc centre, with the
-                        // vertical axis aspect-corrected to match the radius.
-                        let dx = (f64::from(rx) + 0.5) - cx;
-                        let dy = ((f64::from(ry) + 0.5) - cy) * CELL_ASPECT;
-                        let dist = (dx * dx + dy * dy).sqrt();
-                        if dist > r || dist < inner_r {
-                            continue;
+                let clip = disc.intersection(buf.area());
+                if !clip.is_empty() {
+                    for y in clip.top()..clip.bottom() {
+                        let dy = (f64::from(y - disc.top()) + 0.5 - cy) * CELL_ASPECT;
+                        // Distance decreases monotonically up to the centre.
+                        // Mirror the two bounds to get both sides of the ring,
+                        // retaining the exact sqrt comparisons at the edges.
+                        let half = disc.width.div_ceil(2);
+                        let distance = |x: u16| {
+                            let dx = f64::from(x) + 0.5 - cx;
+                            (dx * dx + dy * dy).sqrt()
+                        };
+                        let outer = partition(0, half, |x| distance(x) > r);
+                        let hole = if inner_r > 0.0 {
+                            partition(outer, half, |x| distance(x) >= inner_r)
+                        } else {
+                            half
+                        };
+                        let spans = [
+                            (outer, hole.min(disc.width / 2)),
+                            (disc.width - hole, disc.width - outer),
+                        ];
+                        let owner = |x: u16| {
+                            let dx = f64::from(x) + 0.5 - cx;
+                            let mut turn = dx.atan2(-dy) / std::f64::consts::TAU;
+                            if turn < 0.0 {
+                                turn += 1.0;
+                            }
+                            bounds.partition_point(|&b| b <= turn).min(slices.len() - 1)
+                        };
+                        // On either side of the vertical axis the angle is
+                        // monotone. A row usually spans only one or two
+                        // wedges. Resolve their boundaries, then fill runs.
+                        for (start, end) in spans {
+                            let mut x = start.max(clip.left() - disc.left());
+                            let end = end.min(clip.right() - disc.left());
+                            if x >= end {
+                                continue;
+                            }
+                            let last = owner(end - 1);
+                            while x < end {
+                                let index = owner(x);
+                                let next = if index == last {
+                                    end
+                                } else if owner(x + 1) != index {
+                                    x + 1
+                                } else {
+                                    partition(x + 2, end, |p| owner(p) == index)
+                                };
+                                let fg = slices[index].color;
+                                for cell in
+                                    buf.row_slice_mut(y, disc.left() + x..disc.left() + next)
+                                {
+                                    cell.symbol = '█';
+                                    cell.fg = fg;
+                                }
+                                x = next;
+                            }
                         }
-                        // The angle clockwise from twelve o'clock, in `0.0..1.0`
-                        // turns: screen y grows downward, so `-dy` points up.
-                        let mut frac = dx.atan2(-dy) / tau;
-                        if frac < 0.0 {
-                            frac += 1.0;
-                        }
-                        // The first slice whose cumulative boundary covers this
-                        // angle owns the cell (the last slice mops up rounding).
-                        let idx = bounds
-                            .iter()
-                            .position(|&b| frac < b)
-                            .unwrap_or(slices.len() - 1);
-                        buf.set_cell(
-                            Position::new(disc.left() + rx, disc.top() + ry),
-                            '█',
-                            style.fg(slices[idx].color),
-                        );
                     }
                 }
             }
@@ -355,6 +398,62 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn scanlines_match_scalar_circle_and_angle_test_with_holes_and_clipping() {
+        for n in [1, 2, 4, 19, 67] {
+            let slices: Vec<_> = (0..n)
+                .map(|i| Slice::new((u64::from(i) * 31 + 7) % 12, Color::Indexed(i), ""))
+                .collect();
+            let total = slices.iter().map(|s| s.value).sum::<u64>();
+            for (w, h) in [
+                (1, 1),
+                (2, 3),
+                (9, 18),
+                (13, 7),
+                (18, 11),
+                (84, 25),
+                (400, 120),
+            ] {
+                let area = Rect::new(5, 7, w, h);
+                let clip = Rect::new(5 + w / 7, 7 + h / 6, w - w / 4, h - h / 3);
+                let cx = f64::from(w) / 2.0;
+                let cy = f64::from(h) / 2.0;
+                let r = cx.min(cy * CELL_ASPECT);
+                for hole in [0.0, 0.33, 0.9, 1.0, f64::NAN] {
+                    let mut actual = Buffer::empty(clip);
+                    let style = Style::new().bg(Color::Green).add_modifier(Modifier::BOLD);
+                    PieChart::from_slice(&slices)
+                        .style(style)
+                        .donut(Some(hole))
+                        .render(area, &mut actual);
+                    let mut expected = Buffer::empty(clip);
+                    expected.set_style(area, style);
+                    for pos in clip.positions() {
+                        let dx = f64::from(pos.x - area.x) + 0.5 - cx;
+                        let dy = (f64::from(pos.y - area.y) + 0.5 - cy) * CELL_ASPECT;
+                        let dist = (dx * dx + dy * dy).sqrt();
+                        if dist > r || dist < hole * r {
+                            continue;
+                        }
+                        let mut angle = dx.atan2(-dy) / std::f64::consts::TAU;
+                        if angle < 0.0 {
+                            angle += 1.0
+                        }
+                        let mut sum = 0;
+                        for slice in &slices {
+                            sum += slice.value;
+                            if angle < (sum as f64 / total as f64) {
+                                expected.set_cell(pos, '█', style.fg(slice.color));
+                                break;
+                            }
+                        }
+                    }
+                    assert_eq!(actual, expected, "{area:?}, {n} wedges, ratio {hole}");
+                }
+            }
+        }
     }
 
     #[test]

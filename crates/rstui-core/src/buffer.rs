@@ -280,6 +280,46 @@ impl Buffer {
         }
     }
 
+    /// Stamp the same glyph and style patch throughout a rectangle.
+    /// Like [`Self::set_cell`], this preserves every unspecified attribute.
+    /// Clip and invalidate once for all rows.
+    pub fn paint_region(&mut self, area: Rect, symbol: char, style: Style) {
+        let clip = area.intersection(self.area);
+        if clip.is_empty() {
+            return;
+        }
+        self.invalidate(clip);
+        let stride = usize::from(self.area.width);
+        let start = usize::from(clip.y - self.area.y) * stride;
+        let x = usize::from(clip.x - self.area.x);
+        let end = x + usize::from(clip.width);
+        let plain =
+            style.bg.is_none() && style.add_modifier.is_empty() && style.sub_modifier.is_empty();
+        for row in self.cells[start..]
+            .chunks_exact_mut(stride)
+            .take(usize::from(clip.height))
+        {
+            let cells = &mut row[x..end];
+            if plain {
+                if let Some(fg) = style.fg {
+                    for cell in cells {
+                        cell.symbol = symbol;
+                        cell.fg = fg;
+                    }
+                } else {
+                    for cell in cells {
+                        cell.symbol = symbol;
+                    }
+                }
+            } else {
+                for cell in cells {
+                    cell.symbol = symbol;
+                    cell.apply_style(style);
+                }
+            }
+        }
+    }
+
     /// Applies `style` to every cell in `area` that overlaps this buffer.
     pub fn set_style(&mut self, area: Rect, style: Style) {
         if style == Style::new() {
@@ -630,6 +670,42 @@ mod tests {
         // Out of bounds: silently ignored, the buffer is untouched.
         buf.set_cell(Position::new(9, 9), 'X', Style::new());
         assert_eq!(buf.get(Position::new(0, 0)).unwrap().symbol, ' ');
+    }
+
+    #[test]
+    fn paint_region_matches_repeated_cell_patches_on_clipped_styled_rows() {
+        let rect = Rect::new(7, 4, 12, 15);
+        for style in [
+            Style::new(),
+            Style::new().fg(Color::Blue),
+            Style::new()
+                .bg(Color::Cyan)
+                .remove_modifier(Modifier::BOLD)
+                .add_modifier(Modifier::DIM),
+        ] {
+            let mut buf = Buffer::empty(rect);
+            buf.set_style(
+                rect,
+                Style::new()
+                    .fg(Color::Red)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            );
+            buf.set_cell(Position::new(8, 9), '?', Style::new().bg(Color::Magenta));
+            let mut expected = buf.clone();
+            for patch in [
+                Rect::new(1, 8, 17, 107),
+                Rect::new(70, 4, 10, 1),
+                Rect::new(7, 2, 40, 4),
+                Rect::ZERO,
+            ] {
+                buf.paint_region(patch, '░', style);
+                for pos in patch.positions() {
+                    expected.set_cell(pos, '░', style);
+                }
+                assert_eq!(expected, buf);
+            }
+        }
     }
 
     #[test]

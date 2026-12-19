@@ -257,6 +257,48 @@ fn shade(i: usize) -> char {
     SHADES[i.min(SHADES.len() - 1)]
 }
 
+// A smaller threshold owns the overlap with all later thresholds, and
+// the measure covers all bands. Emit just the visible tail of each one.
+// Keep the target as an overlay to preserve inherited bar attributes.
+fn bands(
+    bullet: &Bullet<'_>,
+    ceiling: u64,
+    span: u16,
+    horizontal: bool,
+    mut draw: impl FnMut(u16, u16, char, bool),
+) {
+    if span == 0 {
+        return;
+    }
+    let total = eighths(bullet.value, ceiling, span);
+    let mut end = (total / 8) as u16;
+    if end > 0 {
+        draw(0, end, '█', false);
+    }
+    let rem = (total % 8) as usize;
+    if rem > 0 {
+        let glyphs = if horizontal {
+            &HORIZONTAL_EIGHTHS
+        } else {
+            &VERTICAL_EIGHTHS
+        };
+        draw(end, end + 1, glyphs[rem - 1], false);
+        end += 1;
+    }
+    for (index, &threshold) in bullet.ranges.iter().enumerate() {
+        if end == span {
+            break;
+        }
+        let next = cells(threshold, ceiling, span);
+        if end < next {
+            draw(end, next, shade(index), false);
+            end = next;
+        }
+    }
+    let target = cells(bullet.target, ceiling, span).min(span - 1);
+    draw(target, target + 1, if horizontal { '│' } else { '─' }, true);
+}
+
 impl Widget for BulletChart<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
@@ -319,9 +361,8 @@ impl Widget for BulletChart<'_> {
                 let bar_x0 = inner.left().saturating_add(label_w);
                 let track_w = inner.width.saturating_sub(label_w);
                 let bottom = inner.bottom();
-                let track_right = inner.right();
 
-                let rows = bullets.len() as u16;
+                let rows = bullets.len().min(usize::from(u16::MAX)) as u16;
                 let row_h = (inner.height / rows.max(1)).max(1);
 
                 let mut y0 = inner.top();
@@ -331,50 +372,11 @@ impl Widget for BulletChart<'_> {
                     }
                     let group_bottom = y0.saturating_add(row_h).min(bottom);
 
-                    for y in y0..group_bottom {
-                        // Qualitative bands, widest (darkest) first so a
-                        // lighter outer band overpaints the tail of the
-                        // previous fill — Few's progressively-lighter look.
-                        for (i, &thr) in bullet.ranges.iter().enumerate().rev() {
-                            let w = cells(thr, ceiling, track_w);
-                            let g = shade(i);
-                            for c in 0..w {
-                                let x = bar_x0.saturating_add(c);
-                                if x >= track_right {
-                                    break;
-                                }
-                                buf.set_cell(Position::new(x, y), g, bar_glyph);
-                            }
-                        }
-                        // The measure bar over the bands: full blocks plus one
-                        // fractional eighth-block boundary cell.
-                        let total_e = eighths(bullet.value, ceiling, track_w);
-                        let full = (total_e / 8) as u16;
-                        let rem = (total_e % 8) as u16;
-                        for c in 0..full {
-                            let x = bar_x0.saturating_add(c);
-                            if x >= track_right {
-                                break;
-                            }
-                            buf.set_cell(Position::new(x, y), '█', bar_glyph);
-                        }
-                        if rem > 0 && full < track_w {
-                            let x = bar_x0.saturating_add(full);
-                            if x < track_right {
-                                buf.set_cell(
-                                    Position::new(x, y),
-                                    HORIZONTAL_EIGHTHS[(rem - 1) as usize],
-                                    bar_glyph,
-                                );
-                            }
-                        }
-                        // The target tick: one contrasting vertical glyph.
-                        let tcol = cells(bullet.target, ceiling, track_w);
-                        let tx = bar_x0.saturating_add(tcol.min(track_w.saturating_sub(1)));
-                        if tx < track_right && track_w > 0 {
-                            buf.set_cell(Position::new(tx, y), '│', tick_glyph);
-                        }
-                    }
+                    bands(bullet, ceiling, track_w, true, |lo, hi, ch, tick| {
+                        let region =
+                            Rect::new(bar_x0.saturating_add(lo), y0, hi - lo, group_bottom - y0);
+                        buf.paint_region(region, ch, if tick { tick_glyph } else { bar_glyph });
+                    });
 
                     // Label in the left column on the group's first row.
                     if label_w > 0 {
@@ -398,7 +400,7 @@ impl Widget for BulletChart<'_> {
                 let label_y = inner.bottom().saturating_sub(1);
                 let right = inner.right();
 
-                let cols = bullets.len() as u16;
+                let cols = bullets.len().min(usize::from(u16::MAX)) as u16;
                 let col_w = (inner.width / cols.max(1)).max(1);
 
                 let mut x0 = inner.left();
@@ -408,42 +410,15 @@ impl Widget for BulletChart<'_> {
                     }
                     let group_right = x0.saturating_add(col_w).min(right);
 
-                    for x in x0..group_right {
-                        // Qualitative bands from the baseline up, widest
-                        // (darkest) first so lighter outer bands overpaint.
-                        for (i, &thr) in bullet.ranges.iter().enumerate().rev() {
-                            let h = cells(thr, ceiling, track_rows);
-                            let g = shade(i);
-                            for r in 0..h {
-                                let y = inner.top().saturating_add(track_rows - 1 - r);
-                                buf.set_cell(Position::new(x, y), g, bar_glyph);
-                            }
-                        }
-                        // The measure bar over the bands.
-                        let total_e = eighths(bullet.value, ceiling, track_rows);
-                        let full = (total_e / 8) as u16;
-                        let rem = (total_e % 8) as u16;
-                        for r in 0..full {
-                            let y = inner.top().saturating_add(track_rows - 1 - r);
-                            buf.set_cell(Position::new(x, y), '█', bar_glyph);
-                        }
-                        if rem > 0 && full < track_rows {
-                            let y = inner.top().saturating_add(track_rows - 1 - full);
-                            buf.set_cell(
-                                Position::new(x, y),
-                                VERTICAL_EIGHTHS[(rem - 1) as usize],
-                                bar_glyph,
-                            );
-                        }
-                        // The target tick: one contrasting horizontal glyph.
-                        let trow = cells(bullet.target, ceiling, track_rows);
-                        let ty = inner.top().saturating_add(
-                            track_rows.saturating_sub(1 + trow.min(track_rows.saturating_sub(1))),
+                    bands(bullet, ceiling, track_rows, false, |lo, hi, ch, tick| {
+                        let region = Rect::new(
+                            x0,
+                            inner.top().saturating_add(track_rows - hi),
+                            group_right - x0,
+                            hi - lo,
                         );
-                        if track_rows > 0 {
-                            buf.set_cell(Position::new(x, ty), '─', tick_glyph);
-                        }
-                    }
+                        buf.paint_region(region, ch, if tick { tick_glyph } else { bar_glyph });
+                    });
 
                     // Label centred under the column group, clipped to it.
                     if label_row {
@@ -505,6 +480,40 @@ mod tests {
     /// `char`s, never byte-sliced).
     fn row(g: &[Vec<char>], y: usize) -> String {
         g[y].iter().collect()
+    }
+
+    #[test]
+    fn single_pass_bands_match_overpainting_at_every_position() {
+        for width in 1..=40 {
+            for value in [0, 1, 37, 51, 94, u64::MAX] {
+                for ranges in [vec![], vec![1, 2, 2, 80, 100], vec![50, 20, 82, 61]] {
+                    let b = Bullet::new(value, 73, ranges, "");
+                    for horizontal in [true, false] {
+                        let mut actual = vec![(' ', false); width as usize];
+                        bands(&b, 100, width, horizontal, |lo, hi, ch, tick| {
+                            actual[lo as usize..hi as usize].fill((ch, tick));
+                        });
+                        let mut expected = vec![(' ', false); width as usize];
+                        for (i, &limit) in b.ranges.iter().enumerate().rev() {
+                            expected[..cells(limit, 100, width) as usize].fill((shade(i), false));
+                        }
+                        let fill = eighths(b.value, 100, width) as usize;
+                        expected[..fill / 8].fill(('█', false));
+                        if fill % 8 != 0 {
+                            let glyphs = if horizontal {
+                                &HORIZONTAL_EIGHTHS
+                            } else {
+                                &VERTICAL_EIGHTHS
+                            };
+                            expected[fill / 8] = (glyphs[fill % 8 - 1], false);
+                        }
+                        expected[cells(b.target, 100, width).min(width - 1) as usize] =
+                            (if horizontal { '│' } else { '─' }, true);
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

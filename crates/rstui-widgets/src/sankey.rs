@@ -350,7 +350,7 @@ impl Widget for Sankey<'_> {
         let canvas = Canvas::default()
             .x_bounds([0.0, f64::from(w.max(1))])
             .y_bounds([0.0, f64::from(h.max(1))])
-            .marker(crate::canvas::Marker::HalfBlock)
+            .single_ink(band_color)
             .paint(move |ctx: &mut Context| {
                 for link in links {
                     if link.from >= boxes_ref.len() || link.to >= boxes_ref.len() {

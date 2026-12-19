@@ -51,12 +51,15 @@ def main():
     parser.add_argument("--bin-dir", type=Path, help="use already built release examples")
     parser.add_argument("--size", action="append", help="COLSxROWS. Repeat for multiple grids.")
     parser.add_argument("--basic", action="store_true", help="skip --hot and --split for older comparison builds")
+    parser.add_argument("--charts", action="store_true", help="count chart drawing instructions including buffer reset")
     parser.add_argument("--terminal", action="store_true",
                         help="include input polling, ANSI encoding and pseudo-terminal writes")
     parser.add_argument("--csv", type=Path, help="write each sample to this CSV file")
     args = parser.parse_args()
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
+    if args.charts and (args.basic or args.terminal):
+        parser.error("--charts requires headless mode without --basic")
     grids = args.size or [os.getenv("RSTUI_BENCH_SIZE", "284x92")]
     for grid in grids:
         if not re.fullmatch(r"[0-9]{1,5}x[0-9]{1,5}", grid):
@@ -64,12 +67,13 @@ def main():
         cols, rows = map(int, grid.split("x"))
         if not (80 <= cols < 65535 and 24 <= rows < 65535 and cols * rows <= 1000000):
             parser.error("select a terminal grid of at least 80x24 and at most one million cells")
+    targets = ["-p", "rstui-bench", "--example", "chart_cpu"] if args.charts else [
+        "-p", "rstui-kitchen-sink", "--examples"]
     if args.bin_dir:
-        binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate")}
+        binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate", "chart_cpu")}
     else:
         build = subprocess.check_output(
-            ["cargo", "build", "--release", "-p", "rstui-kitchen-sink",
-             "--examples", "--message-format=json-render-diagnostics"],
+            ["cargo", "build", "--release", *targets, "--message-format=json-render-diagnostics"],
             cwd=Path(__file__).resolve().parent.parent, text=True,
         )
         binaries = {obj["target"]["name"]: Path(obj["executable"])
@@ -90,8 +94,11 @@ def main():
             workloads.append(("chat", ["--bench", "--hot"]))
         if not args.basic and int(grid.split("x")[0]) >= 180:
             workloads.append(("chat", ["--bench", "--split"]))
+        if args.charts:
+            workloads = [("chart_cpu", [case]) for case in
+                         ("bullet", "vertical", "pie", "donut", "sankey")]
         for name, flags in workloads:
-            label = " ".join([name, *flags[1:]])
+            label = flags[0] if args.charts else " ".join([name, *flags[1:]])
             results = [measure(binaries[name], flags, grid) for _ in range(args.runs)]
             for index, result in enumerate(results, 1):
                 records.append([grid, label, index, 1000, *result])
