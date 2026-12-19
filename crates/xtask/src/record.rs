@@ -40,7 +40,7 @@ pub fn run(root: &Path, args: &[String]) -> ExitCode {
     let ok = match target {
         "all" => {
             build_artifacts(root)
-                && record_widgets(root, None)
+                && record_widgets(root, None, true)
                 && record_gallery(root)
                 && record_kitchen_sink(root)
                 && record_e2e(root, check)
@@ -48,7 +48,7 @@ pub fn run(root: &Path, args: &[String]) -> ExitCode {
         }
         "widgets" => {
             let only = args.iter().find_map(|arg| arg.strip_prefix("--only="));
-            build_widgets(root) && record_widgets(root, only)
+            record_widgets(root, only, false)
         }
         "gallery" => build_artifacts(root) && record_gallery(root),
         "kitchen-sink" => build_artifacts(root) && record_kitchen_sink(root),
@@ -81,18 +81,39 @@ fn vhs_available() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+const WIDGET_PACKAGES: &[&str] = &["rstui-widgets", "rstui-keymap", "rstui-code", "rstui-ai"];
+
 fn build_widgets(root: &Path) -> bool {
-    cargo(
-        root,
-        &[
-            "build",
-            "-p",
-            "rstui-widgets",
-            "-p",
-            "rstui-keymap",
-            "--examples",
-        ],
-    )
+    let mut args = vec!["build", "--examples"];
+    for package in WIDGET_PACKAGES {
+        args.extend(["-p", *package]);
+    }
+    cargo(root, &args)
+}
+
+/// Collect the same examples the component guide links to, excluding
+/// interactive apps that won't finish on a recording terminal.
+fn widget_demos(root: &Path) -> std::io::Result<std::collections::BTreeMap<String, &'static str>> {
+    let mut demos = std::collections::BTreeMap::new();
+    for &package in WIDGET_PACKAGES {
+        for entry in fs::read_dir(root.join("crates").join(package).join("examples"))? {
+            let path = entry?.path();
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if (stem.ends_with("_demo") || stem == "dashboard")
+                && demos.insert(stem.to_owned(), package).is_some()
+            {
+                return Err(std::io::Error::other(format!(
+                    "duplicate widget demo {stem}"
+                )));
+            }
+        }
+    }
+    Ok(demos)
 }
 
 /// Build everything the tapes launch: every `rstui-widgets` example, the
@@ -130,10 +151,9 @@ fn run_tape(root: &Path, tape: &Path) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Generate one tape per `rstui-widgets` example (the `gallery` is recorded
+/// Generate one tape per widget example (the `gallery` is recorded
 /// separately) and render each to `docs/widgets/media/<name>.gif`.
-fn record_widgets(root: &Path, only: Option<&str>) -> bool {
-    let examples_dir = root.join("crates/rstui-widgets/examples");
+fn record_widgets(root: &Path, only: Option<&str>, built: bool) -> bool {
     let media = root.join("docs/widgets/media");
     let gen_dir = root.join("target/vhs/widgets");
     if fs::create_dir_all(&media).is_err() || fs::create_dir_all(&gen_dir).is_err() {
@@ -141,29 +161,37 @@ fn record_widgets(root: &Path, only: Option<&str>) -> bool {
         return false;
     }
 
-    let mut stems: Vec<String> = match fs::read_dir(&examples_dir) {
-        Ok(rd) => rd
-            .filter_map(Result::ok)
-            .filter_map(|e| e.path().file_stem()?.to_str().map(str::to_owned))
-            .filter(|s| s != "gallery")
-            .collect(),
-        Err(e) => {
-            eprintln!("xtask record: cannot list {}: {e}", examples_dir.display());
+    let mut demos = match widget_demos(root) {
+        Ok(demos) => demos,
+        Err(err) => {
+            eprintln!("Cannot list widget demos: {err}");
             return false;
         }
     };
-    stems.push("shortcut_recorder_demo".into());
     if let Some(requested) = only {
         let names: Vec<_> = requested.split(',').collect();
         for name in &names {
-            if !stems.iter().any(|s| s == name) {
+            if !demos.contains_key(*name) {
                 eprintln!("Unknown widget demo {name}");
                 return false;
             }
         }
-        stems.retain(|stem| names.contains(&stem.as_str()));
+        demos.retain(|stem, _| names.contains(&stem.as_str()));
+        for &package in WIDGET_PACKAGES {
+            let mut args = vec!["build", "-p", package];
+            for (stem, &owner) in &demos {
+                if owner == package {
+                    args.extend(["--example", stem.as_str()]);
+                }
+            }
+            if args.len() > 3 && !cargo(root, &args) {
+                return false;
+            }
+        }
+    } else if !built && !build_widgets(root) {
+        return false;
     }
-    stems.sort();
+    let stems: Vec<_> = demos.into_keys().collect();
 
     let total = stems.len();
     let mut ok = true;
@@ -529,4 +557,23 @@ fn last_frame(capture: &str) -> String {
         frames.push(cur);
     }
     frames.pop().unwrap_or_else(|| capture.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn headless_demos_have_unique_names_across_widget_crates() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let demos = super::widget_demos(&root).unwrap();
+        for (stem, owner) in [
+            ("block_demo", "rstui-widgets"),
+            ("code_block_demo", "rstui-code"),
+            ("shortcut_preferences_demo", "rstui-keymap"),
+            ("media_card_demo", "rstui-ai"),
+        ] {
+            assert_eq!(demos[stem], owner);
+        }
+        assert!(!demos.contains_key("code_editor"));
+        assert!(!demos.contains_key("gallery"));
+    }
 }

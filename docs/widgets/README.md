@@ -1,13 +1,13 @@
 # Component library
 
-A guide to `rstui-widgets` and the shortcut recorder and preferences screen. Each
+A guide to `rstui-widgets`, shortcut controls and agent controls. Each
 one is a **pure projection** of caller-owned state: it implements
 `rstui_core::Widget`, stamps glyphs through `Buffer::set_cell`/`set_str`, and
 is total (degenerate input clips or no-ops, never panics). The crate is the
 worked reference for building your own widget crate
 ([ADR 0002](../adr/0002-widget-crate-boundary.md)).
 
-- Run `cargo run -p rstui-widgets --example <name>` for a widget demo. Shortcut demos use `-p rstui-keymap`.
+- Run `cargo run -p rstui-widgets --example <name>` for a widget demo. Shortcut demos use `-p rstui-keymap`. Agent demos use `-p rstui-ai`.
 - Every widget has a recorded GIF under [`media/`](media/) (regenerate with
   `cargo xtask record`, see [Recording](../recording.md)).
 - The `gallery` composes widgets in one Elm-loop app.
@@ -48,6 +48,7 @@ caller-owned state it projects — this is the part that matters most), the
 | **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed, ShortcutPreferences | [overlays-and-control.md](overlays-and-control.md) |
 | **Observability** | LineChart, Heatmap, Histogram, StatPanel, FlameGraph, TraceWaterfall, LogStream | [observability.md](observability.md) |
 | **Charts & visualization** | Canvas, ScatterPlot, PieChart, RadarChart, BoxPlot, ViolinChart, Candlestick, Waterfall, Funnel, BulletChart, Treemap, Sankey, Gantt, CalendarHeatmap, StackedBarChart, Plot, PlotLegend, WaffleChart, PolarPlot | [charts.md](charts.md) |
+| **Agent controls** | RunStatus, MediaCard | [agent-controls.md](agent-controls.md) |
 
 ## Alphabetical index
 
@@ -119,6 +120,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [LogStream](observability.md#logstream) | observability | `log_stream_demo` |
 | [Markdown](rich-rendering.md#markdown) | rich | `markdown_demo` |
 | [MaskedInput](forms-and-data.md#maskedinput) | forms/data | `masked_input_demo` |
+| [MediaCard](agent-controls.md#mediacard) | agents | `media_card_demo` |
 | [Menu](navigation-and-layout.md#menu) | nav/layout | `menu_demo` |
 | [Mermaid](rich-rendering.md#mermaid) | rich | `mermaid_demo` |
 | [MessageFeed](overlays-and-control.md#messagefeed) | overlays | `message_feed_demo` |
@@ -139,6 +141,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [ResourceStatus](forms-and-data.md#resourcestatus) | forms/data | `resource_status_demo` |
 | [ResourceView](forms-and-data.md#resourceview) | forms/data | `resource_view_demo` |
 | [RouteOutlet](navigation-and-layout.md#routeoutlet) | nav/layout | `route_outlet_demo` |
+| [RunStatus](agent-controls.md#runstatus) | agents | `run_status_demo` |
 | [Sankey](charts.md#sankey) | charts | `sankey_demo` |
 | [ScatterPlot](charts.md#scatterplot) | charts | `scatter_plot_demo` |
 | [Scrollbar](core-set.md#scrollbar) | core | `scrollbar_demo` |

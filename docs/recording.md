@@ -30,7 +30,7 @@ scripts/record-demos.sh [all|widgets|gallery|kitchen-sink|e2e] [--check]
 
 | Target | What it produces |
 |--------|------------------|
-| `widgets` | one GIF per widget demo, including the shortcut recorder from `rstui-keymap` → `docs/widgets/media/<name>.gif` |
+| `widgets` | one GIF per widget demo, including `rstui-keymap`, `rstui-code` and `rstui-ai` → `docs/widgets/media/<name>.gif` |
 | `gallery` | the flagship hero GIF → `docs/widgets/media/gallery.gif` |
 | `kitchen-sink` | the showcase at ~80×24 / ~120×40 / ~160×50 / ~200×60 → `docs/media/` |
 | `e2e` | drives the kitchen sink, chat and terminal fixtures, captures terminal text |
@@ -44,10 +44,10 @@ have no compile noise and the tapes run fast. It is **not** a `cargo xtask ci`
 gate — it needs the VHS toolchain, which is not a CI dependency (the same
 posture as `bench`; ADR 0005).
 
-Regenerate a subset by example stem, including the `_demo` suffix.
+Regenerate a subset by example stem, including the `_demo` suffix. Only the requested examples are built for this command.
 
 ```sh
-cargo xtask record widgets --only=combobox_demo,virtual_table_demo,shortcut_recorder_demo
+cargo xtask record widgets --only=combobox_demo,virtual_table_demo,shortcut_recorder_demo,run_status_demo
 cargo xtask record e2e --check
 ```
 

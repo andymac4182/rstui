@@ -420,7 +420,9 @@ impl TokenUsage {
     /// counters that are present), for a "used / max" meter.
     #[must_use]
     pub fn total(self) -> u64 {
-        self.input_tokens.unwrap_or(0) + self.output_tokens.unwrap_or(0)
+        self.input_tokens
+            .unwrap_or(0)
+            .saturating_add(self.output_tokens.unwrap_or(0))
     }
 }
 

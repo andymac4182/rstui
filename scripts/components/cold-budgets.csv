@@ -12,6 +12,7 @@ rstui-ai,EnvVars,0
 rstui-ai,FileTree,0
 rstui-ai,InlineCitation,0
 rstui-ai,InlineCitationCard,0
+rstui-ai,MediaCard,0
 rstui-ai,Message,30
 rstui-ai,MessageBranch,0
 rstui-ai,ModelSelector,0
@@ -19,6 +20,7 @@ rstui-ai,PackageInfo,0
 rstui-ai,Plan,0
 rstui-ai,PromptInput,0
 rstui-ai,Reasoning,0
+rstui-ai,RunStatus,0
 rstui-ai,SchemaView,0
 rstui-ai,Shimmer,0
 rstui-ai,Snippet,0

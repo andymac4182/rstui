@@ -79,6 +79,37 @@ several results. The convenience methods returning `Vec` still allocate.
 Model filtering includes the displayed ` / ` separator, lowercases Unicode
 characters and matches both lowercase Greek sigmas.
 
+### Stop, reconnect and resume a run
+
+Drive [`RunState`](../crates/rstui-ai/src/run_status.rs) in the reducer.
+`start()` returns a process-local `RequestId`. Attach it to every command
+result and check it against `current()` before updating the transcript.
+`observe` closes the current worker on disconnection, pause, failure or
+completion. `apply(Stop)` returns the ID to cancel. `Retry`, `Reconnect` and
+`Resume` each return a fresh ID. Keep provider session IDs, credentials,
+replay cursors and checkpoints in the host. A paused run assumes that the
+transport supplied a checkpoint.
+
+Use `run.chat_status()` for the composer. Show `RunStatus::new(&run)` above
+it, and pass mouse events to `intent_at`. Keyboard controls can use
+`run.actions()` even when a pane is too narrow for a button.
+
+### Show attachments and audio
+
+[`MediaCard`](widgets/agent-controls.md#mediacard) displays transfer progress
+and optional dimensions, duration, byte size, playback position and
+multiline text. Use `transcript_lines(&lines, offset)` to jump in a
+pre-indexed recording. Unknown lengths omit the progress bar.
+
+By default a ready card is read-only. Enable `allow_open(true)` only for a
+file the user may open. Supply `playback(position, playing)` when the host
+can play audio or video. Only the host handles the resulting intents.
+
+```sh
+cargo run -p rstui-ai --example run_status_demo
+cargo run -p rstui-ai --example media_card_demo
+```
+
 ### Indexed message history
 
 Use [`Transcript`](../crates/rstui-ai/src/transcript.rs) for long conversations.
