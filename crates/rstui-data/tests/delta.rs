@@ -256,3 +256,75 @@ fn move_undo_restores_ancestors_displaced_values_and_appends() {
         );
     }
 }
+
+#[test]
+fn assignment_creates_object_parents_and_distinguishes_append_from_replace() {
+    let mut doc = json!({"items":[1,2],"is_set":true});
+    delta::set(&mut doc, "/items/1", json!(5)).unwrap();
+    delta::set(&mut doc, "/items/2", json!(6)).unwrap();
+    delta::set(&mut doc, "/items/-", json!(7)).unwrap();
+    delta::set(&mut doc, "/a~1b/0//~0x", json!(9)).unwrap();
+    assert_eq!(
+        doc,
+        json!({"items":[1,5,6,7],"is_set":true,"a/b":{"0":{"":{"~x":9}}}})
+    );
+    let previous = doc.clone();
+    for bad in [
+        "/items/4/x",
+        "/items/8",
+        "/items/-/xy",
+        "/items/00",
+        "/is_set/v",
+        "/created/~2",
+    ] {
+        assert!(delta::set(&mut doc, bad, Value::Null).is_err());
+        assert_eq!(doc, previous);
+    }
+}
+
+#[test]
+fn merge_removes_properties_replaces_arrays_and_discards_nested_nulls() {
+    let mut doc = json!({"keep":true,"remove":[1],"replace":[1,2],"edit":{"k":5,"also":true}});
+    delta::merge(
+        &mut doc,
+        &json!({"remove":null,"replace":[null],"edit":{"k":0},"new":{"ignored":null}}),
+    )
+    .unwrap();
+    assert_eq!(
+        doc,
+        json!({"keep":true,"replace":[null],"edit":{"k":0,"also":true},"new":{}})
+    );
+    delta::merge(&mut doc, &Value::Null).unwrap();
+    assert!(doc.is_null());
+    delta::merge(&mut doc, &json!({"counter":1})).unwrap();
+    assert_eq!(doc, json!({"counter":1}));
+}
+
+#[test]
+fn common_prefix_is_checked_for_every_source_and_target() {
+    let mut doc = json!({"a":1,"b":[]});
+    let first = json!({"op":"add","path":"/data/b/-","value":1});
+    for op in [
+        json!({"op":"remove","path":"/database/a"}),
+        json!({"op":"move","from":"/dataX/a","path":"/data/c"}),
+        json!({"op":"copy","from":"/a","path":"/data/c"}),
+        json!({"op":"remove","path":"/data/a~3"}),
+    ] {
+        assert!(
+            delta::transaction_under(&mut doc, "/data", [&first, &op], |_| Ok::<_, ()>(()))
+                .is_err()
+        );
+        assert_eq!(doc, json!({"a":1,"b":[]}));
+    }
+    delta::transaction_under(
+        &mut doc,
+        "/data",
+        [
+            &first,
+            &json!({"op":"copy","from":"/data/a","path":"/data/b/0"}),
+        ],
+        |_| Ok::<_, ()>(()),
+    )
+    .unwrap();
+    assert_eq!(doc, json!({"a":1,"b":[1,1]}));
+}

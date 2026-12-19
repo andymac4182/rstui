@@ -73,7 +73,7 @@ accept borrowed data, independent of its origin.
 | `rstui-plugin-host` | Capability model, manifest, policy, frame protocol, host mediation, plugin SDK | *nothing*, no `unsafe` | [Plugin system](plugins.md) |
 | `rstui-acp-client` | A full-screen ACP chat client with a TUI plugin layer | the above | [ACP client](acp-client.md) |
 | `rstui-ai` | The AI-app widget set: the AI-SDK message model, a streaming-markdown view, the ai-elements vocabulary | `rstui-core`, `rstui-widgets` | [Agent UI](agent-ui.md) |
-| `rstui-jsonui` | The declarative agent-UI engine: parses A2UI + json-render, projects them to one `UiNode` tree | core, widgets, data, serde_json | [Agent UI](agent-ui.md) |
+| `rstui-jsonui` | The declarative agent-UI engine: parses A2UI, Standard UI and json-render, projects them to one `UiNode` tree | core, widgets, data, serde_json | [Agent UI](agent-ui.md) |
 | `rstui-git-review` | A full-screen git history review + code editing app (git is a `Cmd`-seam subprocess) | core, runtime, crossterm, widgets | [git review](git-review.md) |
 | `rstui-kitchen-sink` | The interactive showcase of the widget families | the above | [Kitchen sink](kitchen-sink.md) |
 | `rstui-bench` / `xtask` | Non-gating benchmarks; workspace automation | — | [development.md](development.md) / [benchmarking.md](benchmarking.md) |

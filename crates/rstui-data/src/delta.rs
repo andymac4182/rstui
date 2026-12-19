@@ -140,6 +140,89 @@ fn descend<'a>(mut doc: &'a mut Value, path: &str) -> Result<&'a mut Value, Prob
     Ok(doc)
 }
 
+/// Assign one value at a strict pointer, creating missing object parents.
+/// Scalar parents and gaps in arrays are errors. At an array's final
+/// position its length or `-` appends. Other indices replace existing
+/// entries. This differs from a JSON Patch add, which shifts elements.
+///
+/// All checks precede the first write. Ownership of `value` transfers
+/// to the document without copying it.
+pub fn set(mut doc: &mut Value, path: &str, value: Value) -> Result<(), Problem> {
+    let depth = validate(path)?;
+    Growth::new().charge(&value, depth)?;
+    let Some(rest) = path.strip_prefix('/') else {
+        *doc = value;
+        return Ok(());
+    };
+    let mut fields = rest.split('/').peekable();
+    while let Some(token) = fields.next() {
+        match doc {
+            Value::Object(map) => {
+                if with_token(token, |field| map.contains_key(field)) {
+                    doc = with_token(token, |field| map.get_mut(field)).ok_or(Problem::Missing)?;
+                } else {
+                    let mut child = value;
+                    for rest in fields.rev() {
+                        child = Value::Object(serde_json::Map::from_iter([(
+                            with_token(rest, str::to_owned),
+                            child,
+                        )]));
+                    }
+                    map.insert(with_token(token, str::to_owned), child);
+                    return Ok(());
+                }
+            }
+            Value::Array(items) => {
+                let end = fields.peek().is_none();
+                let at = if end && token == "-" {
+                    items.len()
+                } else {
+                    index(token)?
+                };
+                if end && at == items.len() {
+                    items.push(value);
+                    return Ok(());
+                }
+                doc = items.get_mut(at).ok_or(Problem::Missing)?;
+            }
+            _ => return Err(Problem::Missing),
+        }
+    }
+    *doc = value;
+    Ok(())
+}
+
+/// Apply a [JSON Merge Patch](https://www.rfc-editor.org/rfc/rfc7396).
+/// Null properties remove fields. Arrays and non-object values replace
+/// the target as a unit. Validate input limits before any mutation.
+pub fn merge(document: &mut Value, patch: &Value) -> Result<(), Problem> {
+    Growth::new().charge(patch, 0)?;
+    merge_inner(document, patch);
+    Ok(())
+}
+
+fn merge_inner(document: &mut Value, patch: &Value) {
+    let Value::Object(changes) = patch else {
+        document.clone_from(patch);
+        return;
+    };
+    if !document.is_object() {
+        *document = Value::Object(serde_json::Map::new());
+    }
+    if let Value::Object(fields) = document {
+        for (name, value) in changes {
+            if value.is_null() {
+                fields.remove(name);
+            } else if let Some(slot) = fields.get_mut(name) {
+                merge_inner(slot, value);
+            } else {
+                let mut child = Value::Null;
+                merge_inner(&mut child, value);
+                fields.insert(name.clone(), child);
+            }
+        }
+    }
+}
 fn integral(number: &Number) -> Option<i128> {
     if let Some(value) = number.as_u64() {
         return Some(i128::from(value));
@@ -172,6 +255,13 @@ struct Growth {
     bytes: usize,
 }
 impl Growth {
+    const fn new() -> Self {
+        Self {
+            values: 262_144,
+            bytes: 16 * 1024 * 1024,
+        }
+    }
+
     fn charge(&mut self, value: &Value, depth: usize) -> Result<(), Problem> {
         if depth > MAX_DEPTH {
             return Err(Problem::Limit);
@@ -344,7 +434,7 @@ impl<'a> Journal<'a> {
             }
         }
     }
-    fn apply(&mut self, doc: &mut Value, op: &'a Value) -> Result<(), Problem> {
+    fn apply(&mut self, doc: &mut Value, op: &'a Value, prefix: &str) -> Result<(), Problem> {
         let verb = op
             .get("op")
             .and_then(Value::as_str)
@@ -353,6 +443,7 @@ impl<'a> Journal<'a> {
             .get("path")
             .and_then(Value::as_str)
             .ok_or(Problem::Operation)?;
+        let path = relative(path, prefix)?;
         let depth = validate(path)?;
         let value = || op.get("value").ok_or(Problem::Operation);
         match verb {
@@ -379,6 +470,7 @@ impl<'a> Journal<'a> {
                     .get("from")
                     .and_then(Value::as_str)
                     .ok_or(Problem::Operation)?;
+                let from = relative(from, prefix)?;
                 if verb == "move" {
                     return self.transfer(doc, from, path, depth);
                 }
@@ -408,7 +500,7 @@ impl<'a> Journal<'a> {
 /// decoded operations remain available to the caller. The error identifies
 /// the first failed precondition, invalid pointer or unsupported operation.
 pub fn apply(document: &mut Value, operations: &[Value]) -> Result<(), PatchError> {
-    stage(document, operations).map(drop)
+    stage(document, operations, "").map(drop)
 }
 
 /// A rejected patch or a failure while validating or persisting its result.
@@ -445,25 +537,47 @@ pub fn transaction<T, E>(
     operations: &[Value],
     commit: impl FnOnce(&Value) -> Result<T, E>,
 ) -> Result<T, TransactionError<E>> {
-    let undo = stage(document, operations).map_err(TransactionError::Patch)?;
+    transaction_under(document, "", operations, commit)
+}
+
+fn relative<'a>(path: &'a str, prefix: &str) -> Result<&'a str, Problem> {
+    path.strip_prefix(prefix)
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        .ok_or(Problem::Pointer)
+}
+
+/// Like [`transaction`] for messages whose pointers include a common
+/// prefix. For example, if `document` is the local data model, use
+/// `"/data"` to apply a change at `"/data/selection"` to `"/selection"`.
+/// Every path and source pointer must stay inside the supplied prefix.
+/// This borrows the original operations and does not rewrite their keys.
+pub fn transaction_under<'a, T, E>(
+    document: &mut Value,
+    prefix: &str,
+    operations: impl IntoIterator<Item = &'a Value>,
+    commit: impl FnOnce(&Value) -> Result<T, E>,
+) -> Result<T, TransactionError<E>> {
+    let undo = stage(document, operations, prefix).map_err(TransactionError::Patch)?;
     commit(document).map_err(|error| {
         undo.undo(document);
         TransactionError::Commit(error)
     })
 }
 
-fn stage<'a>(document: &mut Value, operations: &'a [Value]) -> Result<Journal<'a>, PatchError> {
+fn stage<'a>(
+    document: &mut Value,
+    operations: impl IntoIterator<Item = &'a Value>,
+    prefix: &str,
+) -> Result<Journal<'a>, PatchError> {
+    validate(prefix).map_err(|problem| PatchError { index: 0, problem })?;
     let mut journal = Journal {
         inline: std::array::from_fn(|_| None),
         count: 0,
         overflow: Vec::new(),
-        growth: Growth {
-            values: 262_144,
-            bytes: 16 * 1024 * 1024,
-        },
+        growth: Growth::new(),
     };
-    for (index, op) in operations.iter().enumerate() {
-        if let Err(problem) = journal.apply(document, op) {
+    for (index, op) in operations.into_iter().enumerate() {
+        if let Err(problem) = journal.apply(document, op, prefix) {
             journal.undo(document);
             return Err(PatchError { index, problem });
         }

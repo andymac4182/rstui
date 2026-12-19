@@ -172,7 +172,8 @@ fn main() {
                                 ("../rstui-jsonui/tests/layout.rs", "surface"),
                                 ("../rstui-jsonui/tests/state_paths.rs", "state_paths"),
                                 ("../rstui-jsonui/tests/wire.rs", "wire"),
-                                ("../rstui-data/tests/delta.rs", "delta")]:
+                                ("../rstui-data/tests/delta.rs", "delta"),
+                                ("../rstui-jsonui/tests/standard.rs", "standard")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

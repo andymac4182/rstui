@@ -569,6 +569,29 @@ fn contains(area: Rect, position: Position) -> bool {
 }
 
 impl UiNode {
+    /// Update focus in a prepared tree without repeating projection.
+    /// This changes presentation only. Layout and hit ids stay intact.
+    pub fn set_focus(&mut self, target: Option<&str>) {
+        match self {
+            Self::Column { children, .. } | Self::Row { children, .. } | Self::Stack(children) => {
+                for child in children {
+                    child.set_focus(target);
+                }
+            }
+            Self::Card { child, .. } | Self::Scroll { child, .. } => child.set_focus(target),
+            Self::Button {
+                id,
+                focused,
+                disabled,
+                ..
+            } => *focused = !*disabled && target == Some(id),
+            Self::TextField { id, focused, .. }
+            | Self::Checkbox { id, focused, .. }
+            | Self::Link { id, focused, .. } => *focused = target == Some(id),
+            _ => {}
+        }
+    }
+
     fn visit_targets(&self, visit: &mut impl FnMut(&str)) {
         match self {
             Self::Column { children, .. } | Self::Row { children, .. } | Self::Stack(children) => {

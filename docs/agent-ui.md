@@ -1,17 +1,16 @@
-# Agent-driven UI: A2UI + json-render
+# Agent-driven UI
 
-An agent emits a JSON UI document; rstui renders it in the terminal. Two
-live formats are supported, both projected through the rstui widget set,
-and the ACP client tells the agent it can render them. This is the *what*;
-[ADR 0017](adr/0017-ai-app-widgets-and-declarative-agent-ui.md) is the
-*why*.
+rstui can display A2UI, json-render and Standard UI documents in the
+terminal. The ACP client advertises A2UI v0.10 and json-render. A host
+can route other supported formats through the versioned adapters.
+See [ADR 0017](adr/0017-ai-app-widgets-and-declarative-agent-ui.md) for the original design.
 
 ## The two crates
 
 | Crate | Responsibility |
 |-------|----------------|
 | [`rstui-ai`](#the-ai-app-widgets-in-rstui-ai) | The AI-app widget vocabulary: the AI-SDK message model, a streaming-markdown view, and the ai-elements widget set (tool cards, reasoning, conversation, prompt composer, …) |
-| [`rstui-jsonui`](#the-declarative-engine-in-rstui-jsonui) | The declarative engine: parses **A2UI** and **json-render** documents and projects them to one `UiNode` tree rendered through `rstui-widgets`/`rstui-ai` |
+| [`rstui-jsonui`](#the-declarative-engine-in-rstui-jsonui) | The declarative engine: parses **A2UI**, **Standard UI** and **json-render** documents and projects them to one `UiNode` tree rendered through `rstui-widgets`/`rstui-ai` |
 
 Both are pure additive crates (`publish = false` while the API settles)
 and obey every framework invariant — immediate-mode, no retained tree,
@@ -27,10 +26,11 @@ interaction surfaces as a pure `tree::HitMap` accessor, never a callback.
 
 | Module | What it is |
 |--------|------------|
-| `value` | RFC-6901 JSON-Pointer data store (`get`/`set`/`remove`, relative-scope) both formats bind against |
+| `value` | RFC-6901 JSON-Pointer data store (`get`/`set`/`remove`, relative-scope) for A2UI and json-render |
 | `tree` | `UiNode` (the projection target) + the `render` walker + the `HitMap` hit accessor |
 | `a2ui` | Google **A2UI v0.10**: the six-message envelope, the 18-component basic catalog, the `Dynamic*`/`formatString` binding resolver, `ChildList` templating, the action return channel |
 | `jsonrender` | Vercel **json-render**: the flat `{root,elements,state}` map, the twelve-step `$`-expression resolver, the eight directives, the RFC-6902 patch-stream compiler, the standard component set |
+| `standard` | [Standard UI](#render-standard-ui-activities) surface state, patches, actions and terminal projection |
 | `capability` | The descriptors the client sends an agent so it targets exactly what this terminal renders (below) |
 
 ### Stream changes and update a model
@@ -55,8 +55,8 @@ A cycle substitutes a placeholder for the affected branch.
 
 ### Handle versioned A2UI activities
 
-Use one \`a2ui::SurfaceSet\` per conversation. Pass a decoded envelope to
-\`apply\`, or pass the activity type and content to \`apply_activity\` for
+Use one `a2ui::SurfaceSet` per conversation. Pass a decoded envelope to
+`apply`, or pass the activity type and content to `apply_activity` for
 [TanStack AI](https://tanstack.com/ai/latest/docs/generative-ui/protocol-adapters).
 A batch of surface operations commits together. One update to an existing
 numeric or boolean field edits that field in place. Creating a surface,
@@ -65,24 +65,83 @@ can allocate. Cache the projection across unrelated updates.
 
 | Version | Terminal support |
 | --- | --- |
-| \`v0.9\`, \`v0.9.1\` | Basic catalog, optional named root, \`path\` bindings, \`tabItems\`, deletion by omitting \`value\` |
-| \`v0.10\` | Existing catalog, \`path\` and \`call\` expressions, event replies with \`wantResponse\` |
-| [\`1.0\`](https://a2ui.org/specification/v1.0-a2ui/) | Inline components and model, \`@path\`, built-in \`@call\` expressions, button \`@checks\`, null deletion and optional event \`userMessage\` |
+| `v0.9`, `v0.9.1` | Basic catalog, optional named root, `path` bindings, `tabItems`, deletion by omitting `value` |
+| `v0.10` | Existing catalog, `path` and `call` expressions, event replies with `wantResponse` |
+| [`1.0`](https://a2ui.org/specification/v1.0-a2ui/) | Inline components and model, `@path`, built-in `@call` expressions, button `@checks`, null deletion and optional event `userMessage` |
 
 The set accepts create, update components, update data and delete operations
 for basic catalogs. Unknown operations, catalog identifiers and version
-changes on active ids return \`WireError\`. Show a text fallback in that case.
+changes on active ids return `WireError`. Show a text fallback in that case.
 External function RPC, custom catalogs and browser-only controls require a
 separate host. The v0.10 capability descriptor stays specific to that client.
 
-Use the latest \`HitMap\` id unchanged. In a repeated form the id includes the
-row's scope. \`text_binding\` and \`action_for\` resolve writes to the right row.
-\`event_json\` puts the original component id and version on the wire. Local
+Use the latest `HitMap` id unchanged. In a repeated form the id includes the
+row's scope. `text_binding` and `action_for` resolve writes to the right row.
+`event_json` puts the original component id and version on the wire. Local
 writes and URL intents return no event. Refresh the projection and hits after
 a row is reordered or removed. A host still validates the submitted data.
 
-\`cargo run -p rstui-jsonui --example surfaces\` renders two shipments and
+`cargo run -p rstui-jsonui --example surfaces` renders two shipments and
 prints the second one's event offline.
+
+### Render Standard UI activities
+
+Run `cargo run -p rstui-jsonui --example standard_ui` to apply a data
+change, toggle a notification preference and inspect the resolved action.
+The example runs offline. The host chooses which requests to deliver.
+
+[TanStack AI](https://tanstack.com/ai/latest/docs/generative-ui/protocol-adapters)
+uses a library adapter. The wire version in the
+[Standard UI core protocol](https://www.npmjs.com/package/@standard_ui/core)
+is `0.1`. The adapter follows the
+[client store](https://www.npmjs.com/package/@standard_ui/client) and
+[AG-UI activity format](https://www.npmjs.com/package/@standard_ui/ag-ui)
+from version 0.7.1 of those packages.
+
+1. Keep one `standard::SurfaceSet` per thread. Feed `apply` a message with
+   `standardUI`, `type` and `surfaceId`. For a `standard-ui` activity use
+   `snapshot` with the event's replace flag and `activity_delta` with
+   the surface id and patch operations. Keep message ids separate from
+   surface ids.
+2. Project on a model change. Prepare a `HitMap` with `view.tree()` and
+   reuse it across draws. `view.set_focus` and `view.scroll_to` update
+   presentation without evaluating bindings again. Prepare the scroll
+   wrapper once. Use `surface.current(&view)` to check freshness.
+3. For a bound text field without a handler, call `surface.edit`.
+   For other controls, use `surface.plan` with the current view and
+   the id from the hit map. Inspect confirmations and proposed effects.
+   Dropping the proposal leaves the model untouched. After approval,
+   `commit` returns the effects. A stale proposal fails.
+4. Check `needs_snapshot` after an incremental revision gap. Older or
+   duplicate revisions are ignored. A full document with a newer
+   revision or a replacement snapshot clears the gap. Starting a new
+   stream from ready creates one checkpoint. Reverting an error or
+   cancellation restores that checkpoint, keeping compatible local edits.
+   An uncommitted surface disappears on revert.
+
+The store accepts document replacements, [JSON Patch](building-apps.md#apply-a-batch-of-json-changes),
+[Merge Patch](https://www.rfc-editor.org/rfc/rfc7396), data sets, status and
+deletion. A patch cannot move values across the data and document roots.
+A numeric activity update can reuse existing storage. Parsing, checkpoints,
+projections, plans and owned output can allocate.
+
+The terminal catalog includes rows, columns, lists, forms, cards, stacks,
+scrolling, selected tabs, modal details displayed inline, text, Markdown,
+buttons, links, choices, checkboxes, sliders, date and text inputs, media
+labels and common charts. Children can repeat with named outer items.
+Values support `$literal`, `$bind`, explicit `twoWay`, visibility, and
+basic boolean, equality, required, length and numeric checks. The renderer
+caps traversal at 5,000 visits with a depth limit of 48. Missing or
+unsupported components produce placeholders.
+
+Handlers support local set, push, remove, reset, conditional branches,
+component validation, and host intents for emit, refresh, open and call.
+Emit supports host, message, context, resume and tool-result delivery.
+Full data snapshots require both the surface's sync option and explicit
+local permission. Check requested parameters, URLs, ids and effects
+before dispatch. Custom catalog code, subscriptions, watchers, arbitrary
+function expressions and asynchronous handler continuations remain host
+work. The adapter executes no remote code.
 
 ### Place and scroll a surface
 
