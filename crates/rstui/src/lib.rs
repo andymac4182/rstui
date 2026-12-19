@@ -69,11 +69,12 @@ pub mod prelude {
     #[cfg(feature = "data")]
     pub use crate::data::{
         AppDir, CachePolicy, Change, Collection, ConnectionState, Contact, ContactTicket,
-        DataError, DeliveryReply, DeliveryRequest, Document, DocumentRevision, DurableOutbox,
-        EnqueueError, Feed, FeedState, Fetch, JsonFile, JsonLines, Location, Outbox, Page,
-        PageChange, PageLoader, PageReply, PageShift, PageTarget, Pages, Persisted, PrefetchQueue,
-        Projection, QueryGraph, QueryGraphError, QueryObserver, QueryStep, Reachability, Reply,
-        ResourceCache, RouteStack, SaveReply, SaveStatus, SecondaryIndex, Store,
+        DataError, DeliveryReply, DeliveryRequest, Derived, Document, DocumentRevision,
+        DurableOutbox, EditJournal, EnqueueError, Feed, FeedState, Fetch, GroupTotals, JoinByKey,
+        JsonFile, JsonLines, Location, Outbox, Page, PageChange, PageLoader, PageReply, PageShift,
+        PageTarget, Pages, Persisted, PrefetchQueue, Projection, QueryGraph, QueryGraphError,
+        QueryObserver, QueryStep, Reachability, Reply, ResourceCache, RouteStack, SaveReply,
+        SaveStatus, SecondaryIndex, SourceChange, Store, Subscription, Totals, WriteBatch,
     };
     #[cfg(feature = "sqlite")]
     pub use crate::data::{HistoryCursor, HistoryEntry, SqliteStore};

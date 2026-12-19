@@ -20,8 +20,14 @@ use std::{
     hash::Hash,
 };
 
+mod join;
+mod totals;
+pub use join::JoinByKey;
+pub use totals::{GroupTotals, Totals};
 mod secondary;
+mod transaction;
 pub use secondary::SecondaryIndex;
+pub use transaction::{EditJournal, WriteBatch};
 
 /// A serializable edit for a local or remote change stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,10 +224,18 @@ impl<K: Eq + Hash + Clone, V> Collection<K, V> {
         }
         self.revision.advance();
         self.changes.clear();
-        let row = self.rows.remove(from);
-        self.rows.insert(to, row);
-        self.reindex(from.min(to), from.max(to) + 1);
+        self.relocate(from, to);
         true
+    }
+    fn relocate(&mut self, from: usize, to: usize) {
+        // Only shift the affected interval. Removing and reinserting a
+        // single row would move the entire trailing slice twice.
+        if from < to {
+            self.rows[from..=to].rotate_left(1);
+        } else {
+            self.rows[to..=from].rotate_right(1);
+        }
+        self.reindex(from.min(to), from.max(to) + 1);
     }
     /// Apply a batch in order. Refresh projections once at the end.
     pub fn apply(&mut self, changes: impl IntoIterator<Item = Change<K, V>>) {

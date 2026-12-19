@@ -658,6 +658,87 @@ across five runs, ranging from 8.42 to 26.81 µs. These times include
 the changes, lookups and result checks. Run it with the projection
 command above.
 
+### Apply a transaction and update grouped totals
+
+Keep a reusable [`EditJournal`](../crates/rstui-data/src/collection/transaction.rs)
+in the reducer. Validate against the tentative rows and return `Err` to
+cancel the whole edit. This restores keys, values, ordering and revision.
+Existing projections remain valid after a rollback.
+
+```rust
+use rstui::prelude::*;
+
+let mut seats: Collection<u64, (&str, i64)> =
+    [(1, ("sales", 4)), (2, ("support", 6))].into_iter().collect();
+seats.track_changes(32);
+let mut log = EditJournal::with_capacity(32);
+let mut totals = GroupTotals::default();
+let by_team = |_: &u64, &(team, n): &(&'static str, i64)| Some((team, n));
+totals.refresh(&seats, by_team);
+
+let result = log.transaction(&mut seats, |tx| {
+    tx.insert(1, ("sales", 8));
+    let remaining = tx.get(&2).ok_or("missing team")?.1 - 4;
+    if remaining < 0 { return Err("not enough seats"); }
+    tx.insert(2, ("support", remaining));
+    Ok(())
+});
+assert!(result.is_ok());
+assert_eq!(totals.refresh(&seats, by_team), 2);
+assert_eq!(totals.get(&seats, "support").unwrap().sum, 2);
+```
+
+[`GroupTotals`](../crates/rstui-data/src/collection/totals.rs) tracks the
+count, exact signed sum and mean per key. Return `None` from the classifier
+to omit a row. With change tracking, repeated writes to a row trigger one
+classification per refresh. Moves, deletes and missed batches rebuild from
+current rows. Call `invalidate` when a filter or grouping definition changes.
+Use [`JoinByKey`](../crates/rstui-data/src/collection/join.rs) to chain
+`join_many`, `inner_join` and `left_join` over the resulting visible rows.
+These pull related records as you iterate. A slice or a `take` bounds work.
+
+The journal covers one in-memory collection. Reserve for the number of
+operations, including repeated keys. Records need no clone. Keys, new
+groups and growing capacities may allocate. Persist the committed snapshot
+separately. Send external effects only after validation succeeds.
+
+The projection benchmark above also runs 2,000 batches against 200,000
+orders. Each batch rolls back a write, commits 50 edits, updates totals and
+a secondary index, checks subscriptions and reads 120 matches across three
+collections. After warmup the measured code allocated zero bytes. On an M1
+Pro, the median batch cost across five runs was 7.26 µs, ranging from
+6.47 to 8.42 µs. This excludes drawing and persistence.
+
+### Subscribe to several sources
+
+Give each subscriber its own [`Subscription`](../crates/rstui-data/src/subscription.rs).
+Pass the same sources in order at the end of each reducer batch. Polling
+coalesces changes without queues, locks or callbacks. An initial poll reports
+`Replaced` for each source. Use `Subscription::from_current` to skip it.
+
+```rust
+use rstui::prelude::*;
+
+let mut rows = Store::new(vec![3, 5]);
+let limit = Store::new(2);
+let mut visible = Derived::default();
+let mut redraw = Subscription::default();
+for new_row in [7, 9] {
+    rows.update(|v| v.push(new_row));
+    let count = visible.refresh([rows.revision(), limit.revision()], || {
+        rows.get().len().min(*limit.get())
+    });
+    // Only the initial result changes the displayed count.
+    assert_eq!(redraw.poll([count.revision()]).is_some(), new_row == 7);
+}
+```
+
+`Derived` recomputes on changed dependencies and publishes only a changed
+result. Pass every relevant revision, including those of collections.
+Call `invalidate` for untracked inputs. A stable revision can also serve
+as the key for a cached view. Observe the source directly when you need
+to hear about a write even if the derived value is equal.
+
 ## Save and replay offline edits
 
 Use [`DurableOutbox`](../crates/rstui-data/src/outbox/durable.rs) with

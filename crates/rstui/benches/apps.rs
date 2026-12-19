@@ -35,6 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|arg| arg == "--projection") {
         projection_checks();
         relation_checks();
+        live_checks();
         return Ok(());
     }
     struct Actions(usize);
@@ -182,6 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     history_checks(dir.path())?;
     projection_checks();
     relation_checks();
+    live_checks();
     data_flow::run(|run| measure("One million updates with 1,954 live sorts", run))
 }
 
@@ -415,6 +417,84 @@ fn relation_checks() {
     assert_eq!(total, 120 * TICKS * 19 / 2);
     println!(
         "{POSTS} posts, {BATCH} edits, 120 joined rows, {:.2} µs/tick",
+        elapsed.as_secs_f64() * 1e6 / TICKS as f64
+    );
+}
+
+// Use numeric keys so the app can keep its inventory and undo storage
+// through bursts of edits. Include a failed write and three-way join per tick.
+fn live_checks() {
+    const ORDERS: usize = 200_000;
+    const REGIONS: usize = 1_000;
+    const BATCH: usize = 50;
+    const TICKS: usize = 2_000;
+    let regions: Collection<_, _> = (0..REGIONS).map(|id| (id, id)).collect();
+    let people: Collection<_, _> = (0..500).map(|id| (id, id)).collect();
+    let mut orders: Collection<_, _> = (0..ORDERS)
+        .map(|id| (id, (id % REGIONS, id % 500, 0i64)))
+        .collect();
+    orders.track_changes(BATCH);
+    let mut journal = EditJournal::with_capacity(BATCH);
+    let mut totals = GroupTotals::default();
+    let mut by_region = SecondaryIndex::default();
+    let mut subscription = Subscription::default();
+    let mut derived = Derived::default();
+    let classify = |_: &usize, &(region, _, value): &(usize, usize, i64)| Some((region, value));
+    let region = |_: &usize, &(region, _, _): &(usize, usize, i64)| region;
+    totals.refresh(&orders, classify);
+    by_region.refresh(&orders, region);
+    let mut run = |tick: usize| {
+        let from = tick * BATCH % ORDERS;
+        let _ = journal.transaction(&mut orders, |tx| {
+            tx.insert(from, (0, 0, -20));
+            Err::<(), ()>(())
+        });
+        journal
+            .transaction(&mut orders, |tx| {
+                for id in from..from + BATCH {
+                    let &(region, person, value) = tx.get(&id).unwrap();
+                    tx.insert(id, (region, person, value + 1));
+                }
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert_eq!(totals.refresh(&orders, classify), BATCH);
+        by_region.refresh(&orders, region);
+        let total = derived.refresh([orders.revision(), regions.revision()], || {
+            totals.get(&orders, &(from % REGIONS)).unwrap().sum
+        });
+        let _ = std::hint::black_box(subscription.poll([total.revision()]));
+        assert_eq!(*total.get(), (tick * BATCH / REGIONS + 1) as i128);
+        let count = regions
+            .rows()
+            .iter()
+            .skip(from % REGIONS)
+            .join_many(&by_region, &orders, |region| region.0)
+            .inner_join(&people, |(_, (_, order))| order.1)
+            .take(120)
+            .inspect(|((region, (_, order)), person)| {
+                assert_eq!(region.0, order.0);
+                assert_eq!(order.1, **person);
+            })
+            .count();
+        assert_eq!(count, 120);
+    };
+    for tick in 0..20 {
+        run(tick);
+    }
+    let mut elapsed = std::time::Duration::ZERO;
+    measure(
+        "2,000 transactions, rollbacks, totals, subscriptions and joined windows",
+        &mut || {
+            let start = std::time::Instant::now();
+            for tick in 20..TICKS + 20 {
+                run(tick);
+            }
+            elapsed = start.elapsed();
+        },
+    );
+    println!(
+        "{ORDERS} orders, {BATCH} transactional edits and 120 matches, {:.2} µs/tick",
         elapsed.as_secs_f64() * 1e6 / TICKS as f64
     );
 }

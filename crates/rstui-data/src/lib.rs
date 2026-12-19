@@ -30,8 +30,12 @@ pub mod schedule;
 pub mod sqlite;
 pub mod storage;
 pub mod store;
+pub mod subscription;
 
-pub use collection::{Change, Collection, Projection, SecondaryIndex};
+pub use collection::{
+    Change, Collection, EditJournal, GroupTotals, JoinByKey, Projection, SecondaryIndex, Totals,
+    WriteBatch,
+};
 pub use document::{Document, DocumentRevision};
 pub use feed::{Drained, Feed, FeedState};
 #[cfg(feature = "http")]
@@ -57,4 +61,5 @@ pub use serde_json as json;
 #[cfg(feature = "sqlite")]
 pub use sqlite::{HistoryCursor, HistoryEntry, HistoryTail, HistoryWriter, SqliteStore};
 pub use storage::{DataError, JsonFile};
-pub use store::{Selector, Store};
+pub use store::{Revision, Selector, Store};
+pub use subscription::{Derived, SourceChange, Subscription};
