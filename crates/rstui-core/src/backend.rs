@@ -215,6 +215,13 @@ impl TestBackend {
         self.cursor_visible
     }
 
+    /// Position of the visible cursor. Hidden cursor movements leave the
+    /// visible screen unchanged and return `None`.
+    #[must_use]
+    pub fn visible_cursor(&self) -> Option<Position> {
+        self.cursor_visible.then_some(self.cursor)
+    }
+
     /// Resizes the surface, preserving cells that overlap the new area.
     pub fn resize(&mut self, width: u16, height: u16) {
         self.buffer.resize(Rect::new(0, 0, width, height));

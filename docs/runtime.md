@@ -210,6 +210,56 @@ No threads, no wall clock, no terminal. `harness.tick()` advances time
 explicitly, so animation is deterministic. This is the backbone of
 [Testing](testing.md).
 
+### Compare a widget with a reference
+
+```sh
+cargo run --release -p rstui --example replay_list -- 62020 50000
+```
+
+The [example](../crates/rstui/examples/replay_list.rs) takes a seed and a
+step count. It scrolls a measured list, resizes through empty and narrow
+screens, changes row heights, reverses order, pins rows and selects items.
+A separate renderer walks the raw heights. After every frame it compares
+every visible cell and hit target, including the margin. Run the same
+command to replay the same choices.
+
+Use [`rstui::runtime::differential`](../crates/rstui-runtime/src/differential.rs)
+to add a regression test. Create two fresh harnesses per replay. Stub
+external commands because the harness runs commands for **both** apps and
+reruns them while reducing a failure.
+
+```rust
+use rstui::runtime::differential::{Step, minimize, replay, sample};
+
+let inputs = [Step::key(KeyCode::Down), Step::resize(80, 25), Step::Tick];
+let trace: Vec<_> = sample(42, &inputs).take(200).cloned().collect();
+let check = |steps: &[Step]| {
+    let mut old = Harness::new(Reference::new(), 100, 32);
+    let mut new = Harness::new(Optimized::new(), 100, 32);
+    replay(&mut old, &mut new, steps)
+};
+if let Err(failure) = check(&trace) {
+    let small = minimize(&trace[..failure.after], |steps| {
+        check(steps).is_err_and(|err| err.difference == failure.difference)
+    });
+    panic!("{failure}, replay {small:?}");
+}
+```
+
+`after` is a count of inputs. Zero identifies a difference at startup.
+Checks cover exit state, size, symbols, colors, modifiers and the visible
+cursor. `Step::resize` resizes the backend and sends the event.
+`replay_with` accepts your own operations and checks. For example, inject
+a late page reply with `harness.message` and compare the current row ID.
+`compare_hits` reports the first disagreement in reading order.
+
+Keep the reduced sequence in a regression test. `minimize` removes chunks
+and tries individual deletions until no one input can be removed. It
+allocates temporary vectors and assumes deterministic results. Screen and
+hit comparisons borrow existing buffers. [The allocation test](../scripts/components/replay.rs)
+checks keyboard events, focus and ticks at 400×120. Pasted strings, resized
+surfaces, changing app state and individual commands can allocate.
+
 ## crossterm: the live terminal
 
 The full-screen shell enables single-line scroll regions for recognized

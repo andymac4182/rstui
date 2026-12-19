@@ -78,6 +78,7 @@
 
 pub mod app;
 pub mod cmd;
+pub mod differential;
 pub mod harness;
 pub mod run;
 

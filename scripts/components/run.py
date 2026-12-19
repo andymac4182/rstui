@@ -188,7 +188,8 @@ fn main() {
                                 ("../rstui/src/json_form", "json_form"),
                                 ("../rstui-devtools/src/inspector", "inspector_actions"),
                                 ("../rstui-keymap/src/dispatch_index.rs", "key_dispatch"),
-                                ("../rstui-keymap/src/alternatives.rs", "configure_keys")]:
+                                ("../rstui-keymap/src/alternatives.rs", "configure_keys"),
+                                ("../rstui-runtime/src/differential.rs", "replay")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")
