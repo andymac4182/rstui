@@ -116,18 +116,7 @@ impl<'model> ResolveScope<'model> {
 /// Reads a path **relative to a value** (RFC-6901 within the repeat item),
 /// where `""` is the whole value — the upstream `getByPath(item, path)`.
 fn get_in_value<'value>(root: &'value Value, pointer: &str) -> Option<&'value Value> {
-    if pointer.is_empty() || pointer == "/" {
-        return Some(root);
-    }
-    let mut current = root;
-    for token in crate::value::parse_pointer(pointer) {
-        current = match current {
-            Value::Object(map) => map.get(&token)?,
-            Value::Array(items) => items.get(token.parse::<usize>().ok()?)?,
-            _ => return None,
-        };
-    }
-    Some(current)
+    crate::value::lookup(root, pointer)
 }
 
 /// `String(value)` the way the json-render template/concat code coerces:

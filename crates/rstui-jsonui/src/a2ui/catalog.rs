@@ -226,10 +226,9 @@ fn project_id(id: &str, scope: &str, walk: &mut Walk<'_>) -> UiNode {
     let Some(component) = walk.components.get(id) else {
         return UiNode::Placeholder(format!("missing:{id}"));
     };
-    // The component map is borrowed for the whole arm; clone the small
-    // bits the recursive arms need so `walk` can be re-borrowed mutably.
-    let kind = component.kind.clone();
-    let properties = component.properties.clone();
+    // Copy the map reference, not every property in a repeated subtree.
+    let kind = &component.kind;
+    let properties = &component.properties;
     let prop = |name: &str| properties.as_object().and_then(|map| map.get(name));
     let model = walk.model;
     let interaction = walk.interaction;
@@ -406,7 +405,7 @@ fn project_id(id: &str, scope: &str, walk: &mut Walk<'_>) -> UiNode {
             checked: prop("value").is_some_and(|raw| resolve_bool(raw, model, scope)),
             focused: interaction.is_focused(id),
         },
-        "ChoicePicker" => project_choice_picker(id, &properties, scope, model, interaction),
+        "ChoicePicker" => project_choice_picker(id, properties, scope, model, interaction),
         "Slider" => {
             // Interactive (was a read-only Gauge): a `[−] value [+]`
             // stepper bound two-way to the `{path}` so a Slider is a
@@ -426,19 +425,19 @@ fn project_id(id: &str, scope: &str, walk: &mut Walk<'_>) -> UiNode {
                 .unwrap_or(id);
             crate::tree::slider_row(ptr, &label, value, min, max, step)
         }
-        "BarChart" | "Bar" => a2ui_chart(ChartKind::Bar, &properties, walk.palette),
-        "LineChart" | "Line" => a2ui_chart(ChartKind::Line, &properties, walk.palette),
-        "AreaChart" | "Area" => a2ui_chart(ChartKind::Area, &properties, walk.palette),
+        "BarChart" | "Bar" => a2ui_chart(ChartKind::Bar, properties, walk.palette),
+        "LineChart" | "Line" => a2ui_chart(ChartKind::Line, properties, walk.palette),
+        "AreaChart" | "Area" => a2ui_chart(ChartKind::Area, properties, walk.palette),
         "PieChart" | "Pie" | "DonutChart" | "Donut" => {
-            a2ui_chart(ChartKind::Pie, &properties, walk.palette)
+            a2ui_chart(ChartKind::Pie, properties, walk.palette)
         }
-        "Sparkline" => a2ui_chart(ChartKind::Sparkline, &properties, walk.palette),
-        "ScatterPlot" | "Scatter" => a2ui_chart(ChartKind::Scatter, &properties, walk.palette),
-        "Histogram" => a2ui_chart(ChartKind::Histogram, &properties, walk.palette),
+        "Sparkline" => a2ui_chart(ChartKind::Sparkline, properties, walk.palette),
+        "ScatterPlot" | "Scatter" => a2ui_chart(ChartKind::Scatter, properties, walk.palette),
+        "Histogram" => a2ui_chart(ChartKind::Histogram, properties, walk.palette),
         "StackedBarChart" | "StackedBar" => {
-            a2ui_chart(ChartKind::StackedBar, &properties, walk.palette)
+            a2ui_chart(ChartKind::StackedBar, properties, walk.palette)
         }
-        "Heatmap" => a2ui_chart(ChartKind::Heatmap, &properties, walk.palette),
+        "Heatmap" => a2ui_chart(ChartKind::Heatmap, properties, walk.palette),
         "" => UiNode::Placeholder(format!("untyped:{id}")),
         other => UiNode::Placeholder(other.to_owned()),
     }
@@ -474,39 +473,48 @@ fn a2ui_chart(kind: ChartKind, props: &Value, palette: &crate::color::Palette) -
 /// one container level (the depth guard is enforced in `project_id`).
 fn child_nodes(child_list: Option<&Value>, scope: &str, walk: &mut Walk<'_>) -> Vec<UiNode> {
     walk.depth += 1;
-    let children = match child_list {
-        // Static list: ["id", …].
-        Some(Value::Array(ids)) => ids
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|child_id| project_id(child_id, scope, walk))
-            .collect(),
-        // Template: {componentId, path} — instantiate once per element
-        // of the data-model array at `path`, scoped to `path/<index>`.
+    let mut children = Vec::new();
+    match child_list {
+        Some(Value::Array(ids)) => {
+            children.reserve(ids.len().min(walk.budget));
+            for id in ids.iter().filter_map(Value::as_str) {
+                let done = walk.budget == 0 || walk.depth >= MAX_PROJECTION_DEPTH;
+                children.push(project_id(id, scope, walk));
+                if done {
+                    break;
+                }
+            }
+        }
         Some(Value::Object(template)) => {
-            match (
+            if let (Some(id), Some(path)) = (
                 template.get("componentId").and_then(Value::as_str),
                 template.get("path").and_then(Value::as_str),
             ) {
-                (Some(component_id), Some(path)) => {
-                    let absolute = resolve_scope(scope, path);
-                    let count = walk
-                        .model
-                        .get(&absolute)
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
-                    (0..count)
-                        .map(|index| {
-                            let item_scope = format!("{absolute}/{index}");
-                            project_id(component_id, &item_scope, walk)
-                        })
-                        .collect()
+                use std::fmt::Write;
+                let mut absolute = resolve_scope(scope, path);
+                let count = walk
+                    .model
+                    .get(&absolute)
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                if absolute == "/" {
+                    absolute.clear();
                 }
-                _ => Vec::new(),
+                children.reserve(count.min(walk.budget));
+                let prefix = absolute.len();
+                for index in 0..count {
+                    absolute.truncate(prefix);
+                    write!(&mut absolute, "/{index}").expect("writing a string");
+                    let done = walk.budget == 0 || walk.depth >= MAX_PROJECTION_DEPTH;
+                    children.push(project_id(id, &absolute, walk));
+                    if done {
+                        break;
+                    }
+                }
             }
         }
-        _ => Vec::new(),
-    };
+        _ => {}
+    }
     walk.depth -= 1;
     children
 }
@@ -603,11 +611,13 @@ fn project_choice_picker(
                 .get("label")
                 .map(|raw| resolve_text(raw, model, scope))
                 .unwrap_or_else(|| value.clone());
+            let option_id = format!("{id}/{index}");
+            let focused = interaction.is_focused(&option_id);
             rows.push(UiNode::Checkbox {
-                id: format!("{id}/{index}"),
+                id: option_id,
                 label,
                 checked: selected.iter().any(|chosen| chosen == &value),
-                focused: interaction.is_focused(&format!("{id}/{index}")),
+                focused,
             });
         }
     }

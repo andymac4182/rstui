@@ -51,6 +51,16 @@ closed dropdown previously cost 8 allocations and 103 bytes per draw.
 The open dropdown cost 13 allocations and 423 bytes. Both now use zero
 allocations and zero growth bytes after the projection is ready.
 
+The [model update check](../scripts/components/state_paths.rs) appends and
+removes a scalar from a 10,000-item array, updates an escaped property, reads
+it in a scope and feeds a duplicate patch in five-byte fragments. On an M1
+Pro, 1,000 iterations at `482e9da` allocated 61,000 times for a cumulative
+961,875,000 bytes. The same release driver using the current implementation
+measured zero calls and bytes after one warmup. Median time over five runs
+fell from 53.6 µs to 0.55 µs per iteration. New keys, array growth, new
+patch history and escaped keys longer than the 128-byte inline buffer can
+still require storage.
+
 The [declarative surface](../scripts/components/surface.rs) measures and
 draws 512 rows inside two scroll windows. It varies width, offset and
 interactive ID lengths over 100 frames with the same prepared hit map.

@@ -33,6 +33,26 @@ interaction surfaces as a pure `tree::HitMap` accessor, never a callback.
 | `jsonrender` | Vercel **json-render**: the flat `{root,elements,state}` map, the twelve-step `$`-expression resolver, the eight directives, the RFC-6902 patch-stream compiler, the standard component set |
 | `capability` | The descriptors the client sends an agent so it targets exactly what this terminal renders (below) |
 
+### Stream changes and update a model
+
+Use `JsonRenderDoc::ingest_ref` for JSON Lines. Process the borrowed patch
+slice before feeding the next chunk. Incomplete lines reuse the stream
+buffer. Direct `apply_spec_patch` edits and streamed edits share one JSON
+document. Call `finish_stream` to apply a final line without a newline.
+
+`DataModel::get_scoped` reads paths within repeated items. `get_mut`
+borrows an existing field. The built-in list actions change the array in
+place. With `try_set`, an array index can replace an entry or append at
+its current length. Sparse indices and attempts to create over 128 nested
+levels in one call return false and leave the document untouched. The
+lenient `set` API ignores those failures. Numeric keys in an existing object
+remain object keys.
+
+Projection creates owned UI data. The json-render adapter visits up to 5,000
+elements per call by default. Use `jsonrender::project_with_limit` when a
+larger document is expected. Repeated children consume that same budget.
+A cycle substitutes a placeholder for the affected branch.
+
 ### Place and scroll a surface
 
 Project a fresh `UiNode` when the inputs change. For a stable projection,

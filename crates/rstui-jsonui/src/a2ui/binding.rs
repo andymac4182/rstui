@@ -89,12 +89,30 @@ fn resolve_at(node: &Value, model: &DataModel, scope: &str, depth: usize) -> Val
     }
 }
 
+fn resolved<'a>(node: &'a Value, model: &'a DataModel, scope: &str) -> std::borrow::Cow<'a, Value> {
+    use std::borrow::Cow;
+    if let Value::Object(fields) = node {
+        if fields.len() == 1 {
+            if let Some(Value::String(path)) = fields.get("path") {
+                return Cow::Borrowed(model.get_scoped(scope, path).unwrap_or(&Value::Null));
+            }
+        }
+        if let Some(Value::String(name)) = fields.get("call") {
+            return Cow::Owned(call_function(name, fields, model, scope, 0));
+        }
+    }
+    Cow::Borrowed(node)
+}
+
 /// Resolves a `Dynamic*` value to its display string with the same
 /// coercion both reference engines use (string verbatim; number/bool
 /// stringified; null/absent ⇒ `""`; array/object ⇒ compact JSON).
 #[must_use]
 pub fn resolve_text(node: &Value, model: &DataModel, scope: &str) -> String {
-    coerce_text(&resolve(node, model, scope))
+    match resolved(node, model, scope) {
+        std::borrow::Cow::Owned(Value::String(text)) => text,
+        value => coerce_text(&value),
+    }
 }
 
 /// Resolves a `Dynamic*` value to a boolean with JS-`!!`-style
@@ -102,14 +120,14 @@ pub fn resolve_text(node: &Value, model: &DataModel, scope: &str) -> String {
 /// `0`, `""`, `null`, `[]`, `{}` are falsey; everything else is truthy.
 #[must_use]
 pub fn resolve_bool(node: &Value, model: &DataModel, scope: &str) -> bool {
-    truthy(&resolve(node, model, scope))
+    truthy(&resolved(node, model, scope))
 }
 
 /// Resolves a `Dynamic*` value to an `f64`, or `None` if it is not a
 /// number (or a numeric string — the reference coerces with `Number()`).
 #[must_use]
 pub fn resolve_number(node: &Value, model: &DataModel, scope: &str) -> Option<f64> {
-    as_number(&resolve(node, model, scope))
+    as_number(&resolved(node, model, scope))
 }
 
 /// JS-`!!`-style truthiness over a resolved [`Value`].

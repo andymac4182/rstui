@@ -45,7 +45,7 @@ pub mod spec;
 use serde_json::{Value, json};
 
 pub use actions::{ActionBinding, ActionEffect, ResolvedAction, apply_action, resolve_action};
-pub use components::{Loading, project};
+pub use components::{Loading, project, project_with_limit};
 pub use directives::{
     BUILT_IN_PROP_KEYS, Directive, DirectiveError, DirectiveRegistry, builtin_directives,
 };
@@ -207,9 +207,10 @@ impl JsonRenderDoc {
     /// at end-of-response so missing children become visible placeholders
     /// rather than silently blank.
     pub fn finish_stream(&mut self) {
-        self.stream.finish();
-        self.spec = self.stream.spec();
-        self.sync_state_from_spec();
+        if !self.stream.finish_ref().is_empty() {
+            self.spec = self.stream.spec();
+            self.sync_state_from_spec();
+        }
         self.loading = false;
     }
 
@@ -217,20 +218,27 @@ impl JsonRenderDoc {
     /// spec. Returns the patches applied by this chunk (so a caller can
     /// re-`view` only when something changed). Total.
     pub fn ingest(&mut self, chunk: &str) -> Vec<JsonPatch> {
-        let applied = self.stream.push(chunk);
-        if !applied.is_empty() {
+        self.ingest_ref(chunk).to_vec()
+    }
+
+    /// Ingest a fragment, borrowing any new patches from the document.
+    /// Incomplete chunks and duplicate lines leave the projection intact.
+    pub fn ingest_ref(&mut self, chunk: &str) -> &[JsonPatch] {
+        let start = self.stream.patches().len();
+        if !self.stream.push_ref(chunk).is_empty() {
             self.spec = self.stream.spec();
             self.sync_state_from_spec();
         }
-        applied
+        &self.stream.patches()[start..]
     }
 
     /// Applies one already-parsed [`JsonPatch`] to the spec (the
     /// `{ type:"patch" }` stream part path).
     pub fn apply_spec_patch(&mut self, patch: &JsonPatch) {
-        let mut document = DataModel::from_root(spec_to_value(&self.spec));
-        apply_patch(&mut document, patch);
-        self.spec = spec_from_value(document.root());
+        // Keep direct and streamed edits on the same document, including
+        // when a stream currently ends with half of the next operation.
+        self.stream.apply(patch);
+        self.spec = self.stream.spec();
         self.sync_state_from_spec();
     }
 

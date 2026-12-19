@@ -61,20 +61,20 @@ pub fn parse_patch_line(line: &str) -> Option<JsonPatch> {
     let parsed = serde_json::from_str::<Value>(trimmed)
         .ok()
         .or_else(|| recover_overclosed(trimmed))?;
-    patch_from_value(&parsed)
+    patch_from_value(parsed)
 }
 
 /// LLM brace-recovery: strip trailing `}`/`]` (and surrounding
 /// whitespace) one at a time, up to eight times, retrying the JSON parse
 /// after each strip.
 fn recover_overclosed(trimmed: &str) -> Option<Value> {
-    let mut candidate = trimmed.to_owned();
+    let mut candidate = trimmed;
     for _ in 0..8 {
         let stripped = candidate.trim_end();
         if !(stripped.ends_with('}') || stripped.ends_with(']')) {
             return None;
         }
-        candidate = stripped[..stripped.len() - 1].to_owned();
+        candidate = &stripped[..stripped.len() - 1];
         if let Ok(value) = serde_json::from_str::<Value>(candidate.trim_end()) {
             return Some(value);
         }
@@ -82,18 +82,19 @@ fn recover_overclosed(trimmed: &str) -> Option<Value> {
     None
 }
 
-fn patch_from_value(value: &Value) -> Option<JsonPatch> {
-    let object = value.as_object()?;
-    let op = object.get("op")?.as_str()?.to_owned();
-    let path = object.get("path")?.as_str()?.to_owned();
+fn patch_from_value(value: Value) -> Option<JsonPatch> {
+    let Value::Object(mut fields) = value else {
+        return None;
+    };
+    let mut take = |key: &str| match fields.remove(key) {
+        Some(Value::String(s)) => Some(s),
+        _ => None,
+    };
     Some(JsonPatch {
-        op,
-        path,
-        value: object.get("value").cloned(),
-        from: object
-            .get("from")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        op: take("op")?,
+        path: take("path")?,
+        from: take("from"),
+        value: fields.remove("value"),
     })
 }
 
@@ -170,44 +171,50 @@ impl SpecStreamCompiler {
     /// (so a caller can re-project only when something changed — the
     /// upstream `{ result, newPatches }`).
     pub fn push(&mut self, chunk: &str) -> Vec<JsonPatch> {
+        self.push_ref(chunk).to_vec()
+    }
+
+    /// Like [`Self::push`], borrowing new entries from the patch history.
+    /// An incomplete chunk only appends its bytes to the pending line.
+    pub fn push_ref(&mut self, chunk: &str) -> &[JsonPatch] {
+        let previous = self.buffer.len();
         self.buffer.push_str(chunk);
-        let mut new_patches = Vec::new();
+        match chunk.rfind('\n') {
+            Some(last) => self.consume(previous + last + 1),
+            None => &[],
+        }
+    }
 
-        // Split into complete lines; keep the trailing incomplete one.
-        let mut lines: Vec<&str> = self.buffer.split('\n').collect();
-        let remainder = lines.pop().unwrap_or("").to_owned();
-
-        for line in lines {
+    fn consume(&mut self, end: usize) -> &[JsonPatch] {
+        let start = self.applied.len();
+        for line in self.buffer[..end].lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || self.processed.contains(trimmed) {
                 continue;
             }
-            self.processed.insert(trimmed.to_owned());
             if let Some(patch) = parse_patch_line(trimmed) {
+                self.processed.insert(trimmed.to_owned());
                 apply_patch(&mut self.document, &patch);
-                self.applied.push(patch.clone());
-                new_patches.push(patch);
+                self.applied.push(patch);
             }
         }
-        self.buffer = remainder;
-        new_patches
+        self.buffer.drain(..end);
+        &self.applied[start..]
     }
 
-    /// Flushes any buffered incomplete line (call at end-of-stream — the
-    /// upstream `getResult` drains the buffer once).
+    /// Flush the final line at the end of the response.
     pub fn finish(&mut self) -> Vec<JsonPatch> {
-        let mut new_patches = Vec::new();
-        let trimmed = self.buffer.trim().to_owned();
-        if !trimmed.is_empty() && !self.processed.contains(&trimmed) {
-            self.processed.insert(trimmed.clone());
-            if let Some(patch) = parse_patch_line(&trimmed) {
-                apply_patch(&mut self.document, &patch);
-                self.applied.push(patch.clone());
-                new_patches.push(patch);
-            }
-        }
-        self.buffer.clear();
-        new_patches
+        self.finish_ref().to_vec()
+    }
+
+    /// Flush the final line and borrow any newly applied patch.
+    pub fn finish_ref(&mut self) -> &[JsonPatch] {
+        self.consume(self.buffer.len())
+    }
+
+    pub(super) fn apply(&mut self, patch: &JsonPatch) {
+        apply_patch(&mut self.document, patch);
+        self.applied.push(patch.clone());
     }
 
     /// The current spec, re-derived from the patched JSON document.
@@ -259,45 +266,45 @@ impl MixedStreamParser {
     /// Pushes a chunk; returns the items recognised from the complete
     /// lines it contained (the last incomplete line stays buffered).
     pub fn push(&mut self, chunk: &str) -> Vec<MixedItem> {
+        let previous = self.buffer.len();
         self.buffer.push_str(chunk);
-        let mut items = Vec::new();
-        let mut lines: Vec<String> = self.buffer.split('\n').map(str::to_owned).collect();
-        let remainder = lines.pop().unwrap_or_default();
-        for line in lines {
-            self.process_line(&line, &mut items);
+        match chunk.rfind('\n') {
+            Some(last) => self.consume(previous + last + 1),
+            None => Vec::new(),
         }
-        self.buffer = remainder;
-        items
     }
 
     /// Flushes the final buffered line at end-of-stream.
     pub fn finish(&mut self) -> Vec<MixedItem> {
+        self.consume(self.buffer.len())
+    }
+
+    fn consume(&mut self, end: usize) -> Vec<MixedItem> {
         let mut items = Vec::new();
-        if !self.buffer.trim().is_empty() {
-            let line = std::mem::take(&mut self.buffer);
-            self.process_line(&line, &mut items);
+        for line in self.buffer[..end].split('\n') {
+            Self::process_line(&mut self.in_spec_fence, line, &mut items);
         }
-        self.buffer.clear();
+        self.buffer.drain(..end);
         items
     }
 
-    fn process_line(&mut self, line: &str, items: &mut Vec<MixedItem>) {
+    fn process_line(in_spec_fence: &mut bool, line: &str, items: &mut Vec<MixedItem>) {
         let trimmed = line.trim();
 
         // Fence transitions are swallowed (not emitted).
-        if !self.in_spec_fence && trimmed.starts_with("```spec") {
-            self.in_spec_fence = true;
+        if !*in_spec_fence && trimmed.starts_with("```spec") {
+            *in_spec_fence = true;
             return;
         }
-        if self.in_spec_fence && trimmed == "```" {
-            self.in_spec_fence = false;
+        if *in_spec_fence && trimmed == "```" {
+            *in_spec_fence = false;
             return;
         }
         if trimmed.is_empty() {
             return;
         }
 
-        if self.in_spec_fence {
+        if *in_spec_fence {
             if let Some(patch) = parse_patch_line(trimmed) {
                 items.push(MixedItem::Patch(patch));
             }

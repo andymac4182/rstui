@@ -11,26 +11,79 @@
 
 use serde_json::Value;
 
-/// One parsed JSON-Pointer reference token with `~1`→`/` and `~0`→`~`
-/// already unescaped.
-fn unescape_token(token: &str) -> String {
-    token.replace("~1", "/").replace("~0", "~")
+fn tokens(pointer: &str) -> impl DoubleEndedIterator<Item = &str> {
+    let rest = pointer.strip_prefix('/').unwrap_or(pointer);
+    (!rest.is_empty())
+        .then_some(rest)
+        .into_iter()
+        .flat_map(|path| path.split('/'))
 }
 
-/// Splits a JSON Pointer into its already-unescaped reference tokens.
-/// `""` and `"/"` are the document root (no tokens). A pointer that does
-/// not start with `/` is treated leniently as a single token (the A2UI
-/// relative-path case; absolute resolution is the caller's concern via
-/// [`resolve_scope`]).
+// Keep the common, unescaped token borrowed. Decode an escaped field on
+// the stack unless it actually needs more than 128 bytes. Consume each
+// escape exactly once, so "~01" decodes to "~1", never "/".
+#[inline]
+fn key<R>(token: &str, use_key: impl FnOnce(&str) -> R) -> R {
+    if !token.as_bytes().contains(&b'~') {
+        return use_key(token);
+    }
+    use std::fmt::Write;
+    let mut text = rstui_core::format_inline!("");
+    let mut chars = token.chars().peekable();
+    while let Some(c) = chars.next() {
+        let c = if c == '~' {
+            match chars.peek() {
+                Some('0') => {
+                    chars.next();
+                    '~'
+                }
+                Some('1') => {
+                    chars.next();
+                    '/'
+                }
+                _ => '~',
+            }
+        } else {
+            c
+        };
+        text.write_char(c).expect("formatting a field name");
+    }
+    use_key(text.as_str())
+}
+
+pub(crate) fn lookup<'a>(mut value: &'a Value, pointer: &str) -> Option<&'a Value> {
+    for token in tokens(pointer) {
+        value = match value {
+            Value::Object(map) => key(token, |field| map.get(field))?,
+            Value::Array(items) => items.get(token.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(value)
+}
+
+fn descend<'a, 'p>(
+    mut value: &'a mut Value,
+    path: impl Iterator<Item = &'p str>,
+) -> Option<&'a mut Value> {
+    for token in path {
+        value = match value {
+            Value::Object(map) => key(token, |field| map.get_mut(field))?,
+            Value::Array(items) => items.get_mut(token.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(value)
+}
+
+/// Split a JSON Pointer into owned, unescaped fields. `""` and `"/"` both
+/// address the document root here. For read-only access use [`DataModel::get`]
+/// to avoid creating this vector.
 #[must_use]
 pub fn parse_pointer(pointer: &str) -> Vec<String> {
-    if pointer.is_empty() || pointer == "/" {
-        return Vec::new();
-    }
-    if let Some(rest) = pointer.strip_prefix('/') {
-        return rest.split('/').map(unescape_token).collect();
-    }
-    pointer.split('/').map(unescape_token).collect()
+    tokens(pointer)
+        .map(|token| key(token, str::to_owned))
+        .collect()
 }
 
 /// Resolves a possibly-relative path against a scope path to an absolute
@@ -49,6 +102,22 @@ pub fn resolve_scope(scope: &str, path: &str) -> String {
     } else {
         format!("{scope}/{path}")
     }
+}
+
+// Assemble a missing subtree from the leaf up. Invalid array indices
+// cannot leave partial fields behind or request huge runs of nulls.
+fn new_branch(fields: impl DoubleEndedIterator<Item = String>, mut value: Value) -> Option<Value> {
+    for (depth, field) in fields.rev().enumerate() {
+        if depth >= 128 {
+            return None;
+        }
+        value = match field.parse::<usize>() {
+            Ok(0) => Value::Array(vec![value]),
+            Ok(_) => return None,
+            Err(_) => Value::Object(serde_json::Map::from_iter([(field, value)])),
+        };
+    }
+    Some(value)
 }
 
 /// A caller-owned JSON document addressed by JSON Pointer.
@@ -87,125 +156,103 @@ impl DataModel {
     /// segment is missing. Never panics.
     #[must_use]
     pub fn get(&self, pointer: &str) -> Option<&Value> {
-        let mut current = &self.root;
-        for token in parse_pointer(pointer) {
-            current = match current {
-                Value::Object(map) => map.get(&token)?,
-                Value::Array(items) => items.get(token.parse::<usize>().ok()?)?,
-                _ => return None,
-            };
-        }
-        Some(current)
+        lookup(&self.root, pointer)
+    }
+
+    /// Mutably borrow an existing value without rebuilding any of its
+    /// containing arrays or objects. Missing paths return `None`.
+    pub fn get_mut(&mut self, pointer: &str) -> Option<&mut Value> {
+        descend(&mut self.root, tokens(pointer))
     }
 
     /// Reads the value at a path resolved against `scope` (the A2UI
     /// relative-binding case).
     #[must_use]
     pub fn get_scoped(&self, scope: &str, path: &str) -> Option<&Value> {
-        self.get(&resolve_scope(scope, path))
+        if path.starts_with('/') {
+            return self.get(path);
+        }
+        let target = self.get(scope)?;
+        if path == "." {
+            return Some(target);
+        }
+        lookup(target, path)
     }
 
-    /// Upserts `value` at an absolute JSON Pointer, creating intermediate
-    /// containers (numeric next segment ⇒ array, else object) exactly as
-    /// the A2UI/json-render reference engines do. A pointer of `""`/`"/"`
-    /// replaces the whole document. Total — a descent into a primitive
-    /// is a no-op rather than a panic.
+    /// Replace a value or add a missing field. Use [`Self::try_set`] to
+    /// detect invalid indices or excessive implicit nesting.
     pub fn set(&mut self, pointer: &str, value: Value) {
-        let tokens = parse_pointer(pointer);
-        if tokens.is_empty() {
-            self.root = value;
-            return;
-        }
-        Self::set_in(&mut self.root, &tokens, value);
+        let _ = self.try_set(pointer, value);
     }
 
-    fn set_in(target: &mut Value, tokens: &[String], value: Value) {
-        let Some((head, rest)) = tokens.split_first() else {
-            *target = value;
-            return;
-        };
-        let child_is_index = rest
-            .first()
-            .is_none_or(|next| next.parse::<usize>().is_ok());
-        if rest.is_empty() {
-            match target {
-                Value::Array(items) => {
-                    if let Ok(index) = head.parse::<usize>() {
-                        if index < items.len() {
-                            items[index] = value;
-                        } else if index == items.len() {
-                            items.push(value);
-                        }
-                    }
-                }
-                _ => {
-                    if !target.is_object() {
-                        *target = Value::Object(serde_json::Map::new());
-                    }
-                    if let Value::Object(map) = target {
-                        map.insert(head.clone(), value);
-                    }
-                }
-            }
-            return;
+    /// Upsert a value. Object keys can be numeric. Arrays permit replacement
+    /// or a contiguous append, including for intermediate steps. A numeric
+    /// segment in a new branch starts an array. The root pointers are `""`
+    /// and `"/"`. Builds at most 128 new nested containers per call.
+    /// A rejected path leaves the old document unchanged.
+    #[must_use]
+    pub fn try_set(&mut self, pointer: &str, value: Value) -> bool {
+        if let Some(existing) = self.get_mut(pointer) {
+            *existing = value;
+            return true;
         }
-        // Descend, creating the right container for the next segment.
-        if let Ok(index) = head.parse::<usize>() {
-            if !target.is_array() {
-                *target = Value::Array(Vec::new());
+        // Only the path that creates keys owns strings. Walk already
+        // present objects first so a numeric field never replaces the map.
+        let mut path = parse_pointer(pointer).into_iter();
+        let mut target = &mut self.root;
+        while let Some(field) = path.next() {
+            if let Value::Object(map) = target {
+                if map.contains_key(&field) {
+                    target = map.get_mut(&field).expect("existing field");
+                    continue;
+                }
+                let Some(child) = new_branch(path, value) else {
+                    return false;
+                };
+                map.insert(field, child);
+                return true;
             }
             if let Value::Array(items) = target {
-                while items.len() <= index {
-                    items.push(Value::Null);
+                let Ok(index) = field.parse::<usize>() else {
+                    return false;
+                };
+                if index < items.len() {
+                    target = &mut items[index];
+                    continue;
                 }
-                Self::set_in(&mut items[index], rest, value);
+                if index != items.len() {
+                    return false;
+                }
+                let Some(child) = new_branch(path, value) else {
+                    return false;
+                };
+                items.push(child);
+                return true;
             }
-        } else {
-            if !target.is_object() {
-                *target = Value::Object(serde_json::Map::new());
-            }
-            if let Value::Object(map) = target {
-                let slot = map.entry(head.clone()).or_insert_with(|| {
-                    if child_is_index {
-                        Value::Array(Vec::new())
-                    } else {
-                        Value::Object(serde_json::Map::new())
-                    }
-                });
-                Self::set_in(slot, rest, value);
-            }
+            // A scalar can be replaced by an implicit container.
+            let Some(branch) = new_branch(std::iter::once(field).chain(path), value) else {
+                return false;
+            };
+            *target = branch;
+            return true;
         }
+        false
     }
 
     /// Deletes the key/element at an absolute JSON Pointer (the A2UI
     /// "value omitted ⇒ delete" semantics). Missing path ⇒ no-op.
     pub fn remove(&mut self, pointer: &str) {
-        let tokens = parse_pointer(pointer);
-        let Some((last, parents)) = tokens.split_last() else {
+        let mut parents = tokens(pointer);
+        let Some(last) = parents.next_back() else {
             self.root = Value::Object(serde_json::Map::new());
             return;
         };
-        let mut current = &mut self.root;
-        for token in parents {
-            current = match current {
-                Value::Object(map) => match map.get_mut(token) {
-                    Some(child) => child,
-                    None => return,
-                },
-                Value::Array(items) => match token
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|index| items.get_mut(index))
-                {
-                    Some(child) => child,
-                    None => return,
-                },
-                _ => return,
-            };
-        }
+        let Some(current) = descend(&mut self.root, parents) else {
+            return;
+        };
         match current {
             Value::Object(map) => {
-                map.remove(last);
+                key(last, |field| map.remove(field));
             }
             Value::Array(items) => {
                 if let Ok(index) = last.parse::<usize>() {

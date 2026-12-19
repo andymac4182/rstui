@@ -110,7 +110,7 @@ fn deep_resolve_value(value: &Value, model: &DataModel, next_id: &mut u64, depth
     if depth > 10 {
         return value.clone();
     }
-    if value == &Value::String("$id".to_owned()) {
+    if value.as_str() == Some("$id") {
         let id = format!("id-{next_id}");
         *next_id += 1;
         return Value::String(id);
@@ -195,14 +195,13 @@ pub(super) fn apply_builtin(
         }
         "pushState" => {
             if let Some(state_path) = action.params.get("statePath").and_then(Value::as_str) {
-                let raw_value = action.params.get("value").cloned().unwrap_or(Value::Null);
-                let resolved = deep_resolve_value(&raw_value, model, next_id, 0);
-                let mut array = match model.get(state_path) {
-                    Some(Value::Array(items)) => items.clone(),
-                    _ => Vec::new(),
-                };
-                array.push(resolved);
-                model.set(state_path, Value::Array(array));
+                let raw_value = action.params.get("value").unwrap_or(&Value::Null);
+                let resolved = deep_resolve_value(raw_value, model, next_id, 0);
+                if let Some(Value::Array(items)) = model.get_mut(state_path) {
+                    items.push(resolved);
+                } else {
+                    model.set(state_path, Value::Array(vec![resolved]));
+                }
                 if let Some(clear) = action.params.get("clearStatePath").and_then(Value::as_str) {
                     model.set(clear, Value::String(String::new()));
                 }
@@ -211,17 +210,21 @@ pub(super) fn apply_builtin(
         }
         "removeState" => {
             if let Some(state_path) = action.params.get("statePath").and_then(Value::as_str) {
-                #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
                 let index = action
                     .params
                     .get("index")
-                    .and_then(Value::as_f64)
-                    .map(|float| float as usize);
-                if let (Some(index), Some(Value::Array(items))) = (index, model.get(state_path)) {
-                    let mut array = items.clone();
-                    if index < array.len() {
-                        array.remove(index);
-                        model.set(state_path, Value::Array(array));
+                    .and_then(Value::as_number)
+                    .and_then(|n| {
+                        if let Some(i) = n.as_u64() {
+                            return usize::try_from(i).ok();
+                        }
+                        let f = n.as_f64()?;
+                        (f >= 0.0 && f.fract() == 0.0).then_some(f as usize)
+                    });
+                if let (Some(index), Some(Value::Array(items))) = (index, model.get_mut(state_path))
+                {
+                    if index < items.len() {
+                        items.remove(index);
                     }
                 }
             }

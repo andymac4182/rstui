@@ -47,63 +47,114 @@ pub struct Loading(pub bool);
 /// root, a cycle, or any malformed element degrades to a placeholder.
 #[must_use]
 pub fn project(spec: &Spec, scope: &ResolveScope<'_>, loading: Loading) -> UiNode {
-    if spec.root.is_empty() {
-        return UiNode::Placeholder(String::new());
-    }
-    let mut guard = RecursionGuard::new();
-    project_element(&spec.root, spec, scope, loading, &mut guard).unwrap_or(UiNode::Spacer)
+    project_with_limit(
+        spec,
+        scope,
+        loading,
+        crate::a2ui::catalog::MAX_PROJECTION_NODES,
+    )
 }
 
-/// Bounds recursion so a self-referential child list (an LLM cycle)
-/// degrades to a placeholder instead of overflowing the stack.
-struct RecursionGuard {
-    depth: usize,
-}
-
-impl RecursionGuard {
-    const MAX_DEPTH: usize = 256;
-
-    fn new() -> Self {
-        Self { depth: 0 }
-    }
-}
-
-fn project_element(
-    key: &str,
+/// Like [`project`], with a caller-chosen bound on element visits including
+/// repeats, missing entries and hidden children. The default matches the
+/// A2UI catalog. A truncated branch ends in a visible placeholder. This
+/// budget applies to document traversal, not the size of a property or the
+/// number of rows a composite component can generate from one property.
+#[must_use]
+pub fn project_with_limit(
     spec: &Spec,
     scope: &ResolveScope<'_>,
     loading: Loading,
-    guard: &mut RecursionGuard,
+    visits: usize,
+) -> UiNode {
+    if spec.root.is_empty() {
+        return UiNode::Placeholder(String::new());
+    }
+    let mut guard = RecursionGuard::new(visits);
+    project_element(&spec.root, spec, scope, loading, &mut guard).unwrap_or(UiNode::Spacer)
+}
+
+const MAX_DEPTH: usize = crate::a2ui::catalog::MAX_PROJECTION_DEPTH;
+
+struct RecursionGuard<'spec> {
+    path: [&'spec str; MAX_DEPTH],
+    depth: usize,
+    remaining: usize,
+    truncated: bool,
+}
+
+impl RecursionGuard<'_> {
+    fn new(remaining: usize) -> Self {
+        Self {
+            path: [""; MAX_DEPTH],
+            depth: 0,
+            remaining,
+            truncated: false,
+        }
+    }
+}
+
+fn project_element<'spec>(
+    key: &'spec str,
+    spec: &'spec Spec,
+    scope: &ResolveScope<'_>,
+    loading: Loading,
+    guard: &mut RecursionGuard<'spec>,
 ) -> Option<UiNode> {
-    if guard.depth >= RecursionGuard::MAX_DEPTH {
+    if guard.remaining == 0 {
+        guard.truncated = true;
+        return Some(UiNode::Placeholder("projection limit".to_owned()));
+    }
+    guard.remaining -= 1;
+    if guard.depth == MAX_DEPTH || guard.path[..guard.depth].contains(&key) {
         return Some(UiNode::Placeholder("cycle".to_owned()));
     }
     let Some(element) = spec.element(key) else {
         return (!loading.0).then(|| UiNode::Placeholder(format!("Missing: {key}")));
     };
-
-    // visible: skip the element entirely when false.
     if !evaluate_visibility(element.visible.as_ref(), scope) {
         return None;
     }
-
-    // Bindings are collected from the RAW props (before resolution) so a
-    // projected input carries its write-back pointer.
     let bindings = resolve_bindings(&element.props, scope);
     let props = Value::Object(resolve_element_props(&element.props, scope));
 
+    guard.path[guard.depth] = key;
     guard.depth += 1;
-    let children = if let Some(repeat) = &element.repeat {
-        project_repeat_children(element, repeat, spec, scope, loading, guard)
-    } else {
-        element
-            .children
-            .iter()
-            .filter_map(|child_key| project_element(child_key, spec, scope, loading, guard))
-            .collect()
+    let mut children = Vec::new();
+    let mut append = |current: &ResolveScope<'_>| {
+        for child in &element.children {
+            children.extend(project_element(child, spec, current, loading, guard));
+            if guard.truncated {
+                return false;
+            }
+        }
+        true
     };
+    if let Some(repeat) = &element.repeat {
+        if !element.children.is_empty() {
+            if let Some(Value::Array(items)) = scope.model.get(&repeat.state_path) {
+                // Do not clone a whole data set before applying the visit
+                // limit. Keep the current item's pointer buffer between rows.
+                use std::fmt::Write;
+                let mut item = RepeatScope {
+                    base_path: repeat.state_path.clone(),
+                    ..RepeatScope::default()
+                };
+                for (index, value) in items.iter().enumerate() {
+                    item.item.clone_from(value);
+                    item.index = index;
+                    item.base_path.truncate(repeat.state_path.len());
+                    write!(&mut item.base_path, "/{index}").expect("writing a string");
+                    if !append(&scope.with_repeat(&item)) {
+                        break;
+                    }
+                }
+            }
+        }
+    } else {
+        append(scope);
+    }
     guard.depth -= 1;
-
     Some(map_component(
         &element.type_name,
         &props,
@@ -113,39 +164,6 @@ fn project_element(
         &element.on,
         scope.palette,
     ))
-}
-
-fn project_repeat_children(
-    element: &super::spec::UiElement,
-    repeat: &super::spec::RepeatSpec,
-    spec: &Spec,
-    scope: &ResolveScope<'_>,
-    loading: Loading,
-    guard: &mut RecursionGuard,
-) -> Vec<UiNode> {
-    let array = match scope.model.get(&repeat.state_path) {
-        Some(Value::Array(items)) => items.clone(),
-        _ => Vec::new(),
-    };
-    let mut rendered = Vec::new();
-    for (index, item) in array.into_iter().enumerate() {
-        let item_scope = RepeatScope {
-            item,
-            index,
-            base_path: format!("{}/{index}", repeat.state_path),
-        };
-        let child_scope = scope.with_repeat(&item_scope);
-        for child_key in &element.children {
-            rendered.extend(project_element(
-                child_key,
-                spec,
-                &child_scope,
-                loading,
-                guard,
-            ));
-        }
-    }
-    rendered
 }
 
 /// `safeColor`: drop colours invisible on a dark terminal (the reference
@@ -1012,6 +1030,36 @@ mod tests {
     fn empty_root_is_a_total_placeholder() {
         let node = project_json(&json!({ "elements": {} }), json!({}));
         assert!(matches!(node, UiNode::Placeholder(text) if text.is_empty()));
+    }
+
+    #[test]
+    fn repeated_children_stop_at_the_budget_and_cycles_do_not_hide_siblings() {
+        let model = DataModel::from_root(json!({"values":[{"v":1},{"v":2},{"v":3}]}));
+        let functions = std::collections::BTreeMap::new();
+        let registry = DirectiveRegistry::with_builtins();
+        let scope = ResolveScope::new(&model, &functions, &registry);
+        let repeated = spec_from_value(&json!({
+            "root":"root","elements":{
+                "root":{"type":"Box","repeat":{"statePath":"/values"},"children":["item"]},
+                "item":{"type":"Text","props":{"text":{"$template":"${v}"}}}
+            }
+        }));
+        let project =
+            |count| project_with_limit(&repeated, &scope, Loading(false), count).to_plain();
+        assert_eq!(project(0), "[unsupported: projection limit]");
+        assert_eq!(project(3), "1 2 [unsupported: projection limit]");
+        assert_eq!(project(4), "1 2 3");
+
+        let cyclic = spec_from_value(&json!({
+            "root":"root","elements":{
+                "root":{"type":"Box","children":["root","ok","root","ok"]},
+                "ok":{"type":"Text","props":{"text":"ready"}}
+            }
+        }));
+        assert_eq!(
+            project_with_limit(&cyclic, &scope, Loading(false), 5).to_plain(),
+            "[unsupported: cycle] ready [unsupported: cycle] ready"
+        );
     }
 
     #[test]
