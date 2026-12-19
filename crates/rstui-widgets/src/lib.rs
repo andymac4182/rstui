@@ -70,6 +70,7 @@
 //! - [`NumberInput`] edits a bounded integer and [`RangeSlider`] shows
 //!   one or more ordered handles.
 //! - [`ResourceStatus`] displays pending work and recovery hints.
+//! - [`DocumentOutline`] follows the active heading and supports jumps by pointer.
 //! - [`DocumentView`] renders a window of a prepared [`MarkdownDocument`].
 //! - [`RenderCache`] scopes reusable storage to a drawing session.
 //! - [`button`]: [`Button`] — a single-line centred focusable *action* label,
@@ -356,6 +357,7 @@ pub mod accordion;
 pub mod agenda_view;
 pub mod alert;
 pub mod align;
+pub mod annotations;
 pub mod avatar;
 pub mod badge;
 pub mod bar_chart;
@@ -468,6 +470,7 @@ pub mod year_view;
 
 pub use accordion::{Accordion, AccordionSection};
 pub use alert::{Alert, AlertLevel};
+pub use annotations::{TextMark, TextMarks};
 pub use badge::{Badge, BadgeLevel};
 pub use bar_chart::{Bar, BarChart, BarChartDirection};
 pub use block::{Block, BorderSet, BorderType, Borders, Padding};
@@ -497,7 +500,10 @@ pub use gauge::Gauge;
 pub use input::Input;
 pub use link::{Link, LinkActivation};
 pub use list::{List, ListItem};
-pub use markdown::{DocumentView, Heading, LinkRegion, Markdown, MarkdownDocument, MarkdownTheme};
+pub use markdown::{
+    DocumentBlock, DocumentCursor, DocumentKind, DocumentOutline, DocumentPosition, DocumentView,
+    Heading, LinkRegion, Markdown, MarkdownDocument, MarkdownTheme,
+};
 pub use markdown_cache::MarkdownCache;
 pub use menu::{Menu, MenuItem};
 pub use number_input::{NumberError, NumberField, NumberInput};

@@ -37,6 +37,10 @@ pub use rstui_theme as theme;
 pub use rstui_widgets as widgets;
 
 #[cfg(feature = "data")]
+mod reading_session;
+#[cfg(feature = "data")]
+pub use reading_session::ReadingSession;
+#[cfg(feature = "data")]
 mod table_settings;
 #[cfg(feature = "data")]
 pub use table_settings::TableSettings;
@@ -44,8 +48,6 @@ pub use table_settings::TableSettings;
 /// Frequently used building blocks. The complete API is also available
 /// through the individual module re-exports.
 pub mod prelude {
-    #[cfg(feature = "data")]
-    pub use crate::TableSettings;
     pub use crate::core::{
         Alignment, Buffer, Cell, Color, Constraint, Direction, Event, FocusId, FocusRing, Frame,
         KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Layout, Line, Margin, Modifier, MouseButton,
@@ -71,18 +73,21 @@ pub mod prelude {
     pub use crate::widgets::{
         AxisWindow, Block, Borders, Button, CellEdit, CellEdits, CellKey, CellSource, CellValue,
         Channel, ChannelList, ChannelStyle, CheckState, Checkbox, Choice, ChoiceRequest, Column,
-        ComboAction, ComboState, Combobox, Crossing, EditError, EditableCells, ErrorSummary,
-        FacetIndex, FacetMenu, FacetSelection, FacetValue, Facets, FeedEntry, FeedHistory, FeedHit,
-        FeedStyle, FieldFeedback, FieldKind, FieldPlacement, FieldSpec, FilterBar, FilterHit,
-        FilterStyle, Form, FormAction, FormModel, FormState, GeneratedForm, Input, LaneLayout,
-        List, ListItem, Markdown, MarkdownDocument, MessageFeed, MessageRow, NumberField,
-        NumberInput, PageAction, PageControls, PageState, Paragraph, PasteError, Pin, Predicate,
-        RangeSlider, RangeState, RangeTick, RenderCache, ResourcePhase, ResourceStatus, Row,
-        RowLink, RowOutline, RowScope, SchemaError, SearchMode, SortDirection, SortKey, Submission,
-        SubmitBlocked, Table, TableControls, TableEditor, TableLayout, TableModel, TablePaste,
-        TableQuery, TableTarget, TableTree, Tabs, TreeError, TreeMarker, TreeRows, TreeSource,
+        ComboAction, ComboState, Combobox, Crossing, DocumentBlock, DocumentCursor, DocumentKind,
+        DocumentOutline, DocumentPosition, EditError, EditableCells, ErrorSummary, FacetIndex,
+        FacetMenu, FacetSelection, FacetValue, Facets, FeedEntry, FeedHistory, FeedHit, FeedStyle,
+        FieldFeedback, FieldKind, FieldPlacement, FieldSpec, FilterBar, FilterHit, FilterStyle,
+        Form, FormAction, FormModel, FormState, GeneratedForm, Input, LaneLayout, List, ListItem,
+        Markdown, MarkdownDocument, MessageFeed, MessageRow, NumberField, NumberInput, PageAction,
+        PageControls, PageState, Paragraph, PasteError, Pin, Predicate, RangeSlider, RangeState,
+        RangeTick, RenderCache, ResourcePhase, ResourceStatus, Row, RowLink, RowOutline, RowScope,
+        SchemaError, SearchMode, SortDirection, SortKey, Submission, SubmitBlocked, Table,
+        TableControls, TableEditor, TableLayout, TableModel, TablePaste, TableQuery, TableTarget,
+        TableTree, Tabs, TextMark, TextMarks, TreeError, TreeMarker, TreeRows, TreeSource,
         Validation, VirtualGrid, VirtualList, VirtualMasonry, VirtualTable, Wrap, fuzzy_rank,
     };
+    #[cfg(feature = "data")]
+    pub use crate::{ReadingSession, TableSettings};
 }
 
 /// Run a full-screen application with up to four background workers.

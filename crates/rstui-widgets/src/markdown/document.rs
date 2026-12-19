@@ -2,9 +2,92 @@
 //! pass that wraps the text, including quote, list and table prefixes.
 
 use super::{Inline, LinkRegion, Markdown};
-use crate::Link;
+use crate::{Link, TextMarks};
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 use std::{collections::HashMap, ops::Range};
+
+/// Category of a top-level block in the source and display indexes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentKind {
+    /// ATX or setext heading.
+    Heading(u8),
+    /// A run of prose.
+    Paragraph,
+    /// Indented or fenced code, including diagram fences.
+    Code,
+    /// Quotation including nested contents.
+    Quote,
+    /// Ordered or unordered list including items and nested contents.
+    List,
+    /// Header, separator and body.
+    Table,
+    /// Horizontal rule.
+    Rule,
+}
+
+/// Half-open locations of one top-level block. The source range excludes
+/// trailing line endings and preserves the original UTF-8 and CRLF bytes.
+/// Row ranges exclude inter-block spacers. An empty fence can have no rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentBlock {
+    /// Block shape.
+    pub kind: DocumentKind,
+    /// Byte offsets into the original Markdown.
+    pub source: Range<usize>,
+    /// Zero-based visual rows at this width.
+    pub rows: Range<usize>,
+}
+
+pub(super) struct SourceIndex<'a> {
+    lines: Vec<Range<usize>>,
+    target: &'a mut Vec<DocumentBlock>,
+    start: usize,
+}
+
+impl<'a> SourceIndex<'a> {
+    pub(super) fn new(source: &str, nav: &'a mut Navigation) -> Self {
+        let mut index = 0;
+        let lines = source
+            .split('\n')
+            .map(|line| {
+                let start = index;
+                index += line.len() + 1;
+                start..start + line.trim_end_matches('\r').len()
+            })
+            .collect();
+        Self {
+            lines,
+            target: &mut nav.blocks,
+            start: 0,
+        }
+    }
+    // Reference definitions and metadata leave blank placeholder lines so
+    // these line numbers always refer back to the unmodified input.
+    pub(super) fn boundary(&mut self, parsed: &[super::MdBlock], lines: &[&str], next: usize) {
+        use super::MdBlock as Md;
+        if let Some(block) = parsed.get(self.target.len()) {
+            let kind = match block {
+                Md::Heading { level, .. } => DocumentKind::Heading(*level),
+                Md::Paragraph(_) => DocumentKind::Paragraph,
+                Md::Code { .. } => DocumentKind::Code,
+                Md::Quote(_) => DocumentKind::Quote,
+                Md::List { .. } => DocumentKind::List,
+                Md::Table { .. } => DocumentKind::Table,
+                Md::Rule => DocumentKind::Rule,
+            };
+            let mut end = next;
+            while end > self.start + 1 && lines[end - 1].trim().is_empty() {
+                end -= 1;
+            }
+            self.target.push(DocumentBlock {
+                kind,
+                source: self.lines[self.start].start..self.lines[end - 1].end,
+                rows: 0..0,
+            });
+        }
+        self.start = next;
+    }
+}
 
 /// One heading in reading order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +133,7 @@ pub struct MarkdownDocument {
 
 #[derive(Debug, Default)]
 pub(super) struct Navigation {
+    pub(super) blocks: Vec<DocumentBlock>,
     headings: Vec<Heading>,
     ids: HashMap<String, usize>,
     runs: Vec<Run>,
@@ -157,6 +241,17 @@ impl MarkdownDocument {
     pub fn line_count(&self) -> usize {
         self.rows.len()
     }
+    /// All top-level blocks with source and row ranges in reading order.
+    #[must_use]
+    pub fn blocks(&self) -> &[DocumentBlock] {
+        &self.navigation.blocks
+    }
+    /// Look up a rendered block by row. A spacer has no owning block.
+    #[must_use]
+    pub fn block_at(&self, row: usize) -> Option<&DocumentBlock> {
+        let i = self.blocks().partition_point(|b| b.rows.end <= row);
+        self.blocks().get(i).filter(|b| b.rows.contains(&row))
+    }
     /// Heading outline in display order.
     #[must_use]
     pub fn headings(&self) -> &[Heading] {
@@ -171,13 +266,20 @@ impl MarkdownDocument {
     /// Last heading at or above this row, for a sticky outline selection.
     #[must_use]
     pub fn heading_at(&self, row: usize) -> Option<&Heading> {
-        let i = self.headings().partition_point(|h| h.row <= row);
-        i.checked_sub(1).map(|i| &self.headings()[i])
+        self.heading_index_at(row).map(|i| &self.headings()[i])
     }
     /// Link registry in reading order, including clipped labels.
     #[must_use]
     pub fn links(&self) -> &[Link<'static>] {
         &self.links
+    }
+    /// First link with a visible run on or after a row, including a link
+    /// wrapped from the preceding row.
+    #[must_use]
+    pub fn first_link_at_or_after(&self, row: usize) -> Option<usize> {
+        let runs = &self.navigation.runs;
+        runs.get(runs.partition_point(|r| r.row < row))
+            .map(|r| r.index)
     }
     /// First visible document row of a link, if any cells survived wrapping.
     #[must_use]
@@ -235,6 +337,7 @@ impl MarkdownDocument {
         DocumentView {
             document: self,
             scroll,
+            marks: None,
         }
     }
 }
@@ -244,6 +347,16 @@ impl MarkdownDocument {
 pub struct DocumentView<'a> {
     document: &'a MarkdownDocument,
     scroll: usize,
+    marks: Option<&'a TextMarks>,
+}
+
+impl<'a> DocumentView<'a> {
+    /// Overlay annotations prepared for the same document width.
+    #[must_use]
+    pub fn marks(mut self, marks: &'a TextMarks) -> Self {
+        self.marks = Some(marks);
+        self
+    }
 }
 
 impl Widget for DocumentView<'_> {
@@ -253,6 +366,9 @@ impl Widget for DocumentView<'_> {
         }
         buf.set_style(area, self.document.style);
         super::paint_rows(&self.document.rows, self.scroll, area, buf);
+        if let Some(marks) = self.marks {
+            marks.paint(area, self.scroll, 0, buf);
+        }
     }
 }
 

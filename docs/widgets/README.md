@@ -40,7 +40,7 @@ caller-owned state it projects — this is the part that matters most), the
 | Family | Widgets | Reference |
 |--------|---------|-----------|
 | **Core set** | Block, Paragraph, List, Tabs, Gauge, Scrollbar, Spinner, FpsCounter, Table, Checkbox, Button, Radio, Input, Modal, StatusBar, Toast, Tree, Select | [core-set.md](core-set.md) |
-| **Rich rendering** | Markdown, Link, Mermaid, Structurizr, JsonCanvas, Extmark, DocumentView | [rich-rendering.md](rich-rendering.md) |
+| **Rich rendering** | Markdown, Link, Mermaid, Structurizr, JsonCanvas, Extmark, DocumentView, DocumentOutline | [rich-rendering.md](rich-rendering.md) |
 | **Code** | Editor, Diff, LineNumberGutter | [code.md](code.md) |
 | **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable, FacetMenu, FilterBar, GeneratedForm | [forms-and-data.md](forms-and-data.md) |
 | **Calendar app** | MonthView, WeekView, DayView, AgendaView, YearView, TimePicker, EventCard, EventEditor, DateNavigator | [calendar-app.md](calendar-app.md) |
@@ -83,6 +83,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [DescriptionList](forms-and-data.md#descriptionlist) | forms/data | `description_list_demo` |
 | [Diff](code.md#diff) | code | `diff_demo` |
 | [Divider](forms-and-data.md#divider) | forms/data | `divider_demo` |
+| [DocumentOutline](rich-rendering.md#documentoutline) | rich | `document_outline_demo` |
 | [DocumentView](rich-rendering.md#documentview) | rich | `document_view_demo` |
 | [Drawer](overlays-and-control.md#drawer) | overlays | `drawer_demo` |
 | [Editor](code.md#editor) | code | `editor_demo` |

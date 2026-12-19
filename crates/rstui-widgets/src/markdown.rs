@@ -82,6 +82,7 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 mod document;
+mod outline;
 use crate::block::Block;
 use crate::diagram_cache::DiagramCache;
 use crate::json_canvas::JsonCanvas;
@@ -90,7 +91,8 @@ use crate::markdown_cache::MarkdownCache;
 use crate::mermaid::Mermaid;
 use crate::structurizr::Structurizr;
 use document::Navigation;
-pub use document::{DocumentView, Heading, MarkdownDocument};
+pub use document::{DocumentBlock, DocumentKind, DocumentView, Heading, MarkdownDocument};
+pub use outline::{DocumentCursor, DocumentOutline, DocumentPosition};
 use rstui_core::{Alignment, Buffer, Color, Line, Modifier, Position, Rect, Span, Style, Widget};
 
 /// The styles [`Markdown`] applies to each kind of element.
@@ -464,13 +466,23 @@ impl<'a> Markdown<'a> {
         &self,
         width: u16,
         links: &mut Vec<Link<'static>>,
-        navigation: Option<&mut Navigation>,
+        mut navigation: Option<&mut Navigation>,
     ) -> Vec<Line<'static>> {
         if width == 0 {
             return Vec::new();
         }
         let (defs, src) = collect_defs(self.source.as_ref());
-        let blocks = blocks_into(&src, links, self.focused_link, &self.theme, &defs);
+        let mut index = navigation
+            .as_deref_mut()
+            .map(|nav| document::SourceIndex::new(&self.source, nav));
+        let blocks = blocks_indexed(
+            &src,
+            links,
+            self.focused_link,
+            &self.theme,
+            &defs,
+            index.as_mut(),
+        );
         let mut rows = Vec::new();
         let mut context = LayoutContext {
             theme: &self.theme,
@@ -739,13 +751,30 @@ fn blocks_into(
     theme: &MarkdownTheme,
     defs: &LinkDefs,
 ) -> Vec<MdBlock> {
+    blocks_indexed(src, links, focused, theme, defs, None)
+}
+
+fn blocks_indexed(
+    src: &str,
+    links: &mut Vec<Link<'static>>,
+    focused: Option<usize>,
+    theme: &MarkdownTheme,
+    defs: &LinkDefs,
+    mut index: Option<&mut document::SourceIndex<'_>>,
+) -> Vec<MdBlock> {
     let lines: Vec<&str> = src
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .collect();
     let mut out = Vec::new();
     let mut i = 0;
-    while i < lines.len() {
+    loop {
+        if let Some(index) = index.as_deref_mut() {
+            index.boundary(&out, &lines, i);
+        }
+        if i == lines.len() {
+            break;
+        }
         let line = lines[i];
         let trimmed = line.trim_start();
 
@@ -2089,6 +2118,16 @@ struct LayoutContext<'a> {
     navigation: Option<&'a mut Navigation>,
 }
 
+impl LayoutContext<'_> {
+    fn index_block(&mut self, origin: (usize, usize), index: usize, rows: std::ops::Range<usize>) {
+        if origin == (0, 0) {
+            if let Some(navigation) = self.navigation.as_deref_mut() {
+                navigation.blocks[index].rows = rows;
+            }
+        }
+    }
+}
+
 /// Appends the display rows for `blocks` (a content area `width` wide) to
 /// `out`. When `spacing` is set, a blank spacer row separates adjacent blocks
 /// so the document breathes the way a rendered page does. A *tight* list
@@ -2111,6 +2150,7 @@ fn layout_blocks(
         if spacing && idx > 0 {
             out.push(Line::default());
         }
+        let start = out.len();
         match block {
             MdBlock::Heading { level, spans } => {
                 let color = theme.heading_color(*level);
@@ -2136,6 +2176,7 @@ fn layout_blocks(
                 if diagrams {
                     if let Some(kind) = diagram_lang(lang) {
                         diagram_rows(&lines.join("\n"), kind, width, cache, out);
+                        context.index_block(origin, idx, start..out.len());
                         continue;
                     }
                 }
@@ -2223,6 +2264,7 @@ fn layout_blocks(
                 out.push(Line::from(Span::styled("─".repeat(width), theme.rule)));
             }
         }
+        context.index_block(origin, idx, start..out.len());
     }
 }
 

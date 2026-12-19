@@ -23,6 +23,7 @@ covers HTTP, an offline cache, durable edits and SQLite.
 | Start with | Run from this checkout |
 |---|---|
 | [Small persistent counter](crates/rstui/examples/tally.rs) | `cargo run -p rstui --example tally` |
+| [Markdown reader](crates/rstui/examples/reader.rs) | `cargo run -p rstui --example reader -- README.md` |
 | [Generated settings wizard](crates/rstui/examples/settings.rs) | `cargo run -p rstui --example settings` |
 | [Persistent chat history](crates/rstui/examples/history/main.rs) | `cargo run --release -p rstui --features sqlite --example history` |
 | [Channel totals and saved table layouts](crates/rstui/examples/traffic/main.rs) | `cargo run --release -p rstui --example traffic` |
@@ -39,7 +40,7 @@ and [TanStack coverage audit](docs/tanstack-coverage.md).
 ## Performance
 
 The [component audit](docs/component-performance.md) checks both individual
-widget renders and complete example draws. All 151 measured implementations
+widget renders and complete example draws. All 152 measured implementations
 ran without allocations after warmup at demo dimensions and on 400×120
 buffers. The [streaming data test](docs/building-apps.md#keep-a-sorted-view-current)
 includes incremental sorting of a live 10,000-row table. Initial parsing,
@@ -590,7 +591,7 @@ room and open another beside it on terminals at least 180 columns wide.
 
 ## Build & test
 
-Run `cargo xtask bench --check-allocations` to check all 151 widgets and
+Run `cargo xtask bench --check-allocations` to check all 152 widgets and
 the data examples, including prepared SQLite batches and history reads.
 Run `cargo xtask bench --check-frames` to enforce a 1 ms mean and p99
 and zero heap allocations after warmup at 284×92 cells. To benchmark

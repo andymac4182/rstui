@@ -67,3 +67,7 @@ required-features = ["data"]
 [[example]]
 name = "settings"
 required-features = ["data"]
+
+[[example]]
+name = "reader"
+required-features = ["data"]

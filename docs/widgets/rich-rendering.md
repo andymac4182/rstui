@@ -238,3 +238,27 @@ Markdown::new(source).prepare(width: u16) -> MarkdownDocument
 ```
 
 **Demo** `cargo run -p rstui-widgets --example document_view_demo`
+
+---
+
+## DocumentOutline
+
+![DocumentOutline demo](media/document_outline_demo.gif)
+
+A table of contents that follows scrolling, centers the highlighted heading and resolves clicks to the same heading index. Only visible labels are visited.
+
+- **Companion types** `MarkdownDocument`, `Heading`, `DocumentCursor`, `DocumentPosition`, `DocumentBlock`, `DocumentKind`, `TextMark`, `TextMarks`.
+- **State model** Rebuild the document and marks after reflow. The reducer keeps the cursor and bounded jump history.
+
+```rust
+let doc = Markdown::new("# Guide\n\n## Jobs").prepare(80);
+let mut cursor = DocumentCursor::new(32);
+cursor.follow(&doc, "#jobs");
+let outline = DocumentOutline::new(&doc).follow(cursor.row(&doc));
+if let Some(i) = outline.hit_test(area, point) {
+    cursor.jump(&doc, doc.headings()[i].row);
+}
+frame.render_widget(outline, area);
+```
+
+**Demo** `cargo run -p rstui-widgets --example document_outline_demo`

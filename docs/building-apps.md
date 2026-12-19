@@ -25,6 +25,7 @@ Private notes stay in the reading pane and editor.
 | Start here | What it demonstrates |
 |---|---|
 | [Tally](../crates/rstui/examples/tally.rs) | One persisted value, edits during a write, retry and graceful exit |
+| [Reader](../crates/rstui/examples/reader.rs) | Indexed Markdown, mouse and keyboard jumps, and resumable reading sessions |
 | [Settings](../crates/rstui/examples/settings.rs) | A generated wizard with local validation, typed values and JSON saves |
 | [Inbox](../crates/rstui/examples/inbox/main.rs) | Loading, selection by ID, virtual table, search, validation and optimistic writes |
 | [History](../crates/rstui/examples/history/main.rs) | SQLite message storage, background loads, bounded paging, composing and retry |
@@ -176,6 +177,46 @@ callback. A successful conversion starts dirty without writing anything.
 Validate it before calling `save`. The write checks the original revision,
 so a competing edit causes a conflict. To manage the token yourself use
 `Document::load_with`. See [the file and SQLite tests](../crates/rstui-data/tests/documents.rs).
+
+## Navigate and save Markdown
+
+Run the [reader](../crates/rstui/examples/reader.rs) on a local file or
+start a resumable copy of the built-in guide.
+
+```sh
+cargo run --release -p rstui --example reader -- README.md
+cargo run --release -p rstui --example reader -- --session guide.json
+```
+
+Use **[** and **]** to jump between sections, **Tab** to select a link
+and **Enter** to follow a local fragment. **Left** returns to the previous
+position and **Right** goes forward. Click a link or a heading in the
+sidebar. The sidebar appears at 76 columns. External destinations appear
+in the footer. The example never launches a browser.
+
+Press **q** to exit. Only the second command writes a file. The JSON
+[ReadingSession](../crates/rstui/src/reading_session.rs) contains the full
+source and a bookmark. Treat it with the same care as the document itself.
+Reopen it with the same command to resume at the new width.
+
+In an app, prepare the document after a content, width or theme change.
+`MarkdownDocument::blocks()` associates top-level byte ranges with ranges
+of visual rows. Source slices preserve Unicode and CRLF. A bookmark holds
+the original block start and an offset into the wrapped block. If the
+block shrinks the offset clamps at its final row or spacer. Rebuild the
+bookmark when replacing the document with a different revision.
+
+```rust
+let row = cursor.row(&doc);
+let nav = DocumentOutline::new(&doc).follow(row);
+frame.render_widget(nav, sidebar);
+frame.render_widget(doc.view(row).marks(&annotations), body);
+```
+
+Prepare `TextMarks` for the active width, once per change. Use
+`TextMark::line` for a highlighted row and `TextMark::new` for a range
+of character cells. Marks patch in insertion order. Scrolling searches
+the row index and visits only marks in the viewport.
 
 ## Use your own inbox data
 
