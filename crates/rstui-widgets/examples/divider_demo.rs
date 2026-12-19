@@ -17,9 +17,11 @@ use rstui_widgets::{Block, Divider, DividerOrientation};
 fn main() {
     let mut terminal = Terminal::new(TestBackend::new(36, 7)).expect("TestBackend is infallible");
 
+    let advanced = rstui_core::Line::from("Advanced");
+
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("settings");
+            let outer = Block::bordered().title_str("settings");
             let area = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
@@ -30,12 +32,12 @@ fn main() {
             ])
             .areas(area);
 
-            frame.render_widget(Block::new().title("General"), top);
+            frame.render_widget(Block::new().title_str("General"), top);
 
             // A captioned horizontal section break.
             frame.render_widget(
                 Divider::new()
-                    .label("Advanced")
+                    .label_ref(&advanced)
                     .label_alignment(Alignment::Left)
                     .style(Style::new().fg(Color::DarkGray))
                     .label_style(Style::new().fg(Color::Yellow)),
@@ -49,14 +51,14 @@ fn main() {
                 Constraint::Fill(1),
             ])
             .areas(bottom);
-            frame.render_widget(Block::new().title("keys"), left);
+            frame.render_widget(Block::new().title_str("keys"), left);
             frame.render_widget(
                 Divider::new()
                     .orientation(DividerOrientation::Vertical)
                     .style(Style::new().fg(Color::DarkGray)),
                 bar,
             );
-            frame.render_widget(Block::new().title("theme"), right);
+            frame.render_widget(Block::new().title_str("theme"), right);
         })
         .expect("TestBackend is infallible");
 

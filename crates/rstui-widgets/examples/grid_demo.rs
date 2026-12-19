@@ -18,26 +18,16 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let grid = Grid::new(
-                [Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)],
-                [Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)],
-            )
-            .spacing(1)
-            .block(Block::bordered().title("dashboard"));
-
-            // Pure layout: the widget gives back the cell rects, the caller
-            // renders its own children into them.
-            let cells = grid.split(frame.area());
-            frame.render_widget(grid, frame.area());
-
-            for (r, row) in cells.iter().enumerate() {
-                for (c, &cell) in row.iter().enumerate() {
-                    frame.render_widget(
-                        Paragraph::new(format!("tile {r},{c}")).block(Block::bordered()),
-                        cell,
-                    );
-                }
-            }
+            let halves = [Constraint::Ratio(1, 2); 2];
+            let grid = Grid::from_slices(&halves, &halves)
+                .spacing(1)
+                .block(Block::bordered().title_str("dashboard"));
+            let area = frame.area();
+            grid.render_ref(area, frame.buffer_mut());
+            grid.for_each_cell(area, |r, c, cell| {
+                let title = rstui_core::format_inline!("tile {r},{c}");
+                frame.render_widget(Paragraph::plain(&title).block(Block::bordered()), cell);
+            });
         })
         .expect("TestBackend is infallible");
 

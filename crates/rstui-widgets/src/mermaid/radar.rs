@@ -31,7 +31,8 @@
 //! `graticule` are optional. Unparseable lines are skipped; a radar with no
 //! axes or no curve degrades to the shared honest placeholder.
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::Surface;
@@ -318,7 +319,13 @@ fn parse(src: &str) -> Radar {
 /// with a per-curve glyph plus a legend. All trig is the baked integer
 /// [`SIN1000`] table so the image is deterministic. No axes / no curve draws
 /// the shared placeholder; a tiny area clips cleanly rather than panicking.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let r = parse(src);
     if r.axes.is_empty() || r.curves.is_empty() {
         super::diagram_placeholder("radar", "no axes or curves", area, buf, base, theme);
@@ -514,7 +521,7 @@ mod tests {
     /// Renders `src` through the [`Mermaid`] widget into a fresh buffer and
     /// returns the glyphs as one newline-terminated line per row.
     fn lines(src: &str, w: u16, h: u16) -> String {
-        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        let mut buf = rstui_core::Buffer::empty(Rect::new(0, 0, w, h));
         Mermaid::new(src).render(buf.area(), &mut buf);
         let mut out = String::new();
         for y in 0..h {

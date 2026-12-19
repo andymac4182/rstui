@@ -276,7 +276,7 @@ impl State {
         );
 
         frame.render_widget(
-            Checkbox::new("Subscribe")
+            Checkbox::plain("Subscribe")
                 .checked(self.subscribe)
                 .focused(is(SUBSCRIBE))
                 .style(theme.body())
@@ -319,7 +319,7 @@ impl State {
         );
 
         frame.render_widget(
-            Button::new("  Submit  ")
+            Button::plain("  Submit  ")
                 .focused(is(SUBMIT))
                 .style(Style::new().fg(theme.text).bg(theme.surface))
                 .focus_style(Style::new().fg(theme.base).bg(theme.accent)),

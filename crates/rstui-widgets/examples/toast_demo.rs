@@ -37,14 +37,14 @@ fn main() {
         .draw(|frame| {
             // The working content the toasts float over — its glyphs must
             // not bleed through the opaque boxes.
-            let editor = Paragraph::new(
+            let editor = Paragraph::plain(
                 "fn main() {\n    let app = App::new();\n    app.run();\n}\n\n\
                  // … the rest of the editor buffer scrolls on underneath, \
                  proving each toast box clears its own region before drawing.",
             )
             .wrap(Wrap { trim: true })
             .style(Style::new().fg(Color::DarkGray))
-            .block(Block::bordered().title("src/main.rs"));
+            .block(Block::bordered().title_str("src/main.rs"));
             frame.render_widget(editor, frame.area());
 
             // The stack: newest (the error) flush to the top-right corner,

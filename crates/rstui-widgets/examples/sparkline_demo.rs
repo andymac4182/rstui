@@ -31,7 +31,7 @@ fn main() {
             // Auto-scaled to the largest sample. Sparkline is a leaf
             // adornment with no Block of its own (like StatusBar), so the
             // caller frames it: render the Block, draw into its inner area.
-            let frame_block = Block::bordered().title("req/s (auto)");
+            let frame_block = Block::bordered().title_str("req/s (auto)");
             let inner = frame_block.inner(auto);
             frame.render_widget(frame_block, auto);
             frame.render_widget(
@@ -43,7 +43,7 @@ fn main() {
             // clamps to a full block (no panic — the totality rule).
             let [label, trend] =
                 Layout::horizontal([Constraint::Length(8), Constraint::Fill(1)]).areas(capped);
-            frame.render_widget(Block::new().title("cap 16"), label);
+            frame.render_widget(Block::new().title_str("cap 16"), label);
             frame.render_widget(
                 Sparkline::new(&req_rate)
                     .max(Some(16))

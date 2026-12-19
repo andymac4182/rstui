@@ -36,6 +36,7 @@
 //! cargo run -p rstui-widgets --example candlestick_demo
 //! ```
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -111,7 +112,7 @@ impl Candle {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Candlestick<'a> {
-    candles: Vec<Candle>,
+    candles: Items<'a, Candle>,
     bounds: Option<[f64; 2]>,
     candle_width: u16,
     gap: u16,
@@ -124,7 +125,7 @@ pub struct Candlestick<'a> {
 impl Default for Candlestick<'_> {
     fn default() -> Self {
         Self {
-            candles: Vec::new(),
+            candles: Items::default(),
             bounds: None,
             // One-column candles with a one-column gap: the sensible default
             // that never visually merges adjacent bars (BarChart's reasoning).
@@ -147,7 +148,16 @@ impl<'a> Candlestick<'a> {
         I: IntoIterator<Item = Candle>,
     {
         Self {
-            candles: candles.into_iter().collect(),
+            candles: Items::Owned(candles.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared candles without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(candles: &'a [Candle]) -> Self {
+        Self {
+            candles: Items::Borrowed(candles),
             ..Self::default()
         }
     }

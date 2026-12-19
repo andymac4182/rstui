@@ -25,26 +25,26 @@ fn main() {
                     .areas(frame.area());
 
             let build = Card::new()
-                .title("build")
-                .header("status: passing")
-                .footer("[r] rerun")
+                .block(Block::bordered().title_str("build"))
+                .header_str("status: passing")
+                .footer_str("[r] rerun")
                 .header_style(Style::new().fg(Color::Black).bg(Color::Green));
             let build_body = build.inner(left);
             frame.render_widget(build, left);
             frame.render_widget(
-                Paragraph::new("42 tests\n0 failed").style(Style::new().fg(Color::DarkGray)),
+                Paragraph::plain("42 tests\n0 failed").style(Style::new().fg(Color::DarkGray)),
                 build_body,
             );
 
             let deploy = Card::new()
-                .block(Block::bordered().title("deploy"))
-                .header("status: blocked")
-                .footer("[d] deploy")
+                .block(Block::bordered().title_str("deploy"))
+                .header_str("status: blocked")
+                .footer_str("[d] deploy")
                 .header_style(Style::new().fg(Color::Black).bg(Color::Red));
             let deploy_body = deploy.inner(right);
             frame.render_widget(deploy, right);
             frame.render_widget(
-                Paragraph::new("waiting on\nbuild").style(Style::new().fg(Color::DarkGray)),
+                Paragraph::plain("waiting on\nbuild").style(Style::new().fg(Color::DarkGray)),
                 deploy_body,
             );
         })

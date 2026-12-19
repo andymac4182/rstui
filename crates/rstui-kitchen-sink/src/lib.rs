@@ -38,8 +38,8 @@ pub(crate) use rstui_keymap as keymap;
 use std::cell::{Cell, RefCell};
 
 use rstui_core::{
-    Buffer, Constraint, Event, KeyCode, KeyEvent, KeyModifiers, Layout, Margin, MouseButton,
-    MouseEventKind, Position, Rect, Selection, Size, Style, TextEdit, selected_text,
+    Constraint, Event, KeyCode, KeyEvent, KeyModifiers, Layout, Margin, MouseButton,
+    MouseEventKind, Position, Rect, Selection, Size, Style, TextEdit,
 };
 use rstui_runtime::{App, Cmd, Frame};
 use rstui_widgets::ToastLevel;
@@ -170,6 +170,10 @@ pub struct KitchenSink {
     screen_titles: Vec<rstui_core::Line<'static>>,
     header_text: RefCell<String>,
     footer: RefCell<Option<chrome::Footer>>,
+    // Only the active static panel stays in memory. The clock, selections
+    // and overlays live outside it. All input advances the content key.
+    content_revision: u64,
+    content_cache: rstui_core::WidgetCache<(u64, Screen, Pane, Theme)>,
     /// The sidebar cursor (may differ from [`screen`](Self::screen) until
     /// `Enter`).
     nav: usize,
@@ -194,6 +198,11 @@ pub struct KitchenSink {
     theme_restore: Option<(Theme, String)>,
     /// The live toast queue; [`update`](App::update) expires old entries.
     notices: Vec<Notice>,
+    // Prepared labels live only until their underlying settings change.
+    overlay_labels: chrome::OverlayLabels,
+    toast_labels: std::cell::OnceCell<Vec<rstui_widgets::ToastMessage<'static>>>,
+    /// Display labels, independent of the query and the palette's theme.
+    palette_labels: std::cell::OnceCell<Vec<rstui_core::Line<'static>>>,
     /// The command-palette query buffer (a real editable [`TextEdit`]).
     palette_query: TextEdit,
     /// The command-palette keyboard cursor.
@@ -202,7 +211,7 @@ pub struct KitchenSink {
     screens: ScreenState,
     /// The caller-owned text selection (ADR 0012 §P1): `update` mutates it
     /// from the mouse, `view` projects it as a highlight and reads it back
-    /// with [`selected_text`]. Coordinates are content-buffer cells.
+    /// with [`rstui_core::SelectionSpan::copy_into`]. Coordinates are content-buffer cells.
     selection: Selection,
     /// The cell the left button went down on, while it is still held.
     press: Option<Position>,
@@ -250,6 +259,17 @@ pub struct KitchenSink {
 }
 
 impl KitchenSink {
+    /// Labels in the same order as the interactive sidebar.
+    pub fn screen_labels() -> impl Iterator<Item = &'static str> {
+        Screen::ALL.into_iter().map(Screen::label)
+    }
+
+    /// Label of the visible content, independent of sidebar focus.
+    #[must_use]
+    pub fn active_screen(&self) -> &'static str {
+        self.screen.label()
+    }
+
     /// The app at startup `size`: the welcome screen, sidebar focused, the
     /// dark palette, no overlays, an empty toast queue.
     #[must_use]
@@ -267,6 +287,8 @@ impl KitchenSink {
                 .collect(),
             header_text: RefCell::new(String::with_capacity(64)),
             footer: RefCell::new(None),
+            content_revision: 0,
+            content_cache: rstui_core::WidgetCache::new(),
             nav: 0,
             pane: Pane::Sidebar,
             overlay: Overlay::None,
@@ -275,7 +297,10 @@ impl KitchenSink {
             theme_name: format!("rstui {}", Mode::Dark.label()),
             theme_picker: rstui_theme::ThemePickerState::new(),
             theme_restore: None,
-            notices: Vec::new(),
+            notices: Vec::with_capacity(4),
+            overlay_labels: chrome::OverlayLabels::default(),
+            toast_labels: std::cell::OnceCell::new(),
+            palette_labels: std::cell::OnceCell::new(),
             palette_query: TextEdit::new(),
             palette_row: 0,
             screens: ScreenState::new(),
@@ -330,6 +355,7 @@ impl KitchenSink {
     /// for free.
     #[must_use]
     pub fn with_theme(mut self, name_or_path: &str) -> Self {
+        self.overlay_labels = chrome::OverlayLabels::default();
         // A path (exists on disk) → user's own theme file; pick its default
         // theme, else the first. Otherwise treat it as a built-in name.
         let picked = if std::path::Path::new(name_or_path).is_file() {
@@ -399,6 +425,7 @@ impl KitchenSink {
     /// in-app drawer.
     #[must_use]
     pub fn with_keymap(mut self, name_or_path: &str) -> Self {
+        self.overlay_labels = chrome::OverlayLabels::default();
         if std::path::Path::new(name_or_path).is_file() {
             if let Ok(text) = std::fs::read_to_string(name_or_path) {
                 self.edit_keymap().load_overrides(&text);
@@ -411,6 +438,11 @@ impl KitchenSink {
 
     /// Raise a toast that will live ~40 ticks.
     pub(crate) fn notify(&mut self, level: ToastLevel, body: impl Into<String>) {
+        self.toast_labels.take();
+        // Only four notices are visible. Older ones also expire first.
+        if self.notices.len() == 4 {
+            self.notices.remove(0);
+        }
         self.notices.push(Notice {
             level,
             body: body.into(),
@@ -489,6 +521,7 @@ impl KitchenSink {
         }
         let text = self.clipboard.clone();
         if self.overlay == Overlay::Palette {
+            self.palette_row = 0;
             self.palette_query.insert_str(&text);
         } else if self.overlay == Overlay::None && self.pane == Pane::Content {
             self.screens.on_paste(self.screen, &text);
@@ -505,7 +538,7 @@ impl KitchenSink {
             Action::Help => self.overlay = Overlay::Help,
             Action::Palette => {
                 self.overlay = Overlay::Palette;
-                self.palette_query = TextEdit::new();
+                self.palette_query.clear();
                 self.palette_row = 0;
             }
             Action::Drawer => {
@@ -522,8 +555,7 @@ impl KitchenSink {
                 let idx = usize::from(n.saturating_sub(1));
                 if idx < Screen::ALL.len() {
                     self.nav = idx;
-                    self.screen = Screen::ALL[idx];
-                    self.pane = Pane::Content;
+                    self.open_selected();
                 }
             }
             Action::CycleKeymap => {
@@ -588,8 +620,7 @@ impl KitchenSink {
             let row = pos.y.saturating_sub(sidebar.y + 1) as usize;
             if let Some(i) = Screen::screen_at_row(row, offset) {
                 self.nav = i;
-                self.screen = Screen::ALL[i];
-                self.pane = Pane::Content;
+                self.open_selected();
             }
         } else {
             let content = self.content_rect();
@@ -613,6 +644,11 @@ impl KitchenSink {
     /// Commit the sidebar cursor: switch screens and hand focus to content.
     fn open_selected(&mut self) {
         self.screen = Screen::ALL[self.nav];
+        match self.screen {
+            Screen::A2ui => self.screens.a2ui.prepare(),
+            Screen::JsonRender => self.screens.json_render.prepare(),
+            _ => {}
+        }
         self.pane = Pane::Content;
     }
 
@@ -632,19 +668,19 @@ impl KitchenSink {
                 KeyCode::Down => {
                     self.palette_row = (self.palette_row + 1).min(
                         chrome::palette_matches(&self.palette_query)
-                            .len()
+                            .count()
                             .saturating_sub(1),
                     );
                 }
                 KeyCode::Enter => {
-                    let matches = chrome::palette_matches(&self.palette_query);
-                    if let Some(&idx) = matches.get(self.palette_row) {
-                        self.screen = Screen::ALL[idx];
+                    let selected =
+                        chrome::palette_matches(&self.palette_query).nth(self.palette_row);
+                    if let Some(idx) = selected {
                         self.nav = idx;
-                        self.pane = Pane::Content;
+                        self.open_selected();
                     }
                     self.overlay = Overlay::None;
-                    self.palette_query = TextEdit::new();
+                    self.palette_query.clear();
                     self.palette_row = 0;
                 }
                 KeyCode::Backspace => {
@@ -809,13 +845,29 @@ impl App for KitchenSink {
     }
 
     fn update(&mut self, message: Msg) -> Cmd<Msg> {
+        // A text drag projects a highlight over an unchanged panel. A
+        // card/event drag, in contrast, edits the panel itself.
+        let text_drag = matches!(message, Msg::MouseDrag(_)) && !self.screen_drag;
+        let palette_edit =
+            self.overlay == Overlay::Palette && matches!(message, Msg::Key(..) | Msg::Paste(_));
+        if !text_drag && !palette_edit && !matches!(message, Msg::Tick) {
+            self.content_revision = self.content_revision.wrapping_add(1);
+            self.overlay_labels = chrome::OverlayLabels::default();
+        }
         match message {
             Msg::Quit => return Cmd::quit(),
             Msg::Tick => {
                 self.tick = self.tick.wrapping_add(1);
                 let now = self.tick;
                 // Toasts live ~40 frames (~5s at 8fps).
-                self.notices.retain(|n| now.saturating_sub(n.born) < 40);
+                if self
+                    .notices
+                    .first()
+                    .is_some_and(|n| now.saturating_sub(n.born) >= 40)
+                {
+                    self.notices.retain(|n| now.saturating_sub(n.born) < 40);
+                    self.toast_labels.take();
+                }
                 // Drop a stale leader prefix so its armed hint doesn't
                 // linger. `now` is a frame counter; the keymap clock is
                 // honest milliseconds (~125 ms/frame at this 8 fps loop),
@@ -829,6 +881,7 @@ impl App for KitchenSink {
             Msg::Resized(_) => {}
             Msg::Paste(text) => {
                 if self.overlay == Overlay::Palette {
+                    self.palette_row = 0;
                     self.palette_query.insert_str(&text);
                 } else if self.pane == Pane::Content {
                     self.screens.on_paste(self.screen, &text);
@@ -861,7 +914,13 @@ impl App for KitchenSink {
                 let text_screen = self.overlay == Overlay::None
                     && self.pane == Pane::Content
                     && self.screen.is_text_entry();
-                self.keymaps.set_context(text_screen.then_some("text"));
+                // Bare Tab still resolves through the active keymap in a text
+                // pane unless a field editor owns focus traversal itself.
+                let shell_tab = code == KeyCode::Tab
+                    && mods == KeyModifiers::NONE
+                    && !(self.screen == Screen::Calendar && self.screens.calendar.editing());
+                self.keymaps
+                    .set_context((text_screen && !shell_tab).then_some("text"));
 
                 // Resolve through the *active* keymap + context (this also
                 // advances the leader-sequence state machine). The kitchen
@@ -1000,18 +1059,18 @@ impl App for KitchenSink {
                 } else if self.drag_moved && !self.selection.is_empty() {
                     // A real drag finished. `view` already extracted the
                     // covered text into `selected`.
-                    let txt = self.selected.borrow().clone();
-                    if txt.trim().is_empty() {
+                    if self.selected.borrow().trim().is_empty() {
                         self.clear_selection();
                     } else if self.screens.selection_auto_copy(self.screen) {
                         // Auto-copy containers (read-only renders): the
                         // selection *is* a copy — straight to the clipboard.
+                        let txt = self.selected.take();
                         self.do_copy(txt, "Copied");
                         self.clear_selection();
                     } else {
                         // Editable containers: keep the selection live so the
                         // user can Ctrl+C to copy or Ctrl+X to cut it.
-                        let n = txt.chars().count();
+                        let n = self.selected.borrow().chars().count();
                         self.notify(
                             ToastLevel::Info,
                             format!("Selected {n} chars — Ctrl+C copy · Ctrl+X cut"),
@@ -1046,13 +1105,35 @@ impl App for KitchenSink {
         // Record exactly what this frame lays out so the click/scroll
         // reducer hit-tests the real geometry, not a guessed size.
         self.geom.set(Self::compute_geom(area));
-        frame.buffer_mut().set_style(area, self.theme.screen());
+        // Each band owns its full background, including the sidebar
+        // and body panels. Painting the whole screen first is redundant.
         let [header, body, footer] = Self::shell_rows(area);
         let [sidebar, content] = Self::body_split(body);
 
         chrome::view_header(self, frame, header);
         chrome::view_sidebar(self, frame, sidebar);
-        chrome::view_content(self, frame, content);
+        if self.screen.cache_panel() {
+            // The landing page has no input-driven content of its own.
+            let revision = if self.screen == Screen::Welcome {
+                0
+            } else {
+                self.content_revision
+            };
+            let key = (revision, self.screen, self.pane, self.theme);
+            self.content_cache
+                .render_frame(key, content, frame, |layer| {
+                    chrome::view_content(self, layer, content);
+                });
+        } else {
+            chrome::view_content(self, frame, content);
+        }
+        self.screens.animate(
+            self.screen,
+            &self.theme,
+            self.tick,
+            frame,
+            screens::block_inner(content),
+        );
         // Project the selection over the freshly-drawn screen, then draw
         // overlays last so a modal/toast still sits above it.
         self.project_selection(frame);
@@ -1071,27 +1152,17 @@ impl KitchenSink {
     /// multi-row stream never grabs a neighbouring panel or the chrome.
     /// Reads the selection, never mutates it.
     fn project_selection(&self, frame: &mut Frame<'_>) {
-        let Some(cr) = self.sel_region.get().filter(|_| !self.selection.is_empty()) else {
-            self.selected.borrow_mut().clear();
+        let mut selected = self.selected.borrow_mut();
+        let (Some(panel), Some(span)) = (self.sel_region.get(), self.selection.span()) else {
+            selected.clear();
             return;
         };
         let buf = frame.buffer_mut();
-        // A sub-buffer at the *same absolute coords* as the container, so
-        // `selected_text`'s row-major stream is clipped to that panel, not
-        // the whole frame (no border/neighbour/chrome bleeds into a copy).
-        let mut sub = Buffer::empty(cr);
-        for p in cr.positions() {
-            if let Some(cell) = buf.get(p) {
-                sub.set_cell(p, cell.symbol, cell.style());
-            }
-        }
-        *self.selected.borrow_mut() = selected_text(&sub, &self.selection);
-        let sel_style = Style::new().fg(self.theme.base).bg(self.theme.accent);
-        for p in cr.positions() {
-            if self.selection.contains(p) {
-                if let Some(cell) = buf.get_mut(p) {
-                    cell.apply_style(sel_style);
-                }
+        span.copy_into(buf, panel, &mut selected);
+        let style = Style::new().fg(self.theme.base).bg(self.theme.accent);
+        for (y, columns) in span.rows(panel.intersection(buf.area())) {
+            for cell in buf.row_slice_mut(y, columns) {
+                cell.apply_style(style);
             }
         }
     }
@@ -1187,5 +1258,83 @@ impl KitchenSink {
     }
     pub(crate) fn screen_state(&self) -> &ScreenState {
         &self.screens
+    }
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+    use rstui_core::{Backend, Terminal, TestBackend};
+
+    fn compare_with_repaint(app: &KitchenSink, terminal: &mut Terminal<TestBackend>) {
+        terminal.draw(|f| app.view(f)).unwrap();
+        let size = terminal.backend().buffer().area();
+        // Start from a blank terminal to check both the cache key and the
+        // diff against the previous frame. Only the FPS header uses wall time.
+        app.content_cache.clear();
+        let mut fresh = Terminal::new(TestBackend::new(size.width, size.height)).unwrap();
+        fresh.draw(|f| app.view(f)).unwrap();
+        let left = terminal.backend();
+        let right = fresh.backend();
+        let width = usize::from(size.width);
+        for (i, (a, b)) in left
+            .buffer()
+            .cells()
+            .iter()
+            .zip(right.buffer().cells())
+            .enumerate()
+            .skip(width)
+        {
+            assert_eq!(a, b, "{:?} at ({}, {})", app.screen, i % width, i / width);
+        }
+        assert_eq!(left.cursor_visible(), right.cursor_visible());
+        if left.cursor_visible() {
+            assert_eq!(
+                terminal.backend_mut().cursor_position(),
+                fresh.backend_mut().cursor_position()
+            );
+        }
+    }
+
+    #[test]
+    fn tab_stays_inside_the_calendar_editor_until_dismissed() {
+        let mut app = KitchenSink::new(Size::new(140, 48));
+        app.nav = Screen::Calendar.index();
+        app.open_selected();
+        for code in [KeyCode::Char('n'), KeyCode::Tab] {
+            let _ = app.update(Msg::Key(code, KeyModifiers::NONE));
+        }
+        assert!(app.screens.calendar.editing());
+        assert_eq!(app.pane, Pane::Content);
+        for code in [KeyCode::Esc, KeyCode::Tab] {
+            let _ = app.update(Msg::Key(code, KeyModifiers::NONE));
+        }
+        assert!(!app.screens.calendar.editing());
+        assert_eq!(app.pane, Pane::Sidebar);
+    }
+
+    #[test]
+    fn replay_matches_new_paint_across_ticks_navigation_focus_and_theme() {
+        rstui_widgets::RenderCache::new().scope(|| {
+            let mut app = KitchenSink::new(Size::new(140, 48));
+            let mut terminal = Terminal::new(TestBackend::new(140, 48)).unwrap();
+            for screen in Screen::ALL {
+                app.nav = screen.index();
+                app.open_selected();
+                compare_with_repaint(&app, &mut terminal);
+                for msg in [
+                    Msg::Tick,
+                    Msg::Key(KeyCode::Down, KeyModifiers::NONE),
+                    Msg::Tick,
+                ] {
+                    let _ = app.update(msg);
+                    compare_with_repaint(&app, &mut terminal);
+                }
+                app.pane = Pane::Sidebar;
+                compare_with_repaint(&app, &mut terminal);
+                app.theme = Theme::new(app.theme.mode.toggled());
+                compare_with_repaint(&app, &mut terminal);
+            }
+        });
     }
 }

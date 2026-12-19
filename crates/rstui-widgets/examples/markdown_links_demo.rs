@@ -46,7 +46,7 @@ fn main() {
     // Mouse half: a click position resolves to a link via deterministic
     // geometry, then the same activation path.
     let area = Rect::new(0, 0, 56, 12);
-    let doc = Markdown::new(DOC).block(Block::bordered().title("links"));
+    let doc = Markdown::new(DOC).block(Block::bordered().title_str("links"));
     if let Some(first) = doc.link_regions(area).first() {
         let click = Position::new(first.rect.x, first.rect.y);
         let hit = doc
@@ -67,7 +67,7 @@ fn main() {
             frame.render_widget(
                 Markdown::new(DOC)
                     .focused_link(focused)
-                    .block(Block::bordered().title("links")),
+                    .block(Block::bordered().title_str("links")),
                 frame.area(),
             );
         })

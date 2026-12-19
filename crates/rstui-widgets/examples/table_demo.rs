@@ -17,6 +17,23 @@ use rstui_widgets::{Block, Row, Table};
 fn main() {
     let mut terminal = Terminal::new(TestBackend::new(54, 7)).expect("TestBackend is infallible");
 
+    let stages = [
+        Row::new(["init", "ok"]),
+        Row::new(["build", "ok"]),
+        Row::new(["deploy", "fail"]),
+    ];
+    let entries = [
+        Row::new(["0", "boot"]),
+        Row::new(["1", "load"]),
+        Row::new(["2", "serve"]),
+        Row::new(["3", "idle"]),
+    ];
+    let header = Row::new(["stage", "stat"]).style(
+        Style::new()
+            .fg(Color::Yellow)
+            .add_modifier(rstui_core::Modifier::BOLD),
+    );
+
     terminal
         .draw(|frame| {
             let [grid, log] =
@@ -26,42 +43,21 @@ fn main() {
             // A selectable data grid: caller-owned `selected` drives the bar,
             // a fixed header labels the Constraint-sized columns.
             frame.render_widget(
-                Table::new(
-                    [
-                        Row::new(["init", "ok"]),
-                        Row::new(["build", "ok"]),
-                        Row::new(["deploy", "fail"]),
-                    ],
-                    [Constraint::Fill(1), Constraint::Length(4)],
-                )
-                .header(
-                    Row::new(["stage", "stat"]).style(
-                        Style::new()
-                            .fg(Color::Yellow)
-                            .add_modifier(rstui_core::Modifier::BOLD),
-                    ),
-                )
-                .block(Block::bordered().title("pipeline"))
-                .highlight_symbol("> ")
-                .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan))
-                .selected(Some(2)),
+                Table::borrowed(&stages, &[Constraint::Fill(1), Constraint::Length(4)])
+                    .header_ref(&header)
+                    .block(Block::bordered().title_str("pipeline"))
+                    .highlight_symbol("> ")
+                    .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan))
+                    .selected(Some(2)),
                 grid,
             );
 
             // A scrolled, unselected log table: `offset` is just app state too.
             frame.render_widget(
-                Table::new(
-                    [
-                        Row::new(["0", "boot"]),
-                        Row::new(["1", "load"]),
-                        Row::new(["2", "serve"]),
-                        Row::new(["3", "idle"]),
-                    ],
-                    [Constraint::Length(2), Constraint::Fill(1)],
-                )
-                .block(Block::bordered().title("log"))
-                .style(Style::new().fg(Color::DarkGray))
-                .offset(2),
+                Table::borrowed(&entries, &[Constraint::Length(2), Constraint::Fill(1)])
+                    .block(Block::bordered().title_str("log"))
+                    .style(Style::new().fg(Color::DarkGray))
+                    .offset(2),
                 log,
             );
         })

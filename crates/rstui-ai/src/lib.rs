@@ -82,6 +82,7 @@ pub mod task;
 pub mod terminal_view;
 pub mod test_results;
 pub mod tool;
+pub mod transcript;
 pub mod web_console;
 
 // Crate-root re-exports of the public surface, the `rstui-widgets`
@@ -122,4 +123,5 @@ pub use task::{Task, TaskItem};
 pub use terminal_view::TerminalView;
 pub use test_results::{Summary, TestCase, TestResults, TestStatus, TestSuite};
 pub use tool::Tool;
+pub use transcript::Transcript;
 pub use web_console::{ConsoleLevel, ConsoleLog, WebConsole};

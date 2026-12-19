@@ -24,7 +24,7 @@ use rstui_core::{
 };
 use rstui_widgets::{
     Badge, BadgeLevel, Bar, BarChart, Block, Borders, Button, Gauge, Heatmap, Histogram,
-    HistogramBucket, LineChart, Markdown, Paragraph, PieChart, Series, Slice, Sparkline, Spinner,
+    HistogramBucket, LineChart, Markdown, Paragraph, PieChart, Slice, Sparkline, Spinner,
     StackedBar, StackedBarChart, Wrap,
 };
 
@@ -430,6 +430,7 @@ pub struct HitRect {
 #[derive(Debug, Clone, Default)]
 pub struct HitMap {
     rects: Vec<HitRect>,
+    used: usize,
 }
 
 impl HitMap {
@@ -439,21 +440,60 @@ impl HitMap {
         Self::default()
     }
 
+    /// Clear obsolete hits and reserve slots when a new model is projected.
+    /// Call from the reducer on model changes. Rendering a new tree can
+    /// also grow the map lazily without this call.
+    pub fn prepare(&mut self, root: &UiNode) {
+        self.clear();
+        root.visit_targets(&mut |id| {
+            if let Some(hit) = self.rects.get_mut(self.used) {
+                hit.id.reserve(id.len());
+            } else {
+                self.rects.push(HitRect {
+                    id: String::with_capacity(id.len()),
+                    area: Rect::default(),
+                });
+            }
+            self.used += 1;
+        });
+        self.used = 0;
+    }
+
     /// Clears the recorded rectangles (call before re-rendering).
     pub fn clear(&mut self) {
-        self.rects.clear();
+        // Keep the string capacities as well as the vector storage.
+        for hit in &mut self.rects[..self.used] {
+            hit.id.clear();
+        }
+        self.used = 0;
     }
 
     /// Records an interactive node's rectangle.
     pub fn push(&mut self, id: NodeId, area: Rect) {
-        self.rects.push(HitRect { id, area });
+        if self.used == self.rects.len() {
+            self.rects.push(HitRect { id, area });
+        } else {
+            self.rects[self.used] = HitRect { id, area };
+        }
+        self.used += 1;
+    }
+
+    fn record(&mut self, id: &str, area: Rect) {
+        if let Some(hit) = self.rects.get_mut(self.used) {
+            hit.id.clear();
+            hit.id.push_str(id);
+            hit.area = area;
+            self.used += 1;
+        } else {
+            self.push(id.to_owned(), area);
+        }
     }
 
     /// The id of the top-most interactive node containing `position`
     /// (last recorded wins — children draw after parents).
     #[must_use]
     pub fn at(&self, position: Position) -> Option<&str> {
-        self.rects
+        self.entries()
             .iter()
             .rev()
             .find(|hit| contains(hit.area, position))
@@ -468,7 +508,7 @@ impl HitMap {
     /// already-recorded rectangles (pure, ADR 0012 — no retained tree).
     #[must_use]
     pub fn entries(&self) -> &[HitRect] {
-        &self.rects
+        &self.rects[..self.used]
     }
 }
 
@@ -482,10 +522,40 @@ fn contains(area: Rect, position: Position) -> bool {
 }
 
 impl UiNode {
+    fn visit_targets(&self, visit: &mut impl FnMut(&str)) {
+        match self {
+            Self::Column { children, .. } | Self::Row { children, .. } | Self::Stack(children) => {
+                for node in children {
+                    node.visit_targets(visit);
+                }
+            }
+            Self::Card { child, .. } | Self::Scroll { child, .. } => child.visit_targets(visit),
+            Self::Button {
+                id,
+                disabled: false,
+                ..
+            }
+            | Self::Checkbox { id, .. }
+            | Self::Link { id, .. }
+            | Self::TextField { id, .. } => visit(id),
+            _ => {}
+        }
+    }
+
     /// Draws the node into `area` of `buf`, recording every interactive
     /// descendant's rectangle into `hits`. Total: a zero/oversized area
     /// or empty content is a safe no-op.
     pub fn render(&self, area: Rect, buf: &mut Buffer, hits: &mut HitMap) {
+        self.paint(area, buf, &mut |id, rect| hits.record(id, rect));
+    }
+
+    /// Paints a preview without allocating or recording interactive rectangles.
+    /// Parsing, chart preparation or large layouts may still need storage.
+    pub fn render_read_only(&self, area: Rect, buf: &mut Buffer) {
+        self.paint(area, buf, &mut |_, _| {});
+    }
+
+    fn paint(&self, area: Rect, buf: &mut Buffer, hits: &mut dyn FnMut(&str, Rect)) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -518,40 +588,64 @@ impl UiNode {
             ),
             Self::Stack(children) => {
                 for child in children {
-                    child.render(area, buf, hits);
+                    child.paint(area, buf, hits);
                 }
             }
             Self::Card { title, child } => {
                 let mut block = Block::default().borders(Borders::ALL);
                 if let Some(text) = title {
-                    block = block.title(text.as_str());
+                    block = block.title_str(text);
                 }
                 let inner = block.inner(area);
                 block.render(area, buf);
-                child.render(inner, buf, hits);
+                child.paint(inner, buf, hits);
             }
             Self::Scroll { child, offset } => {
-                // A pure clip: render the child shifted up by `offset`
-                // rows into a scratch then blit (kept simple + total).
-                let mut scratch = Buffer::empty(Rect::new(
-                    0,
-                    0,
-                    area.width,
-                    area.height.saturating_add(*offset).max(1),
-                ));
-                child.render(scratch.area(), &mut scratch, &mut HitMap::new());
-                for row in 0..area.height {
-                    let src = row.saturating_add(*offset);
-                    for col in 0..area.width {
-                        if let Some(cell) = scratch.get(Position::new(col, src)).cloned() {
-                            if let Some(slot) =
-                                buf.get_mut(Position::new(area.x + col, area.y + row))
-                            {
-                                *slot = cell;
-                            }
-                        }
-                    }
+                // Rebase the scratch viewport. Even a deep scroll only
+                // needs storage for the visible cells.
+                #[derive(Default)]
+                struct Window(Option<Buffer>);
+                let visible = buf.area().intersection(area);
+                if visible.is_empty() {
+                    return;
                 }
+                let src = Rect::new(
+                    visible.x - area.x,
+                    offset.saturating_add(visible.y - area.y),
+                    visible.width,
+                    visible.height,
+                );
+                if src.is_empty() {
+                    return;
+                }
+                let full = Rect::new(0, 0, area.width, area.height.saturating_add(*offset));
+                rstui_widgets::RenderCache::with_scratch(|window: &mut Window| {
+                    let scratch = match &mut window.0 {
+                        Some(buf) => {
+                            buf.reset_area(src);
+                            buf
+                        }
+                        slot @ None => slot.insert(Buffer::empty(src)),
+                    };
+                    child.paint(full, scratch, &mut |id, rect| {
+                        let hit = rect.intersection(src);
+                        if !hit.is_empty() {
+                            hits(
+                                id,
+                                Rect::new(
+                                    visible.x + (hit.x - src.x),
+                                    visible.y + (hit.y - src.y),
+                                    hit.width,
+                                    hit.height,
+                                ),
+                            );
+                        }
+                    });
+                    buf.blit(scratch, src, visible.position());
+                    if src.area() > 1_048_576 {
+                        window.0 = None;
+                    }
+                });
             }
             Self::Divider { vertical, label } => render_divider(*vertical, label, area, buf),
             Self::Spacer => {}
@@ -562,18 +656,15 @@ impl UiNode {
                 wrap,
             } => {
                 let base = variant.style();
-                let line = Line::from(
+                Paragraph::render_runs(
                     spans
                         .iter()
-                        .map(|(text, style)| Span::styled(text.clone(), base.patch(*style)))
-                        .collect::<Vec<_>>(),
-                )
-                .alignment(*align);
-                let mut paragraph = Paragraph::new(line);
-                if *wrap {
-                    paragraph = paragraph.wrap(Wrap { trim: false });
-                }
-                paragraph.render(area, buf);
+                        .map(|(text, style)| (text.as_str(), base.patch(*style))),
+                    *align,
+                    wrap.then_some(Wrap { trim: false }),
+                    area,
+                    buf,
+                );
             }
             Self::Markdown(source) => Markdown::new(source.as_str()).render(area, buf),
             Self::Button {
@@ -590,12 +681,12 @@ impl UiNode {
                 if *disabled {
                     style = style.add_modifier(Modifier::DIM);
                 }
-                Button::new(label.as_str())
+                Button::plain(label)
                     .style(style)
                     .focused(*focused && !*disabled)
                     .render(area, buf);
                 if !*disabled {
-                    hits.push(id.clone(), area);
+                    hits(id, area);
                 }
             }
             Self::Link {
@@ -611,10 +702,15 @@ impl UiNode {
                 if *focused {
                     style = style.add_modifier(Modifier::REVERSED);
                 }
-                Paragraph::new(Line::from(Span::styled(text.clone(), style))).render(area, buf);
-                hits.push(id.clone(), area);
+                Line::render_spans(
+                    &[Span::styled(text.as_str(), style)],
+                    area,
+                    buf,
+                    Style::new(),
+                );
+                hits(id, area);
             }
-            Self::Badge { label, severity } => Badge::new(Line::from(label.as_str()))
+            Self::Badge { label, severity } => Badge::plain(label)
                 .level(severity.badge_level())
                 .render(area, buf),
             Self::Gauge { ratio, label } => {
@@ -625,23 +721,33 @@ impl UiNode {
                 gauge.render(area, buf);
             }
             Self::Spinner { tick, label } => {
-                let columns =
-                    Layout::horizontal([Constraint::Length(1), Constraint::Min(0)]).split(area);
+                let columns: [Rect; 2] =
+                    Layout::horizontal([Constraint::Length(1), Constraint::Min(0)]).areas(area);
                 Spinner::new()
                     .tick(usize::try_from(*tick).unwrap_or(usize::MAX))
                     .render(columns[0], buf);
                 if let Some(text) = label {
-                    Paragraph::new(Line::from(format!(" {text}"))).render(columns[1], buf);
+                    Line::render_spans(
+                        &[Span::raw(" "), Span::raw(text.as_str())],
+                        columns[1],
+                        buf,
+                        Style::new(),
+                    );
                 }
             }
             Self::KeyValue(rows) => render_key_value(rows, area, buf),
             Self::StatusLine { severity, text } => {
                 let (glyph, color) = severity.marker();
-                Paragraph::new(Line::from(vec![
-                    Span::styled(format!("{glyph} "), Style::new().fg(color)),
-                    Span::raw(text.clone()),
-                ]))
-                .render(area, buf);
+                Line::render_spans(
+                    &[
+                        Span::styled(glyph, Style::new().fg(color)),
+                        Span::styled(" ", Style::new().fg(color)),
+                        Span::raw(text.as_str()),
+                    ],
+                    area,
+                    buf,
+                    Style::new(),
+                );
             }
             Self::TextField {
                 id,
@@ -651,13 +757,7 @@ impl UiNode {
                 masked,
                 focused,
             } => {
-                let shown = if value.is_empty() {
-                    placeholder.clone()
-                } else if *masked {
-                    "•".repeat(value.chars().count())
-                } else {
-                    value.clone()
-                };
+                let shown = if value.is_empty() { placeholder } else { value };
                 let mut style = Style::new();
                 if *focused {
                     style = style.add_modifier(Modifier::REVERSED);
@@ -668,15 +768,22 @@ impl UiNode {
                 } else {
                     style
                 };
-                Paragraph::new(Line::from(vec![
-                    Span::styled(
-                        format!("{label}: "),
-                        Style::new().add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(shown, value_style),
-                ]))
-                .render(area, buf);
-                hits.push(id.clone(), area);
+                let bold = Style::new().add_modifier(Modifier::BOLD);
+                let hidden = *masked && !dim;
+                let bullets = if hidden {
+                    value.chars().take(area.width.into()).count()
+                } else {
+                    0
+                };
+                let runs = [
+                    (label.as_str(), bold),
+                    (": ", bold),
+                    (if hidden { "" } else { shown.as_str() }, value_style),
+                ]
+                .into_iter()
+                .chain(std::iter::repeat_n(("•", value_style), bullets));
+                Paragraph::render_runs(runs, Alignment::Left, None, area, buf);
+                hits(id, area);
             }
             Self::Checkbox {
                 id,
@@ -689,36 +796,40 @@ impl UiNode {
                 if *focused {
                     style = style.add_modifier(Modifier::REVERSED);
                 }
-                Paragraph::new(Line::from(Span::styled(format!("{glyph} {label}"), style)))
-                    .render(area, buf);
-                hits.push(id.clone(), area);
+                Line::render_spans(
+                    &[
+                        Span::styled(glyph, style),
+                        Span::styled(" ", style),
+                        Span::styled(label.as_str(), style),
+                    ],
+                    area,
+                    buf,
+                    Style::new(),
+                );
+                hits(id, area);
             }
             Self::Media { kind, alt } => {
-                let text = if alt.is_empty() {
-                    format!("[{kind}]")
-                } else {
-                    format!("[{kind}: {alt}]")
-                };
-                Paragraph::new(Line::from(Span::styled(
-                    text,
-                    Style::new().add_modifier(Modifier::DIM),
-                )))
-                .render(area, buf);
+                let dim = Style::new().add_modifier(Modifier::DIM);
+                let colon = if alt.is_empty() { "" } else { ": " };
+                Line::render_spans(
+                    &["[", kind.as_str(), colon, alt.as_str(), "]"].map(|s| Span::styled(s, dim)),
+                    area,
+                    buf,
+                    Style::new(),
+                );
             }
             Self::Chart {
                 kind, series, cols, ..
             } => render_chart(*kind, series, *cols, area, buf),
             Self::Placeholder(what) => {
-                let text = if what.is_empty() {
-                    "[unsupported]".to_owned()
-                } else {
-                    format!("[unsupported: {what}]")
-                };
-                Paragraph::new(Line::from(Span::styled(
-                    text,
-                    Style::new().fg(Color::Red).add_modifier(Modifier::DIM),
-                )))
-                .render(area, buf);
+                let dim = Style::new().fg(Color::Red).add_modifier(Modifier::DIM);
+                let colon = if what.is_empty() { "" } else { ": " };
+                Line::render_spans(
+                    &["[unsupported", colon, what.as_str(), "]"].map(|s| Span::styled(s, dim)),
+                    area,
+                    buf,
+                    Style::new(),
+                );
             }
         }
     }
@@ -732,7 +843,7 @@ impl UiNode {
         direction: Direction,
         area: Rect,
         buf: &mut Buffer,
-        hits: &mut HitMap,
+        hits: &mut dyn FnMut(&str, Rect),
     ) {
         if children.is_empty() {
             return;
@@ -740,11 +851,16 @@ impl UiNode {
         // Equal-share layout is the total, predictable default; richer
         // justify/weight handling is a deliberate later additive (the
         // ADR 0012 "start minimal, total" rule).
-        let constraints = vec![Constraint::Ratio(1, children.len() as u32); children.len()];
-        let slots = Layout::new(direction, constraints).split(area);
-        for (child, slot) in children.iter().zip(slots.iter()) {
-            child.render(*slot, buf, hits);
-        }
+        let constraints =
+            std::iter::repeat_n(Constraint::Ratio(1, children.len() as u32), children.len());
+        let mut children = children.iter();
+        rstui_widgets::RenderCache::with_scratch(|scratch: &mut rstui_core::LayoutScratch| {
+            scratch.for_each_rect(direction, area, 0, constraints, |slot| {
+                if let Some(child) = children.next() {
+                    child.paint(slot, buf, hits);
+                }
+            });
+        });
     }
 
     /// The single-line plain-text projection of this node (for a
@@ -805,7 +921,7 @@ impl UiNode {
             }
             Self::Scroll { child, .. } => u32::from(child.measure_height(width)),
             Self::Markdown(source) => {
-                Markdown::new(source.as_str()).lines(width).len().max(1) as u32
+                Markdown::new(source.as_str()).line_count(width).max(1) as u32
             }
             Self::Text { spans, .. } => {
                 let text: String = spans.iter().map(|(run, _)| run.as_str()).collect();
@@ -837,13 +953,16 @@ fn render_divider(vertical: bool, label: &Option<String>, area: Rect, buf: &mut 
         }
         return;
     }
-    let rule: String = "─".repeat(area.width as usize);
-    buf.set_str(Position::new(area.x, area.y), &rule, style);
+    for cell in buf.row_slice_mut(area.y, area.x..area.right()) {
+        cell.symbol = '─';
+        cell.apply_style(style);
+    }
     if let Some(text) = label {
         if !text.is_empty() && area.width as usize > text.len() + 2 {
-            buf.set_str(
-                Position::new(area.x + 1, area.y),
-                &format!(" {text} "),
+            Line::render_spans(
+                &[Span::raw(" "), Span::raw(text.as_str()), Span::raw(" ")],
+                Rect::new(area.x + 1, area.y, area.width - 1, 1),
+                buf,
                 Style::new(),
             );
         }
@@ -861,14 +980,37 @@ fn render_key_value(rows: &[KeyValueRow], area: Rect, buf: &mut Buffer) {
         if index as u16 >= area.height {
             break;
         }
-        let line = Line::from(vec![
-            Span::styled(
-                format!("{:<key_width$}  ", row.key),
-                Style::new().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(row.value.clone()),
-        ]);
-        Paragraph::new(line).render(Rect::new(area.x, area.y + index as u16, area.width, 1), buf);
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        let pad = key_width.saturating_sub(row.key.chars().count()) + 2;
+        let runs = std::iter::once((row.key.as_str(), bold))
+            .chain(std::iter::repeat_n((" ", bold), pad))
+            .chain([(row.value.as_str(), Style::new())]);
+        Paragraph::render_runs(
+            runs,
+            Alignment::Left,
+            None,
+            Rect::new(area.x, area.y + index as u16, area.width, 1),
+            buf,
+        );
+    }
+}
+
+// Refill the currently visible projection from source data every time. No
+// hashed identities, stale pixels, or references to the source survive.
+// Keep existing nested label and segment capacity across shrinking inputs.
+fn with_values<T: Default + 'static>(len: usize, retain: bool, draw: impl FnOnce(&mut [T])) {
+    #[derive(Default)]
+    struct Values<T>(Vec<T>);
+    let fill = |storage: &mut Values<T>| {
+        if storage.0.len() < len {
+            storage.0.resize_with(len, T::default);
+        }
+        draw(&mut storage.0[..len]);
+    };
+    if retain && len <= 4096 {
+        rstui_widgets::RenderCache::with_scratch(fill);
+    } else {
+        fill(&mut Values::default());
     }
 }
 
@@ -891,7 +1033,50 @@ fn render_chart(
     if area.width == 0 || area.height == 0 || series.is_empty() {
         return;
     }
-    let label_at = |s: &ChartSeries, i: usize| s.labels.get(i).cloned().unwrap_or_default();
+    let first = &series[0];
+    let points = &first.points;
+    let count = points.len();
+    // Numeric charts can read the original sample slices directly. They do
+    // not use the categorical normalization below.
+    match kind {
+        ChartKind::Line | ChartKind::Area => {
+            LineChart::default().render_series(
+                area,
+                buf,
+                series.iter().map(|s| {
+                    (
+                        s.name.as_str(),
+                        s.points.as_slice(),
+                        Style::new().fg(s.color),
+                    )
+                }),
+            );
+            return;
+        }
+        ChartKind::Scatter => {
+            rstui_widgets::ScatterPlot::default().render_series(
+                area,
+                buf,
+                series
+                    .iter()
+                    .map(|s| rstui_widgets::scatter_plot::Series::new(&s.points, s.color)),
+            );
+            return;
+        }
+        ChartKind::Heatmap => {
+            with_values(count, true, |values: &mut [f64]| {
+                for (cell, point) in values.iter_mut().zip(points) {
+                    *cell = point.1;
+                }
+                Heatmap::new(values, cols.max(1)).render(area, buf);
+            });
+            return;
+        }
+        _ => {}
+    }
+    let label_at = |i| first.labels.get(i).map_or("", String::as_str);
+    let small_labels = || first.labels.iter().all(|s| s.len() <= 256);
+
     // The categorical widgets take `u64`; a naive `y as u64` truncates
     // every fractional / normalized value (0.42 → 0), so a real agent's
     // percentage/ratio series rendered BLANK. Scale relative to the
@@ -928,87 +1113,84 @@ fn render_chart(
         .unwrap_or(1)
     };
     match kind {
-        ChartKind::Bar => {
-            let s0 = &series[0];
-            let bars: Vec<Bar> = s0
-                .points
-                .iter()
-                .enumerate()
-                .map(|(i, &(_, y))| Bar::new(scale(y), label_at(s0, i)))
-                .collect();
-            BarChart::new(bars)
-                .bar_width(bar_w(&s0.labels))
-                .bar_style(Style::new().fg(s0.color))
+        ChartKind::Bar => with_values(count, small_labels(), |bars: &mut [Bar<'static>]| {
+            for (i, bar) in bars.iter_mut().enumerate() {
+                bar.value = scale(points[i].1);
+                bar.label.set_plain(label_at(i));
+            }
+            BarChart::from_slice(bars)
+                .bar_width(bar_w(&first.labels))
+                .bar_style(Style::new().fg(first.color))
                 .render(area, buf);
-        }
-        ChartKind::Line | ChartKind::Area => {
-            let lines: Vec<Series> = series
-                .iter()
-                .map(|s| Series::new(s.name.clone(), &s.points).style(Style::new().fg(s.color)))
-                .collect();
-            LineChart::new(&lines).render(area, buf);
-        }
-        ChartKind::Sparkline => {
-            let data: Vec<u64> = series[0].points.iter().map(|&(_, y)| scale(y)).collect();
-            Sparkline::new(&data).render(area, buf);
-        }
+        }),
+        ChartKind::Sparkline => with_values(count, true, |values: &mut [u64]| {
+            for (value, point) in values.iter_mut().zip(points) {
+                *value = scale(point.1);
+            }
+            Sparkline::new(values).render(area, buf);
+        }),
         ChartKind::Pie => {
-            // One slice per series (the projector models each slice as a
-            // single-point series so it can assign a cycled palette
-            // colour); fall back to the first series' points.
-            let slices: Vec<Slice> = if series.len() > 1 {
-                series
-                    .iter()
-                    .map(|s| {
-                        let v = s.points.first().map_or(0.0, |&(_, y)| y);
-                        Slice::new(scale(v), s.color, s.name.clone())
-                    })
-                    .collect()
+            let multi = series.len() > 1;
+            let small = if multi {
+                series.iter().all(|s| s.name.len() <= 256)
             } else {
-                let s0 = &series[0];
-                s0.points
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &(_, y))| Slice::new(scale(y), s0.color, label_at(s0, i)))
-                    .collect()
+                small_labels()
             };
-            PieChart::new(slices).render(area, buf);
+            with_values(
+                if multi { series.len() } else { count },
+                small,
+                |slices: &mut [Slice<'static>]| {
+                    for (i, slice) in slices.iter_mut().enumerate() {
+                        let (value, color, label) = if multi {
+                            let s = &series[i];
+                            (
+                                s.points.first().map_or(0., |p| p.1),
+                                s.color,
+                                s.name.as_str(),
+                            )
+                        } else {
+                            (points[i].1, first.color, label_at(i))
+                        };
+                        slice.value = scale(value);
+                        slice.color = color;
+                        slice.label.set_plain(label);
+                    }
+                    PieChart::from_slice(slices).render(area, buf);
+                },
+            );
         }
-        ChartKind::Scatter => {
-            let pts: Vec<Vec<(f64, f64)>> = series.iter().map(|s| s.points.clone()).collect();
-            let sc: Vec<rstui_widgets::scatter_plot::Series> = series
-                .iter()
-                .zip(&pts)
-                .map(|(s, p)| rstui_widgets::scatter_plot::Series::new(p, s.color))
-                .collect();
-            rstui_widgets::ScatterPlot::new(sc).render(area, buf);
-        }
-        ChartKind::Histogram => {
-            let s0 = &series[0];
-            let buckets: Vec<HistogramBucket> = s0
-                .points
-                .iter()
-                .enumerate()
-                .map(|(i, &(_, y))| HistogramBucket::new(scale(y), label_at(s0, i)))
-                .collect();
-            Histogram::new(&buckets).render(area, buf);
-        }
+        ChartKind::Histogram => with_values(
+            count,
+            small_labels(),
+            |buckets: &mut [HistogramBucket<'static>]| {
+                for (i, bucket) in buckets.iter_mut().enumerate() {
+                    bucket.count = scale(points[i].1);
+                    bucket.label.set_plain(label_at(i));
+                }
+                Histogram::new(buckets).render(area, buf);
+            },
+        ),
         ChartKind::StackedBar => {
             let n = series.iter().map(|s| s.points.len()).max().unwrap_or(0);
-            let bars: Vec<StackedBar> = (0..n)
-                .map(|i| {
-                    let segments: Vec<(u64, Color)> = series
-                        .iter()
-                        .map(|s| (s.points.get(i).map_or(0, |&(_, y)| scale(y)), s.color))
-                        .collect();
-                    StackedBar::new(label_at(&series[0], i), segments)
-                })
-                .collect();
-            StackedBarChart::new(bars).render(area, buf);
+            with_values(
+                n,
+                series.len() <= 64 && small_labels(),
+                |bars: &mut [StackedBar<'static>]| {
+                    for (i, bar) in bars.iter_mut().enumerate() {
+                        bar.label.set_plain(label_at(i));
+                        bar.segments.clear();
+                        bar.segments.extend(
+                            series.iter().map(|s| {
+                                (s.points.get(i).map_or(0, |point| scale(point.1)), s.color)
+                            }),
+                        );
+                    }
+                    StackedBarChart::from_slice(bars).render(area, buf);
+                },
+            );
         }
-        ChartKind::Heatmap => {
-            let values: Vec<f64> = series[0].points.iter().map(|&(_, y)| y).collect();
-            Heatmap::new(&values, cols.max(1)).render(area, buf);
+        ChartKind::Line | ChartKind::Scatter | ChartKind::Area | ChartKind::Heatmap => {
+            unreachable!("numeric charts handled before scaling")
         }
     }
 }
@@ -1022,6 +1204,51 @@ mod tests {
         let mut hits = HitMap::new();
         node.render(buf.area(), &mut buf, &mut hits);
         (buf, hits)
+    }
+
+    #[test]
+    fn clipped_scroll_matches_full_paint_and_translates_hit_rectangles() {
+        let child = UiNode::Column {
+            justify: Justify::Start,
+            align: CrossAlign::Stretch,
+            children: (0..8)
+                .map(|i| UiNode::Button {
+                    id: format!("id{i}"),
+                    label: format!("Button {i}"),
+                    primary: i % 2 == 1,
+                    disabled: i == 5,
+                    focused: i == 3,
+                })
+                .collect(),
+        };
+        let area = Rect::new(4, 8, 24, 6);
+        let mut hits = HitMap::new();
+        hits.prepare(&child);
+        assert!(hits.entries().is_empty());
+        for offset in [0, 1, 5, 16, 24, 99, 60_000] {
+            let scroll = UiNode::Scroll {
+                child: Box::new(child.clone()),
+                offset,
+            };
+            let (full, oracle_hits) = render_to(&child, 24, 6 + offset);
+            for clip in [area, Rect::new(10, 9, 16, 4), Rect::new(15, 13, 6, 2)] {
+                let mut actual = Buffer::empty(clip);
+                hits.clear();
+                scroll.render(area, &mut actual, &mut hits);
+                for y in clip.top()..clip.bottom() {
+                    for x in clip.left()..clip.right() {
+                        let p = Position::new(x, y);
+                        if !area.contains(p) {
+                            assert_eq!(hits.at(p), None);
+                            continue;
+                        }
+                        let q = Position::new(x - area.x, y - area.y + offset);
+                        assert_eq!(actual.get(p), full.get(q), "offset {offset}, {p:?}");
+                        assert_eq!(hits.at(p), oracle_hits.at(q));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

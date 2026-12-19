@@ -1,10 +1,9 @@
 # Kitchen sink
 
-`rstui-kitchen-sink` is one interactive full-screen app that exercises **every
-widget** across its screens — a widget tour, app-experience scenes, and an
-OpenTelemetry observability suite — with live keyboard + mouse, theming,
-overlays and animation. It is the fastest way to *see* the whole library, and a
-full-scale worked example of the [composition model](composition.md).
+`rstui-kitchen-sink` is an interactive full-screen showcase of the
+[composition model](composition.md) with keyboard and mouse control,
+theming, overlays, charts and animation. For a working app with a
+virtual table and persistence, see the [inbox](building-apps.md).
 
 ```sh
 cargo run  -p rstui-kitchen-sink     # live, on your terminal
@@ -47,10 +46,10 @@ on the right while you write or scroll on the left. Narrowing the window
 hides the second pane until there is space again.
 
 The [reducer](../crates/rstui-kitchen-sink/examples/chat/main.rs) indexes
-channels by ID. Each channel keeps 64 recent messages in a preallocated
-ring. Posts contain up to 110 UTF-8 bytes. On a 64-bit build the 640,000
-post slots take about 83 MiB, plus channel names and indexes. When full,
-each ring evicts its oldest post. The clock carries fractional messages
+channels by ID. Each channel keeps 128 recent messages in a preallocated
+ring. Posts contain up to 110 UTF-8 bytes. On a 64-bit build the 1,280,000
+post slots take about 146 MiB, plus channel names and indexes. When full,
+each ring evicts its oldest post. At 400×120 a pane displays 113 posts. The clock carries fractional messages
 across ticks and limits each update to 4,096 messages after a stall.
 Search runs when the query changes. The [view](../crates/rstui-kitchen-sink/examples/chat/view.rs)
 draws only the visible channels and messages. When the preview, latest
@@ -75,6 +74,9 @@ To capture the walkthrough, build the release example and run
 
 The `frame_rate` example opens Rich Text → Markdown and alternates 32
 down and 32 up steps. It keeps the navigation rail and status bars visible.
+The Markdown panel owns its background and uses `.opaque(true)` with a
+caller-owned cache. The visible area moves by one line per step. The
+outer shell fills each panel once and still draws the header and footer.
 The example requests a 1 ms tick. The interactive tour keeps its own cadence.
 Press any key to end a terminal run early.
 
@@ -92,37 +94,61 @@ default to 284×92. Set `RSTUI_BENCH_SIZE=400x120` for a denser grid.
 
 ## It is just an `App`
 
-The kitchen sink follows the exact model the rest of the docs describe:
+The model owns the active screen, sidebar cursor, focused pane, overlay,
+theme, animation clock and each screen's interactive state. The runtime
+maps events to messages and calls `update`. Its timer drives `Msg::Tick`.
+The live terminal and headless `Harness` run the same reducer and view.
 
-- A `KitchenSink` model owns everything — `size`, the active `screen`, the
-  sidebar cursor, the focused `pane`, the open `overlay`, the animation
-  `tick`, the `theme`, the toast queue, the palette query, and each screen's
-  interactive state.
-- `on_event` maps input to a `Msg`; `update` is the only mutation point and
-  returns `Cmd::tick` to keep animation going; `view` is a pure projection.
-- It runs **two ways from one reducer**: live via
-  `rstui_crossterm::run_app` (alternate screen, raw mode, mouse/focus
-  capture, panic-safe restore) and headless via `Harness` with scripted
-  input (its CI tests). Same app, no changes — the rstui guarantee.
+The [shell](../crates/rstui-kitchen-sink/src/lib.rs) paints a header,
+navigation rail, content, footer and overlays. A panel with stable
+content can reuse a [cached frame](core-reference.md#caching-an-opaque-panel).
+The chat typing indicator, music visualizer and animated analytics charts
+paint over the cached parts each tick. A live table or log paints the
+visible records directly.
 
-## The nine screens
+## Screens
+
+Use number keys for the first nine screens. Open the command palette
+with `:` from the sidebar. An exact label takes priority over partial
+matches in other screen titles. For example, typing `calendar` and pressing
+Enter opens Calendar even though Data Display mentions calendars.
 
 | # | Screen | Widgets it shows |
 |---|--------|------------------|
 | 1 | Welcome | the global keymap + styled `Paragraph` |
-| 2 | Forms | `Input`, `Editor`, `Checkbox`, `Radio`, `Switch`, `Slider`, `Button`, `Form` |
+| 2 | Forms & Input | `Input`, `Editor`, `Checkbox`, `Radio`, `Switch`, `Slider`, `Button`, `Form` |
 | 3 | Navigation | `List`, `Table`, `Tree`, `Menu`, `Tabs`, `Pagination`, `Stepper` |
-| 4 | Data | `BarChart`, `Gauge`, `Calendar`, `Diff`, `DescriptionList`, `Accordion` |
+| 4 | Data Display | `BarChart`, `Gauge`, `Calendar`, `Diff`, `DescriptionList`, `Accordion` |
 | 5 | Feedback | `Alert`, `Badge`, `Spinner`, `Skeleton`, `Tooltip`, `Popover` |
 | 6 | Containers | `Block`, `Card`, `Grid`, `SplitPane`, `Divider`, `Align`, `ScrollView`, `Scrollbar` |
 | 7 | Rich Text | `Paragraph`, `Markdown` (its §10 **embeds** a `Mermaid` flowchart + a `Structurizr` C4 model inline via `Markdown::diagrams`), `Mermaid`, `Structurizr` (C4), `JsonCanvas` (explicit placement) |
 | 8 | Colour Lab | ANSI / 256-indexed / RGB truecolor / modifiers |
 | 9 | Data Grid | `DataTable` — sort, filter, group, virtualized scroll, mouse hit-testing, in-cell editing |
+| 10 | Big Grid | `VirtualGrid` generates visible cells in a 1,000,000 × 100 grid. Try `End` and `PgUp`. |
+| 11 | Chat | Channels, threads and a composer. Use [Campfire](#chat) for high traffic. |
+| 12 | Mail | Mailboxes, messages and a reading pane |
+| 13 | Files | Tree navigation, file listing and preview |
+| 14 | Dashboard | Indicators, charts and an activity feed |
+| 15 | Music Player | Playlist, seek controls and a live visualizer |
+| 16 | Code Editor | Editor tabs, text buffer and problems |
+| 17 | Settings | Categories and live preferences |
+| 18 | Sign In | Input fields and validation |
+| 19 | Kanban Board | Move cards between columns by keyboard or drag |
+| 20 | Calendar | Day, week, month, year and agenda views with an event editor |
+| 21 | Live Logs | Filter a rolling history of 600 records. `PgUp` pauses the tail and `End` rejoins it. |
+| 22 | Observability | Service metrics, charts and errors |
+| 23 | Metrics | Time series, distribution and heatmap |
+| 24 | Traces | Waterfall, flame graph and attributes |
+| 25 | Analytics | Scatter, radar, box, candlestick, treemap and Sankey charts |
+| 26 | A2UI | Edit an agent UI document alongside its rendered output |
+| 27 | json-render | Edit a flat specification alongside its rendered output |
 
-The global shell (`chrome.rs`) wraps every screen: a header (brand, title,
-theme + animation tick), a `Sidebar` rail, a `StatusBar` footer, and the
-overlay stack (`HelpOverlay`, `CommandPalette`, `Drawer`, quit `Modal`,
-`Toast` queue).
+The global shell (`chrome.rs`) draws a header, a `Sidebar` rail, a
+`StatusBar` footer and an overlay stack (`HelpOverlay`, `CommandPalette`,
+`Drawer`, quit `Modal` and `Toast` queue). The header reserves room for the
+live frame rate, theme and animation tick. On compact grids it uses the
+screen's short label when there is room. Below 48 columns it hides the
+meter so the title can stay readable.
 
 ## The Calendar experience
 
@@ -217,7 +243,7 @@ buffer. Being editor screens they are `is_text_entry` (they own every
 char key, so `:` types into the buffer) — `Ctrl/⌘+K` opens the command
 palette from *any* screen including these (it is bound in the keymap's
 `Capture::Text` context, ADR 0020, so you are never trapped in an
-editor). They are palette-only, so they carry app-scale coverage in
+editor). They have app-scale coverage in
 `crates/rstui-kitchen-sink/tests/experiences.rs` plus the real-binary
 `vhs/e2e/agent-ui.{tape,expect}` gate (`cargo xtask record e2e --check`).
 
@@ -226,12 +252,12 @@ editor). They are palette-only, so they carry app-scale coverage in
 | Key(s) | Action |
 |--------|--------|
 | `1`–`9` | Jump straight to a screen |
-| `Tab` | Toggle focus between the sidebar and the content pane |
+| `Tab` | Switch between sidebar and content. Inside the calendar editor, move to the next field. |
 | `↑ ↓ ← →` | Navigate (sidebar selection or per-widget) |
 | `Enter` / `Space` | Activate / toggle / confirm |
 | `f` | Traces screen: toggle the span waterfall ⇄ flame graph |
 | `s` `o` `c` `/` `e` `G` | Data Grid: sort · group · collapse · filter · edit cell · `G` opens the modal group/sort config panel (`[` `]` pick the active column) |
-| `:` | Command palette — type to filter, `Enter` to jump |
+| `:` | Filter commands, then press `Enter` to jump. Use `Ctrl+K` or `⌘K` in a text-entry screen. |
 | `?` | Help overlay — the **live** keymap (reverse-looked-up, follows remaps) |
 | `g`, or `?`→`k` | Settings drawer — the keymap manager, the shared [`KeymapView`](widgets/overlays-and-control.md#keymapview) widget (capture-to-rebind, disable, theme). `?`→`k` is the universal gateway, the same two keystrokes in every rstui app |
 | `F2` | Cycle keymap: Default → Vim → opencode-style Leader |
@@ -272,6 +298,11 @@ every number key lands on the right screen, the palette filters, the drawer
 toggles, `q`→`y` quits, ticks + resize keep it running. The
 [VHS e2e smoke](recording.md#the-end-to-end-regression-gate) complements these
 by driving the *real* crossterm binary through the same kind of script.
+
+Run `cargo bench -p rstui-kitchen-sink --bench gallery` for the
+[400×120 allocation checks](component-performance.md#composed-screens).
+The rendering tests visit the whole palette and compare replayed panels
+with blank-terminal repaints after input, focus changes and theme swaps.
 
 See also: [Architecture](architecture.md) · [Component library](widgets/README.md)
 · [`docs/composition.md`](composition.md).

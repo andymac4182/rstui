@@ -53,18 +53,9 @@
 //!   exact stand-in. Recorded in
 //!   [ADR 0008](https://github.com/andymac4182/rstui/blob/main/docs/adr/0008-async-command-executor.md).
 //!
-//! Still deferred, not stubbed:
-//!
-//! - **No bounded thread pool.** [`run_threaded`] spawns one `std::thread` per
-//!   command (Bubble Tea's per-goroutine model). A pool is a possible later
-//!   refinement; the `Send + 'static` bound already makes it non-breaking.
-//! - **No `async`/tokio path.** The threaded executor is dependency-free; an
-//!   `EventStream`-based async runtime remains a separable future, and the
-//!   synchronous loop never depends on it.
-//! - **No panic hook here.** Restoring the terminal on panic is the backend
-//!   guard's `Drop`; making the panic *message* visible (and the
-//!   termination-signal restore) is the app shell's policy
-//!   (`rstui_crossterm::run_app`), a distinct concern in the backend crate.
+//! [`run_pooled`] starts workers as needed and holds delayed commands in
+//! one deadline queue. The optional `async` feature provides a Tokio loop.
+//! Terminal restoration and panic hooks belong to the backend shell.
 //!
 //! # Example
 //!
@@ -129,7 +120,8 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Condvar, Mutex};
+mod pool;
+use pool::PooledCommandExecutor;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -216,30 +208,43 @@ pub(crate) fn settle<A: App>(
     budget: usize,
     exec: &mut dyn CommandExecutor<A::Message>,
 ) -> Settled {
-    // Breadth-first: a command's messages are folded in order, and each
-    // resulting command is appended, so ordering is deterministic.
-    let mut pending = VecDeque::new();
-    let mut quit = false;
-    cmd.dispatch(exec, |m| pending.push_back(m), || quit = true);
-    if quit {
-        return Settled::Quit;
+    if cmd.is_empty() {
+        return Settled::Running;
     }
-
+    // Keep the first reply inline, even across a chain of follow-ups.
+    // Only concurrent siblings need an overflow queue.
+    let mut first = None;
+    let mut pending = VecDeque::new();
     let mut steps = 0usize;
-    while let Some(message) = pending.pop_front() {
+    let mut next = cmd;
+    loop {
+        let mut quit = false;
+        next.dispatch(
+            exec,
+            |m| {
+                if first.is_none() {
+                    first = Some(m);
+                } else {
+                    pending.push_back(m);
+                }
+            },
+            || quit = true,
+        );
+        if quit {
+            return Settled::Quit;
+        }
+        let Some(message) = first.take() else {
+            return Settled::Running;
+        };
+        first = pending.pop_front();
         steps += 1;
         assert!(
             steps <= budget,
             "rstui-runtime: command loop exceeded {budget} steps without \
              settling; an update/perform cycle is producing messages without end"
         );
-        let next = app.update(message);
-        next.dispatch(exec, |m| pending.push_back(m), || quit = true);
-        if quit {
-            return Settled::Quit;
-        }
+        next = app.update(message);
     }
-    Settled::Running
 }
 
 /// Folds one `message` and any commands it cascades, returning whether the app
@@ -315,7 +320,7 @@ fn until_next_multiple(period: Duration) -> Duration {
 /// from both methods is what tells [`settle`] the message is *not* folded this
 /// turn — it re-enters the loop later as a fresh `update`.
 pub(crate) struct ThreadCommandExecutor<M> {
-    sender: mpsc::Sender<M>,
+    sender: mpsc::Sender<thread::Result<M>>,
 }
 
 impl<M: Send + 'static> CommandExecutor<M> for ThreadCommandExecutor<M> {
@@ -324,7 +329,7 @@ impl<M: Send + 'static> CommandExecutor<M> for ThreadCommandExecutor<M> {
         thread::spawn(move || {
             // The receiver is gone only once the loop has stopped; a failed
             // send then is the correct, silent outcome (nothing awaits it).
-            let _ = sender.send(work());
+            let _ = sender.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)));
         });
         None
     }
@@ -343,149 +348,9 @@ impl<M: Send + 'static> CommandExecutor<M> for ThreadCommandExecutor<M> {
                 delay
             };
             thread::sleep(wait);
-            let _ = sender.send(work());
+            let _ = sender.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)));
         });
         None
-    }
-}
-
-/// One unit of pooled work: a boxed closure that computes a command's message
-/// and sends it on the result channel. Type-erased so a single queue carries
-/// every command regardless of `M`.
-type PoolJob = Box<dyn FnOnce() + Send + 'static>;
-
-/// The pool's shared state: the pending-job queue plus a `closed` flag, behind
-/// one `Mutex` (so the worker wait-predicate is a single lock) with a
-/// [`Condvar`] workers park on. Textbook dependency-free pool — no crossbeam,
-/// no external channel.
-struct PoolShared {
-    /// `(queue, closed)`. `closed` is set on executor drop so idle workers
-    /// stop waiting and exit once the queue drains.
-    state: Mutex<(VecDeque<PoolJob>, bool)>,
-    /// Signalled on every push and on close, so a parked worker re-checks.
-    available: Condvar,
-}
-
-impl PoolShared {
-    /// Pushes a job and wakes one worker.
-    fn submit(&self, job: PoolJob) {
-        // A poisoned lock means a worker panicked mid-job; recover the guard
-        // and keep scheduling rather than poisoning the whole UI.
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.0.push_back(job);
-        drop(guard);
-        self.available.notify_one();
-    }
-}
-
-/// Runs jobs until the pool is closed *and* drained. One per worker thread.
-fn pool_worker(shared: &Arc<PoolShared>) {
-    loop {
-        let job = {
-            let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                if let Some(job) = guard.0.pop_front() {
-                    break Some(job);
-                }
-                if guard.1 {
-                    break None; // closed and empty: this worker is done.
-                }
-                guard = shared
-                    .available
-                    .wait(guard)
-                    .unwrap_or_else(|e| e.into_inner());
-            }
-        };
-        match job {
-            Some(job) => job(),
-            None => return,
-        }
-    }
-}
-
-/// A bounded-concurrency off-loop [`CommandExecutor`]: a fixed pool of
-/// `std::thread` workers drains a shared queue, so command-heavy apps cannot
-/// explode the thread count the way [`ThreadCommandExecutor`]'s spawn-per-
-/// command model can.
-///
-/// [`perform`](Cmd::perform) work is enqueued and runs on the next free
-/// worker. A [`tick`](Cmd::tick)/[`every`](Cmd::every) timer is **not** run on
-/// a worker — that would tie a pool thread up sleeping — instead a tiny
-/// dedicated thread does the (mostly idle) wait and then enqueues the real
-/// `work()` onto the pool, so the bound applies to *active work* concurrency,
-/// not to idle timers. Like [`ThreadCommandExecutor`] it returns `None`
-/// (the message arrives later on the result channel) and bounds threads, not
-/// queue depth: a flood enqueues quickly and the workers drain it at the pool
-/// width. Result ordering is not guaranteed (same as the unbounded executor).
-pub(crate) struct PooledCommandExecutor<M> {
-    sender: mpsc::Sender<M>,
-    shared: Arc<PoolShared>,
-}
-
-impl<M: Send + 'static> PooledCommandExecutor<M> {
-    /// Builds the executor and spawns `workers` detached worker threads.
-    fn new(sender: mpsc::Sender<M>, workers: NonZeroUsize) -> Self {
-        let shared = Arc::new(PoolShared {
-            state: Mutex::new((VecDeque::new(), false)),
-            available: Condvar::new(),
-        });
-        for i in 0..workers.get() {
-            let shared = Arc::clone(&shared);
-            // Detached, like `ThreadCommandExecutor`'s threads: they exit
-            // promptly once `Drop` closes the pool, so they are not leaked
-            // across repeated `run_pooled` calls in one process.
-            let _ = thread::Builder::new()
-                .name(format!("rstui-cmd-pool-{i}"))
-                .spawn(move || pool_worker(&shared));
-        }
-        Self { sender, shared }
-    }
-}
-
-impl<M: Send + 'static> CommandExecutor<M> for PooledCommandExecutor<M> {
-    fn perform(&mut self, work: Box<dyn FnOnce() -> M + Send + 'static>) -> Option<M> {
-        let sender = self.sender.clone();
-        self.shared.submit(Box::new(move || {
-            let _ = sender.send(work());
-        }));
-        None
-    }
-
-    fn timer(
-        &mut self,
-        delay: Duration,
-        aligned: bool,
-        work: Box<dyn FnOnce() -> M + Send + 'static>,
-    ) -> Option<M> {
-        let sender = self.sender.clone();
-        let shared = Arc::clone(&self.shared);
-        // The sleep gets its own ephemeral thread so it never occupies a pool
-        // worker; only the post-delay `work()` is pooled.
-        thread::spawn(move || {
-            let wait = if aligned {
-                until_next_multiple(delay)
-            } else {
-                delay
-            };
-            thread::sleep(wait);
-            shared.submit(Box::new(move || {
-                let _ = sender.send(work());
-            }));
-        });
-        None
-    }
-}
-
-impl<M> Drop for PooledCommandExecutor<M> {
-    fn drop(&mut self) {
-        // Close the pool and wake every worker so idle ones exit once the
-        // queue drains. Detached, so this returns without waiting on a slow
-        // in-flight job (its result send then fails silently — the loop is
-        // gone — exactly as for `ThreadCommandExecutor`).
-        if let Ok(mut guard) = self.shared.state.lock() {
-            guard.1 = true;
-        }
-        self.shared.available.notify_all();
     }
 }
 
@@ -827,20 +692,17 @@ where
 }
 
 /// Runs `app` like [`run_threaded`], but performs commands on a **bounded
-/// pool** of exactly `workers` threads instead of one thread per command.
+/// pool** of up to `workers` threads, started on demand.
 ///
-/// Identical semantics to [`run_threaded`] (off-loop commands, the same
-/// reducer, stops on [`Cmd::quit`](crate::Cmd::quit)/error) — only the
-/// executor differs. Prefer this when an app can fire many commands at once
-/// (a file manager loading hundreds of entries, a fan-out of requests): the
-/// thread count is capped at `workers` instead of growing with command volume.
-/// For the typical handful of background tasks, [`run_threaded`]'s spawn-per-
-/// command model is simpler and never queues behind a busy worker; this trades
-/// that for a hard concurrency bound. Timers do not consume a worker — a tiny
-/// dedicated thread does the wait and then enqueues the work onto the pool.
+/// The event loop keeps delayed jobs in a deadline queue. With no active
+/// workers it can wait for input or the next timer. An unbounded read
+/// returning end-of-input then ends the run. On exit, scheduled timers
+/// are cancelled and submitted jobs finish in the background.
 ///
-/// `workers` is a [`NonZeroUsize`] so "zero workers" (a pool that never makes
-/// progress) is unrepresentable rather than a runtime panic.
+/// Worker count bounds concurrent commands. Queue depth is unbounded.
+/// Use a bounded feed for streams and avoid blocking one command on another
+/// queued behind it. Completion order is unspecified. A panic in a
+/// command is propagated to the calling thread when its result is read.
 ///
 /// # Errors
 ///
@@ -1103,7 +965,7 @@ fn run_core<A, B, S>(
     backend: B,
     events: &mut S,
     exec: &mut dyn CommandExecutor<A::Message>,
-    results: Option<&Receiver<A::Message>>,
+    results: Option<&Receiver<thread::Result<A::Message>>>,
     mut observer: Option<&mut dyn FrameObserver>,
 ) -> Result<A, RunError<B::Error, S::Error>>
 where
@@ -1135,16 +997,32 @@ where
         // breadth-first through the same `update`/`settle`, then repaint once
         // (like the input arm). Inline mode has no channel and skips this — it
         // is byte-for-byte the pre-async loop.
+        let mut more_results = false;
         if let Some(rx) = results {
-            let mut drained_any = false;
-            while let Ok(message) = rx.try_recv() {
-                drained_any = true;
+            let mut count = 0;
+            let mut started = None;
+            while let Ok(result) = rx.try_recv() {
+                let message = match result {
+                    Ok(message) => message,
+                    // Propagate failures on the owning loop. Otherwise a
+                    // lost result could leave the app awaiting it forever.
+                    Err(payload) => std::panic::resume_unwind(payload),
+                };
+                let start = started.get_or_insert_with(Instant::now);
+                exec.received();
+                count += 1;
                 if step(&mut app, message, exec) == Settled::Quit {
                     running = false;
                     break;
                 }
+                // Give input and tick deadlines a turn even if producers
+                // keep the result channel continuously non-empty.
+                if count == COALESCE_LIMIT || start.elapsed() >= COALESCE_TIME_BUDGET {
+                    more_results = true;
+                    break;
+                }
             }
-            if drained_any {
+            if count > 0 {
                 render(&mut terminal, &app).map_err(RunError::Backend)?;
             }
             if !running {
@@ -1162,16 +1040,14 @@ where
         }
         let tick_wait =
             ticker.map(|(_, deadline)| deadline.saturating_duration_since(Instant::now()));
-        let timeout = if results.is_some() {
-            // Never block unbounded: a result may arrive with no input/tick, so
-            // wake at least every `COMMAND_POLL_INTERVAL` to drain it.
-            Some(
-                tick_wait
-                    .unwrap_or(COMMAND_POLL_INTERVAL)
-                    .min(COMMAND_POLL_INTERVAL),
-            )
+        let commands = results.and_then(|_| exec.poll_delay());
+        let timeout = if more_results {
+            Some(Duration::ZERO)
         } else {
-            tick_wait
+            match (tick_wait, commands) {
+                (Some(tick), Some(cmd)) => Some(tick.min(cmd)),
+                _ => tick_wait.or(commands),
+            }
         };
 
         match events.poll_event(timeout).map_err(RunError::Input)? {
@@ -1318,14 +1194,10 @@ where
                         render(&mut terminal, &app).map_err(RunError::Backend)?;
                     }
                 }
-                // No tick rate and `Ok(None)`. Inline: an *unbounded* wait
-                // ended => input exhausted for good, stop (terminal closed /
-                // scripted source drained). Threaded: this was only the
-                // bounded command-drain wakeup, never EOF — loop and drain the
-                // channel. A threaded app stops via `Cmd::quit`/error, exactly
-                // as a ticking app does (ADR 0006/0007).
+                // An unbounded wait returning None is end-of-input.
+                // A timed wait can expire just to dispatch a due command.
                 None => {
-                    if results.is_none() {
+                    if timeout.is_none() {
                         running = false;
                     }
                 }
@@ -1763,6 +1635,39 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_result_backlog_yields_to_input() {
+        struct Updates(usize);
+        impl App for Updates {
+            type Message = bool;
+            fn on_event(&self, _: Event) -> Option<bool> {
+                Some(true)
+            }
+            fn update(&mut self, quit: bool) -> Cmd<bool> {
+                if quit {
+                    return Cmd::quit();
+                }
+                self.0 += 1;
+                Cmd::none()
+            }
+            fn view(&self, _: &mut rstui_core::Frame<'_>) {}
+        }
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..COALESCE_LIMIT * 2 {
+            tx.send(Ok(false)).unwrap();
+        }
+        let app = run_core(
+            Updates(0),
+            TestBackend::new(2, 1),
+            &mut TestEventSource::with_events([key('q')]),
+            &mut InlineExecutor,
+            Some(&rx),
+            None,
+        )
+        .unwrap();
+        assert!((1..=COALESCE_LIMIT).contains(&app.0));
+    }
+
+    #[test]
     fn run_pooled_drains_a_command_flood_with_a_small_fixed_pool() {
         // A burst of 64 off-loop performs through a pool of only 2 workers:
         // every result must still fold (the pool drains the queue at width 2),
@@ -1804,10 +1709,8 @@ mod tests {
 
     #[test]
     fn run_pooled_runs_a_timer_without_starving_its_single_worker() {
-        // One worker and a `Cmd::tick`: if the timer's sleep ran *on* the pool
-        // worker it could starve the follow-up perform. The timer thread is
-        // separate, so both the tick and the perform it schedules complete and
-        // the app quits — a deterministic outcome on a width-1 pool.
+        // A delayed command becomes ready on the event loop. A single
+        // worker executes both the timer and its follow-up command.
         #[derive(Default)]
         struct Timed {
             ticked: bool,

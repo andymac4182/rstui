@@ -485,7 +485,7 @@ fn draw_transition(
 pub(crate) fn render(
     src: &str,
     area: rstui_core::Rect,
-    buf: &mut rstui_core::Buffer,
+    buf: &mut dyn crate::raster_cache::Target,
     base: rstui_core::Style,
     theme: &super::MermaidTheme,
 ) {

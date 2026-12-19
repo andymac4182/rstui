@@ -37,57 +37,53 @@ fn main() {
 
             // Throughput up is good → green delta.
             frame.render_widget(
-                StatPanel::new("12.4k")
-                    .caption("Requests/s")
-                    .delta("+3%")
+                StatPanel::plain("12.4k", "Requests/s")
+                    .delta_str("+3%")
                     .trend(Trend::Up)
                     .sparkline(&req_series)
                     .value_style(Style::new().fg(Color::White))
                     .trend_style(Style::new().fg(Color::Green))
                     .spark_style(Style::new().fg(Color::DarkGray))
-                    .block(Block::bordered().title("throughput")),
+                    .block(Block::bordered().title_str("throughput")),
                 reqs,
             );
 
             // Error rate down is good → green delta on a Down trend.
             frame.render_widget(
-                StatPanel::new("0.42%")
-                    .caption("Error rate")
-                    .delta("-0.1%")
+                StatPanel::plain("0.42%", "Error rate")
+                    .delta_str("-0.1%")
                     .trend(Trend::Down)
                     .sparkline(&err_series)
                     .value_style(Style::new().fg(Color::White))
                     .trend_style(Style::new().fg(Color::Green))
                     .spark_style(Style::new().fg(Color::DarkGray))
-                    .block(Block::bordered().title("errors")),
+                    .block(Block::bordered().title_str("errors")),
                 errs,
             );
 
             // Latency up is bad → red delta.
             frame.render_widget(
-                StatPanel::new("182 ms")
-                    .caption("p99 latency")
-                    .delta("+9 ms")
+                StatPanel::plain("182 ms", "p99 latency")
+                    .delta_str("+9 ms")
                     .trend(Trend::Up)
                     .sparkline(&p99_series)
                     .value_style(Style::new().fg(Color::White))
                     .trend_style(Style::new().fg(Color::Red))
                     .spark_style(Style::new().fg(Color::DarkGray))
-                    .block(Block::bordered().title("p99")),
+                    .block(Block::bordered().title_str("p99")),
                 p99,
             );
 
             // Uptime flat → grey delta.
             frame.render_widget(
-                StatPanel::new("99.98%")
-                    .caption("Uptime")
-                    .delta("0")
+                StatPanel::plain("99.98%", "Uptime")
+                    .delta_str("0")
                     .trend(Trend::Flat)
                     .sparkline(&up_series)
                     .value_style(Style::new().fg(Color::White))
                     .trend_style(Style::new().fg(Color::Gray))
                     .spark_style(Style::new().fg(Color::DarkGray))
-                    .block(Block::bordered().title("uptime")),
+                    .block(Block::bordered().title_str("uptime")),
                 uptime,
             );
         })

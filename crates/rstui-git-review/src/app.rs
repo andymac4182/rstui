@@ -2,26 +2,25 @@
 //! pure projection of it, `update` is the only mutator, and every `git`
 //! invocation is a [`Cmd::perform`] effect that runs off the render loop.
 //!
-//! Layout/diff/graph/filter are all plain caller-owned model state the pure
-//! `view` reads; the scroll/offsets are pure functions of the selection and
-//! the caret (no stored offsets, no interior mutability) — only the diff's
-//! vertical scroll is genuine independent user state.
+//! The reducer owns scroll offsets and the filtered history index.
+//! Rendering records pane geometry for hit testing and scroll clamping.
 
 use std::cell::Cell;
+use std::fmt::Write;
 use std::path::PathBuf;
 
 use rstui_core::{
-    Constraint, DocSelection, Event, Frame, History, KeyCode, KeyEvent, KeyModifiers, Layout, Line,
-    MouseButton, MouseEventKind, Position, Query, Rect, SelKind, Span, Style, TextArea,
+    Constraint, DocSelection, Event, Frame, History, InlineText, KeyCode, KeyEvent, KeyModifiers,
+    Layout, Line, MouseButton, MouseEventKind, Position, Query, Rect, SelKind, Span, Style,
+    TextArea, format_inline,
 };
 use rstui_keymap::{Action, Capture, Chord, Dispatch, Keymap, Keymaps};
 use rstui_runtime::{App, Cmd};
-// ADR 0024: the code-editing widgets moved to `rstui-code`; the general
-// chrome stays in `rstui-widgets`. git-review's behaviour is unchanged — it
-// keeps lexing with the dependency-free Tier-0 `syntax::line_overlay`.
+// The editor uses the lightweight line lexer. The patch view caches
+// tree-sitter overlays and prepared rows independently.
 use rstui_code::{
-    Changeset, Diff, DiffSyntaxCache, Editor, Language, LineNumberGutter, Outline, SymbolKind,
-    outline, syntax,
+    Changeset, Diff, DiffCache, DiffSyntaxCache, Editor, Language, LineNumberGutter, Outline,
+    SymbolKind, outline, syntax,
 };
 use rstui_widgets::{
     Block, BorderType, HelpEntry, HelpOverlay, KeymapRow, KeymapView, List, Paragraph, RowState,
@@ -176,20 +175,18 @@ pub struct GitReview {
     rev: Option<String>,
     /// `git log` rows (commit + connector rows, newest first).
     rows: Vec<crate::LogRow>,
+    /// Filtered commit ordinals mapped to physical log rows.
+    visible: Vec<usize>,
     /// Selected commit *ordinal* within the currently visible (filtered) set.
     sel: usize,
     branch: String,
     /// The selected commit's patch text (empty while a load is in flight).
     diff: String,
-    /// Caller-owned read-through memo of the review pane's Tier-1
-    /// (tree-sitter) overlay (ADR 0025 / ADR 0012 §P1). The review `Diff` is
-    /// rebuilt every frame with `.tree_sitter(true)`, which otherwise
-    /// re-parses the *whole patch* with tree-sitter on every scroll
-    /// keystroke; the map is a pure function of `(self.diff, theme)`, so this
-    /// makes the first frame for a commit a miss and every later scroll frame
-    /// an `O(1)` hit. Cleared when `self.diff` is replaced (commit change /
-    /// reload) to stay strictly bounded across a long review session.
+    /// Keep only the current patch's grammar overlays and visual rows.
     diff_syntax_cache: DiffSyntaxCache,
+    diff_layout: DiffCache,
+    diff_lines: usize,
+    diff_language: Language,
     /// The sha `diff`/`files` belong to, so a stale async result is ignored.
     detail_for: Option<String>,
     /// Vertical scroll of the diff (now `usize`: `Diff::scroll` widened so
@@ -220,6 +217,8 @@ pub struct GitReview {
     geom: Cell<Option<Geom>>,
     /// Case-insensitive commit filter (empty = show everything).
     filter: String,
+    // Reuse the folded query across filter keystrokes.
+    folded_filter: String,
     /// The filter input row currently owns the keyboard.
     filtering: bool,
     editor: TextArea,
@@ -335,10 +334,14 @@ impl GitReview {
             repo: config.repo,
             rev: config.rev,
             rows: Vec::new(),
+            visible: Vec::new(),
             sel: 0,
             branch: "?".to_owned(),
             diff: String::new(),
             diff_syntax_cache: DiffSyntaxCache::new(),
+            diff_layout: DiffCache::new(),
+            diff_lines: 0,
+            diff_language: Language::Unknown,
             detail_for: None,
             diff_scroll: 0,
             diff_col: 0,
@@ -353,6 +356,7 @@ impl GitReview {
             resizing: false,
             geom: Cell::new(None),
             filter: String::new(),
+            folded_filter: String::new(),
             filtering: false,
             editor: TextArea::new(),
             edit_path: None,
@@ -397,35 +401,48 @@ impl GitReview {
         self
     }
 
-    /// Does `c` match the active filter (case-insensitive, any of
-    /// sha/short/subject/author/date)?
-    fn matches(&self, c: &Commit) -> bool {
-        if self.filter.is_empty() {
-            return true;
+    /// Rebuild the projection only on a filter or log change. Graph
+    /// connectors have no ordinal and never become selection targets.
+    fn reindex(&mut self) {
+        self.visible.clear();
+        self.folded_filter.clear();
+        if self.filter.is_ascii() {
+            self.folded_filter.push_str(&self.filter);
+            self.folded_filter.make_ascii_lowercase();
+        } else {
+            self.folded_filter = self.filter.to_lowercase();
         }
-        let q = self.filter.to_lowercase();
-        c.short.to_lowercase().contains(&q)
-            || c.sha.to_lowercase().contains(&q)
-            || c.subject.to_lowercase().contains(&q)
-            || c.author.to_lowercase().contains(&q)
-            || c.date.contains(&q)
+        let q = self.folded_filter.as_str();
+        let matches = |label: &str| {
+            if label.is_ascii() {
+                label
+                    .as_bytes()
+                    .windows(q.len())
+                    .any(|part| part.eq_ignore_ascii_case(q.as_bytes()))
+            } else {
+                // Keep the standard library's contextual Unicode rules.
+                label.to_lowercase().contains(q)
+            }
+        };
+        for (i, row) in self.rows.iter().enumerate() {
+            if let Some(c) = &row.commit {
+                if q.is_empty()
+                    || matches(&c.short)
+                    || matches(&c.sha)
+                    || matches(&c.subject)
+                    || matches(&c.author)
+                    || c.date.contains(q)
+                {
+                    self.visible.push(i);
+                }
+            }
+        }
+        self.sel = self.sel.min(self.visible.len().saturating_sub(1));
     }
 
-    /// Row indices of the visible commits (commit rows passing the filter),
-    /// in display order — the spine every selection/nav computation uses.
-    fn visible(&self) -> Vec<usize> {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.commit.as_ref().is_some_and(|c| self.matches(c)))
-            .map(|(i, _)| i)
-            .collect()
-    }
-
-    /// The currently selected commit, if any.
     fn current(&self) -> Option<&Commit> {
-        let vis = self.visible();
-        vis.get(self.sel)
+        self.visible
+            .get(self.sel)
             .and_then(|&i| self.rows[i].commit.as_ref())
     }
 
@@ -447,6 +464,8 @@ impl GitReview {
         // wholesale content replacement — the key alone already guarantees
         // correctness, this just frees the old patch's overlays).
         self.diff_syntax_cache.clear();
+        self.diff_layout.clear();
+        self.diff_lines = 0;
         self.files.clear();
         self.diff_scroll = 0;
         let Some(sha) = self.current().map(|c| c.sha.clone()) else {
@@ -473,7 +492,7 @@ impl GitReview {
     /// Move the commit selection by `delta` (over the visible set) and
     /// reload its detail.
     fn select(&mut self, delta: isize) -> Cmd<Msg> {
-        let n = self.visible().len();
+        let n = self.visible.len();
         if n == 0 {
             return Cmd::none();
         }
@@ -485,12 +504,15 @@ impl GitReview {
         self.reload_detail()
     }
 
-    /// Re-clamp the selection after the visible set changed (a filter edit)
-    /// and reload the now-selected commit.
+    /// Keep the prepared patch or its in-flight request while the same
+    /// commit is selected. A filter edit need not start two Git processes.
     fn after_filter_change(&mut self) -> Cmd<Msg> {
-        let n = self.visible().len();
-        self.sel = if n == 0 { 0 } else { self.sel.min(n - 1) };
-        self.reload_detail()
+        self.reindex();
+        if self.current().map(|c| c.sha.as_str()) == self.detail_for.as_deref() {
+            Cmd::none()
+        } else {
+            self.reload_detail()
+        }
     }
 
     /// Handle one key press given the current mode/overlay.
@@ -578,7 +600,9 @@ impl GitReview {
             }
             FILTER => {
                 self.filtering = true;
-                self.status = "filter: type to narrow · Enter keep · Esc clear".to_owned();
+                self.status.clear();
+                self.status
+                    .push_str("filter: type to narrow · Enter keep · Esc clear");
             }
             FOCUS => {
                 self.focus = match self.focus {
@@ -946,7 +970,9 @@ impl GitReview {
         if self.diff.is_empty() || vw == 0 {
             return;
         }
-        let mut d = Diff::new(self.diff.as_str()).syntax(true);
+        let mut d = Diff::new(self.diff.as_str())
+            .min_number_width(3)
+            .cache(&self.diff_layout);
         if self.diff_split {
             d = d.side_by_side();
         }
@@ -1459,9 +1485,12 @@ fn reconstruct_new_side(patch: &str) -> String {
 impl GitReview {
     /// A framed pane block with `title`, highlighted when `focused`.
     fn pane<'t>(&self, title: impl Into<Line<'t>>, focused: bool) -> Block<'t> {
+        self.border(focused).title(title.into())
+    }
+
+    fn border<'a>(&self, focused: bool) -> Block<'a> {
         Block::bordered()
             .border_type(BorderType::Rounded)
-            .title(title.into())
             .border_style(if focused {
                 self.theme.accent()
             } else {
@@ -1469,87 +1498,74 @@ impl GitReview {
             })
     }
 
-    /// The history pane: the `git log --graph` DAG (or a plain/filtered
-    /// list), the selected commit highlighted.
-    /// The history as `(commit-ordinal, line)` display rows + the selected
-    /// display index + the visible-commit count. The single source both
-    /// `view_history` (to render) and the mouse reducer (to map a click row
-    /// back to a commit) read, so they can never disagree.
-    fn history_lines(&self) -> (Vec<(Option<usize>, Line<'static>)>, usize, usize) {
-        let vis = self.visible();
-        if self.graph && self.filter.is_empty() {
-            // Every physical row, art included; a connector row maps to no
-            // commit (`None`) so a click on it selects nothing.
-            let mut out = Vec::with_capacity(self.rows.len());
-            let mut ord = 0usize;
-            let mut sel_disp = 0usize;
-            for (i, row) in self.rows.iter().enumerate() {
-                match &row.commit {
-                    Some(c) => {
-                        if ord == self.sel {
-                            sel_disp = i;
-                        }
-                        let this = ord;
-                        ord += 1;
-                        // Full subject — `List` clips the line to the pane's
-                        // width, so widening the pane reveals more (a fixed
-                        // cap here would defeat the resize).
-                        out.push((
-                            Some(this),
-                            Line::from(vec![
-                                Span::styled(format!("{} ", row.art), self.theme.graph()),
-                                Span::styled(format!("{} ", c.short), self.theme.accent()),
-                                Span::raw(c.subject.clone()),
-                            ]),
-                        ));
-                    }
-                    None => {
-                        out.push((None, Line::styled(row.art.clone(), self.theme.graph())));
-                    }
-                }
-            }
-            (out, sel_disp, vis.len())
+    fn graph_rows(&self) -> bool {
+        self.graph && self.filter.is_empty()
+    }
+
+    fn selected_row(&self) -> usize {
+        if self.graph_rows() {
+            self.visible.get(self.sel).copied().unwrap_or(0)
         } else {
-            // Plain (graph off, or a filter is narrowing): one row per
-            // visible commit, no art; display index == commit ordinal.
-            let out: Vec<(Option<usize>, Line<'static>)> = vis
-                .iter()
-                .enumerate()
-                .map(|(ord, &i)| {
-                    let c = self.rows[i].commit.as_ref().expect("visible ⇒ commit");
-                    (
-                        Some(ord),
-                        Line::from(vec![
-                            Span::styled(format!("{} ", c.short), self.theme.accent()),
-                            Span::styled(format!("{} ", c.date), self.theme.dim()),
-                            Span::raw(c.subject.clone()),
-                        ]),
-                    )
-                })
-                .collect();
-            let sel_disp = self.sel.min(out.len().saturating_sub(1));
-            (out, sel_disp, vis.len())
+            self.sel
         }
     }
 
     fn view_history(&self, frame: &mut Frame<'_>, area: Rect) {
-        let (rows, sel_disp, vis_len) = self.history_lines();
-        let lines: Vec<Line> = rows.into_iter().map(|(_, l)| l).collect();
-        let mut title = format!(" Commits {vis_len} · {}", self.branch);
+        let graph = self.graph_rows();
+        let selected = self.selected_row();
+        let mut title = format_inline!(" Commits {} · {}", self.visible.len(), self.branch);
         if !self.filter.is_empty() {
-            title.push_str(&format!(" · /{}", self.filter));
-        } else if self.graph {
-            title.push_str(" · tree");
+            let _ = write!(title, " · /{}", self.filter);
+        } else if graph {
+            let _ = title.write_str(" · tree");
         }
-        title.push(' ');
-        frame.render_widget(
-            List::new(lines)
-                .selected(Some(sel_disp))
-                .offset(sel_disp.saturating_sub(3))
-                .highlight_style(self.theme.selection())
-                .block(self.pane(title, self.focus == Focus::History && !self.filtering)),
-            area,
-        );
+        let _ = title.write_char(' ');
+        let block = self
+            .border(self.focus == Focus::History && !self.filtering)
+            .title_str(title.as_str());
+        let list = List::from_slice(&[])
+            .selected(Some(selected))
+            .offset(selected.saturating_sub(3))
+            .highlight_style(self.theme.selection())
+            .block(block);
+        let n = if graph {
+            self.rows.len()
+        } else {
+            self.visible.len()
+        };
+        let labels = (0..n).map(|i| {
+            let row = &self.rows[if graph { i } else { self.visible[i] }];
+            let art = || Span::styled(row.art.as_str(), self.theme.graph());
+            let Some(c) = &row.commit else {
+                return [
+                    art(),
+                    Span::raw(""),
+                    Span::raw(""),
+                    Span::raw(""),
+                    Span::raw(""),
+                ];
+            };
+            let sha = Span::styled(c.short.as_str(), self.theme.accent());
+            let text = Span::raw(c.subject.as_str());
+            if graph {
+                [
+                    art(),
+                    Span::styled(" ", self.theme.graph()),
+                    sha,
+                    Span::styled(" ", self.theme.accent()),
+                    text,
+                ]
+            } else {
+                [
+                    sha,
+                    Span::styled(" ", self.theme.accent()),
+                    Span::styled(c.date.as_str(), self.theme.dim()),
+                    Span::styled(" ", self.theme.dim()),
+                    text,
+                ]
+            }
+        });
+        list.render_span_rows(area, frame.buffer_mut(), labels);
     }
 
     /// Map a clicked cell to a visible-commit ordinal, using the same
@@ -1564,10 +1580,12 @@ impl GitReview {
         {
             return None;
         }
-        let (rows, sel_disp, _) = self.history_lines();
-        let offset = sel_disp.saturating_sub(3);
-        let disp = offset + usize::from(pos.y - inner_top);
-        rows.get(disp).and_then(|&(ord, _)| ord)
+        let disp = self.selected_row().saturating_sub(3) + usize::from(pos.y - inner_top);
+        if self.graph_rows() {
+            self.visible.binary_search(&disp).ok()
+        } else {
+            (disp < self.visible.len()).then_some(disp)
+        }
     }
 
     /// Map a click/drag in the editor's text rect to a caret + selection
@@ -1748,15 +1766,19 @@ impl GitReview {
             return;
         }
 
-        let title = match self.current() {
+        let title: InlineText<320> = match self.current() {
             Some(c) => {
-                let subj: String = c.subject.chars().take(56).collect();
                 let kind = if self.diff_split { "◫" } else { "≡" };
-                format!(" {kind} {} · {} — {} ", c.short, c.date, subj)
+                InlineText::new(format_args!(
+                    " {kind} {} · {} — {:.56} ",
+                    c.short, c.date, c.subject
+                ))
             }
-            None => " (no commit) ".to_owned(),
+            None => InlineText::new(format_args!(" (no commit) ")),
         };
-        let block = self.pane(title, self.focus == Focus::Detail);
+        let block = self
+            .border(self.focus == Focus::Detail)
+            .title_str(title.as_str());
         if self.diff.is_empty() {
             let msg = if self.current().is_some() {
                 "loading patch…"
@@ -1772,37 +1794,22 @@ impl GitReview {
         } else {
             let d = Diff::new(self.diff.as_str())
                 .syntax(true)
-                // Tier-1 tree-sitter colour (ADR 0024): a real grammar parse
-                // of each file's reconstructed text — the same accuracy
-                // upgrade the kitchen-sink IDE editor got. `Changeset` (inside
-                // `Diff`) splits the possibly-multi-file patch and resolves a
-                // grammar per file; an unknown-language file transparently
-                // falls back to the Tier-0 lexer below. Tier-0 stays the
-                // always-present floor.
                 .tree_sitter(true)
-                // Caller-owned read-through memo of the whole-patch Tier-1
-                // parse (ADR 0025): this `Diff` is rebuilt every frame, and
-                // `tree_sitter(true)` re-parses every file in the patch each
-                // time — the cost the DIFF-1 row windowing does not bound.
-                // Keyed on `(self.diff, theme)`, so the selected commit's
-                // patch is parsed once and every subsequent scroll frame is
-                // an O(1) hit (the "really really slow" review-pane fix); a
-                // `Ctrl+T` theme switch invalidates it (the key's theme
-                // fingerprint changes). Byte-identical to no cache.
                 .syntax_cache(&self.diff_syntax_cache)
-                // Language-aware Tier-0 fallback colour (gap G): resolved
-                // best-effort from the first `+++ b/<path>` in the patch (the
-                // git Cmd seam — the widget stays pure). No header ⇒
-                // `Unknown`, which is byte-identical to the historical
-                // built-in tinter.
-                .language(self.diff_lang())
+                .language(self.diff_language)
                 .scroll(self.diff_scroll)
                 .col(self.diff_col)
-                // Same gutter floor as the edit-mode `LineNumberGutter`
-                // (`.min_number_width(3)`), so the line-number column does
-                // not shift width when switching between the editor and the
-                // review pane.
                 .min_number_width(3);
+            // A full layout makes vertical scrolls allocation-free. Cap
+            // source size, row count and padded width for very large patches.
+            let cost = self
+                .diff_lines
+                .saturating_mul(usize::from(content.width).max(128));
+            let d = if self.diff.len() <= 2 * 1024 * 1024 && cost <= 8 * 1024 * 1024 {
+                d.cache(&self.diff_layout)
+            } else {
+                d
+            };
             let d = if self.diff_split { d.side_by_side() } else { d };
             frame.render_widget(d.block(block), content);
         }
@@ -1847,31 +1854,36 @@ impl GitReview {
 
     /// The bottom status strip.
     fn view_status(&self, frame: &mut Frame<'_>, area: Rect) {
-        let repo = self.repo.display().to_string();
-        let left = Line::styled(format!(" {repo} · ⎇ {} ", self.branch), self.theme.accent());
-        let center: Line = if self.searching {
-            Line::styled(
-                format!(" find: {}_ ", self.query.pattern()),
-                self.theme.good(),
-            )
+        let repo = InlineText::<512>::new(format_args!(
+            " {} · ⎇ {} ",
+            self.repo.display(),
+            self.branch
+        ));
+        let left = Span::styled(repo.as_str(), self.theme.accent());
+        let message;
+        let center = if self.searching {
+            message = format_inline!(" find: {}_ ", self.query.pattern());
+            Span::styled(message.as_str(), self.theme.good())
         } else if self.filtering {
-            Line::styled(format!(" filter: {}_ ", self.filter), self.theme.good())
+            message = format_inline!(" filter: {}_ ", self.filter);
+            Span::styled(message.as_str(), self.theme.good())
         } else if !self.status.is_empty() {
-            Line::styled(format!(" {} ", self.status), self.theme.good())
+            message = format_inline!(" {} ", self.status);
+            Span::styled(message.as_str(), self.theme.good())
         } else if self.mode == Mode::Edit {
-            Line::styled(
+            Span::styled(
                 "edit · ⌃S save · u undo/⌃R · Shift+arrows select · y/p · / find · ⌃O outline · Esc back",
                 self.theme.dim(),
             )
         } else {
-            Line::styled(
+            Span::styled(
                 "[ ]: commit · s: split · t: top/left · \\: tree · /: filter · ⌃O: outline · ⌃F: find · ?: help · ⌃K/?→k: keymap",
                 self.theme.dim(),
             )
         };
-        let n = self.visible().len();
+        let n = self.visible.len();
         let pos = if n == 0 {
-            " 0/0 ".to_owned()
+            format_inline!(" 0/0 ")
         } else {
             let mode = if self.mode == Mode::Edit {
                 "EDIT"
@@ -1880,14 +1892,14 @@ impl GitReview {
             };
             let split = if self.diff_split { " ◫" } else { "" };
             let tree = if self.graph { " ⫶" } else { "" };
-            format!(" {}/{n} · {mode}{split}{tree} ", self.sel + 1)
+            format_inline!(" {}/{n} · {mode}{split}{tree} ", self.sel + 1)
         };
-        frame.render_widget(
-            StatusBar::new()
-                .left(left)
-                .center(center)
-                .right(Line::styled(pos, self.theme.dim())),
+        let right = Span::styled(pos.as_str(), self.theme.dim());
+        StatusBar::render_spans(
             area,
+            frame.buffer_mut(),
+            Style::default(),
+            [&[left], &[center], &[right]],
         );
     }
 }
@@ -1912,24 +1924,23 @@ impl App for GitReview {
             Msg::Loaded(Ok(loaded)) => {
                 self.rows = loaded.rows;
                 self.branch = loaded.branch;
-                let n = self.visible().len();
-                self.sel = if n == 0 { 0 } else { self.sel.min(n - 1) };
+                self.reindex();
                 self.error = None;
                 self.reload_detail()
             }
             Msg::Loaded(Err(e)) => {
                 self.rows.clear();
+                self.visible.clear();
                 self.error = Some(e);
-                Cmd::none()
+                self.reload_detail()
             }
             Msg::Diff { sha, res } => {
                 if self.detail_for.as_deref() == Some(sha.as_str()) {
                     self.diff = res.unwrap_or_else(|e| format!("(patch unavailable: {e})"));
-                    // The patch text was just replaced wholesale; drop any
-                    // memoised slot for the prior content so the cache stays
-                    // bounded (the next render is a miss that warms the new
-                    // patch once, then every scroll frame is an O(1) hit).
                     self.diff_syntax_cache.clear();
+                    self.diff_layout.clear();
+                    self.diff_lines = self.diff.lines().count();
+                    self.diff_language = self.diff_lang();
                     self.diff_scroll = 0;
                 }
                 Cmd::none()

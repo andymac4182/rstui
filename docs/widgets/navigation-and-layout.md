@@ -37,9 +37,19 @@ widget projects the query and the already-filtered results.
 
 ```rust
 CommandPalette::new(query: &TextEdit, results: &[Line])
-.highlight(Option<usize>) .offset(usize) .focused(bool)
+.highlight(usize) .offset(usize) .focused(bool)
 .prompt(impl Into<Cow<str>>) .width(Constraint) .height(Constraint)
 .area(overlay: Rect) -> Rect
+```
+
+For a search over a fixed catalog, keep the original lines and project the
+matching indices. Offset and highlight both refer to the filtered order.
+
+```rust
+CommandPalette::new(&query, &[])
+    .highlight(selected)
+    .offset(first_visible)
+    .render_lines(area, buf, matches.iter().map(|&i| &catalog[i]));
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example command_palette_demo`
@@ -124,6 +134,8 @@ expanded/height state per section is caller-owned.
 Accordion::new(sections: impl IntoIterator)
 .header_style(Style)
 .layout(area: Rect) -> Vec<Option<Rect>>   // None = collapsed section
+Accordion::from_slice(&[AccordionSection])
+.bodies(area: Rect) -> impl Iterator<Item = Option<Rect>>
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example accordion_demo`
@@ -143,6 +155,7 @@ Card::new()
 .header_str(&str) .footer_str(&str) // borrowed plain labels
 .title(impl Into<Cow<str>>) .header(impl Into<Line>) .footer(impl Into<Line>)
 .inner(area: Rect) -> Rect
+.header_str(&str) .footer_str(&str)
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example card_demo`
@@ -180,6 +193,7 @@ Wizard progress steps (numbered / checkmark) on one row or column.
 ```rust
 Stepper::new(steps: impl IntoIterator)
 .current(usize) .orientation(StepperOrientation)
+Stepper::from_slice(&[Step])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example stepper_demo`
@@ -198,6 +212,8 @@ A windowed pager (`‹ 1 … 4 [5] 6 … ›`). No lifetime.
 Pagination::new(page: usize, page_count: usize)
 .siblings(usize)
 ```
+
+With unknown totals, keep a `PageState` in the model, update it with `received(total, has_more)` and use `advance` or `previous`. When a page count is available `pagination()` returns a configured widget.
 
 **Demo:** `cargo run -p rstui-widgets --example pagination_demo`
 

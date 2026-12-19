@@ -15,7 +15,9 @@
 //!
 //! [`Buffer`]: rstui_core::Buffer
 
-use rstui_core::{Buffer, Position, Rect, Style};
+#[cfg(test)]
+use rstui_core::Buffer;
+use rstui_core::{Position, Rect, Style};
 
 /// The corner/edge glyph family a [`Surface::rect`] is drawn with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,7 +208,7 @@ impl Surface {
     /// larger, skipping blank cells so `base` shows through. Each painted
     /// cell's style is layered over `base` exactly like the flowchart blit, so
     /// an unset colour falls through to the surrounding theme.
-    pub(crate) fn blit(&self, area: Rect, buf: &mut Buffer, base: Style) {
+    pub(crate) fn blit(&self, area: Rect, buf: &mut dyn crate::raster_cache::Target, base: Style) {
         if self.w == 0 || self.h == 0 {
             return;
         }

@@ -138,3 +138,75 @@ fn pacing_carries_fractional_messages_and_bounds_each_batch() {
     chat.advance(start + Duration::from_secs(10));
     assert_eq!(chat.received, RATE);
 }
+
+#[test]
+fn scrolling_both_sides_matches_repainting_every_message() {
+    use rstui_core::{Terminal, TestBackend};
+    let mut app = Chat::new(8);
+    app.pinned = Some(0);
+    app.open(2);
+    for (w, h) in [(400, 120), (179, 24), (180, 9), (181, 45), (250, 89)] {
+        app.pane.set(None);
+        let mut fast = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut full = Terminal::new(TestBackend::new(w, h)).unwrap();
+        for i in 0..52 {
+            if i == 21 {
+                let _ = app.key(KeyCode::PageUp);
+            }
+            if i == 25 {
+                let _ = app.key(KeyCode::End);
+            }
+            if i == 26 {
+                fast.clear().unwrap();
+                full.clear().unwrap();
+            }
+            if i == 31 {
+                app.open(0);
+            }
+            if i == 33 {
+                app.open(3);
+            }
+            if i == 39 {
+                app.open(2);
+            }
+            let count = [1, 1, 2, 5, 0, 32, 1, 70, 1, 0][i % 10];
+            for j in 0..count {
+                let channel = if i % 4 == 0 { 0 } else { app.active };
+                app.receive(channel, j % USERS.len(), POSTS[(i + j) % POSTS.len()]);
+            }
+            fast.draw(|f| app.view(f)).unwrap();
+            app.pane.set(None);
+            full.draw(|f| app.view(f)).unwrap();
+            let got = fast.backend().buffer().cells();
+            let expected = full.backend().buffer().cells();
+            if let Some(cell) = got.iter().zip(expected).position(|(a, b)| a != b) {
+                assert_eq!(got[cell], expected[cell], "{w}×{h}, step {i}, cell {cell}");
+            }
+        }
+    }
+}
+
+#[test]
+fn full_height_mac_view_shows_113_posts_in_both_panes() {
+    let mut chat = Chat::new(3);
+    chat.pinned = Some(0);
+    chat.open(2);
+    chat.ingest(3 * HISTORY);
+    let mut h = Harness::new(chat, 400, 120);
+    for _ in 0..3 {
+        let screen = h.snapshot();
+        let rows = screen.lines().skip(4).take(113).collect::<Vec<_>>();
+        assert_eq!(rows.len(), 113);
+        for row in rows {
+            for x in [26, 214] {
+                let id = row.chars().skip(x).take(8).collect::<String>();
+                assert!(
+                    id.trim().parse::<u64>().is_ok(),
+                    "expected a post at {x} on {row}"
+                );
+            }
+        }
+        h.message(Msg::Batch(50));
+    }
+    assert!(std::mem::size_of::<Post>() <= 120);
+}

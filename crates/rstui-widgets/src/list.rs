@@ -253,17 +253,30 @@ pub(crate) struct ListRow<'a, L = &'a [Span<'a>]> {
 
 impl Widget for List<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let rows = self.items.iter().map(|item| ListRow {
-            style: item.line.style,
-            icon: None,
-            label: Some(item.line.spans.as_slice()),
-            ..Default::default()
-        });
-        self.render_rows(area, buf, rows);
+        self.render_lines(area, buf, self.items.iter().map(|item| &item.line));
     }
 }
 
 impl List<'_> {
+    /// Paint an iterator of styled lines without materializing list items.
+    /// The list's layout and selection apply to the supplied lines.
+    pub fn render_lines<'a>(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        lines: impl Iterator<Item = &'a Line<'a>>,
+    ) {
+        self.render_rows(
+            area,
+            buf,
+            lines.map(|line| ListRow {
+                style: line.style,
+                label: Some(line.spans.as_slice()),
+                ..Default::default()
+            }),
+        );
+    }
+
     /// Window the borrowed rows before painting. No intermediate owned
     /// list, formatted icon strings or copies of the label spans.
     /// Draws lazily generated rows in place of the stored items, with the

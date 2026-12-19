@@ -52,11 +52,20 @@
 //!   [`project`](data_table::project) pipeline — the spreadsheet pane to
 //!   [`Table`]'s aligned rows; change events surface as pure
 //!   [`hit`](DataTable::hit) accessors, never callbacks (ADR 0012).
-//! - [`checkbox`]: [`Checkbox`] — a single-line labelled boolean control, the
-//!   first of the interactive form-control family and the first widget to
-//!   model a focus visual; a pure projection of caller-owned `checked` and
-//!   `focused` state (focus *routing* is deliberately deferred, not smuggled
-//!   in).
+//! - [`Checkbox`] displays a two-state choice or a mixed [`CheckState`].
+//! - [`VirtualList`] and [`VirtualGrid`] visit visible items through
+//!   [`AxisWindow`], with measurements in [`rstui_core::VirtualAxis`].
+//! - [`VirtualTable`] and [`ColumnMenu`] display a borrowed [`CellSource`]
+//!   with stable IDs, [`TableModel`] selection, [`TableGroups`] summaries and
+//!   [`PageState`].
+//! - [`Combobox`] supports search and multiple selection in [`ComboState`].
+//! - [`FormState`] links fields and validates async replies by ticket.
+//!   [`FieldFeedback`] and [`ErrorSummary`] display the results.
+//! - [`NumberInput`] edits a bounded integer and [`RangeSlider`] shows
+//!   one or more ordered handles.
+//! - [`ResourceStatus`] displays pending work and recovery hints.
+//! - [`DocumentView`] renders a window of a prepared [`MarkdownDocument`].
+//! - [`RenderCache`] scopes reusable storage to a drawing session.
 //! - [`button`]: [`Button`] — a single-line centred focusable *action* label,
 //!   the first form control with **no data** — a pure projection of only a
 //!   caller-owned `focused` `bool`; the press action is the reducer's concern.
@@ -355,6 +364,7 @@ pub mod candlestick;
 pub mod canvas;
 pub mod card;
 pub mod checkbox;
+pub mod combobox;
 pub mod command_palette;
 pub mod data_table;
 pub mod date_navigator;
@@ -374,6 +384,7 @@ pub mod extmark;
 pub mod flame_graph;
 pub mod flow;
 pub mod form;
+pub mod form_state;
 pub mod fps;
 pub mod funnel;
 pub mod gantt;
@@ -398,6 +409,8 @@ pub mod menu;
 pub mod mermaid;
 pub mod modal;
 pub mod month_view;
+pub mod number_input;
+pub mod page_state;
 pub mod pagination;
 pub mod paragraph;
 pub mod pie_chart;
@@ -405,6 +418,10 @@ pub mod popover;
 pub mod projection_cache;
 pub mod radar_chart;
 pub mod radio;
+pub mod range_slider;
+mod raster_cache;
+pub mod render_cache;
+pub mod resource_status;
 pub mod sankey;
 pub mod scatter_plot;
 mod scratch;
@@ -432,6 +449,8 @@ pub mod trace_waterfall;
 pub mod tree;
 pub mod treemap;
 pub mod violin_chart;
+pub mod virtual_table;
+pub mod virtual_view;
 pub mod waterfall;
 pub mod week_view;
 pub mod which_key;
@@ -448,7 +467,8 @@ pub use button::Button;
 pub use calendar::Calendar;
 pub use canvas::{Canvas, CanvasLine, Context, Marker, Painter, Points, Rectangle, Shape};
 pub use card::Card;
-pub use checkbox::Checkbox;
+pub use checkbox::{CheckState, Checkbox};
+pub use combobox::{Choice, ComboAction, ComboState, Combobox};
 pub use command_palette::CommandPalette;
 pub use data_table::{
     CellField, CellSelectState, DataColumn, DataRow, DataTable, DataTableHit, DataTableState,
@@ -459,15 +479,21 @@ pub use diagram_cache::DiagramCache;
 pub use divider::{Divider, DividerOrientation};
 pub use extmark::Extmark;
 pub use form::{Form, FormField};
+pub use form_state::{
+    ErrorSummary, FieldFeedback, FieldMeta, FormState, Submission, SubmitBlocked, Validation,
+};
 pub use fps::{FpsCounter, FpsMeter};
 pub use gauge::Gauge;
 pub use input::Input;
 pub use link::{Link, LinkActivation};
 pub use list::{List, ListItem};
-pub use markdown::{LinkRegion, Markdown, MarkdownTheme};
+pub use markdown::{DocumentView, Heading, LinkRegion, Markdown, MarkdownDocument, MarkdownTheme};
 pub use markdown_cache::MarkdownCache;
 pub use menu::{Menu, MenuItem};
+pub use number_input::{NumberError, NumberField, NumberInput};
 pub use projection_cache::ProjectionCache;
+pub use range_slider::{RangeSlider, RangeState};
+pub use resource_status::{ResourcePhase, ResourceStatus};
 // The Mermaid AST types (`Direction`, `Node`, `Edge`, `EdgeKind`, `Shape`,
 // `MermaidGraph`) are intentionally reached via `mermaid::` rather than
 // re-exported at the crate root: `Direction`/`Node`/`Edge` are generic enough
@@ -491,10 +517,12 @@ pub use log_stream::{LogLevel, LogPalette, LogRecord, LogStream};
 pub use masked_input::MaskedInput;
 pub use mermaid::{Mermaid, MermaidError, MermaidTheme};
 pub use modal::Modal;
+pub use page_state::PageState;
 pub use pagination::Pagination;
 pub use paragraph::{Paragraph, Wrap};
 pub use popover::{Popover, PopoverSide};
 pub use radio::Radio;
+pub use render_cache::RenderCache;
 pub use scroll_view::ScrollView;
 pub use scrollbar::{Scrollbar, ScrollbarOrientation};
 pub use select::Select;
@@ -532,6 +560,12 @@ pub use scatter_plot::ScatterPlot;
 pub use stacked_bar_chart::{StackMode, StackedBar, StackedBarChart};
 pub use treemap::{Treemap, TreemapTile};
 pub use violin_chart::{Violin, ViolinChart, ViolinOrientation};
+pub use virtual_table::{
+    Aggregate, CellKey, CellRange, CellSource, CellValue, Column, ColumnMenu, ColumnSetting,
+    Columns, DuplicateColumn, Facets, GroupError, GroupHeader, GroupView, Pin, Predicate, SortKey,
+    TableGroups, TableHit, TableModel, TableQuery, TableStyle, VirtualTable,
+};
+pub use virtual_view::{AxisWindow, VirtualGrid, VirtualList};
 pub use waterfall::{Waterfall, WaterfallDirection, WaterfallKind, WaterfallStep};
 // The calendar-app widget family — a later additive export wave (the pattern
 // the observability and business-dashboard clusters use). Every view is a

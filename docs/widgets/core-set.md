@@ -21,10 +21,14 @@ Block::new() / Block::bordered()
 .borders(Borders) .border_type(BorderType) .border_style(Style)
 .title(impl Into<Line>) .title_ref(&line) .title_str(&str) .style(Style) .padding(Padding)
 .inner(area: Rect) -> Rect          // the content rect inside borders+padding
+.render_ref(area: Rect, &mut Buffer)
+.render_opaque(area: Rect, &mut Buffer)
 ```
 
 `block.inner(area)` is the canonical nesting move: frame with the block, then
 render content into the returned inner `Rect`.
+
+Use `render_opaque` when the panel owns its entire area. It replaces the glyphs and attributes underneath the panel.
 
 **Demo:** `cargo run -p rstui-widgets --example block_demo`
 
@@ -47,7 +51,10 @@ Paragraph::render_wrapped(text, wrap, style, area, buf) // plain, left aligned
 Paragraph::from_text(&text)          // borrow a prepared Text across frames
 .block(Block) .wrap(Wrap) .scroll(impl Into<Position>) .alignment(Alignment)
 .line_count(width: u16) -> usize     // wrapped line count, for scroll math
+Paragraph::plain(&str)
 ```
+
+Use `plain` for one borrowed string and `from_text` for a prepared styled document.
 
 **Demo:** `cargo run -p rstui-widgets --example paragraph_demo`
 
@@ -89,6 +96,7 @@ model on the other axis.
 Tabs::new(titles: impl IntoIterator)
 .selected(Option<usize>) .highlight_style(Style) .divider(impl Into<Span>)
 .tab_at(area: Rect, pos: Position) -> Option<usize>  // variable-width hit seam (not an even split)
+Tabs::from_slice(&[Line])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example tabs_demo`
@@ -204,7 +212,12 @@ Table::new(rows, widths)
 // column mouse seam (pure; faithful to render, drift-tested):
 .column_rects(area: Rect) -> Vec<Rect>
 .header_cell_at(area: Rect, pos: Position) -> Option<usize>  // press→drag a header to reorder
+Table::from_slice(&[Row], impl IntoIterator<Item = Constraint>)
+Table::borrowed(&[Row], &[Constraint]).header_ref(&Row)
+.for_each_column(area: Rect, impl FnMut(usize, Rect))
 ```
+
+The borrowed constructor shares both the constraint slice and the rows. For data generated on demand, see [VirtualTable](forms-and-data.md#virtualtable).
 
 **Demo:** `cargo run -p rstui-widgets --example table_demo`
 
@@ -214,16 +227,18 @@ Table::new(rows, widths)
 
 ![Checkbox demo](media/checkbox_demo.gif)
 
-A single-line labelled boolean control — the first of the form-control family
-and the first widget to model a focus visual.
+A single-line labelled control with checked, unchecked and mixed states.
 
-- **State model:** pure projection of caller-owned `checked: bool` and `focused: bool` (focus *routing* stays in your model).
+- **Companion types** `CheckState` (`Unchecked`, `Checked`, `Mixed`)
+- **State model** The caller owns the state and focus. Use `checked(bool)` for a binary choice and `state` for a group of options.
 
 ```rust
 Checkbox::new(impl Into<Line>)
 .checked(bool) .focused(bool)
 .checked_symbol(impl Into<Cow<str>>) .unchecked_symbol(impl Into<Cow<str>>)
 .focus_style(Style)
+Checkbox::plain(&str)
+.state(CheckState) .mixed_symbol(impl Into<Cow<str>>)
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example checkbox_demo`
@@ -243,6 +258,7 @@ action is the reducer's concern.
 ```rust
 Button::new(impl Into<Line>)
 .focused(bool) .alignment(Alignment) .focus_style(Style)
+Button::plain(&str)
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example button_demo`
@@ -263,6 +279,7 @@ the widget's.
 Radio::new(impl Into<Line>)
 .selected(bool) .focused(bool)
 .selected_symbol(impl Into<Cow<str>>) .unselected_symbol(impl Into<Cow<str>>)
+Radio::plain(&str)
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example radio_demo`
@@ -325,6 +342,7 @@ multi-anchor layout primitive (used by the kitchen sink footer).
 StatusBar::new()
 .left(impl Into<Line>) .center(impl Into<Line>) .right(impl Into<Line>)
 bar.render_ref(area, &mut buf) // reuse all three prepared labels
+StatusBar::render_spans(area: Rect, &mut Buffer, Style, [&[Span]; 3])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example status_bar_demo`
@@ -367,6 +385,7 @@ Tree::default().indent(2).render_span_rows(area, buf, rows) // (depth, Option<bo
 Tree::new(items: impl IntoIterator)
 .selected(Option<usize>) .offset(usize) .guides(TreeGuides)
 .row_at(area: Rect, pos: Position) -> Option<usize>  // flattened-visible click hit seam
+Tree::from_slice(&[TreeItem])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example tree_demo`
@@ -387,6 +406,7 @@ Select::new(options: impl IntoIterator)
 .open(bool) .selected(Option<usize>) .highlight(Option<usize>) .offset(usize)
 .placeholder(impl Into<Cow<str>>) .block(Block)
 .panel(area: Rect) -> Rect          // the dropdown panel rect
+Select::from_slice(&[Line])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example select_demo`

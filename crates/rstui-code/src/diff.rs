@@ -101,6 +101,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::changeset::Changeset;
@@ -349,7 +350,6 @@ impl<'a> Diff<'a> {
     }
 
     fn cached_rows(&self, width: u16) -> Option<Rc<[Line<'static>]>> {
-        let cache = self.cache?;
         let options = RowOptions {
             width,
             col: self.col,
@@ -360,6 +360,15 @@ impl<'a> Diff<'a> {
             language: self.language,
             tab_width: self.tab_width,
             min_number_width: self.min_number_width,
+        };
+        let Some(cache) = self.cache else {
+            // Leave large one-shot patches on the viewport-capped path.
+            if self.source.len() > 128 * 1024 {
+                return None;
+            }
+            return rstui_widgets::RenderCache::lines(&self.source, options, || {
+                self.laid_out(width, usize::MAX)
+            });
         };
         if let Some(slot) = cache.0.borrow().as_ref() {
             if slot.options == options && slot.source == self.source {
@@ -586,24 +595,13 @@ impl<'a> Diff<'a> {
     /// (tree-sitter) overlay is parsed **once per `(patch source, theme)`**
     /// instead of every frame.
     ///
-    /// With [`tree_sitter(true)`](Self::tree_sitter) every layout pass runs a
-    /// `Changeset::parse` plus a full tree-sitter parse + highlight of
-    /// **every file** in the patch (`build_tier1_map`) — a heavy pre-pass the
-    /// DIFF-1 `row_cap` windowing does **not** bound. A [`Diff`] owns nothing
-    /// across frames, so an immediate-mode review pane re-parsed the whole
-    /// patch on every scroll keystroke (the "really really slow" git-review
-    /// regression — a multi-file commit dropped to single-digit fps). The map
-    /// is a pure function of `(source, theme)` — scroll-, width- and
-    /// column-independent — so the cache memoises exactly that: the first
-    /// frame for a patch misses and parses on the unchanged path; every later
-    /// frame is an `O(1)` lookup. A hit and a miss produce **byte-identical**
-    /// [`lines`](Self::lines) (gate-enforced), and with no cache attached the
-    /// widget is exactly as before — the caller-owned-cache model
-    /// ([ADR 0025](https://github.com/andymac4182/rstui/blob/main/docs/adr/0025-caller-owned-line-cache.md)
-    /// / ADR 0012 §P1), the [`diff_syntax_cache`](crate::diff_syntax_cache)
-    /// module. No effect unless [`tree_sitter(true)`](Self::tree_sitter) is
-    /// also set; the cache must be owned by the app's model (the
-    /// [`ScrollState`](rstui_core::ScrollState) seam).
+    /// The first pass reconstructs both sides of each supported file
+    /// and reuses one analyzer per language. Later passes compare the
+    /// borrowed source and syntax styles. Resizing, changing the layout
+    /// or panning horizontally can reuse the same syntax map. For
+    /// repeated vertical scrolling, [`Diff::cache`] also stores the
+    /// styled rows. See [`diff_syntax_cache`](crate::diff_syntax_cache).
+    /// This has no effect without [`tree_sitter(true)`](Self::tree_sitter).
     #[must_use]
     pub fn syntax_cache(mut self, cache: &'a DiffSyntaxCache) -> Self {
         self.syntax_cache = Some(cache);
@@ -641,49 +639,58 @@ impl<'a> Diff<'a> {
             .map_or_else(|| self.laid_out(width, usize::MAX), |rows| rows.to_vec())
     }
 
-    /// The number of composed rows at content `width` — the cheap accessor a
-    /// host uses to **clamp [`scroll`]** instead of abusing
-    /// `lines(width).len()` (which re-parses *and* re-allocates every line on
-    /// every keypress; gap K of the `code-editor-and-diff-deep-dive`).
-    ///
-    /// The reducer that owns the scroll offset clamps it to
-    /// `row_count(w).saturating_sub(viewport_h)` so content cannot scroll off
-    /// into a blank pane (the deep-dive Part 2 scroll-clamp recipe). It runs
-    /// the layout once (so it is the true count under the active
-    /// [`DiffLayout`], including the narrow-area split→unified degrade) but
-    /// allocates no rendered cells beyond the row vector — materially cheaper
-    /// than `lines`, and the count is exactly `self.lines(width).len()`.
-    /// `width` of `0` is `0`.
-    ///
-    /// [`scroll`]: Diff::scroll
+    /// The exact row count at this width, including the fallback to
+    /// unified layout on narrow grids. A cache hit returns the stored
+    /// extent. Otherwise scan borrowed lines without allocating rows,
+    /// comparing words or running syntax analyzers.
     #[must_use]
     pub fn row_count(&self, width: u16) -> usize {
-        self.cached_rows(width)
-            .map_or_else(|| self.laid_out(width, usize::MAX).len(), |rows| rows.len())
+        if width == 0 {
+            return 0;
+        }
+        if let Some(cache) = self.cache {
+            if let Some(patch) = cache.0.borrow().as_ref() {
+                if patch.options.width == width
+                    && patch.options.layout == self.layout
+                    && patch.options.min_number_width == self.min_number_width
+                    && patch.source == self.source
+                {
+                    return patch.rows.len();
+                }
+            }
+        }
+        let counts = scan_rows(&self.source, None);
+        if self.layout == DiffLayout::Split
+            && fits_split(
+                usize::from(width),
+                digits(counts.max_no).max(self.min_number_width),
+                counts.sign_width.max(1),
+            )
+        {
+            counts.total - counts.pairs
+        } else {
+            counts.total
+        }
     }
 
-    /// The composed rows, building at most `row_cap` of them (DIFF-1).
-    /// `lines` passes `usize::MAX` (the documented full count); `render`
-    /// passes `scroll + height` so off-screen rows skip the heavy layout —
-    /// `out[..row_cap]` is a byte-identical prefix of the uncapped result
-    /// (the gutter/marks pre-scans stay over all rows), so the visible
-    /// window `render` paints is unchanged.
+    /// Full layout for a prepared cache or a public request for lines.
     fn laid_out(&self, width: u16, row_cap: usize) -> Vec<Line<'static>> {
-        if width == 0 {
+        self.window(width, 0..row_cap)
+    }
+
+    /// Reuse the full gutter and hunk geometry but only style requested rows.
+    fn window(&self, width: u16, window: Range<usize>) -> Vec<Line<'static>> {
+        if width == 0 || window.is_empty() {
             return Vec::new();
         }
-        let rows = parse_rows(self.source.as_ref());
+        let mut rows = Vec::new();
+        let metrics = scan_rows(&self.source, Some(&mut rows));
+        if window.start >= rows.len() {
+            return Vec::new();
+        }
         let width = width as usize;
-        // Tier-1 (ADR 0024): only when opted in. The map is a pure function
-        // of `(source, theme)` (scroll/width/column-independent), so with a
-        // caller-owned `DiffSyntaxCache` attached (ADR 0025) it is parsed
-        // once per patch and every later frame is an `O(1)` `Rc` clone;
-        // without one it is the historical every-frame parse. Either way the
-        // value is the *same* `Tier1Map` — `RenderOpts.tier1` borrows it for
-        // this `laid_out` pass and the resolver lookups below are unchanged,
-        // so with `tree_sitter == false` (`None`) or with no cache the render
-        // is exactly the historical Tier-0 / Tier-1 one (gate-enforced
-        // byte-identical). The `Rc` outlives `opts`.
+        // Sharing the syntax map across widths and horizontal offsets
+        // avoids parsing every file again after a layout change.
         let tier1: Option<Rc<Tier1Map>> = if self.tree_sitter {
             Some(match self.syntax_cache {
                 Some(cache) => cache.resolve(self.source.as_ref(), &self.theme, || {
@@ -702,15 +709,16 @@ impl<'a> Diff<'a> {
             // A 0 tab width would make a tab a zero-width column; clamp to 1
             // so the render path stays total.
             tab_width: self.tab_width.max(1),
-            min_number_width: self.min_number_width,
+            number_width: digits(metrics.max_no).max(self.min_number_width),
+            sign_width: metrics.sign_width.max(1),
             // Borrow the map out of the `Rc` (which lives to the end of this
             // call) — `&Tier1Map`, exactly the type the resolver expected
             // before, so its lookups are byte-identical.
             tier1: tier1.as_deref(),
         };
         match self.layout {
-            DiffLayout::Unified => layout_rows(&rows, width, &opts, row_cap),
-            DiffLayout::Split => layout_rows_split(&rows, width, &opts, row_cap),
+            DiffLayout::Unified => layout_rows(&rows, width, &opts, window),
+            DiffLayout::Split => layout_rows_split(&rows, width, &opts, window),
         }
     }
 }
@@ -739,7 +747,7 @@ pub(crate) type FileTier1 = (HashMap<u32, Vec<Style>>, HashMap<u32, Vec<Style>>)
 /// — the caller-owned read-through memo that elides this whole-patch parse
 /// per frame (ADR 0025) — can name the value it stores. The map shape stays
 /// an internal detail; the cache hands `Diff` back an `Rc<Tier1Map>`.
-pub(crate) type Tier1Map = HashMap<String, FileTier1>;
+pub(crate) type Tier1Map = HashMap<String, Rc<FileTier1>>;
 
 /// Precomputes the per-file Tier-1 (tree-sitter) overlay map for `source`.
 ///
@@ -759,6 +767,10 @@ pub(crate) type Tier1Map = HashMap<String, FileTier1>;
 fn build_tier1_map(source: &str, theme: &DiffTheme) -> Tier1Map {
     let styles = syntax_styles(theme);
     let mut map: Tier1Map = HashMap::new();
+    // Compiling the grammar queries dominates a patch containing many
+    // small files. Reparse each side independently while keeping the
+    // parser and its compiled queries for the duration of this patch.
+    let mut analyzers = HashMap::new();
     for file in Changeset::parse(source).files {
         let Some(lang) = TsLanguage::from_path(&file.path) else {
             continue;
@@ -768,8 +780,12 @@ fn build_tier1_map(source: &str, theme: &DiffTheme) -> Tier1Map {
         let new_side = reconstruct_side(&file, Side::Right);
         let old_side = reconstruct_side(&file, Side::Left);
 
-        let new_map = highlight_side(lang, &new_side, &styles);
-        let old_map = highlight_side(lang, &old_side, &styles);
+        if new_side.is_empty() && old_side.is_empty() {
+            continue;
+        }
+        let analyzer = analyzers.entry(lang).or_insert_with(|| Analyzer::new(lang));
+        let new_map = highlight_side(analyzer, &new_side, &styles);
+        let old_map = highlight_side(analyzer, &old_side, &styles);
         if new_map.is_empty() && old_map.is_empty() {
             continue;
         }
@@ -778,9 +794,9 @@ fn build_tier1_map(source: &str, theme: &DiffTheme) -> Tier1Map {
         // `DiffFile::path` (matches a plain modified file, old == new) *and*
         // the `file_label`-rendered form (added / deleted / renamed). A path
         // that still misses both transparently falls back to Tier-0.
+        let overlays = Rc::new((new_map, old_map));
         for key in file_label_keys(&file) {
-            map.entry(key)
-                .or_insert_with(|| (new_map.clone(), old_map.clone()));
+            map.entry(key).or_insert_with(|| Rc::clone(&overlays));
         }
     }
     map
@@ -818,9 +834,9 @@ fn file_label_keys(file: &crate::changeset::DiffFile) -> Vec<String> {
 /// line number that line occupies on that side. New side = context +
 /// additions numbered from each hunk's `new_start`; old side = context +
 /// deletions numbered from `old_start`.
-fn reconstruct_side(file: &crate::changeset::DiffFile, side: Side) -> Vec<(u32, String)> {
+fn reconstruct_side(file: &crate::changeset::DiffFile, side: Side) -> Vec<(u32, &str)> {
     let patch_lines: Vec<&str> = file.patch().lines().collect();
-    let mut out: Vec<(u32, String)> = Vec::new();
+    let mut out = Vec::new();
     for hunk in &file.hunks {
         // Per ADR/changeset contract `patch_lines` is 0-based end-exclusive
         // into `file.patch().lines()` and the first line is the `@@` header.
@@ -843,15 +859,15 @@ fn reconstruct_side(file: &crate::changeset::DiffFile, side: Side) -> Vec<(u32, 
             // those rows).
             match line.chars().next() {
                 Some(' ') => {
-                    out.push((no, line[1..].to_owned()));
+                    out.push((no, &line[1..]));
                     no = no.saturating_add(1);
                 }
                 Some('+') if matches!(side, Side::Right) => {
-                    out.push((no, line[1..].to_owned()));
+                    out.push((no, &line[1..]));
                     no = no.saturating_add(1);
                 }
                 Some('-') if matches!(side, Side::Left) => {
-                    out.push((no, line[1..].to_owned()));
+                    out.push((no, &line[1..]));
                     no = no.saturating_add(1);
                 }
                 // The other side's sign: it does not occupy a line on *this*
@@ -871,8 +887,8 @@ fn reconstruct_side(file: &crate::changeset::DiffFile, side: Side) -> Vec<(u32, 
 /// [`Style`] per content char, the `'\n'` slots dropped). Empty input ⇒ an
 /// empty map (Tier-0 fallback). Total.
 fn highlight_side(
-    lang: TsLanguage,
-    side: &[(u32, String)],
+    analyzer: &mut Analyzer,
+    side: &[(u32, &str)],
     styles: &SyntaxStyles,
 ) -> HashMap<u32, Vec<Style>> {
     let mut out: HashMap<u32, Vec<Style>> = HashMap::new();
@@ -881,14 +897,16 @@ fn highlight_side(
     }
     // Rows joined by `'\n'` — exactly the shape `Analyzer::set_source`
     // documents; the overlay then has one slot per char including each `'\n'`.
-    let text = side
-        .iter()
-        .map(|(_, s)| s.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut a = Analyzer::new(lang);
-    a.set_source(&text);
-    let ov = a.highlight(styles);
+    let mut text = String::with_capacity(side.iter().map(|(_, s)| s.len() + 1).sum());
+    for (index, (_, line)) in side.iter().enumerate() {
+        if index > 0 {
+            text.push('\n');
+        }
+        text.push_str(line);
+    }
+    analyzer.set_source(&text);
+    let ov = analyzer.highlight(styles);
+    out.reserve(side.len());
     // The overlay is newline-inclusive and exactly `text.chars().count()`
     // long; walk it line-by-line, consuming each line's char count then the
     // single `'\n'` slot that follows (except after the last line). If the
@@ -929,9 +947,9 @@ struct RenderOpts<'t> {
     /// Cells a literal tab expands to, advancing to the next multiple (gap
     /// D); already clamped to `>= 1`.
     tab_width: usize,
-    /// Minimum line-number column width (`Diff::min_number_width`); `0` =
-    /// exactly the digit count (byte-identical historical render).
-    min_number_width: usize,
+    /// Gutter widths calculated during the source scan.
+    number_width: usize,
+    sign_width: usize,
     /// The precomputed per-file Tier-1 (tree-sitter) overlay map, when
     /// [`Diff::tree_sitter`] is on; `None` ⇒ Tier-0 only. Resolved by the
     /// layout callers (which track the current file path + each row's side /
@@ -956,28 +974,17 @@ impl Widget for Diff<'_> {
         }
         buf.set_style(inner, self.style);
 
-        // DIFF-1: only the `[scroll, scroll + height)` window is painted, so
-        // build at most that many rows instead of the whole patch. The
-        // produced prefix is byte-identical to the uncapped layout, so the
-        // `skip(scroll).take(height)` below selects the exact same cells.
-        // `scroll` is a `usize` (gap K) — a patch may exceed `u16::MAX` rows;
-        // `skip` past the end just paints nothing.
-        let cap = self.scroll.saturating_add(inner.height as usize);
+        let end = self.scroll.saturating_add(usize::from(inner.height));
         let cached = self.cached_rows(inner.width);
         let fresh;
         let rows = match cached.as_deref() {
-            Some(rows) => rows,
+            Some(rows) => &rows[self.scroll.min(rows.len())..end.min(rows.len())],
             None => {
-                fresh = self.laid_out(inner.width, cap);
+                fresh = self.window(inner.width, self.scroll..end);
                 &fresh
             }
         };
-        for (i, line) in rows
-            .iter()
-            .skip(self.scroll)
-            .take(inner.height as usize)
-            .enumerate()
-        {
+        for (i, line) in rows.iter().enumerate() {
             let row = Rect::new(inner.x, inner.y.saturating_add(i as u16), inner.width, 1);
             line.render_with_style(row, buf, self.style);
         }
@@ -991,7 +998,7 @@ impl Widget for Diff<'_> {
 /// One parsed source row, classified by the unified-diff grammar. Layout
 /// (gutter widths, intra-line word marking) happens later in [`layout_rows`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum DiffRow {
+enum DiffRow<'a> {
     /// A file header: the path to show, and whether the *other* side is
     /// `/dev/null` (added/deleted file) — purely informational for the label.
     File { path: String },
@@ -1020,8 +1027,8 @@ enum DiffRow {
         kind: ChangeKind,
         old_no: Option<u32>,
         new_no: Option<u32>,
-        signs: String,
-        content: String,
+        signs: Cow<'a, str>,
+        content: &'a str,
     },
     /// The `\ No newline at end of file` marker line.
     NoNewline { text: String },
@@ -1044,17 +1051,72 @@ enum ChangeKind {
 /// than being dropped; an unrecognised line inside a hunk renders as context
 /// so no content is ever silently lost. Combined (`@@@ … @@@`) merge hunks
 /// are recognised and their N-column body signs preserved verbatim.
-fn parse_rows(src: &str) -> Vec<DiffRow> {
-    let mut lines: Vec<&str> = src
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .collect();
-    // Trailing blank lines (e.g. a final newline's empty tail) are not content.
-    while lines.last().is_some_and(|l| l.is_empty()) {
-        lines.pop();
+#[cfg(test)]
+fn parse_rows(src: &str) -> Vec<DiffRow<'_>> {
+    let mut out = Vec::new();
+    scan_rows(src, Some(&mut out));
+    out
+}
+
+/// Split layout pairs deletions with immediately following additions.
+/// A new deletion run starts a new group, even after a partial pairing.
+#[derive(Default)]
+struct RowCounts {
+    total: usize,
+    pairs: usize,
+    unmatched: usize,
+    deleting: bool,
+    max_no: u32,
+    sign_width: usize,
+}
+
+impl RowCounts {
+    fn header<'a>(
+        &mut self,
+        out: &mut Option<&mut Vec<DiffRow<'a>>>,
+        make: impl FnOnce() -> DiffRow<'a>,
+    ) {
+        self.total += 1;
+        self.unmatched = 0;
+        self.deleting = false;
+        if let Some(rows) = out {
+            rows.push(make());
+        }
     }
 
-    let mut out = Vec::new();
+    fn body(&mut self, kind: ChangeKind, old: Option<u32>, new: Option<u32>, signs: usize) {
+        self.total += 1;
+        self.max_no = self.max_no.max(old.unwrap_or(0)).max(new.unwrap_or(0));
+        self.sign_width = self.sign_width.max(signs);
+        match kind {
+            ChangeKind::Context => self.unmatched = 0,
+            ChangeKind::Deletion => {
+                self.unmatched = if self.deleting { self.unmatched + 1 } else { 1 }
+            }
+            ChangeKind::Addition => {
+                if self.unmatched > 0 {
+                    self.unmatched -= 1;
+                    self.pairs += 1;
+                }
+            }
+        }
+        self.deleting = kind == ChangeKind::Deletion;
+    }
+}
+
+fn fits_split(width: usize, digits: usize, signs: usize) -> bool {
+    // Each side has two gutter spaces and at least one content cell.
+    width > 2 * (digits + signs + 3)
+}
+
+/// Counting and rendering share a grammar. Only materialize patch
+/// labels and body rows if the caller requested the parsed rows.
+fn scan_rows<'a>(src: &'a str, mut out: Option<&mut Vec<DiffRow<'a>>>) -> RowCounts {
+    let mut counts = RowCounts::default();
+    let mut lines = src.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+    let Some(last) = lines.rfind(|l| !l.is_empty()) else {
+        return counts;
+    };
     let mut old_no: u32 = 0;
     let mut new_no: u32 = 0;
     let mut in_hunk = false;
@@ -1065,7 +1127,7 @@ fn parse_rows(src: &str) -> Vec<DiffRow> {
     // them (they are bytes, not displayable text) until the next header.
     let mut in_binary_payload = false;
 
-    for line in lines {
+    for line in lines.chain(std::iter::once(last)) {
         if line.starts_with("diff --git ")
             || line.starts_with("diff --cc ")
             || line.starts_with("diff --combined ")
@@ -1087,8 +1149,9 @@ fn parse_rows(src: &str) -> Vec<DiffRow> {
         }
 
         if let Some(path) = line.strip_prefix("+++ ") {
-            let shown = file_label(pending_minus.unwrap_or("/dev/null"), path);
-            out.push(DiffRow::File { path: shown });
+            counts.header(&mut out, || DiffRow::File {
+                path: file_label(pending_minus.unwrap_or("/dev/null"), path),
+            });
             pending_minus = None;
             in_hunk = false;
             in_binary_payload = false;
@@ -1101,10 +1164,10 @@ fn parse_rows(src: &str) -> Vec<DiffRow> {
             in_hunk = true;
             in_binary_payload = false;
             sign_cols = h.sign_cols;
-            out.push(DiffRow::Hunk {
+            counts.header(&mut out, || DiffRow::Hunk {
                 old_start: h.old_start,
                 new_start: h.new_start,
-                section: h.section,
+                section: h.section.to_owned(),
                 sign_cols: h.sign_cols,
             });
             continue;
@@ -1115,17 +1178,21 @@ fn parse_rows(src: &str) -> Vec<DiffRow> {
         // are bytes, not text — note we are in that payload and skip them
         // until the next header resets the state.
         if !in_hunk {
-            if let Some(text) = binary_notice(line) {
+            if line == "GIT binary patch" || line.starts_with("Binary files ") {
                 in_binary_payload = line == "GIT binary patch";
-                out.push(DiffRow::Binary { text });
+                counts.header(&mut out, || DiffRow::Binary {
+                    text: binary_notice(line),
+                });
                 continue;
             }
             if in_binary_payload {
                 // base85 payload chunk of a `GIT binary patch` — skip.
                 continue;
             }
-            if let Some(text) = git_metadata(line) {
-                out.push(DiffRow::Meta { text });
+            if git_metadata(line) {
+                counts.header(&mut out, || DiffRow::Meta {
+                    text: line.to_owned(),
+                });
                 continue;
             }
         }
@@ -1133,7 +1200,7 @@ fn parse_rows(src: &str) -> Vec<DiffRow> {
         if line.starts_with('\\') {
             // `\ No newline at end of file` — attaches to whichever side it
             // follows; it is not a numbered body row.
-            out.push(DiffRow::NoNewline {
+            counts.header(&mut out, || DiffRow::NoNewline {
                 text: line.to_owned(),
             });
             continue;
@@ -1151,18 +1218,18 @@ fn parse_rows(src: &str) -> Vec<DiffRow> {
                     ChangeKind::Context => {
                         let o = old_no;
                         let n = new_no;
-                        old_no += 1;
-                        new_no += 1;
+                        old_no = old_no.saturating_add(1);
+                        new_no = new_no.saturating_add(1);
                         (Some(o), Some(n))
                     }
                     ChangeKind::Deletion => {
                         let o = old_no;
-                        old_no += 1;
+                        old_no = old_no.saturating_add(1);
                         (Some(o), None)
                     }
                     ChangeKind::Addition => {
                         let n = new_no;
-                        new_no += 1;
+                        new_no = new_no.saturating_add(1);
                         (None, Some(n))
                     }
                 }
@@ -1170,24 +1237,27 @@ fn parse_rows(src: &str) -> Vec<DiffRow> {
                 (None, None)
             } else {
                 let n = new_no;
-                new_no += 1;
+                new_no = new_no.saturating_add(1);
                 (None, Some(n))
             };
-            out.push(DiffRow::Body {
-                kind,
-                old_no: row_old,
-                new_no: row_new,
-                signs,
-                content: content.to_owned(),
-            });
-            continue;
+            counts.body(kind, row_old, row_new, sign_cols);
+            if let Some(out) = &mut out {
+                let signs = if sign_cols > 1 && signs.chars().count() < sign_cols {
+                    Cow::Owned(format!("{signs:<sign_cols$}"))
+                } else {
+                    Cow::Borrowed(signs)
+                };
+                out.push(DiffRow::Body {
+                    kind,
+                    old_no: row_old,
+                    new_no: row_new,
+                    signs,
+                    content,
+                });
+            }
         }
-
-        // Outside any hunk and not a header we recognise: best-effort drop.
-        // (Every git metadata / binary form we know is handled above.)
     }
-
-    out
+    counts
 }
 
 /// Classifies one body line of a hunk into its [`ChangeKind`], the raw sign
@@ -1198,17 +1268,17 @@ fn parse_rows(src: &str) -> Vec<DiffRow> {
 /// `+` column makes it an addition, otherwise any `-` makes it a deletion,
 /// else context — so the row colour matches its net effect while the per-
 /// parent signs stay visible verbatim in the gutter.
-fn classify_body(line: &str, sign_cols: usize) -> (ChangeKind, String, &str) {
+fn classify_body(line: &str, sign_cols: usize) -> (ChangeKind, &str, &str) {
     if sign_cols <= 1 {
         return match line.chars().next() {
-            Some('+') => (ChangeKind::Addition, "+".to_owned(), &line[1..]),
-            Some('-') => (ChangeKind::Deletion, "-".to_owned(), &line[1..]),
-            Some(' ') => (ChangeKind::Context, " ".to_owned(), &line[1..]),
+            Some('+') => (ChangeKind::Addition, "+", &line[1..]),
+            Some('-') => (ChangeKind::Deletion, "-", &line[1..]),
+            Some(' ') => (ChangeKind::Context, " ", &line[1..]),
             // An empty line inside a hunk is an empty context line.
-            None => (ChangeKind::Context, " ".to_owned(), ""),
+            None => (ChangeKind::Context, " ", ""),
             // Anything else inside a hunk is treated as context so the text
             // is preserved rather than dropped.
-            Some(_) => (ChangeKind::Context, " ".to_owned(), line),
+            Some(_) => (ChangeKind::Context, " ", line),
         };
     }
 
@@ -1221,12 +1291,7 @@ fn classify_body(line: &str, sign_cols: usize) -> (ChangeKind, String, &str) {
         .nth(sign_cols)
         .map_or(line.len(), |(byte, _)| byte);
     let raw = &line[..split];
-    let taken = raw.chars().count();
-    let mut signs = String::with_capacity(sign_cols);
-    signs.push_str(raw);
-    for _ in taken..sign_cols {
-        signs.push(' ');
-    }
+    let signs = raw;
     let content = &line[split..];
     let kind = if signs.contains('+') {
         ChangeKind::Addition
@@ -1239,12 +1304,12 @@ fn classify_body(line: &str, sign_cols: usize) -> (ChangeKind, String, &str) {
 }
 
 /// Recognises a `git` metadata line (outside any hunk) that should render as
-/// its own themed row rather than be dropped, returning the text to show.
+/// its own themed row.
 ///
 /// Covers `old mode`/`new mode`, `deleted file mode`/`new file mode`,
 /// `copy from`/`copy to`, `rename from`/`rename to`, `similarity index N%`,
 /// `dissimilarity index N%`, and `index <oid>..<oid>[ <mode>]`.
-fn git_metadata(line: &str) -> Option<String> {
+fn git_metadata(line: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "old mode ",
         "new mode ",
@@ -1260,11 +1325,7 @@ fn git_metadata(line: &str) -> Option<String> {
         "dissimilarity index ",
         "index ",
     ];
-    if PREFIXES.iter().any(|p| line.starts_with(p)) {
-        Some(line.to_owned())
-    } else {
-        None
-    }
+    PREFIXES.iter().any(|p| line.starts_with(p))
 }
 
 /// Recognises a binary-patch notice, returning a clear, fixed display label
@@ -1273,16 +1334,13 @@ fn git_metadata(line: &str) -> Option<String> {
 ///
 /// Handles the textual `Binary files a/x and b/y differ` (and the older
 /// `Binary files differ`) line and the `GIT binary patch` block header.
-fn binary_notice(line: &str) -> Option<String> {
-    if line == "GIT binary patch" {
-        return Some("(binary file changed)".to_owned());
-    }
-    let body = line.strip_prefix("Binary files ")?;
+fn binary_notice(line: &str) -> String {
+    let body = line.strip_prefix("Binary files ").unwrap_or_default();
     let inner = body.strip_suffix(" differ").unwrap_or(body);
     if inner.is_empty() {
-        Some("(binary file changed)".to_owned())
+        "(binary file changed)".to_owned()
     } else {
-        Some(format!("(binary) {inner}"))
+        format!("(binary) {inner}")
     }
 }
 
@@ -1324,10 +1382,10 @@ fn is_dev_null(raw: &str) -> bool {
 }
 
 /// A parsed `@@ … @@` (or combined `@@@ … @@@`) hunk header.
-struct HunkHeader {
+struct HunkHeader<'a> {
     old_start: u32,
     new_start: u32,
-    section: String,
+    section: &'a str,
     /// 1 for an ordinary hunk; the parent count (≥ 2) for a combined merge
     /// hunk, which is also the body-line sign-column width.
     sign_cols: usize,
@@ -1340,7 +1398,7 @@ struct HunkHeader {
 /// default to 1; the section label is the free text after the closing fence.
 /// Returns `None` if the shape does not match (so a malformed header renders
 /// best-effort as context, never panicking).
-fn parse_hunk_header(line: &str) -> Option<HunkHeader> {
+fn parse_hunk_header(line: &str) -> Option<HunkHeader<'_>> {
     // Leading `@` run width: 2 for `@@`, 3 for `@@@`, … Each extra `@` past
     // the first two adds a parent (a combined diff). One `@` is not a hunk.
     let fence = line.bytes().take_while(|&b| b == b'@').count();
@@ -1349,10 +1407,11 @@ fn parse_hunk_header(line: &str) -> Option<HunkHeader> {
     }
     let fence_str: &str = &line[..fence];
     let rest = line[fence..].strip_prefix(' ')?;
-    let close_pat = format!(" {fence_str}");
-    let close = rest.find(&close_pat)?;
+    let (close, _) = rest
+        .match_indices(' ')
+        .find(|(i, _)| rest[i + 1..].starts_with(fence_str))?;
     let ranges = &rest[..close];
-    let section = rest[close + close_pat.len()..].trim().to_owned();
+    let section = rest[close + 1 + fence..].trim();
 
     // `parents` minus ranges then exactly one plus range.
     let parents = fence - 1;
@@ -1396,79 +1455,41 @@ fn layout_rows(
     rows: &[DiffRow],
     width: usize,
     opts: &RenderOpts<'_>,
-    row_cap: usize,
+    window: Range<usize>,
 ) -> Vec<Line<'static>> {
-    let num_w = number_width(rows).max(opts.min_number_width);
+    let num_w = opts.number_width;
     // The widest body sign gutter: 1 for ordinary hunks, the parent count for
     // a combined merge hunk. Sized once so every body row's content aligns.
-    let sign_w = sign_width(rows);
+    let sign_w = opts.sign_width;
 
-    // Which body rows are part of a change group, paired for intra-line marks:
-    // index → the changed-char mask for that row (empty = no per-word marks).
-    let marks = intra_line_marks(rows);
-
-    // DIFF-1 (the landed Paragraph PG-1 pattern): the gutter/marks pre-scans
-    // above stay over *all* rows — so `num_w`/`sign_w` and every produced
-    // row are byte-identical to the uncapped layout (no scroll-jitter) —
-    // but `render` only ever paints `[scroll, scroll + height)`, so it
-    // passes `row_cap = scroll + height` and the heavy per-row
-    // wrap+syntax+alloc stops once that many output rows exist. The public
-    // `Diff::lines` (a host measures the true total for scroll math) passes
-    // `usize::MAX`, so its result is unchanged. `render_row(idx, …)` depends
-    // only on the full-row pre-scans, so `out[..cap]` is an exact prefix.
-    let mut out = Vec::with_capacity(rows.len().min(row_cap));
-    // The current file path — the most recent `DiffRow::File` — selects which
-    // file's Tier-1 overlay a body row reads (Tier-0 path ignores it).
-    let mut current_path: Option<&str> = None;
-    for (idx, row) in rows.iter().enumerate() {
-        if out.len() >= row_cap {
-            break;
+    let end = window.end.min(rows.len());
+    if window.start >= end {
+        return Vec::new();
+    }
+    let marks = intra_line_marks(rows, window.start..end);
+    let mut current_path = rows[..window.start].iter().rev().find_map(|row| {
+        if let DiffRow::File { path } = row {
+            Some(path.as_str())
+        } else {
+            None
         }
+    });
+    let mut out = Vec::with_capacity(end - window.start);
+    for (row, mask) in rows[window.start..end].iter().zip(&marks) {
         if let DiffRow::File { path } = row {
             current_path = Some(path.as_str());
         }
         out.push(render_row(
-            idx,
             row,
             num_w,
             sign_w,
-            &marks,
+            mask.as_deref(),
             width,
             current_path,
             opts,
         ));
     }
     out
-}
-
-/// The line-number column width: digits of the widest old/new number across
-/// all body rows, at least 1 so a no-number side still reserves a column.
-fn number_width(rows: &[DiffRow]) -> usize {
-    let max_no = rows
-        .iter()
-        .filter_map(|r| match r {
-            DiffRow::Body { old_no, new_no, .. } => {
-                Some(old_no.unwrap_or(0).max(new_no.unwrap_or(0)))
-            }
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
-    digits(max_no).max(1)
-}
-
-/// The body sign-column width: the widest `signs` string across all body
-/// rows (1 for an ordinary hunk, the parent count for a combined merge
-/// hunk), at least 1 so the sign always has a column.
-fn sign_width(rows: &[DiffRow]) -> usize {
-    rows.iter()
-        .filter_map(|r| match r {
-            DiffRow::Body { signs, .. } => Some(signs.chars().count()),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(1)
-        .max(1)
 }
 
 /// The decimal digit count of `n` (at least 1, for `0`).
@@ -1486,13 +1507,11 @@ fn digits(n: u32) -> usize {
 // walk crosses a file header), so — unlike the once-built `RenderOpts` knobs
 // — it cannot be folded into that struct; it is a genuine per-call input.
 // Same `#[allow]` precedent as `split_line` below.
-#[allow(clippy::too_many_arguments)]
 fn render_row(
-    idx: usize,
     row: &DiffRow,
     num_w: usize,
     sign_w: usize,
-    marks: &[Option<Vec<bool>>],
+    mask: Option<&[bool]>,
     width: usize,
     current_path: Option<&str>,
     opts: &RenderOpts<'_>,
@@ -1535,7 +1554,6 @@ fn render_row(
             let body_w = width.saturating_sub(gutter_w);
 
             let mut spans = vec![Span::styled(gutter, theme.gutter.patch(row_style))];
-            let mask = marks.get(idx).and_then(Option::as_ref).map(Vec::as_slice);
             // Tier-1 side/line: a context or addition row is on the *new*
             // side keyed by its new number; a deletion is on the *old* side
             // keyed by its old number. `resolve_overlay` applies the
@@ -1594,23 +1612,23 @@ fn body_styles(kind: ChangeKind, theme: &DiffTheme) -> (Style, Style) {
 /// `side` selects which precomputed map a body line reads: a context or
 /// addition line is on the *new* side keyed by `new_no`; a deletion is on the
 /// *old* side keyed by `old_no`.
-fn resolve_overlay(
-    opts: &RenderOpts<'_>,
+fn resolve_overlay<'a>(
+    opts: &RenderOpts<'a>,
     current_path: Option<&str>,
     side: Side,
     lineno: Option<u32>,
     content: &str,
-) -> Vec<Style> {
+) -> Cow<'a, [Style]> {
     // 1. Tier-1: an exact-length hit in the precomputed per-file map.
     if let (Some(map), Some(path), Some(no)) = (opts.tier1, current_path, lineno) {
-        if let Some((new_map, old_map)) = map.get(path) {
+        if let Some((new_map, old_map)) = map.get(path).map(Rc::as_ref) {
             let per_side = match side {
                 Side::Right => new_map,
                 Side::Left => old_map,
             };
             if let Some(styles) = per_side.get(&no) {
                 if styles.len() == content.chars().count() {
-                    return styles.clone();
+                    return Cow::Borrowed(styles);
                 }
             }
         }
@@ -1618,10 +1636,12 @@ fn resolve_overlay(
     // 2. Tier-0: the shared dependency-free overlay (the historical path).
     if opts.syntax {
         let styles = syntax_styles(opts.theme);
-        return syntax::line_overlay(content, opts.language, &styles, LexState::default()).0;
+        return Cow::Owned(
+            syntax::line_overlay(content, opts.language, &styles, LexState::default()).0,
+        );
     }
     // 3. Neither: no syntax colour.
-    Vec::new()
+    Cow::Borrowed(&[])
 }
 
 /// The styled spans for one body line's content, horizontally scrolled by
@@ -1726,7 +1746,7 @@ fn content_spans(
 /// attribute / namespace) are only ever applied by the Tier-1 tree-sitter
 /// parse ([`Diff::tree_sitter`]); under Tier-0 they are simply never looked
 /// up.
-fn syntax_styles(theme: &DiffTheme) -> SyntaxStyles {
+pub(crate) fn syntax_styles(theme: &DiffTheme) -> SyntaxStyles {
     SyntaxStyles {
         comment: theme.syntax_comment,
         string: theme.syntax_string,
@@ -1788,7 +1808,7 @@ struct SideCell<'r> {
     /// Which column this slot is; selects a context line's old vs new number.
     side: Side,
     /// The line shown in this column, or `None` for an empty (padding) slot.
-    row: Option<&'r DiffRow>,
+    row: Option<&'r DiffRow<'r>>,
     /// The intra-line changed-char mask for `row`, when it is a paired change.
     mask: Option<&'r [bool]>,
     /// The current file's path (the most recent [`DiffRow::File`] label),
@@ -1807,170 +1827,86 @@ fn layout_rows_split(
     rows: &[DiffRow],
     width: usize,
     opts: &RenderOpts<'_>,
-    row_cap: usize,
+    window: Range<usize>,
 ) -> Vec<Line<'static>> {
-    let num_w = number_width(rows).max(opts.min_number_width);
-    let sign_w = sign_width(rows);
+    let num_w = opts.number_width;
+    let sign_w = opts.sign_width;
 
     // Per side: `<num_w> <sign_w> ` gutter + at least one content column. Two
     // of those plus the 1-col separator is the minimum legible split.
-    let gutter_w = num_w + sign_w + 2;
-    let min_side = gutter_w + 1;
-    if width < min_side * 2 + 1 {
-        return layout_rows(rows, width, opts, row_cap);
+    if !fits_split(width, num_w, sign_w) {
+        return layout_rows(rows, width, opts, window);
     }
     let left_w = (width - 1) / 2;
     let right_w = width - 1 - left_w;
 
-    let marks = intra_line_marks(rows);
-    // DIFF-1: same byte-identical-prefix cap as `layout_rows` — break before
-    // the next change group once `render`'s `[scroll, scroll + height)`
-    // window is covered. A group may push several rows, so the produced set
-    // can overshoot `row_cap` slightly; that is fine (still an exact prefix,
-    // and `render` clips with `take`). `Diff::lines` passes `usize::MAX`.
-    let mut out = Vec::with_capacity(rows.len().min(row_cap));
+    let mut out = Vec::with_capacity(rows.len().saturating_sub(window.start).min(window.len()));
     let mut i = 0;
-    // The current file path — the most recent `DiffRow::File` — selects which
-    // file's Tier-1 overlay a body row reads (Tier-0 path ignores it).
-    let mut cur_path: Option<&str> = None;
-    while i < rows.len() {
-        if out.len() >= row_cap {
-            break;
+    let mut index = 0;
+    let mut current_path = None;
+    while i < rows.len() && index < window.end {
+        let row = &rows[i];
+        if let DiffRow::File { path } = row {
+            current_path = Some(path.as_str());
         }
-        if let DiffRow::File { path } = &rows[i] {
-            cur_path = Some(path.as_str());
-        }
-        match &rows[i] {
-            // Headers, metadata, binary, and the no-newline marker read
-            // across both columns.
-            DiffRow::File { .. }
-            | DiffRow::Meta { .. }
-            | DiffRow::Binary { .. }
-            | DiffRow::Hunk { .. }
-            | DiffRow::NoNewline { .. } => {
-                out.push(full_width_row(&rows[i], width, opts.theme));
-                i += 1;
-            }
+        let body = matches!(row, DiffRow::Body { .. });
+        let context = matches!(
+            row,
             DiffRow::Body {
                 kind: ChangeKind::Context,
                 ..
-            } => {
-                // Context: the same source row on both sides, the left column
-                // showing its old number, the right its new number.
-                out.push(split_line(
-                    &SideCell {
-                        side: Side::Left,
-                        row: Some(&rows[i]),
-                        mask: None,
-                        current_path: cur_path,
-                    },
-                    &SideCell {
-                        side: Side::Right,
-                        row: Some(&rows[i]),
-                        mask: None,
-                        current_path: cur_path,
-                    },
-                    num_w,
-                    sign_w,
-                    left_w,
-                    right_w,
-                    opts,
-                ));
-                i += 1;
             }
-            DiffRow::Body { .. } => {
-                // A change group: consecutive deletions, then additions.
-                // Deletion k pairs with addition k on one screen row; the
-                // shorter side is padded with empty slots.
-                let del_start = i;
-                while matches!(
-                    rows.get(i),
-                    Some(DiffRow::Body {
-                        kind: ChangeKind::Deletion,
-                        ..
-                    })
-                ) {
-                    i += 1;
-                }
-                let del_end = i;
-                let add_start = i;
-                while matches!(
-                    rows.get(i),
-                    Some(DiffRow::Body {
-                        kind: ChangeKind::Addition,
-                        ..
-                    })
-                ) {
-                    i += 1;
-                }
-                let add_end = i;
-
-                let dels = del_end - del_start;
-                let adds = add_end - add_start;
-                for k in 0..dels.max(adds) {
-                    let left = if k < dels {
-                        let di = del_start + k;
-                        SideCell {
-                            side: Side::Left,
-                            row: Some(&rows[di]),
-                            mask: marks[di].as_deref(),
-                            current_path: cur_path,
-                        }
-                    } else {
-                        SideCell {
-                            side: Side::Left,
-                            row: None,
-                            mask: None,
-                            current_path: cur_path,
-                        }
+        );
+        if !body || context {
+            if index >= window.start {
+                if context {
+                    let left = SideCell {
+                        side: Side::Left,
+                        row: Some(row),
+                        mask: None,
+                        current_path,
                     };
-                    let right = if k < adds {
-                        let ai = add_start + k;
-                        SideCell {
-                            side: Side::Right,
-                            row: Some(&rows[ai]),
-                            mask: marks[ai].as_deref(),
-                            current_path: cur_path,
-                        }
-                    } else {
-                        SideCell {
-                            side: Side::Right,
-                            row: None,
-                            mask: None,
-                            current_path: cur_path,
-                        }
+                    let right = SideCell {
+                        side: Side::Right,
+                        ..left
                     };
                     out.push(split_line(
                         &left, &right, num_w, sign_w, left_w, right_w, opts,
                     ));
-                }
-
-                // A row that began neither a deletion nor an addition (only
-                // possible if the grammar grew a new body kind) still moves.
-                if i == del_start {
-                    out.push(split_line(
-                        &SideCell {
-                            side: Side::Left,
-                            row: Some(&rows[i]),
-                            mask: None,
-                            current_path: cur_path,
-                        },
-                        &SideCell {
-                            side: Side::Right,
-                            row: None,
-                            mask: None,
-                            current_path: cur_path,
-                        },
-                        num_w,
-                        sign_w,
-                        left_w,
-                        right_w,
-                        opts,
-                    ));
-                    i += 1;
+                } else {
+                    out.push(full_width_row(row, width, opts.theme));
                 }
             }
+            i += 1;
+            index += 1;
+            continue;
         }
+        let (deleted, added) = changes(rows, i);
+        let length = deleted.len().max(added.len());
+        let start = window.start.saturating_sub(index);
+        let end = (window.end - index).min(length);
+        for k in start..end {
+            let old = rows[deleted.clone()].get(k);
+            let new = rows[added.clone()].get(k);
+            let (dm, am) = pair_marks(old, new);
+            let left = SideCell {
+                side: Side::Left,
+                row: old,
+                mask: dm.as_deref(),
+                current_path,
+            };
+            let right = SideCell {
+                side: Side::Right,
+                row: new,
+                mask: am.as_deref(),
+                current_path,
+            };
+            out.push(split_line(
+                &left, &right, num_w, sign_w, left_w, right_w, opts,
+            ));
+        }
+        index += length;
+        i = added.end;
     }
     out
 }
@@ -2080,67 +2016,69 @@ fn side_spans(
 // Intra-line word diff
 // ---------------------------------------------------------------------------
 
-/// For every body row, the per-char "changed" mask of an intra-line word diff,
-/// or `None` when the row is not word-diffed (context, or an unpaired
-/// add/delete). A change group is a maximal run of deletions then additions;
-/// deletion *i* is paired with addition *i* and their tokens LCS'd.
-fn intra_line_marks(rows: &[DiffRow]) -> Vec<Option<Vec<bool>>> {
-    let mut marks = vec![None; rows.len()];
+/// Starting at a deletion or addition, find the entire group so a
+/// viewport beginning in the middle of a run still pairs the right rows.
+fn changes(rows: &[DiffRow], start: usize) -> (Range<usize>, Range<usize>) {
+    let mut i = start;
+    while matches!(
+        rows.get(i),
+        Some(DiffRow::Body {
+            kind: ChangeKind::Deletion,
+            ..
+        })
+    ) {
+        i += 1;
+    }
+    let middle = i;
+    while matches!(
+        rows.get(i),
+        Some(DiffRow::Body {
+            kind: ChangeKind::Addition,
+            ..
+        })
+    ) {
+        i += 1;
+    }
+    (start..middle, middle..i)
+}
+
+fn pair_marks(
+    old: Option<&DiffRow>,
+    new: Option<&DiffRow>,
+) -> (Option<Vec<bool>>, Option<Vec<bool>>) {
+    if let (Some(DiffRow::Body { content: d, .. }), Some(DiffRow::Body { content: a, .. })) =
+        (old, new)
+    {
+        if d.len() <= INTRA_LINE_MAX && a.len() <= INTRA_LINE_MAX {
+            let (dm, am) = word_diff(d, a);
+            return (Some(dm), Some(am));
+        }
+    }
+    (None, None)
+}
+
+/// Unified rows can have a hidden partner on the other side of the
+/// window. Only compare words when at least one partner is visible.
+fn intra_line_marks(rows: &[DiffRow], window: Range<usize>) -> Vec<Option<Vec<bool>>> {
+    let mut marks = vec![None; window.len()];
     let mut i = 0;
-    while i < rows.len() {
-        // A change group: consecutive deletions, then consecutive additions.
-        let del_start = i;
-        while matches!(
-            rows.get(i),
-            Some(DiffRow::Body {
-                kind: ChangeKind::Deletion,
-                ..
-            })
-        ) {
-            i += 1;
+    while i < window.end {
+        let (deleted, added) = changes(rows, i);
+        i = added.end.max(i + 1);
+        if i <= window.start {
+            continue;
         }
-        let del_end = i;
-        let add_start = i;
-        while matches!(
-            rows.get(i),
-            Some(DiffRow::Body {
-                kind: ChangeKind::Addition,
-                ..
-            })
-        ) {
-            i += 1;
-        }
-        let add_end = i;
-
-        let dels = del_end - del_start;
-        let adds = add_end - add_start;
-        // Only pair when both sides exist; pure adds or pure deletes get a
-        // whole-line highlight (no per-word marks) — there is nothing to
-        // diff against.
-        if dels > 0 && adds > 0 {
-            for k in 0..dels.min(adds) {
-                let di = del_start + k;
-                let ai = add_start + k;
-                // Nested `if` (not an `if let … && …` let-chain): let-chains
-                // only stabilized in Rust 1.88, but the workspace MSRV is 1.85
-                // (ADR 0003); the chain form was an msrv-gate regression.
-                if let (
-                    Some(DiffRow::Body { content: d, .. }),
-                    Some(DiffRow::Body { content: a, .. }),
-                ) = (rows.get(di), rows.get(ai))
-                {
-                    if d.len() <= INTRA_LINE_MAX && a.len() <= INTRA_LINE_MAX {
-                        let (dm, am) = word_diff(d, a);
-                        marks[di] = Some(dm);
-                        marks[ai] = Some(am);
-                    }
-                }
+        for (di, ai) in deleted.zip(added) {
+            if !window.contains(&di) && !window.contains(&ai) {
+                continue;
             }
-        }
-
-        // Ensure forward progress on a row that began no change group.
-        if i == del_start {
-            i += 1;
+            let (dm, am) = pair_marks(rows.get(di), rows.get(ai));
+            if window.contains(&di) {
+                marks[di - window.start] = dm;
+            }
+            if window.contains(&ai) {
+                marks[ai - window.start] = am;
+            }
         }
     }
     marks
@@ -2150,9 +2088,9 @@ fn intra_line_marks(rows: &[DiffRow]) -> Vec<Option<Vec<bool>>> {
 /// boundaries (rather than per-char) is what makes the word highlight read as
 /// *words* changed, and keeps the LCS table small.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Token {
-    /// The token's text.
-    text: String,
+struct Token<'a> {
+    /// The borrowed token text.
+    text: &'a str,
     /// Character offset of the token's start within its line.
     start: usize,
 }
@@ -2172,26 +2110,17 @@ fn class(c: char) -> u8 {
 /// Splits `s` into [`Token`]s: maximal runs of whitespace or word chars, and
 /// each punctuation char as its own token (so `a;b` ≠ `a,b` differs only at
 /// the punctuation).
-fn tokenize(s: &str) -> Vec<Token> {
-    let chars: Vec<char> = s.chars().collect();
+fn tokenize(s: &str) -> Vec<Token<'_>> {
     let mut toks = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let cls = class(chars[i]);
-        if cls == 2 {
-            toks.push(Token {
-                text: chars[i].to_string(),
-                start: i,
-            });
-            i += 1;
-            continue;
+    let mut chars = s.char_indices().enumerate().peekable();
+    while let Some((start, (byte, ch))) = chars.next() {
+        let cls = class(ch);
+        if cls != 2 {
+            while chars.next_if(|(_, (_, c))| class(*c) == cls).is_some() {}
         }
-        let start = i;
-        while i < chars.len() && class(chars[i]) == cls {
-            i += 1;
-        }
+        let end = chars.peek().map_or(s.len(), |(_, (b, _))| *b);
         toks.push(Token {
-            text: chars[start..i].iter().collect(),
+            text: &s[byte..end],
             start,
         });
     }
@@ -2212,13 +2141,17 @@ fn word_diff(d: &str, a: &str) -> (Vec<bool>, Vec<bool>) {
     // Classic LCS DP over token equality.
     let n = dt.len();
     let m = at.len();
-    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    // A token takes at least one byte and pair_marks caps each line
+    // at INTRA_LINE_MAX. Keep the table contiguous and compact.
+    const { assert!(INTRA_LINE_MAX <= u16::MAX as usize) }
+    let stride = m + 1;
+    let mut dp = vec![0_u16; (n + 1) * stride];
     for x in (0..n).rev() {
         for y in (0..m).rev() {
-            dp[x][y] = if dt[x].text == at[y].text {
-                dp[x + 1][y + 1] + 1
+            dp[x * stride + y] = if dt[x].text == at[y].text {
+                dp[(x + 1) * stride + y + 1] + 1
             } else {
-                dp[x + 1][y].max(dp[x][y + 1])
+                dp[(x + 1) * stride + y].max(dp[x * stride + y + 1])
             };
         }
     }
@@ -2231,7 +2164,7 @@ fn word_diff(d: &str, a: &str) -> (Vec<bool>, Vec<bool>) {
         if dt[x].text == at[y].text {
             x += 1;
             y += 1;
-        } else if dp[x + 1][y] >= dp[x][y + 1] {
+        } else if dp[(x + 1) * stride + y] >= dp[x * stride + y + 1] {
             mark(&mut d_mask, &dt[x]);
             x += 1;
         } else {
@@ -2318,15 +2251,83 @@ mod tests {
     }
 
     #[test]
+    fn visible_rows_match_the_full_layout_and_cached_extents() {
+        // Split groups cross both boundaries. In unified mode a visible
+        // deletion can still need an offscreen addition for word marks.
+        let text = concat!(
+            "diff --git a/x.rs b/x.rs\r\n--- a/x.rs\r\n+++ b/x.rs\r\n",
+            "@@ -9 +9 @@ fn f()\r\n-old word 一\r\n-another\told\r\n",
+            "-trailing\r\n+new word 一\r\n+another\tnew\r\n-foo\r\n+bar\r\n+baz\r\n",
+            " context\r\n-removed\r\n\\ No newline at end of file\r\n",
+            "diff --git a/image b/image\nGIT binary patch\nliteral 3\nxyz\n\n",
+            "diff --cc src.rs\n--- a/src.rs\n+++ b/src.rs\n",
+            "@@@ -1,3 -4,3 +1,3 @@@\n- removed\n +added\n  context\n",
+            "@@ -4294967295,2 +4294967295,2 @@\n before\n after\n\n",
+        );
+        let cache = DiffCache::new();
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            for w in [0, 8, 11, 14, 15, 17, 30, 31, 52, 91] {
+                for number_width in [0, 3, 12] {
+                    let d = Diff::new(text)
+                        .layout(layout)
+                        .syntax(true)
+                        .min_number_width(number_width);
+                    let full = d.lines(w);
+                    assert_eq!(d.row_count(w), full.len());
+                    for start in 0..=full.len() + 1 {
+                        for end in [start, start + 1, start + 4, usize::MAX] {
+                            let want = &full[start.min(full.len())..end.min(full.len())];
+                            assert_eq!(
+                                d.window(w, start..end),
+                                want,
+                                "layout={layout:?}, w={w}, rows {start}..{end}"
+                            );
+                        }
+                    }
+                    let d = d.cache(&cache);
+                    assert_eq!(d.row_count(w), full.len());
+                    if w > 0 {
+                        assert_eq!(&*d.cached_rows(w).unwrap(), full.as_slice());
+                        assert_eq!(d.row_count(w), full.len());
+                    }
+                    assert!(d.window(w, usize::MAX - 1..usize::MAX).is_empty());
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "rust")]
+    #[test]
+    fn shared_parser_outputs_match_independent_files_on_both_sides() {
+        let one = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-fn old() {}\n+fn new() {}\n";
+        let two = "diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -8 +9 @@\n-const A: bool = true;\n+const B: bool = false;\n";
+        let theme = DiffTheme::default();
+        let mut expected = build_tier1_map(one, &theme);
+        expected.extend(build_tier1_map(two, &theme));
+        assert_eq!(expected.len(), 2);
+        for (new, old) in expected.values().map(Rc::as_ref) {
+            assert!(!new.is_empty() && !old.is_empty());
+        }
+        let src = format!("{one}{two}");
+        assert_eq!(build_tier1_map(&src, &theme), expected);
+        let syntax = DiffSyntaxCache::new();
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let d = Diff::new(&*src)
+                .tree_sitter(true)
+                .syntax_cache(&syntax)
+                .layout(layout);
+            let full = d.lines(64);
+            for i in 0..full.len() {
+                assert_eq!(d.window(64, i..i + 1), &full[i..=i]);
+            }
+        }
+        assert_eq!(syntax.len(), 1);
+    }
+
+    #[test]
     fn the_row_cap_is_an_exact_prefix_of_the_full_layout() {
-        // DIFF-1 gate (the PG-2/CM-3 exactness discipline). `Diff::render`
-        // is `laid_out(w, scroll + height).skip(scroll).take(height)`; the
-        // pre-DIFF-1 render was `lines(w).skip(scroll).take(height)`. So if
-        // `laid_out(w, cap)` is an *exact prefix* of the uncapped `lines(w)`
-        // for every cap, the painted window is provably byte-identical for
-        // every scroll (its `[scroll, scroll+height) ⊆ [0, cap)`). Pinned
-        // across both layouts, narrow/wide widths, and caps from 1 to past
-        // the end, on a patch far longer than any viewport.
+        // The capped prefix and a full layout must always agree, including
+        // when the cap falls between the two halves of a change.
         let mut patch = String::from("@@ -1,30 +1,30 @@ fn big\n");
         for i in 0..30 {
             patch.push_str(&format!(
@@ -2469,7 +2470,7 @@ mod tests {
         // 2 deletions, 1 addition: pair (del0,add0); del1 is an unpaired
         // delete (whole-line highlight, no per-word mask).
         let rows = parse_rows("@@ -1,2 +1 @@\n-aaa\n-bbb\n+aaa");
-        let marks = intra_line_marks(&rows);
+        let marks = intra_line_marks(&rows, 0..rows.len());
         // rows: [Hunk, Body(-aaa), Body(-bbb), Body(+aaa)]
         assert!(marks[1].is_some()); // del0 paired
         assert!(marks[2].is_none()); // del1 unpaired
@@ -2524,7 +2525,7 @@ mod tests {
         let long_b = format!("{}b", "a".repeat(INTRA_LINE_MAX));
         let patch = format!("@@ -1 +1 @@\n-{long_a}\n+{long_b}");
         let rows = parse_rows(&patch);
-        let marks = intra_line_marks(&rows);
+        let marks = intra_line_marks(&rows, 0..rows.len());
         // Over the cap: no per-word marks; the whole-line style still applies.
         assert!(marks[1].is_none());
         assert!(marks[2].is_none());
@@ -3059,8 +3060,7 @@ index e69de29..4b825dc 100644
 
     /// Gap K: `row_count(w)` is exactly `lines(w).len()` for every layout and
     /// width (including the narrow-area split→unified degrade and `w == 0`),
-    /// so a caller can clamp scroll off the cheap accessor without re-parsing
-    /// per keypress.
+    /// so a caller can clamp the viewport without materializing display lines.
     #[test]
     fn row_count_matches_lines_len_across_layouts_and_widths() {
         let patch = "\
@@ -3207,7 +3207,7 @@ index 1111111,2222222..3333333
         let signs: Vec<(&str, ChangeKind)> = rows[1..]
             .iter()
             .filter_map(|r| match r {
-                DiffRow::Body { signs, kind, .. } => Some((signs.as_str(), *kind)),
+                DiffRow::Body { signs, kind, .. } => Some((signs.as_ref(), *kind)),
                 _ => None,
             })
             .collect();
@@ -3578,8 +3578,8 @@ HcmV?d00001
     /// cache attached runs the heavy whole-patch tree-sitter parse **once**
     /// (the cache holds a single `(source, theme)` slot, reused 59×). This is
     /// exactly the git-review scroll path — every keystroke is a frame, the
-    /// patch is unchanged, so every frame after the first is an `O(1)` hit
-    /// instead of a full multi-file re-parse.
+    /// patch is unchanged, so every frame after the first uses an exact
+    /// source comparison to reuse the multi-file syntax map.
     #[cfg(feature = "rust")]
     #[test]
     fn rendering_a_diff_60x_with_a_cache_parses_once() {
@@ -3611,7 +3611,7 @@ HcmV?d00001
         assert_eq!(
             cache.len(),
             1,
-            "60 frames ⇒ one Tier-1 parse, then O(1) hits"
+            "60 frames ⇒ one Tier-1 parse, then cache hits"
         );
     }
 

@@ -52,6 +52,12 @@ impl<const N: usize> Write for InlineText<N> {
     }
 }
 
+impl<const N: usize> AsRef<str> for InlineText<N> {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl<const N: usize> std::ops::Deref for InlineText<N> {
     type Target = str;
     fn deref(&self) -> &str {

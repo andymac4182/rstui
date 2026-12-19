@@ -61,7 +61,11 @@ Markdown::new(src: &str)
 .links() -> Vec<Link>               // for keyboard focus/activation
 .link_regions(area: Rect) -> Vec<LinkRegion>  // hit-test rectangles
 .link_at(pos: Position, area: Rect) -> Option<usize>
+.scroll_rows(offset: usize) .opaque(bool)
+.prepare(width: u16) -> MarkdownDocument
 ```
+
+Choose `.opaque(true)` when the document owns all interior cells. With a cache this retains a raster of at most one viewport, up to 262,144 cells. A one-row scroll reuses the overlap. The default preserves the background content. For repeated hit tests and headings, prepare a [DocumentView](#documentview).
 
 **Demo:** `cargo run -p rstui-widgets --example markdown_demo`
 
@@ -210,3 +214,27 @@ Extmark::pill(range: Range<usize>, style: Style)
 Next: [Forms & data](forms-and-data.md) ·
 [Navigation & layout](navigation-and-layout.md) ·
 [Overlays & control](overlays-and-control.md) · [Core set](core-set.md)
+
+---
+
+## DocumentView
+
+![DocumentView demo](media/document_view_demo.gif)
+
+Show a prepared Markdown document at a row offset beyond terminal coordinate limits.
+
+- **Companion types** `MarkdownDocument`, `Heading`, `Link`, `LinkRegion`
+- **State model** Keep the prepared document and scroll offset in the model. Prepare again when source, width, theme or focus changes. Pass the same area and scroll to hit testing. `anchor` resolves duplicate-safe fragments.
+
+```rust
+Markdown::new(source).prepare(width: u16) -> MarkdownDocument
+.headings() -> &[Heading]
+.anchor(fragment: &str) -> Option<usize>
+.heading_at(row: usize) -> Option<&Heading>
+.link_row(index: usize) -> Option<usize>
+.link_at(point: Position, area: Rect, scroll: usize) -> Option<usize>
+.link_regions(area: Rect, scroll: usize) -> impl Iterator<Item = LinkRegion>
+.view(scroll: usize) -> DocumentView<'_>
+```
+
+**Demo** `cargo run -p rstui-widgets --example document_view_demo`

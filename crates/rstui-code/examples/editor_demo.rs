@@ -40,7 +40,7 @@ fn main() {
             let editor = Editor::new(&document)
                 .focused(true)
                 .scroll(scroll)
-                .block(Block::bordered().title("source"))
+                .block(Block::bordered().title_str("source"))
                 .focus_style(Style::new().bg(Color::Black))
                 .cursor_style(Style::new().fg(Color::Black).bg(Color::Cyan));
             frame.render_widget(editor, frame.area());

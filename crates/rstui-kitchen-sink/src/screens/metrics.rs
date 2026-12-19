@@ -4,11 +4,10 @@
 //! animate from `tick`. `←/→` (or `Tab`) changes the time range, `↑/↓`
 //! selects the highlighted percentile series, `Enter` exports.
 
-use rstui_core::{Constraint, KeyCode, Layout, Line, Rect, Style};
+use rstui_core::{Constraint, KeyCode, Layout, Line, Rect, Span, Style};
 use rstui_runtime::Frame;
 use rstui_widgets::{
     AxisBounds, Block, BorderType, Heatmap, Histogram, HistogramBucket, LineChart, Percentile,
-    Series,
 };
 
 use crate::screens::ScreenOutcome;
@@ -30,6 +29,9 @@ pub(crate) struct State {
     series: usize,
     /// The selected time range.
     range: usize,
+    // Bucket and marker labels are stable across sampling ticks.
+    buckets: std::cell::RefCell<[HistogramBucket<'static>; BUCKETS.len()]>,
+    percentiles: std::cell::RefCell<[Percentile<'static>; 3]>,
 }
 
 impl State {
@@ -38,6 +40,15 @@ impl State {
         Self {
             series: 2,
             range: 1,
+            buckets: BUCKETS
+                .map(|b| HistogramBucket::new(0, format!("≤{b}")))
+                .into(),
+            percentiles: [
+                Percentile::new(0.5, "p50"),
+                Percentile::new(0.95, "p95"),
+                Percentile::new(0.99, "p99"),
+            ]
+            .into(),
         }
     }
 
@@ -75,99 +86,88 @@ impl State {
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
 
         // Range strip.
-        let mut spans = vec![Line::from(" range: ").style(theme.caption())];
-        for (i, r) in RANGES.iter().enumerate() {
-            let sel = i == self.range;
-            spans.push(Line::from(format!(" {r} ")).style(if sel {
+        let mut widths = [Constraint::Length(8); RANGES.len() + 1];
+        for (width, range) in widths[1..].iter_mut().zip(RANGES) {
+            *width = Constraint::Length(range.len() as u16 + 2);
+        }
+        let cols = Layout::horizontal(widths).areas::<{ RANGES.len() + 1 }>(bar);
+        Line::render_spans(
+            &[Span::raw(" range: ")],
+            cols[0],
+            frame.buffer_mut(),
+            theme.caption(),
+        );
+        for (i, range) in RANGES.iter().enumerate() {
+            let style = if i == self.range {
                 theme.selection()
             } else {
                 theme.caption()
-            }));
-        }
-        let cols = Layout::horizontal(
-            std::iter::once(Constraint::Length(8))
-                .chain(
-                    RANGES
-                        .iter()
-                        .map(|r| Constraint::Length(r.len() as u16 + 2)),
-                )
-                .collect::<Vec<_>>(),
-        )
-        .split(bar);
-        for (s, c) in spans.into_iter().zip(cols.iter()) {
-            frame.render_widget(s, *c);
+            };
+            let label = rstui_core::format_inline!(" {range} ");
+            Line::render_spans(
+                &[Span::raw(label.as_str())],
+                cols[i + 1],
+                frame.buffer_mut(),
+                style,
+            );
         }
 
         let [chart, side] =
             Layout::horizontal([Constraint::Percentage(58), Constraint::Fill(1)]).areas(main);
 
         // Multi-series latency line chart.
-        let span = 80usize;
+        const SPAN: usize = 80;
         let scale = [1.0_f64, 1.8, 2.7];
-        let pts: Vec<Vec<(f64, f64)>> = (0..3)
-            .map(|s| {
-                (0..span)
-                    .map(|x| {
-                        let t = x as f64 * 0.18 + f64::from((tick % 60) as u32) * 0.1;
-                        (
-                            x as f64,
-                            (t.sin() * 18.0 + 60.0) * scale[s] + s as f64 * 6.0,
-                        )
-                    })
-                    .collect()
-            })
-            .collect();
-        let series: Vec<Series> = (0..3)
-            .map(|s| {
-                let hot = s == self.series;
-                let col = match s {
-                    0 => theme.ok,
-                    1 => theme.warn,
-                    _ => theme.err,
-                };
-                Series::new(SERIES[s].to_string(), &pts[s])
-                    .marker(if hot { '●' } else { '·' })
-                    .style(Style::new().fg(col))
-            })
-            .collect();
-        let cblock = panel(theme, &format!("Latency · {}", RANGES[self.range]));
+        let phase = f64::from((tick % 60) as u32) * 0.1;
+        let mut pts = [[(0.0, 0.0); SPAN]; 3];
+        for x in 0..SPAN {
+            let latency = (x as f64 * 0.18 + phase).sin() * 18.0 + 60.0;
+            for (s, line) in pts.iter_mut().enumerate() {
+                line[x] = (x as f64, latency * scale[s] + s as f64 * 6.0);
+            }
+        }
+        let colors = [theme.ok, theme.warn, theme.err];
+        let series = pts.iter().enumerate().map(|(i, points)| {
+            let marker = if i == self.series { '●' } else { '·' };
+            (
+                SERIES[i],
+                points.as_slice(),
+                Style::new().fg(colors[i]),
+                marker,
+            )
+        });
+        let title = rstui_core::format_inline!("Latency · {}", RANGES[self.range]);
+        let cblock = panel(theme, &title);
         let cin = cblock.inner(chart);
         frame.render_widget(cblock, chart);
-        frame.render_widget(
-            LineChart::new(&series)
-                .x_bounds(AxisBounds::new(0.0, span as f64))
-                .y_bounds(AxisBounds::new(0.0, 360.0))
-                .axis_style(theme.caption())
-                .style(theme.body()),
-            cin,
-        );
+        LineChart::new(&[])
+            .x_bounds(AxisBounds::new(0.0, SPAN as f64))
+            .y_bounds(AxisBounds::new(0.0, 360.0))
+            .axis_style(theme.caption())
+            .style(theme.body())
+            .render_marked_series(cin, frame.buffer_mut(), series);
 
         let [hist, heat] =
             Layout::vertical([Constraint::Percentage(52), Constraint::Fill(1)]).areas(side);
 
         // Latency distribution with percentile markers.
-        let buckets: Vec<HistogramBucket> = BUCKETS
-            .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                let bell = 1.0 - ((i as f64 - 3.0) / 3.5).powi(2);
-                let v = (bell.max(0.05) * 90.0) as u64 + (tick % 7);
-                HistogramBucket::new(v, format!("≤{b}"))
-            })
-            .collect();
-        let pcts = [
-            Percentile::new(0.5, "p50").style(Style::new().fg(theme.ok)),
-            Percentile::new(0.95, "p95").style(Style::new().fg(theme.warn)),
-            Percentile::new(0.99, "p99").style(Style::new().fg(theme.err)),
-        ];
+        let mut buckets = self.buckets.borrow_mut();
+        for (i, bucket) in buckets.iter_mut().enumerate() {
+            let bell = 1.0 - ((i as f64 - 3.0) / 3.5).powi(2);
+            bucket.count = (bell.max(0.05) * 90.0) as u64 + (tick % 7);
+        }
+        let mut pcts = self.percentiles.borrow_mut();
+        for (p, color) in pcts.iter_mut().zip(colors) {
+            p.style = Style::new().fg(color);
+        }
         let hblock = panel(theme, "Distribution");
         let hin = hblock.inner(hist);
         frame.render_widget(hblock, hist);
         frame.render_widget(
-            Histogram::new(&buckets)
+            Histogram::new(buckets.as_slice())
                 .bar_width(3)
                 .bar_gap(1)
-                .percentiles(&pcts)
+                .percentiles(pcts.as_slice())
                 .bar_style(Style::new().fg(theme.accent))
                 .label_style(theme.caption())
                 .style(theme.body()),
@@ -175,22 +175,21 @@ impl State {
         );
 
         // Latency heatmap (bucket × time).
-        let rows = BUCKETS.len();
-        let span2 = 24usize;
-        let cells: Vec<f64> = (0..rows * span2)
-            .map(|n| {
-                let r = n / span2;
-                let c = n % span2;
-                let bell = 1.0 - ((r as f64 - 3.0) / 4.0).powi(2);
-                let t = c as f64 * 0.4 + f64::from((tick % 30) as u32) * 0.2;
-                (bell.max(0.0)) * (t.sin() * 0.4 + 0.6)
-            })
-            .collect();
+        const COLUMNS: usize = 24;
+        let wave: [f64; COLUMNS] = std::array::from_fn(|c| {
+            let t = c as f64 * 0.4 + f64::from((tick % 30) as u32) * 0.2;
+            t.sin() * 0.4 + 0.6
+        });
+        let cells: [f64; BUCKETS.len() * COLUMNS] = std::array::from_fn(|n| {
+            let r = n / COLUMNS;
+            let bell = 1.0 - ((r as f64 - 3.0) / 4.0).powi(2);
+            bell.max(0.0) * wave[n % COLUMNS]
+        });
         let hmblock = panel(theme, "Latency heatmap");
         let hmin = hmblock.inner(heat);
         frame.render_widget(hmblock, heat);
         frame.render_widget(
-            Heatmap::new(&cells, span2)
+            Heatmap::new(&cells, COLUMNS)
                 .min(Some(0.0))
                 .max(Some(1.0))
                 .glyph_ramp(true)
@@ -201,10 +200,11 @@ impl State {
 }
 
 /// A rounded display panel.
-fn panel(theme: &Theme, title: &str) -> Block<'static> {
+fn panel<'a>(theme: &Theme, title: &'a str) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(Line::from(format!(" {title} ")).style(theme.caption()))
+        .title_padded(title)
+        .title_style(theme.caption())
         .border_style(theme.border())
         .style(theme.body())
 }

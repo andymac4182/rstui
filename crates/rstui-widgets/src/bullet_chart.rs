@@ -34,6 +34,7 @@
 //! container-widget convention; per-bullet value text and comparative markers
 //! are deliberately deferred additive follow-ups, not smuggled into this slice.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -126,7 +127,7 @@ impl<'a> Bullet<'a> {
 /// ```
 #[derive(Debug, Default, Clone)]
 pub struct BulletChart<'a> {
-    bullets: Vec<Bullet<'a>>,
+    bullets: Items<'a, Bullet<'a>>,
     direction: BulletChartDirection,
     max: Option<u64>,
     block: Option<Block<'a>>,
@@ -145,7 +146,16 @@ impl<'a> BulletChart<'a> {
         I: IntoIterator<Item = Bullet<'a>>,
     {
         Self {
-            bullets: bullets.into_iter().collect(),
+            bullets: Items::Owned(bullets.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared bullets without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(bullets: &'a [Bullet<'a>]) -> Self {
+        Self {
+            bullets: Items::Borrowed(bullets),
             ..Self::default()
         }
     }

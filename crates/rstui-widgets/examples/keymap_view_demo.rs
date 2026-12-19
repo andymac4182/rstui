@@ -37,7 +37,7 @@ fn main() {
     terminal
         .draw(|frame| {
             // Busy background the opaque panel must not let bleed through.
-            let bg = Paragraph::new(
+            let bg = Paragraph::plain(
                 "the app keeps rendering underneath — the keymap panel clears \
                  its own region first, the Modal/HelpOverlay opacity idiom.",
             )
@@ -47,9 +47,9 @@ fn main() {
 
             frame.render_widget(
                 KeymapView::new(&rows)
-                    .block(Block::bordered().title(" Keymap "))
-                    .header("Vim · macOS · leader ⌃X")
-                    .footer("● press a key to bind \"Settings drawer\" — Esc cancels")
+                    .block(Block::bordered().title_str(" Keymap "))
+                    .header_str("Vim · macOS · leader ⌃X")
+                    .footer_str("● press a key to bind \"Settings drawer\" — Esc cancels")
                     .separator("")
                     .style(Style::new().bg(Color::Rgb(20, 22, 30)))
                     .label_style(Style::new().fg(Color::White))

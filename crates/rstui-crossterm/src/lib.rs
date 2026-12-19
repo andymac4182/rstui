@@ -174,6 +174,7 @@ pub mod event_source;
 #[cfg(feature = "async")]
 pub mod event_source_async;
 pub mod lifecycle;
+mod scroll;
 pub mod shell;
 pub mod signal;
 
@@ -182,7 +183,8 @@ pub use event::from_crossterm;
 pub use event_source::CrosstermEventSource;
 pub use lifecycle::{LifecycleOptions, TerminalGuard};
 pub use shell::{
-    CrosstermRunError, restore_terminal, run_app, run_app_with, run_app_with_observer,
+    CrosstermRunError, restore_terminal, run_app, run_app_pooled, run_app_with,
+    run_app_with_observer,
 };
 pub use signal::install_signal_restore_hook;
 

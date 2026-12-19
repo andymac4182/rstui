@@ -41,6 +41,8 @@ A 2-D layout tiling an area into rows × columns of cells (reuses
 Grid::new(rows, columns)  / .rows(iter) / .columns(iter)
 .split(area: Rect) -> Vec<Vec<Rect>>
 .cell(area: Rect, row: usize, col: usize) -> Option<Rect>
+Grid::from_slices(rows: &[Constraint], columns: &[Constraint])
+.for_each_cell(area: Rect, impl FnMut(usize, usize, Rect))
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example grid_demo`
@@ -256,6 +258,7 @@ A wrapped horizontal run of `Line`s — a flex-wrap pill row. Pure layout.
 Flow::new(items: impl IntoIterator)
 .horizontal_gap(u16) .vertical_gap(u16)
 .layout(area: Rect) -> Vec<Rect>    // one rect per item, wrapped
+Flow::from_slice(&[Line])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example flow_demo`
@@ -265,3 +268,66 @@ Flow::new(items: impl IntoIterator)
 That's the full set. Back to the [component library index](README.md), or see
 how they compose into a real screen in
 [`docs/composition.md`](../composition.md) and the `gallery` example.
+
+---
+
+## VirtualList
+
+![VirtualList demo](media/virtual_list_demo.gif)
+
+Draw a window of fixed or variable sized items with optional pinned ends.
+
+- **Companion types** [`VirtualAxis`](../core-reference.md#virtualaxis), `AxisWindow`, `Placement`
+- **State model** The caller owns the axis and cell offset. The paint function receives a clipped rectangle and placement for each visible item. Honor `Placement::skipped` when drawing a partially visible item.
+
+```rust
+VirtualList::new(&VirtualAxis, paint: impl FnMut(Placement, Rect, &mut Buffer))
+.offset(usize) .pinned(first: usize, last: usize) .horizontal()
+.hit_test(area: Rect, pos: Position) -> Option<usize>
+```
+
+**Demo** `cargo run -p rstui-widgets --example virtual_list_demo`
+
+---
+
+## VirtualGrid
+
+![VirtualGrid demo](media/virtual_grid_demo.gif)
+
+Window two independent axes for a grid with frozen edges.
+
+- **Companion types** [`VirtualAxis`](../core-reference.md#virtualaxis), `AxisWindow`, `Placement`
+- **State model** The caller supplies row and column measurements, offsets and pinned counts. Paint receives the row and column placement in that order. The same geometry maps clicks to source indices.
+
+```rust
+VirtualGrid::new(rows: &VirtualAxis, cols: &VirtualAxis,
+                 paint: impl FnMut(Placement, Placement, Rect, &mut Buffer))
+.offsets(vertical: usize, horizontal: usize)
+.pinned(top: usize, bottom: usize, left: usize, right: usize)
+.hit_test(area: Rect, pos: Position) -> Option<(usize, usize)>
+```
+
+**Demo** `cargo run -p rstui-widgets --example virtual_grid_demo`
+
+---
+
+## ShortcutRecorder
+
+![ShortcutRecorder demo](media/shortcut_recorder_demo.gif)
+
+Capture a key sequence and show binding conflicts before committing it.
+
+- **Companion types** `Action`, `Chord`, `KeySequence`, `Keymaps`, `BindingConflict`, `Recording` (`Ignored`, `Changed`, `Full`, `Conflict`, `Cancelled`, `Saved`)
+- **State model** The app owns the draft and scoped maps in `rstui-keymap`. Pass key events to `handle` and render `&recorder`. Only accepted edits change the bindings.
+
+```rust
+ShortcutRecorder::new(Action)
+.record(Chord, &Keymaps) -> Recording
+.handle(KeyEvent, &mut Keymaps) -> Recording
+.sequence() -> &KeySequence
+.conflict() -> Option<BindingConflict>
+.accept(&mut Keymaps) -> Recording
+.clear()
+```
+
+**Demo** `cargo run -p rstui-keymap --example shortcut_recorder_demo`

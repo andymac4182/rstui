@@ -17,9 +17,20 @@ use rstui_widgets::Block;
 fn main() {
     let mut terminal = Terminal::new(TestBackend::new(34, 7)).expect("TestBackend is infallible");
 
+    let result = Line::from(vec![
+        Span::styled(" OK ", Style::new().fg(Color::Green)),
+        Span::raw(" build "),
+        Span::styled("passed", Style::new().add_modifier(Modifier::BOLD)),
+    ]);
+    let project = Line::raw("rstui")
+        .right_aligned()
+        .style(Style::new().fg(Color::DarkGray));
+    let copy = Text::raw("Span → Line → Text.\nOne committed model.\nStyles cascade by patch.")
+        .style(Style::new().fg(Color::Cyan));
+
     terminal
         .draw(|frame| {
-            let block = Block::bordered().title("text");
+            let block = Block::bordered().title_str("text");
             let inner = block.inner(frame.area());
             frame.render_widget(block, frame.area());
 
@@ -31,29 +42,13 @@ fn main() {
             .areas(inner);
 
             // A line of differently-styled runs.
-            frame.render_widget(
-                Line::from(vec![
-                    Span::styled(" OK ", Style::new().fg(Color::Green)),
-                    Span::raw(" build "),
-                    Span::styled("passed", Style::new().add_modifier(Modifier::BOLD)),
-                ]),
-                status,
-            );
+            result.render_with_style(status, frame.buffer_mut(), Style::new());
 
             // A right-aligned line in the same row band.
-            frame.render_widget(
-                Line::raw("rstui")
-                    .right_aligned()
-                    .style(Style::new().fg(Color::DarkGray)),
-                gap,
-            );
+            project.render_with_style(gap, frame.buffer_mut(), Style::new());
 
             // A multi-line block: the text-level cyan cascades into every line.
-            frame.render_widget(
-                Text::raw("Span → Line → Text.\nOne committed model.\nStyles cascade by patch.")
-                    .style(Style::new().fg(Color::Cyan)),
-                body,
-            );
+            copy.render_ref(body, frame.buffer_mut());
         })
         .expect("TestBackend is infallible");
 

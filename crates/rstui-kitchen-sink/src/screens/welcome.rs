@@ -97,7 +97,7 @@ pub(crate) fn view(theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(
         Paragraph::new(vec![
             Line::from("rstui kitchen sink".bold().fg(theme.accent)),
-            Line::from("56 widgets · 8 screens · full colour".fg(theme.dim)),
+            Line::from(format!("{} screens · full colour", super::Screen::ALL.len()).fg(theme.dim)),
             Line::from("keyboard + mouse · headless-testable".fg(theme.dim)),
         ])
         .style(theme.body()),
@@ -130,7 +130,7 @@ pub(crate) fn view(theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(quick, card);
     frame.render_widget(
         Paragraph::new(
-            "1  Welcome (here)\n2  Forms & Input\n3  Navigation\n4  Data Display\n5  Feedback\n6  Containers\n7  Rich Text\n8  Colour Lab\n\nOr press : and type.",
+            "1  Welcome (here)\n2  Forms & Input\n3  Navigation\n4  Data Display\n5  Feedback\n6  Containers\n7  Rich Text\n8  Colour Lab\n9  Data Grid\n\nOr press : and type.",
         )
         .style(theme.body())
         .wrap(Wrap { trim: true }),
@@ -157,8 +157,8 @@ pub(crate) fn view(theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             " 24-bit colour ",
             " mouse + keyboard ",
             " headless-tested ",
-            " 18 screens ",
-            " 10 experiences ",
+            " live charts ",
+            " virtual grids ",
             " Elm runtime ",
         ])
         .gap(1, 0)
@@ -173,13 +173,17 @@ pub(crate) fn view(theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             .style(theme.border()),
         Rect::new(foot.x, foot.y, foot.width.saturating_sub(28), 1),
     );
-    let bx = foot.right().saturating_sub(26);
+    // Keep the status badges inside this panel on a narrow terminal.
+    if foot.width < 26 || foot.height == 0 {
+        return;
+    }
+    let bx = foot.right() - 26;
     frame.render_widget(
-        Badge::new("stable").level(BadgeLevel::Success),
+        Badge::plain("stable").level(BadgeLevel::Success),
         Rect::new(bx, foot.y, 10, 1),
     );
     frame.render_widget(
-        Badge::new("v0.0.1").level(BadgeLevel::Info),
+        Badge::plain("v0.0.1").level(BadgeLevel::Info),
         Rect::new(bx + 11, foot.y, 12, 1),
     );
 }

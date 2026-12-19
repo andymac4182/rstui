@@ -60,6 +60,7 @@ impl<A: App> App for Playback<A> {
 
 #[derive(Default)]
 struct Meter {
+    terminal_cpu: bool,
     seen: u32,
     start: Option<(Instant, AllocSnapshot)>,
     elapsed: Duration,
@@ -78,6 +79,9 @@ impl FrameObserver for Meter {
         }
         self.seen += 1;
         if self.seen == WARMUP {
+            if self.terminal_cpu {
+                terminal_checkpoint(b'S');
+            }
             self.start = Some((Instant::now(), snapshot()));
         } else if let Some((start, before)) = self.start {
             self.elapsed = start.elapsed();
@@ -88,6 +92,9 @@ impl FrameObserver for Meter {
             let delta = snapshot().delta(&before);
             self.calls = delta.allocs;
             self.bytes = delta.bytes;
+            if self.terminal_cpu && self.seen == WARMUP + FRAMES {
+                terminal_checkpoint(b'F');
+            }
         }
     }
 }
@@ -111,6 +118,7 @@ pub(super) fn run<A: App>(
         steps: 0,
     };
     let mut meter = Meter {
+        terminal_cpu: period.is_some() && std::env::var_os("RSTUI_BENCH_PTY_CPU").is_some(),
         work: Vec::with_capacity(FRAMES as usize),
         ..Meter::default()
     };
@@ -184,4 +192,19 @@ fn checkpoint(name: &str) -> std::io::Result<()> {
     println!("cpu {name}");
     std::io::stdout().flush()?;
     std::io::stdin().read_exact(&mut [0])
+}
+
+// The PTY driver redirects stderr to a separate control pipe. A short
+// handshake here blocks the synchronous event loop while the parent reads
+// process counters. The acknowledgment is consumed before polling resumes.
+fn terminal_checkpoint(marker: u8) {
+    use std::io::{Read, Write};
+    let mut err = std::io::stderr().lock();
+    err.write_all(&[marker]).expect("write CPU checkpoint");
+    err.flush().expect("flush CPU checkpoint");
+    let mut ack = [0];
+    std::io::stdin()
+        .read_exact(&mut ack)
+        .expect("read CPU checkpoint");
+    assert_eq!(ack, [marker]);
 }

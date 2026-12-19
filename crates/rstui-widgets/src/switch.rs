@@ -58,6 +58,7 @@
 //! an empty area, an area too narrow for the marker or label, a multi-row
 //! area, and an empty label are all safe clips/no-ops — never a panic.
 
+use crate::widget_data::Caption;
 use std::borrow::Cow;
 
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
@@ -101,8 +102,8 @@ use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 pub struct Switch<'a> {
     on: bool,
     focused: bool,
-    on_label: Line<'a>,
-    off_label: Line<'a>,
+    on_label: Caption<'a>,
+    off_label: Caption<'a>,
     style: Style,
     focus_style: Style,
     on_symbol: Cow<'a, str>,
@@ -117,8 +118,8 @@ impl<'a> Switch<'a> {
         Self {
             on: false,
             focused: false,
-            on_label: Line::default(),
-            off_label: Line::default(),
+            on_label: Caption::Text(""),
+            off_label: Caption::Text(""),
             style: Style::new(),
             focus_style: Style::new(),
             on_symbol: Cow::Borrowed("[ ●] "),
@@ -148,7 +149,14 @@ impl<'a> Switch<'a> {
     /// column of switches stays aligned as they toggle.
     #[must_use]
     pub fn on_label(mut self, label: impl Into<Line<'a>>) -> Self {
-        self.on_label = label.into();
+        self.on_label = Caption::rich(label);
+        self
+    }
+
+    /// Borrows the plain on-state label.
+    #[must_use]
+    pub fn on_label_str(mut self, label: &'a str) -> Self {
+        self.on_label = Caption::Text(label);
         self
     }
 
@@ -157,7 +165,14 @@ impl<'a> Switch<'a> {
     /// stays aligned.
     #[must_use]
     pub fn off_label(mut self, label: impl Into<Line<'a>>) -> Self {
-        self.off_label = label.into();
+        self.off_label = Caption::rich(label);
+        self
+    }
+
+    /// Borrows the plain off-state label.
+    #[must_use]
+    pub fn off_label_str(mut self, label: &'a str) -> Self {
+        self.off_label = Caption::Text(label);
         self
     }
 
@@ -254,20 +269,13 @@ impl Widget for Switch<'_> {
         // is patched LAST per glyph when focused so the focus emphasis wins
         // over per-span colours, exactly as List patches `highlight_style`.
         let label = if on { on_label } else { off_label };
-        let line_base = style.patch(label.style);
-        'label: for span in label.spans {
-            let mut span_style = line_base.patch(span.style);
-            if focused {
-                span_style = span_style.patch(focus_style);
-            }
-            for ch in span.content.chars() {
-                if x >= right {
-                    break 'label;
-                }
-                buf.set_cell(Position::new(x, y), ch, span_style);
-                x = x.saturating_add(1);
-            }
-        }
+        label.paint_with_overlay(
+            buf,
+            Rect::new(x, y, right.saturating_sub(x), 1),
+            style,
+            None,
+            if focused { focus_style } else { Style::new() },
+        );
     }
 }
 

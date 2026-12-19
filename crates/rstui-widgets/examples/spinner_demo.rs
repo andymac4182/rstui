@@ -26,7 +26,7 @@ fn main() {
     // could equally be a model field a periodic `Cmd` advances.
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("Tasks");
+            let outer = Block::bordered().title_str("Tasks");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
@@ -45,12 +45,12 @@ fn main() {
                     .style(Style::new().fg(Color::Cyan)),
                 glyph,
             );
-            frame.render_widget(Paragraph::new("Working…"), label);
+            frame.render_widget(Paragraph::plain("Working…"), label);
 
             // A filmstrip proving the pure tick→glyph projection: the LINE
             // set advanced one tick per column, deterministic and TTY-free.
             for (i, cell) in Layout::horizontal([Constraint::Length(1); 8])
-                .split(strip)
+                .areas::<8>(strip)
                 .iter()
                 .enumerate()
             {

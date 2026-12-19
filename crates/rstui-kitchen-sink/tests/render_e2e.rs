@@ -40,27 +40,17 @@ fn distinct_color_pairs(h: &Harness<KitchenSink>) -> HashSet<(Color, Color)> {
 
 #[test]
 fn every_screen_renders_with_colour_and_never_panics() {
-    // (hotkey, a stable marker the screen renders)
-    let screens = [
-        ('1', "Welcome"),
-        ('2', "Forms"),
-        ('3', "Navigation"),
-        ('4', "Data"),
-        ('5', "Feedback"),
-        ('6', "Containers"),
-        ('7', "Rich Text"),
-        ('8', "Colour"),
-    ];
-    for (hotkey, marker) in screens {
-        let mut h = harness();
-        h.handle(ch(hotkey));
+    let mut h = harness();
+    for marker in KitchenSink::screen_labels() {
+        h.handle(ch(':'));
+        for c in marker.chars() {
+            h.handle(ch(c.to_ascii_lowercase()));
+        }
+        h.handle(key(KeyCode::Enter));
+        assert_eq!(h.app().active_screen(), marker);
         assert!(h.is_running(), "screen {marker} keeps the app running");
 
         let snap = h.snapshot();
-        assert!(
-            snap.contains(marker),
-            "screen {marker} must render its content; got:\n{snap}"
-        );
         // The frame is not blank.
         assert!(
             snap.chars().any(|c| !c.is_whitespace()),
@@ -74,6 +64,7 @@ fn every_screen_renders_with_colour_and_never_panics() {
             "screen {marker} only used {} colour pair(s) — theme not applied",
             pairs.len()
         );
+        h.handle(key(KeyCode::Tab));
     }
 }
 

@@ -28,7 +28,8 @@
 //! falls back to the shared [`super::diagram_placeholder`]. All drawing clips
 //! silently in the [`Surface`], so a tiny area degrades rather than panicking.
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::Surface;
@@ -181,7 +182,13 @@ fn initials(actors: &[String]) -> String {
 }
 
 /// Renders a `journey` Mermaid diagram from `src` into `area`.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let j = parse(src);
     if j.tasks.is_empty() {
         super::diagram_placeholder("journey", "no tasks", area, buf, base, theme);

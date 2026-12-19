@@ -38,7 +38,7 @@ fn main() {
             let modal = Modal::new()
                 .width(rstui_core::Constraint::Percentage(90))
                 .height(rstui_core::Constraint::Percentage(90))
-                .block(Block::bordered().title("Event"));
+                .block(Block::bordered().title_str("Event"));
             let inner = modal.inner(area);
             frame.render_widget(modal, area);
             frame.render_widget(

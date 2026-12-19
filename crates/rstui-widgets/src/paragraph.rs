@@ -15,6 +15,7 @@ use rstui_core::{Alignment, Buffer, Line, Position, Rect, Style, Text, Widget};
 
 #[derive(Debug, Clone)]
 enum Source<'a> {
+    Plain(&'a str),
     Owned(Text<'a>),
     Borrowed(&'a Text<'a>),
     Lines(&'a [Line<'a>]),
@@ -29,6 +30,7 @@ impl Default for Source<'_> {
 impl<'a> Source<'a> {
     fn parts(&self) -> (&[Line<'a>], Style, Option<Alignment>) {
         let text = match self {
+            Self::Plain(_) => return (&[], Style::new(), None),
             Self::Lines(lines) => return (lines, Style::new(), None),
             Self::Owned(text) => text,
             Self::Borrowed(text) => *text,
@@ -103,6 +105,17 @@ impl<'a> Paragraph<'a> {
     pub fn new(text: impl Into<Text<'a>>) -> Self {
         Self {
             text: Source::Owned(text.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow plain text directly, retaining the full paragraph API without
+    /// allocating a line or span vector. Newlines follow the same splitting
+    /// rule as constructing a paragraph from a string.
+    #[must_use]
+    pub fn plain(text: &'a str) -> Self {
+        Self {
+            text: Source::Plain(text),
             ..Self::default()
         }
     }
@@ -190,6 +203,19 @@ impl<'a> Paragraph<'a> {
     /// A framing [`block`](Self::block)'s rows are the caller's to add.
     #[must_use]
     pub fn line_count(&self, width: u16) -> usize {
+        if let Source::Plain(text) = self.text {
+            let Some(wrap) = self.wrap else {
+                return text.split('\n').count();
+            };
+            let mut count = 0;
+            for line in text.split('\n') {
+                wrap_chars(line.chars(), width.into(), wrap.trim, |_| {
+                    count += 1;
+                    true
+                });
+            }
+            return count;
+        }
         let Some(wrap) = self.wrap else {
             return self.text.parts().0.len();
         };
@@ -275,6 +301,7 @@ impl Paragraph<'_> {
     /// Paints plain, left-aligned wrapped text without preparing a Text tree.
     /// The same row breaks apply as with a wrapped paragraph.
     pub fn render_wrapped(text: &str, wrap: Wrap, style: Style, area: Rect, buf: &mut Buffer) {
+        let area = Rect::new(area.x, area.y, area.width, area.height);
         if area.is_empty() {
             return;
         }
@@ -304,6 +331,7 @@ impl Widget for Paragraph<'_> {
         if area.is_empty() {
             return;
         }
+        let area = Rect::new(area.x, area.y, area.width, area.height);
         let Paragraph {
             text,
             block,
@@ -329,11 +357,24 @@ impl Widget for Paragraph<'_> {
         // whole region; glyphs then layer the text→line→span cascade on top.
         buf.set_style(inner, style);
 
-        let width = usize::from(inner.width);
+        let mut rows = Rows {
+            area: inner,
+            scroll,
+            wrap,
+            buf,
+        };
+        if let Source::Plain(plain) = text {
+            let align = alignment.unwrap_or_default();
+            for line in plain.split('\n') {
+                rows.line(std::iter::once((line, style)), align);
+                if rows.area.is_empty() {
+                    break;
+                }
+            }
+            return;
+        }
         let (lines, text_style, text_alignment) = text.parts();
         let base = style.patch(text_style);
-        let mut skip_rows = usize::from(scroll.y);
-        let mut y = inner.top();
         for line in lines {
             let align = line
                 .alignment
@@ -341,48 +382,126 @@ impl Widget for Paragraph<'_> {
                 .or(alignment)
                 .unwrap_or_default();
             let line_style = base.patch(line.style);
-            let mut glyphs = line.spans.iter().flat_map(|span| {
-                let style = line_style.patch(span.style);
-                span.content.chars().map(move |ch| (ch, style))
-            });
-            // Advance through the styled glyphs once, including skipped
-            // whitespace and horizontally clipped columns between rows.
-            let mut consumed = 0;
-            let mut paint = |range: Range<usize>| {
-                if skip_rows > 0 {
-                    skip_rows -= 1;
-                    return true;
-                }
-                let drawn = range.len().min(width) as u16;
-                let x = match align {
-                    Alignment::Left => inner.left(),
-                    Alignment::Right => inner.right() - drawn,
-                    Alignment::Center => inner.left() + (inner.width - drawn) / 2,
-                };
-                let clipped = buf.area().left().saturating_sub(x);
-                let cells = buf.row_slice_mut(y, x..x + drawn);
-                if !cells.is_empty() {
-                    let first = range.start + usize::from(clipped);
-                    let visible = glyphs.by_ref().skip(first - consumed);
-                    for (cell, (ch, style)) in cells.iter_mut().zip(visible) {
-                        cell.symbol = ch;
-                        cell.apply_style(style);
-                    }
-                    consumed = first + cells.len();
-                }
-                y += 1;
-                y < inner.bottom()
-            };
-            if let Some(w) = wrap {
-                wrapped_rows(line, width, w.trim, paint);
-            } else {
-                // Only unwrapped rows have horizontal scroll.
-                let len = line.width();
-                paint(usize::from(scroll.x).min(len)..len);
-            }
-            if y == inner.bottom() {
+            rows.line(
+                line.spans
+                    .iter()
+                    .map(|span| (span.content.as_ref(), line_style.patch(span.style))),
+                align,
+            );
+            if rows.area.height == 0 {
                 break;
             }
+        }
+    }
+}
+
+impl Paragraph<'_> {
+    /// Paint plain multiline text directly from a borrowed string. Stops at
+    /// the bottom edge without collecting lines or spans. Returns rows used.
+    pub fn render_plain(
+        text: &str,
+        style: Style,
+        wrap: Option<Wrap>,
+        area: Rect,
+        buf: &mut Buffer,
+    ) -> u16 {
+        let area = Rect::new(area.x, area.y, area.width, area.height);
+        if area.is_empty() {
+            return 0;
+        }
+        let mut rows = Rows {
+            area,
+            scroll: Position::ORIGIN,
+            wrap,
+            buf,
+        };
+        for line in text.split('\n') {
+            if rows.area.is_empty() {
+                break;
+            }
+            rows.line(
+                std::iter::once((line.strip_suffix('\r').unwrap_or(line), style)),
+                Alignment::Left,
+            );
+        }
+        area.height - rows.area.height
+    }
+
+    /// Paints one line of borrowed styled runs, with optional wrapping.
+    /// Runs may come from a model iterator. Words can cross run boundaries.
+    pub fn render_runs<'a>(
+        runs: impl Iterator<Item = (&'a str, Style)> + Clone,
+        align: Alignment,
+        wrap: Option<Wrap>,
+        area: Rect,
+        buf: &mut Buffer,
+    ) {
+        let area = Rect::new(area.x, area.y, area.width, area.height);
+        if !area.is_empty() {
+            Rows {
+                area,
+                scroll: Position::ORIGIN,
+                wrap,
+                buf,
+            }
+            .line(runs, align);
+        }
+    }
+}
+
+struct Rows<'a> {
+    area: Rect,
+    scroll: Position,
+    wrap: Option<Wrap>,
+    buf: &'a mut Buffer,
+}
+
+impl Rows<'_> {
+    fn line<'a>(&mut self, runs: impl Iterator<Item = (&'a str, Style)> + Clone, align: Alignment) {
+        let inner = &mut self.area;
+        let width = usize::from(inner.width);
+        let mut glyphs = runs
+            .clone()
+            .flat_map(|(text, style)| text.chars().map(move |ch| (ch, style)));
+        // Advance through the styled glyphs once, including skipped
+        // whitespace and horizontally clipped columns between rows.
+        let mut consumed = 0;
+        let mut paint = |range: Range<usize>| {
+            if self.scroll.y > 0 {
+                self.scroll.y -= 1;
+                return true;
+            }
+            let drawn = range.len().min(width) as u16;
+            let x = match align {
+                Alignment::Left => inner.left(),
+                Alignment::Right => inner.right() - drawn,
+                Alignment::Center => inner.left() + (inner.width - drawn) / 2,
+            };
+            let clipped = self.buf.area().left().saturating_sub(x);
+            let cells = self.buf.row_slice_mut(inner.y, x..x + drawn);
+            if !cells.is_empty() {
+                let first = range.start + usize::from(clipped);
+                let visible = glyphs.by_ref().skip(first - consumed);
+                for (cell, (ch, style)) in cells.iter_mut().zip(visible) {
+                    cell.symbol = ch;
+                    cell.apply_style(style);
+                }
+                consumed = first + cells.len();
+            }
+            inner.y += 1;
+            inner.height -= 1;
+            inner.height > 0
+        };
+        if let Some(w) = self.wrap {
+            wrap_chars(
+                runs.flat_map(|(text, _)| text.chars()),
+                width,
+                w.trim,
+                paint,
+            );
+        } else {
+            let len = runs.map(|(text, _)| text.chars().count()).sum();
+            paint(usize::from(self.scroll.x).min(len)..len);
         }
     }
 }
@@ -405,6 +524,77 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn borrowed_plain_matches_owned_scroll_wrap_and_alignment() {
+        for text in [
+            "",
+            "a\n\nb\n",
+            "a b  é 12345🙂\r\n   long token",
+            "a    b\n\n ",
+        ] {
+            for width in 0..10 {
+                for align in [Alignment::Left, Alignment::Center, Alignment::Right] {
+                    for wrap in [None, Some(Wrap { trim: true }), Some(Wrap { trim: false })] {
+                        let style = Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD);
+                        let configure = |mut p: Paragraph<'static>| {
+                            if let Some(w) = wrap {
+                                p = p.wrap(w);
+                            }
+                            p.scroll((1, 1)).alignment(align).style(style)
+                        };
+                        let borrowed = configure(Paragraph::plain(text));
+                        let rich = configure(Paragraph::new(text));
+                        assert_eq!(borrowed.line_count(width), rich.line_count(width));
+                        let area = Rect::new(2, 3, width, 8);
+                        let mut actual = Buffer::empty(Rect::new(3, 2, 7, 7));
+                        let mut expected = actual.clone();
+                        borrowed.render(area, &mut actual);
+                        rich.render(area, &mut expected);
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn borrowed_runs_clip_at_coordinate_limits() {
+        let edge = u16::MAX - 1;
+        let area = Rect {
+            x: edge,
+            y: edge,
+            width: 5,
+            height: 9,
+        };
+        let mut buf = Buffer::empty(Rect::new(edge, edge, 1, 1));
+        let wrap = Wrap { trim: true };
+        assert_eq!(
+            Paragraph::render_plain("a long word\nb", Style::new(), Some(wrap), area, &mut buf),
+            1
+        );
+        assert_eq!(buf.get(area.position()).unwrap().symbol, 'a');
+        Paragraph::render_runs(
+            std::iter::once(("bj", Style::new())),
+            Alignment::Right,
+            Some(wrap),
+            area,
+            &mut buf,
+        );
+        assert_eq!(buf.get(area.position()).unwrap().symbol, 'b');
+        Paragraph::render_wrapped("cake", wrap, Style::new(), area, &mut buf);
+        assert_eq!(buf.get(area.position()).unwrap().symbol, 'c');
+        assert_eq!(
+            Paragraph::render_plain(
+                "xy",
+                Style::new(),
+                None,
+                Rect::new(u16::MAX, edge, 1, 1),
+                &mut buf
+            ),
+            0
+        );
     }
 
     #[test]

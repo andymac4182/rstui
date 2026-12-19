@@ -1,0 +1,65 @@
+[package]
+name = "rstui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+# The allocation benchmark uses the workspace-only allocator shim.
+exclude = ["benches"]
+description = "Complete terminal app toolkit with a threaded runtime, widgets, data loading and persistence."
+
+[lints]
+workspace = true
+
+[features]
+default = ["data", "theme", "keymap"]
+data = ["dep:rstui-data", "dep:serde"]
+http = ["data", "rstui-data/http"]
+sqlite = ["data", "rstui-data/sqlite"]
+theme = ["dep:rstui-theme"]
+keymap = ["dep:rstui-keymap"]
+code = ["dep:rstui-code"]
+async = ["rstui-crossterm/async"]
+full = ["http", "sqlite", "theme", "keymap", "code", "async"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+rstui-core = { path = "../rstui-core", version = "0.0.1" }
+rstui-widgets = { path = "../rstui-widgets", version = "0.0.1" }
+rstui-runtime = { path = "../rstui-runtime", version = "0.0.1" }
+rstui-crossterm = { path = "../rstui-crossterm", version = "0.0.1" }
+rstui-data = { path = "../rstui-data", version = "0.0.1", optional = true }
+rstui-keymap = { path = "../rstui-keymap", version = "0.0.1", optional = true }
+rstui-theme = { path = "../rstui-theme", version = "0.0.1", optional = true }
+rstui-code = { path = "../rstui-code", version = "0.0.1", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27"
+rstui-devtools = { path = "../rstui-devtools" }
+
+[[example]]
+name = "inbox"
+required-features = ["data"]
+
+[[example]]
+name = "data_flow"
+required-features = ["data"]
+
+[[example]]
+name = "tally"
+required-features = ["data"]
+
+[[example]]
+name = "traffic"
+required-features = ["data"]
+
+[[example]]
+name = "history"
+required-features = ["sqlite"]
+
+[[bench]]
+name = "apps"
+harness = false
+required-features = ["data"]

@@ -1,0 +1,303 @@
+//! Estimate beneficial single-row moves, then verify every affected region.
+//! Bad estimates can only cost bytes. They must never skip a correction.
+
+use rstui_core::{Buffer, Cell, Position};
+use std::io::Write;
+
+/// Restrict automatic use to known families in a full-screen shell.
+/// A custom writer opts in explicitly.
+pub(crate) fn supported(term: &str) -> bool {
+    matches!(
+        term.split('-').next(),
+        Some("xterm" | "screen" | "tmux" | "alacritty" | "foot" | "wezterm")
+    )
+}
+
+/// Inclusive, zero-based full-width row margins.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Scroll {
+    top: u16,
+    bottom: u16,
+    up: bool,
+}
+
+#[derive(Default)]
+struct Band {
+    start: u16,
+    score: i32,
+    best: i32,
+    first: u16,
+    last: u16,
+}
+
+impl Band {
+    // Maximum-sum contiguous band. Row y compares y and y+1. Including
+    // both ends in the margins also accounts for the newly exposed row.
+    fn push(&mut self, y: u16, saved: i32) {
+        self.score += saved;
+        if self.score <= 0 {
+            self.start = y + 1;
+            self.score = 0;
+        } else if self.score > self.best {
+            self.best = self.score;
+            self.first = self.start;
+            self.last = y + 1;
+        }
+    }
+}
+
+impl Scroll {
+    pub(crate) fn detect(previous: &Buffer, current: &Buffer) -> Option<Self> {
+        let area = current.area();
+        if area != previous.area()
+            || area.x != 0
+            || area.y != 0
+            || area.width < 24
+            || area.height < 6
+        {
+            return None;
+        }
+        let width = usize::from(area.width);
+        let mut up = Band::default();
+        let mut down = Band::default();
+        // A changed sample matching a neighbour is one potential saving.
+        // Moving an unchanged sample away from its match costs one. Equal
+        // neighbours contribute nothing in either direction. Sample glyphs
+        // only: actual glyphs AND attributes are compared in changes().
+        const STEP: usize = 16;
+        for y in 0..area.height - 1 {
+            let start = usize::from(y) * width;
+            let a = &previous.cells()[start..start + width * 2];
+            let b = &current.cells()[start..start + width * 2];
+            let (mut u, mut d) = (0, 0);
+            for x in (STEP / 2..width).step_by(STEP) {
+                let above = a[x].symbol;
+                let below = a[x + width].symbol;
+                if above != below {
+                    let hi = b[x].symbol;
+                    let lo = b[x + width].symbol;
+                    u += i32::from(hi == below) - i32::from(hi == above);
+                    d += i32::from(lo == above) - i32::from(lo == below);
+                }
+            }
+            up.push(y, u);
+            down.push(y, d);
+        }
+        let scroll_up = up.best >= down.best;
+        let band = if scroll_up { up } else { down };
+        // Pay for at least one whole exposed row and the control sequences.
+        (band.best > (width / STEP) as i32 + 6 && band.last - band.first >= 3).then_some(Self {
+            top: band.first,
+            bottom: band.last,
+            up: scroll_up,
+        })
+    }
+
+    pub(crate) fn write(self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        // DECSTBM, SU/SD and restore full margins. Both margin changes
+        // home the cursor. The first subsequent cell always uses CUP.
+        write!(out, "\x1b[{};{}r", self.top + 1, self.bottom + 1)?;
+        out.extend_from_slice(if self.up { b"\x1b[S" } else { b"\x1b[T" });
+        out.extend_from_slice(b"\x1b[r");
+        Ok(())
+    }
+
+    pub(crate) fn changes<'a>(
+        self,
+        previous: &'a Buffer,
+        current: &'a Buffer,
+    ) -> impl Iterator<Item = (Position, &'a Cell)> {
+        let width = usize::from(current.area().width);
+        let reused = current.reused_rows(previous);
+        current
+            .cells()
+            .chunks_exact(width)
+            .enumerate()
+            .flat_map(move |(y, row)| {
+                let y = y as u16;
+                let exposed = y == if self.up { self.bottom } else { self.top };
+                let from = if exposed || y < self.top || y > self.bottom {
+                    y
+                } else if self.up {
+                    y + 1
+                } else {
+                    y - 1
+                };
+                let start = usize::from(from) * width;
+                let old = &previous.cells()[start..start + width];
+                // Repaint every exposed cell even if blank. This handles both
+                // background-colour erase and terminals that use default blanks.
+                // Skip only a proven match at the exact displacement the
+                // terminal applied. Sampling is never evidence of equality.
+                let (left, right) = reused
+                    .and_then(|(src, dst)| {
+                        (!exposed && y >= dst.y && y < dst.bottom() && from == src.y + (y - dst.y))
+                            .then_some((usize::from(dst.x), usize::from(dst.right())))
+                    })
+                    .unwrap_or((width, width));
+                (0..left).chain(right..width).filter_map(move |x| {
+                    let cell = &row[x];
+                    (exposed || cell != &old[x]).then_some((Position::new(x as u16, y), cell))
+                })
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CrosstermBackend;
+    use rstui_core::{Backend, Color, Modifier, Rect, Style};
+
+    fn page() -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 96, 20));
+        for pos in buf.area().positions() {
+            buf.set_cell(
+                pos,
+                char::from(b'a' + pos.y as u8),
+                Style::new().fg(Color::Indexed(pos.y as u8)),
+            );
+        }
+        buf
+    }
+
+    #[test]
+    fn estimates_never_elide_changes_in_sidebars_styles_or_exposed_rows() {
+        for up in [true, false] {
+            let before = page();
+            let mut after = before.clone();
+            let src = Rect::new(17, if up { 4 } else { 3 }, 79, 13);
+            let dst = Position::new(17, if up { 3 } else { 4 });
+            after.blit(&before, src, dst);
+            let edge = if up { 16 } else { 3 };
+            after.clear_region(Rect::new(17, edge, 79, 1));
+            after.set_cell(Position::new(4, 1), 'X', Style::new());
+            after.set_cell(Position::new(80, 10), '!', Style::new());
+            after.get_mut((75, 12).into()).unwrap().modifier = Modifier::BOLD;
+            after.get_mut((76, 11).into()).unwrap().bg = Color::Rgb(1, 2, 3);
+
+            let motion = Scroll::detect(&before, &after).unwrap();
+            assert_eq!(
+                motion,
+                Scroll {
+                    top: 3,
+                    bottom: 16,
+                    up
+                }
+            );
+            // Emulate terminal margin scrolling, then apply only corrections.
+            let mut surface = before.clone();
+            surface.blit(
+                &before,
+                Rect::new(0, src.y, 96, 13),
+                Position::new(0, dst.y),
+            );
+            for cell in surface.row_slice_mut(edge, 0..96) {
+                *cell = Cell::new('?');
+            }
+            for (pos, cell) in motion.changes(&before, &after) {
+                *surface.get_mut(pos).unwrap() = *cell;
+            }
+            assert_eq!(surface, after);
+
+            let mut backend = CrosstermBackend::new(Vec::new()).with_scroll_regions(true);
+            backend.draw_diff(&before, &after).unwrap();
+            let bytes = backend.writer();
+            let cmd = if up { 'S' } else { 'T' };
+            let start = format!("\x1b[?2026h\x1b[4;17r\x1b[{cmd}\x1b[r\x1b[2;5H");
+            assert!(bytes.starts_with(start.as_bytes()));
+            assert!(bytes.ends_with(b"\x1b[?2026l"));
+            let mut plain = CrosstermBackend::new(Vec::new());
+            plain.draw_diff(&before, &after).unwrap();
+            assert!(!plain.writer().windows(3).any(|w| w == b"\x1b[r"));
+            assert!(bytes.len() < plain.writer().len());
+        }
+    }
+
+    #[test]
+    fn exact_row_reuse_handles_partial_bands_wrong_guesses_and_styles() {
+        use rstui_core::{Line, RowCache};
+        use std::rc::Rc;
+        let rows: Rc<[Line<'static>]> = (0..40)
+            .map(|n| {
+                Line::from(format!("row {n:02} {}", "abc".repeat(26)))
+                    .style(Style::new().bg(Color::Indexed(n)))
+            })
+            .collect();
+        let cache = RowCache::default();
+        let region = Rect::new(14, 3, 79, 14);
+        let draw = |scroll| {
+            let mut buf = page();
+            assert!(cache.paint(&rows, scroll, region, &mut buf, Cell::EMPTY));
+            buf
+        };
+        let before = draw(3);
+        for offset in [1, 2, 3, 4, 5] {
+            let mut after = draw(offset);
+            after.set_cell((13, 10).into(), '!', Style::new());
+            assert!(after.reused_rows(&before).is_some());
+            for (top, bottom) in [(0, 19), (3, 16), (7, 12), (0, 6), (14, 19)] {
+                for up in [true, false] {
+                    let scroll = Scroll { top, bottom, up };
+                    let mut surface = before.clone();
+                    surface.blit(
+                        &before,
+                        Rect::new(0, top + u16::from(up), 96, bottom - top),
+                        Position::new(0, top + u16::from(!up)),
+                    );
+                    surface
+                        .row_slice_mut(if up { bottom } else { top }, 0..96)
+                        .fill(Cell::new('?'));
+                    for (pos, cell) in scroll.changes(&before, &after) {
+                        *surface.get_mut(pos).unwrap() = *cell;
+                    }
+                    assert_eq!(surface, after);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_misleading_sample_still_restores_every_cell() {
+        let old = page();
+        let mut new = old.clone();
+        // Only the sampled columns move. All other columns must be repaired.
+        for y in 0..19 {
+            for x in (8..96).step_by(16) {
+                *new.get_mut((x, y).into()).unwrap() = *old.get((x, y + 1).into()).unwrap();
+            }
+        }
+        let movement = Scroll::detect(&old, &new).unwrap();
+        let mut surface = Buffer::empty(old.area());
+        surface.blit(&old, Rect::new(0, 1, 96, 19), Position::ORIGIN);
+        for (pos, cell) in movement.changes(&old, &new) {
+            *surface.get_mut(pos).unwrap() = *cell;
+        }
+        assert_eq!(surface, new);
+    }
+
+    #[test]
+    fn idle_sparse_small_resized_and_offset_surfaces_skip_margin_commands() {
+        let old = page();
+        let mut new = old.clone();
+        let mut backend = CrosstermBackend::new(Vec::new()).with_scroll_regions(true);
+        backend.draw_diff(&old, &old).unwrap();
+        assert!(backend.writer().is_empty());
+        new.set_cell((8, 3).into(), 'e', Style::new());
+        assert!(Scroll::detect(&old, &new).is_none());
+        for area in [
+            Rect::new(0, 0, 0, 0),
+            Rect::new(0, 0, 1, 1),
+            Rect::new(1, 2, 96, 18),
+        ] {
+            let b = Buffer::empty(area);
+            assert!(Scroll::detect(&old, &b).is_none());
+            assert!(Scroll::detect(&b, &b).is_none());
+        }
+        assert!(supported("xterm-256color"));
+        assert!(supported("tmux-256color"));
+        for term in ["dumb", "unknown", "xterminal", "vt100", ""] {
+            assert!(!supported(term));
+        }
+    }
+}

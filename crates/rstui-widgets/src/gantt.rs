@@ -36,6 +36,7 @@
 //! or labels are all safe clips/no-ops — never a panic. An optional framing
 //! [`Block`] follows the container-widget convention.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -124,7 +125,7 @@ impl<'a> GanttTask<'a> {
 /// ```
 #[derive(Debug, Default, Clone)]
 pub struct Gantt<'a> {
-    tasks: Vec<GanttTask<'a>>,
+    tasks: Items<'a, GanttTask<'a>>,
     range: Option<(u64, u64)>,
     today: Option<u64>,
     block: Option<Block<'a>>,
@@ -143,7 +144,16 @@ impl<'a> Gantt<'a> {
         I: IntoIterator<Item = GanttTask<'a>>,
     {
         Self {
-            tasks: tasks.into_iter().collect(),
+            tasks: Items::Owned(tasks.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared tasks without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(tasks: &'a [GanttTask<'a>]) -> Self {
+        Self {
+            tasks: Items::Borrowed(tasks),
             ..Self::default()
         }
     }

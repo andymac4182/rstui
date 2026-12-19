@@ -29,7 +29,12 @@ LineChart::new(series: &[Series])
 Series::new(name: impl Into<Line>, points: &[(f64, f64)])
 .style(Style) .marker(char)
 AxisBounds::new(min: f64, max: f64)
+.render_series(area: Rect, &mut Buffer, impl Iterator<Item = (&str, &[(f64, f64)], Style)> + Clone)
 ```
+
+`render_marked_series` also accepts a marker character as the fourth
+field of each tuple. Use a cloneable iterator over borrowed points. Each
+pass must return the same data for bounds and drawing.
 
 **Demo:** `cargo run -p rstui-widgets --example line_chart_demo`
 
@@ -185,5 +190,10 @@ LogRecord::new(level: LogLevel, message: impl Into<Line>)
 .timestamp(impl Into<Line>) .target(impl Into<Line>)
 LogPalette { trace, debug, info, warn, error: Color }   // ::default(), .color(LogLevel)
 ```
+
+For a large log, `LogStream::new(&[]).offset(first).render_rows(area,
+buf, count, record)` calls `record(index)` only for visible rows. Return
+the level, timestamp, target and message. Each text field can borrow
+a string or use `format_inline!` for computed labels.
 
 **Demo:** `cargo run -p rstui-widgets --example log_stream_demo`

@@ -39,6 +39,7 @@
 //! cargo run -p rstui-widgets --example violin_chart_demo
 //! ```
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -130,7 +131,7 @@ pub enum ViolinOrientation {
 /// ```
 #[derive(Debug, Clone)]
 pub struct ViolinChart<'a> {
-    violins: Vec<Violin<'a>>,
+    violins: Items<'a, Violin<'a>>,
     bounds: Option<[f64; 2]>,
     orientation: ViolinOrientation,
     block: Option<Block<'a>>,
@@ -143,7 +144,7 @@ pub struct ViolinChart<'a> {
 impl Default for ViolinChart<'_> {
     fn default() -> Self {
         Self {
-            violins: Vec::new(),
+            violins: Items::default(),
             bounds: None,
             orientation: ViolinOrientation::Horizontal,
             block: None,
@@ -163,7 +164,16 @@ impl<'a> ViolinChart<'a> {
         I: IntoIterator<Item = Violin<'a>>,
     {
         Self {
-            violins: violins.into_iter().collect(),
+            violins: Items::Owned(violins.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared violins without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(violins: &'a [Violin<'a>]) -> Self {
+        Self {
+            violins: Items::Borrowed(violins),
             ..Self::default()
         }
     }

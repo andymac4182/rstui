@@ -27,17 +27,15 @@ explanatory panel instead of crashing — the totality rule applies to apps too.
 | Concern | Widget | State it projects |
 |---|---|---|
 | Commit history | [`List`](widgets/core-set.md#list) | the `git log` rows + `selected` index |
-| The commit's patch | [`Diff`](widgets/rich-rendering.md#diff) | `git show -p <sha>` text + a scroll offset |
-| Editing a file | [`Editor`](widgets/core-set.md#editor) over a caller-owned [`TextArea`](core-reference.md) | the open working-tree file |
-| Line numbers | [`LineNumberGutter`](widgets/rich-rendering.md#linenumbergutter) | the editor's row count |
+| The commit's patch | [`Diff`](widgets/code.md#diff) | `git show -p <sha>` text + a scroll offset |
+| Editing a file | [`Editor`](widgets/code.md#editor) over a caller-owned [`TextArea`](core-reference.md) | the open working-tree file |
+| Line numbers | [`LineNumberGutter`](widgets/code.md#linenumbergutter) | the editor's row count |
 | Chrome | [`StatusBar`](widgets/core-set.md#statusbar), [`HelpOverlay`](widgets/overlays-and-control.md#helpoverlay) | repo · branch · mode · keys |
 
-The list scroll and the editor viewport are **pure functions of the selection
-and the caret** computed in `view` (no stored offsets, no interior
-mutability); only the diff's vertical scroll is genuine independent user
-state. `git` runs in a `Cmd::perform` closure off the render loop, so a slow
-`git show` never freezes the UI; the headless `Harness` runs it inline, so the
-tests are deterministic.
+The history view keeps the selected row near the top of its pane. The reducer owns scrolling
+and uses the previous frame's geometry to keep the patch and editor
+inside the visible pane. Git commands run on workers in the interactive
+app. The test harness runs them inline.
 
 ## Layout & views
 
@@ -48,7 +46,7 @@ caller-owned state the pure `view` reads:
   `git log --graph` DAG: `git` draws the lanes/merges, commit rows stay
   selectable, pure connector rows (`|/`, `|\`) are shown but skipped by
   navigation. `\` toggles it off for a flat list.
-- **Side-by-side diff** — `s` flips the [`Diff`](widgets/rich-rendering.md#diff)
+- **Side-by-side diff** — `s` flips the [`Diff`](widgets/code.md#diff)
   between unified (`≡`) and split (`◫`).
 - **Re-orientable split** — `t` moves the history pane between the left
   (a tall commit column) and the top (a wide commit strip).
@@ -108,6 +106,30 @@ Pane-relative **motions** (`j`/`k`, `g`/`G`, `↑`/`↓`, `[`/`]`, page,
 shell-level, and `Chord` folds letter case (so vim's `g`/`G` could not be
 distinct actions) — the same boundary the kitchen sink draws for its
 arrows/typing. Text entry (the editor, the filter input) is likewise raw.
+
+## Large patches
+
+The app builds a list of matching commit indices when history or the
+filter changes. The history pane visits only visible rows during scrolling.
+It borrows commit fields and formats short headers on the stack. A filter
+edit that keeps the same commit selected retains the patch, scroll position
+and in-flight requests. ASCII filter comparisons use borrowed bytes.
+Unicode case conversion can allocate.
+
+A [`DiffCache`](widgets/code.md#diff) stores one prepared layout for
+vertical scrolling. Git review uses this for patches up to 2 MiB where
+the number of source lines times the larger of 128 or the pane width
+is at most 8,388,608. This estimate bounds when the app opts in. It
+does not measure heap bytes. Oversized patches use windowed rendering.
+Both paths keep a separate syntax cache for the selected patch.
+
+Run `cargo bench -p rstui-git-review --bench review` for a 400×120
+in-memory terminal with 400 commits and 100 files in the selected patch.
+The [benchmark](../crates/rstui-git-review/benches/review.rs) checks
+that the screen changes and returns to the same cells. It requires
+zero Rust allocations across 1,000 warmed page movements per layout
+and 125 frames of ASCII filtering with the same selected commit.
+Loading, tree-sitter setup, layout changes and terminal I/O are separate.
 
 ## Testing
 

@@ -1,0 +1,25 @@
+[package]
+name = "rstui-data"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Background resources, local persistence, collections, routing, and scheduling for rstui applications."
+
+[lints]
+workspace = true
+
+[features]
+default = []
+http = ["dep:reqwest"]
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+rstui-runtime = { path = "../rstui-runtime", version = "0.0.1" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tempfile = "3.27"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"], optional = true }
+rusqlite = { version = "0.39", features = ["bundled"], optional = true }

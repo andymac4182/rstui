@@ -30,7 +30,7 @@ scripts/record-demos.sh [all|widgets|gallery|kitchen-sink|e2e] [--check]
 
 | Target | What it produces |
 |--------|------------------|
-| `widgets` | one GIF per `rstui-widgets` example → `docs/widgets/media/<name>.gif` |
+| `widgets` | one GIF per widget demo, including the shortcut recorder from `rstui-keymap` → `docs/widgets/media/<name>.gif` |
 | `gallery` | the flagship hero GIF → `docs/widgets/media/gallery.gif` |
 | `kitchen-sink` | the showcase at ~80×24 / ~120×40 / ~160×50 / ~200×60 → `docs/media/` |
 | `e2e` | drives the kitchen sink, chat and terminal fixtures, captures terminal text |
@@ -43,6 +43,31 @@ scripts/record-demos.sh [all|widgets|gallery|kitchen-sink|e2e] [--check]
 have no compile noise and the tapes run fast. It is **not** a `cargo xtask ci`
 gate — it needs the VHS toolchain, which is not a CI dependency (the same
 posture as `bench`; ADR 0005).
+
+Regenerate a subset by example stem, including the `_demo` suffix.
+
+```sh
+cargo xtask record widgets --only=combobox_demo,virtual_table_demo,shortcut_recorder_demo
+cargo xtask record e2e --check
+```
+
+### Record the inbox and chat examples
+
+Run these standalone tapes from the workspace root with the release
+binaries. The inbox uses an isolated state directory under `target/vhs`
+and reopens the saved selection, star and note. The chat tape pins two
+rooms and sends a local reply.
+
+```sh
+cargo build --release -p rstui --example inbox
+cargo build --release -p rstui-kitchen-sink --example chat
+vhs vhs/inbox.tape
+vhs vhs/chat.tape
+```
+
+The outputs are `docs/media/inbox.gif`, `target/vhs/inbox.txt` and
+`target/vhs/chat.gif`. For automated checks of the same data workflows,
+see [the app guide](building-apps.md#verify-the-app).
 
 ## How tapes are organised
 
@@ -102,7 +127,7 @@ knowledge), it generates a tape into `target/vhs/themes/<slug>.tape`
 (not committed — it can never go stale) that:
 
 1. launches the real binary under `RSTUI_THEME="<name>"`,
-2. visits all 21 screens via the command palette (returning to the
+2. visits all 27 screens by exact label from `--list-screens` via the command palette (returning to the
    sidebar pane between each, so `:` is always the global chord and is
    never swallowed by a focused text screen),
 3. opens the settings drawer, which renders the active theme name, then

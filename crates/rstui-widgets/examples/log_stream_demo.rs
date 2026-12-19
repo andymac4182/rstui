@@ -63,7 +63,7 @@ fn main() {
                 LogStream::new(&records)
                     .offset(0)
                     .message_style(Style::new())
-                    .block(Block::bordered().title("application.log")),
+                    .block(Block::bordered().title_str("application.log")),
                 frame.area(),
             );
         })

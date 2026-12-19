@@ -182,7 +182,7 @@ fn main() {
             let cx = (i as u16 % COLS) * cell_w;
             let cy = (i as u16 / COLS) * cell_h;
             f.render_widget(
-                Mermaid::new(src).block(Block::bordered().title(*label)),
+                Mermaid::new(src).block(Block::bordered().title_str(label)),
                 Rect::new(cx, cy, cell_w, cell_h),
             );
         }

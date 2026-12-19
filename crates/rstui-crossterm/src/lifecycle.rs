@@ -79,7 +79,7 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use rstui_core::backend::Backend;
-use rstui_core::buffer::Cell;
+use rstui_core::buffer::{Buffer, Cell};
 use rstui_core::geometry::{Position, Size};
 
 use crate::backend::CrosstermBackend;
@@ -485,6 +485,14 @@ impl<W: Write> Backend for TerminalGuard<W> {
         I: IntoIterator<Item = (Position, &'a Cell)>,
     {
         self.backend.draw(cells)
+    }
+
+    fn draw_diff(&mut self, previous: &Buffer, current: &Buffer) -> io::Result<()> {
+        self.backend.draw_diff(previous, current)
+    }
+
+    fn draw_partial(&mut self, diff: rstui_core::backend::PartialDiff<'_>) -> io::Result<()> {
+        self.backend.draw_partial(diff)
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {

@@ -37,6 +37,7 @@
 //! cargo run -p rstui-widgets --example box_plot_demo
 //! ```
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -132,7 +133,7 @@ pub enum BoxPlotOrientation {
 /// ```
 #[derive(Debug, Clone)]
 pub struct BoxPlot<'a> {
-    stats: Vec<BoxStats<'a>>,
+    stats: Items<'a, BoxStats<'a>>,
     bounds: Option<[f64; 2]>,
     orientation: BoxPlotOrientation,
     block: Option<Block<'a>>,
@@ -146,7 +147,7 @@ pub struct BoxPlot<'a> {
 impl Default for BoxPlot<'_> {
     fn default() -> Self {
         Self {
-            stats: Vec::new(),
+            stats: Items::default(),
             bounds: None,
             orientation: BoxPlotOrientation::Horizontal,
             block: None,
@@ -167,7 +168,16 @@ impl<'a> BoxPlot<'a> {
         I: IntoIterator<Item = BoxStats<'a>>,
     {
         Self {
-            stats: stats.into_iter().collect(),
+            stats: Items::Owned(stats.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared stats without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(stats: &'a [BoxStats<'a>]) -> Self {
+        Self {
+            stats: Items::Borrowed(stats),
             ..Self::default()
         }
     }

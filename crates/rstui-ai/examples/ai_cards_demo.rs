@@ -116,7 +116,9 @@ impl App for AgentScreen {
     }
 
     fn view(&self, frame: &mut Frame<'_>) {
-        let outer = Block::new().borders(Borders::ALL).title("Agent results");
+        let outer = Block::new()
+            .borders(Borders::ALL)
+            .title_str("Agent results");
         let inner = outer.inner(frame.area());
         frame.render_widget(outer, frame.area());
 

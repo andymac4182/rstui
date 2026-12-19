@@ -9,12 +9,22 @@
 //! which is why this lives in an opt-in leaf crate (ADR 0018 §1) rather
 //! than in `rstui-core`.
 //!
-//! # Install (one line, in your binary)
+//! # Install in your binary
 //!
-//! ```ignore
+//! ```standalone_crate
+//! use rstui_devtools::alloc::{CountingAllocator, snapshot};
+//!
 //! #[global_allocator]
-//! static GLOBAL: rstui_devtools::alloc::CountingAllocator =
-//!     rstui_devtools::alloc::CountingAllocator::system();
+//! static GLOBAL: CountingAllocator = CountingAllocator::system();
+//!
+//! fn main() {
+//!     let mut rows = Vec::with_capacity(128);
+//!     let before = snapshot();
+//!     rows.extend(0..128);
+//!     let delta = snapshot().delta(&before);
+//!     assert_eq!(rows.len(), 128);
+//!     assert_eq!((delta.allocs, delta.bytes), (0, 0));
+//! }
 //! ```
 //!
 //! Counting is process-global (a `#[global_allocator]` is): the counters

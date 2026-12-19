@@ -18,7 +18,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::hash::Hash;
 use std::rc::Rc;
 
 use rstui_core::Line;
@@ -30,70 +29,97 @@ use rstui_core::Line;
 /// long resized session.
 const MAX_SLOTS: usize = 128;
 
-/// A bounded, caller-owned `K → Rc<[Line<'static>]>` read-through memo.
-///
-/// Owned by the app's model (the [`ScrollState`](rstui_core::ScrollState)
-/// seam, ADR 0012 §P1); the widget reads through it via [`resolve`]. `K` is
-/// the *complete* set of inputs the cached lines depend on (so a hit is
-/// only ever returned for an identical derivation — there is no value-side
-/// re-verification, the key is exact). `Rc` so a hit is a refcount bump,
-/// not a deep copy, before the per-frame clone into the document.
-///
-/// [`resolve`]: LineCache::resolve
-#[derive(Debug)]
-pub(crate) struct LineCache<K: Eq + Hash + Clone> {
-    slots: RefCell<HashMap<K, Rc<[Line<'static>]>>>,
+// Keep at most this much source + row payload per layout type. Large
+// one-shot layouts still render in full but cannot evict the working set.
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+struct Layout<K> {
+    key: K,
+    rows: Rc<[Line<'static>]>,
 }
 
-impl<K: Eq + Hash + Clone> Default for LineCache<K> {
+// Borrowed str lookup avoids allocating a new key when a viewport switches
+// between documents. The short list holds widths and style variants of the
+// same source. Its length is bounded by MAX_SLOTS as well.
+pub(crate) struct LineCache<K> {
+    sources: RefCell<HashMap<Box<str>, Vec<Layout<K>>>>,
+    len: std::cell::Cell<usize>,
+    bytes: std::cell::Cell<usize>,
+}
+
+impl<K> std::fmt::Debug for LineCache<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LineCache")
+            .field("slots", &self.len.get())
+            .field("bytes", &self.bytes.get())
+            .finish()
+    }
+}
+
+impl<K> Default for LineCache<K> {
     fn default() -> Self {
         Self {
-            slots: RefCell::new(HashMap::new()),
+            sources: RefCell::default(),
+            len: std::cell::Cell::new(0),
+            bytes: std::cell::Cell::new(0),
         }
     }
 }
 
-impl<K: Eq + Hash + Clone> LineCache<K> {
-    /// How many slots are memoised.
+impl<K: Eq> LineCache<K> {
     pub(crate) fn len(&self) -> usize {
-        self.slots.borrow().len()
+        self.len.get()
     }
 
-    /// Whether nothing is memoised yet.
     pub(crate) fn is_empty(&self) -> bool {
-        self.slots.borrow().is_empty()
+        self.len() == 0
     }
 
-    /// Drop every memoised slot (the cached content was replaced
-    /// wholesale). The next render re-warms lazily.
     pub(crate) fn clear(&self) {
-        self.slots.borrow_mut().clear();
+        self.sources.borrow_mut().clear();
+        self.len.set(0);
+        self.bytes.set(0);
     }
 
-    /// The rows for `key`: a memoised slot if one exists, else `compute()`
-    /// is run **once**, stored, and returned. The returned [`Rc`] is cloned
-    /// (a refcount bump) — the caller clones the individual [`Line`]s out of
-    /// it into the document.
-    ///
-    /// `compute` must be deterministic in `key` so a hit and a miss are
-    /// byte-identical (each wrapper's exactness test gate-enforces this).
     pub(crate) fn resolve(
         &self,
+        source: &str,
         key: K,
         compute: impl FnOnce() -> Vec<Line<'static>>,
     ) -> Rc<[Line<'static>]> {
-        if let Some(hit) = self.slots.borrow().get(&key) {
-            // Hit cloned under the shared borrow, then it is released.
-            return Rc::clone(hit);
+        if let Some(hit) = self
+            .sources
+            .borrow()
+            .get(source)
+            .and_then(|entries| entries.iter().find(|item| item.key == key))
+        {
+            return Rc::clone(&hit.rows);
         }
+        // Do not hold a RefCell borrow across nested rendering.
         let rows: Rc<[Line<'static>]> = Rc::from(compute());
-        let mut slots = self.slots.borrow_mut();
-        // Strictly bounded: a pathological number of distinct keys cannot
-        // grow this without limit (it re-warms after a wholesale clear).
-        if slots.len() >= MAX_SLOTS {
-            slots.clear();
+        let mut bytes = source.len() + size_of::<Layout<K>>() + size_of_val(&*rows);
+        for row in rows.iter() {
+            bytes += row.spans.capacity() * size_of::<rstui_core::Span<'_>>();
+            bytes += row.spans.iter().map(|s| s.content.len()).sum::<usize>();
         }
-        slots.insert(key, Rc::clone(&rows));
+        if bytes > MAX_BYTES {
+            return rows;
+        }
+        if self.len() >= MAX_SLOTS || self.bytes.get() + bytes > MAX_BYTES {
+            self.clear();
+        }
+        let entry = Layout {
+            key,
+            rows: Rc::clone(&rows),
+        };
+        let mut sources = self.sources.borrow_mut();
+        if let Some(layouts) = sources.get_mut(source) {
+            layouts.push(entry);
+        } else {
+            sources.insert(source.into(), vec![entry]);
+        }
+        self.len.set(self.len() + 1);
+        self.bytes.set(self.bytes.get() + bytes);
         rows
     }
 }
@@ -109,13 +135,13 @@ mod tests {
 
     #[test]
     fn a_miss_computes_once_and_a_hit_reuses_the_same_rc() {
-        let cache: LineCache<(String, u16)> = LineCache::default();
+        let cache: LineCache<u16> = LineCache::default();
         let mut calls = 0;
-        let first = cache.resolve(("k".to_owned(), 40), || {
+        let first = cache.resolve("k", 40, || {
             calls += 1;
             vec![row("A"), row("B")]
         });
-        let second = cache.resolve(("k".to_owned(), 40), || {
+        let second = cache.resolve("k", 40, || {
             calls += 1;
             vec![row("SHOULD-NOT-RUN")]
         });
@@ -127,24 +153,24 @@ mod tests {
 
     #[test]
     fn distinct_keys_are_distinct_slots() {
-        let cache: LineCache<(String, u16)> = LineCache::default();
-        let _ = cache.resolve(("k".to_owned(), 40), || vec![row("w40")]);
-        let _ = cache.resolve(("k".to_owned(), 80), || vec![row("w80")]);
-        let _ = cache.resolve(("j".to_owned(), 40), || vec![row("j")]);
+        let cache: LineCache<u16> = LineCache::default();
+        let _ = cache.resolve("k", 40, || vec![row("w40")]);
+        let _ = cache.resolve("k", 80, || vec![row("w80")]);
+        let _ = cache.resolve("j", 40, || vec![row("j")]);
         assert_eq!(cache.len(), 3);
-        let again = cache.resolve(("k".to_owned(), 40), || vec![row("NO")]);
+        let again = cache.resolve("k", 40, || vec![row("NO")]);
         assert_eq!(again.first().unwrap().spans[0].content, "w40");
     }
 
     #[test]
     fn clear_drops_every_slot_and_it_rewarms() {
         let cache: LineCache<u8> = LineCache::default();
-        let _ = cache.resolve(1, || vec![row("x")]);
+        let _ = cache.resolve("k", 1, || vec![row("x")]);
         assert!(!cache.is_empty());
         cache.clear();
         assert!(cache.is_empty());
         let mut ran = false;
-        let _ = cache.resolve(1, || {
+        let _ = cache.resolve("k", 1, || {
             ran = true;
             vec![row("x")]
         });
@@ -155,7 +181,7 @@ mod tests {
     fn overflow_clears_and_stays_bounded() {
         let cache: LineCache<u32> = LineCache::default();
         for i in 0..(MAX_SLOTS as u32 + 5) {
-            let _ = cache.resolve(i, || vec![row("r")]);
+            let _ = cache.resolve("k", i, || vec![row("r")]);
         }
         assert!(
             cache.len() <= MAX_SLOTS,

@@ -34,7 +34,7 @@ fn main() {
             // A connected Braille line with axis labels printed at data coords.
             frame.render_widget(
                 Canvas::default()
-                    .block(Block::bordered().title("revenue (Braille)"))
+                    .block(Block::bordered().title_str("revenue (Braille)"))
                     .x_bounds([0.0, 47.0])
                     .y_bounds([0.0, 40.0])
                     .marker(Marker::Braille)
@@ -49,8 +49,8 @@ fn main() {
                                 color: Color::Green,
                             });
                         }
-                        ctx.print(0.0, 40.0, "40");
-                        ctx.print(0.0, 0.0, "0");
+                        ctx.print_str(0.0, 40.0, "40");
+                        ctx.print_str(0.0, 0.0, "0");
                     }),
                 line_area,
             );
@@ -58,7 +58,7 @@ fn main() {
             // The same data as a half-block scatter cloud.
             frame.render_widget(
                 Canvas::default()
-                    .block(Block::bordered().title("points"))
+                    .block(Block::bordered().title_str("points"))
                     .x_bounds([0.0, 47.0])
                     .y_bounds([0.0, 40.0])
                     .marker(Marker::HalfBlock)

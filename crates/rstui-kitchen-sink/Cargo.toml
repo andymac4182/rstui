@@ -48,3 +48,7 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 name = "chat"
 path = "examples/chat/main.rs"
 test = true
+
+[[bench]]
+name = "gallery"
+harness = false

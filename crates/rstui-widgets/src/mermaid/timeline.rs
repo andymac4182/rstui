@@ -31,7 +31,8 @@
 //! [`super::diagram_placeholder`]. All drawing clips silently in the
 //! [`Surface`], so a tiny area degrades rather than panicking.
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
@@ -186,7 +187,13 @@ fn ensure_section(t: &mut Timeline, cur: &mut Option<usize>) -> usize {
 }
 
 /// Renders a `timeline` Mermaid diagram from `src` into `area`.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let t = parse(src);
     if t.periods.is_empty() {
         super::diagram_placeholder("timeline", "no periods", area, buf, base, theme);

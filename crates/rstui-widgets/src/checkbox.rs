@@ -63,7 +63,42 @@
 //! an empty area, an area too narrow for the marker or label, a multi-row
 //! area, and an empty label are all safe clips/no-ops — never a panic.
 
+use crate::widget_data::{Caption, WidgetData};
 use std::borrow::Cow;
+
+/// Three states for individual choices or a select-all header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CheckState {
+    /// No enabled choices selected.
+    #[default]
+    Unchecked,
+    /// All enabled choices selected.
+    Checked,
+    /// Some enabled choices selected.
+    Mixed,
+}
+impl CheckState {
+    /// Compute a group marker from selected and available counts.
+    #[must_use]
+    pub fn group(selected: usize, total: usize) -> Self {
+        if selected == 0 || total == 0 {
+            Self::Unchecked
+        } else if selected >= total {
+            Self::Checked
+        } else {
+            Self::Mixed
+        }
+    }
+    /// Toggling a partial group selects all.
+    #[must_use]
+    pub fn toggled(self) -> Self {
+        if self == Self::Checked {
+            Self::Unchecked
+        } else {
+            Self::Checked
+        }
+    }
+}
 
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
@@ -109,8 +144,9 @@ use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 /// ```
 #[derive(Debug, Clone)]
 pub struct Checkbox<'a> {
-    label: Line<'a>,
-    checked: bool,
+    label: Caption<'a>,
+    checked: CheckState,
+    mixed_symbol: Cow<'a, str>,
     focused: bool,
     style: Style,
     focus_style: Style,
@@ -123,8 +159,18 @@ impl<'a> Checkbox<'a> {
     /// (`"[x] "` / `"[ ] "`) and styles.
     pub fn new(label: impl Into<Line<'a>>) -> Self {
         Self {
-            label: label.into(),
-            checked: false,
+            label: Caption::Rich(WidgetData::Owned(label.into())),
+            ..Self::plain("")
+        }
+    }
+
+    /// Borrow a plain label without constructing a line or span vector.
+    #[must_use]
+    pub fn plain(label: &'a str) -> Self {
+        Self {
+            label: Caption::Text(label),
+            checked: CheckState::Unchecked,
+            mixed_symbol: Cow::Borrowed("[-] "),
             focused: false,
             style: Style::new(),
             focus_style: Style::new(),
@@ -137,7 +183,25 @@ impl<'a> Checkbox<'a> {
     /// reads (toggle it in `update`, typically on `Space`).
     #[must_use]
     pub fn checked(mut self, checked: bool) -> Self {
-        self.checked = checked;
+        self.checked = if checked {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
+        self
+    }
+
+    /// Set the full state, including a partially checked group.
+    #[must_use]
+    pub fn state(mut self, state: CheckState) -> Self {
+        self.checked = state;
+        self
+    }
+
+    /// Marker for a partially checked group.
+    #[must_use]
+    pub fn mixed_symbol(mut self, symbol: impl Into<Cow<'a, str>>) -> Self {
+        self.mixed_symbol = symbol.into();
         self
     }
 
@@ -198,6 +262,7 @@ impl Widget for Checkbox<'_> {
             focused,
             style,
             focus_style,
+            mixed_symbol,
             checked_symbol,
             unchecked_symbol,
         } = self;
@@ -219,10 +284,10 @@ impl Widget for Checkbox<'_> {
 
         // The marker is control chrome: styled by base/focus only, never the
         // label's span styles. Stamp it left to right, clipping at the edge.
-        let marker = if checked {
-            checked_symbol.as_ref()
-        } else {
-            unchecked_symbol.as_ref()
+        let marker = match checked {
+            CheckState::Checked => checked_symbol.as_ref(),
+            CheckState::Unchecked => unchecked_symbol.as_ref(),
+            CheckState::Mixed => mixed_symbol.as_ref(),
         };
         let mut x = left;
         for ch in marker.chars() {
@@ -236,20 +301,13 @@ impl Widget for Checkbox<'_> {
         // The label cascades base → line → span; `focus_style` is patched
         // LAST per glyph when focused so the focus emphasis wins over per-span
         // colours, exactly as List patches `highlight_style` last.
-        let line_base = style.patch(label.style);
-        'label: for span in label.spans {
-            let mut span_style = line_base.patch(span.style);
-            if focused {
-                span_style = span_style.patch(focus_style);
-            }
-            for ch in span.content.chars() {
-                if x >= right {
-                    break 'label;
-                }
-                buf.set_cell(Position::new(x, y), ch, span_style);
-                x = x.saturating_add(1);
-            }
-        }
+        label.paint_with_overlay(
+            buf,
+            Rect::new(x, y, right.saturating_sub(x), 1),
+            style,
+            None,
+            if focused { focus_style } else { Style::new() },
+        );
     }
 }
 
@@ -271,6 +329,17 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn partially_selected_groups_toggle_to_checked() {
+        let mixed = CheckState::group(1, 3);
+        assert_eq!(
+            lines(Checkbox::plain("All").state(mixed), 7, 1),
+            "[-] All\n"
+        );
+        assert_eq!(mixed.toggled(), CheckState::Checked);
+        assert_eq!(CheckState::group(0, 0), CheckState::Unchecked);
     }
 
     #[test]

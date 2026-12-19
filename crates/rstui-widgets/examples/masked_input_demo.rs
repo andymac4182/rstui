@@ -24,12 +24,12 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("Sign in");
+            let outer = Block::bordered().title_str("Sign in");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
             let rows =
-                Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(inner);
+                Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas::<2>(inner);
 
             let [label, field] =
                 Layout::horizontal([Constraint::Length(10), Constraint::Min(0)]).areas(rows[0]);

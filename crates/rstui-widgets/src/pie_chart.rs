@@ -38,6 +38,7 @@
 //! and value labels drawn *on* the wedges are deliberately deferred additive
 //! follow-ups, not smuggled into this slice.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Color, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -56,11 +57,11 @@ const CELL_ASPECT: f64 = 2.0;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Slice<'a> {
     /// The wedge's label, shown in the optional legend column.
-    label: Line<'a>,
+    pub label: Line<'a>,
     /// The wedge's weight; its share is this over the sum of all weights.
-    value: u64,
+    pub value: u64,
     /// The colour the wedge is filled with.
-    color: Color,
+    pub color: Color,
 }
 
 impl<'a> Slice<'a> {
@@ -105,7 +106,7 @@ impl<'a> Slice<'a> {
 /// ```
 #[derive(Debug, Default, Clone)]
 pub struct PieChart<'a> {
-    slices: Vec<Slice<'a>>,
+    slices: Items<'a, Slice<'a>>,
     donut: Option<f64>,
     legend: bool,
     block: Option<Block<'a>>,
@@ -119,7 +120,16 @@ impl<'a> PieChart<'a> {
         I: IntoIterator<Item = Slice<'a>>,
     {
         Self {
-            slices: slices.into_iter().collect(),
+            slices: Items::Owned(slices.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared slices without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(slices: &'a [Slice<'a>]) -> Self {
+        Self {
+            slices: Items::Borrowed(slices),
             ..Self::default()
         }
     }

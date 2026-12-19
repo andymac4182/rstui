@@ -42,9 +42,9 @@ fn main() {
             // Auto-ranged sprint with a `today` rule at day 7 and a green
             // progress fill over a dim track bar.
             frame.render_widget(
-                Gantt::new(sprint.clone())
+                Gantt::from_slice(&sprint)
                     .today(Some(7))
-                    .block(Block::bordered().title("sprint 14"))
+                    .block(Block::bordered().title_str("sprint 14"))
                     .bar_style(Style::new().fg(Color::DarkGray))
                     .progress_style(Style::new().fg(Color::Green))
                     .today_style(Style::new().fg(Color::Yellow)),
@@ -53,9 +53,9 @@ fn main() {
 
             // The roadmap on an explicit 0..=12 axis (quarters/months).
             frame.render_widget(
-                Gantt::new(roadmap.clone())
+                Gantt::from_slice(&roadmap)
                     .range(Some((0, 12)))
-                    .block(Block::bordered().title("roadmap (Q axis)"))
+                    .block(Block::bordered().title_str("roadmap (Q axis)"))
                     .bar_style(Style::new().fg(Color::Blue))
                     .progress_style(Style::new().fg(Color::Cyan)),
                 bottom,

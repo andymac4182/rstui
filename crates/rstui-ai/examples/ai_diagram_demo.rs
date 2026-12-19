@@ -91,7 +91,7 @@ impl App for AgentDiagram {
         let area = frame.area();
         let turn = TURNS[self.turn];
         // The agent answered with a diagram — lift it out of the turn.
-        let Some(diagram) = Diagram::extract(turn) else {
+        let Some(diagram) = Diagram::extract_ref(turn) else {
             return;
         };
         let kind = match diagram.language() {

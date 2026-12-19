@@ -16,9 +16,13 @@ use rstui_widgets::{Block, Kbd};
 fn main() {
     let mut terminal = Terminal::new(TestBackend::new(30, 7)).expect("TestBackend is infallible");
 
+    let save = ["Ctrl", "S"].map(std::borrow::Cow::Borrowed);
+    let commands = ["⌃", "⇧", "P"].map(std::borrow::Cow::Borrowed);
+    let quit = ["Esc"].map(std::borrow::Cow::Borrowed);
+
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("Shortcuts");
+            let outer = Block::bordered().title_str("Shortcuts");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
@@ -27,20 +31,20 @@ fn main() {
                 Constraint::Length(1),
                 Constraint::Length(1),
             ])
-            .split(inner);
+            .areas::<3>(inner);
 
             let cap = Style::new().fg(Color::Black).bg(Color::Cyan);
             for (row, (keys, sep, desc)) in [
-                (vec!["Ctrl", "S"], "+", "Save the file"),
-                (vec!["⌃", "⇧", "P"], "", "Command palette"),
-                (vec!["Esc"], " ", "Quit"),
+                (save.as_slice(), "+", "Save the file"),
+                (commands.as_slice(), "", "Command palette"),
+                (quit.as_slice(), " ", "Quit"),
             ]
             .into_iter()
             .enumerate()
             {
                 let cols = Layout::horizontal([Constraint::Length(12), Constraint::Min(0)])
-                    .split(rows[row]);
-                frame.render_widget(Kbd::new(keys).separator(sep).key_style(cap), cols[0]);
+                    .areas::<2>(rows[row]);
+                frame.render_widget(Kbd::from_slice(keys).separator(sep).key_style(cap), cols[0]);
                 frame.render_widget(desc, cols[1]);
             }
         })

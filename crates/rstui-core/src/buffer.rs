@@ -13,6 +13,10 @@
 use crate::geometry::{Position, Rect};
 use crate::style::{Color, Modifier, Style};
 
+mod rows;
+use rows::Origin;
+pub use rows::RowCache;
+
 /// A single addressable terminal cell: one symbol plus its styling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {
@@ -91,10 +95,34 @@ impl Default for Cell {
 /// Coordinates passed to the accessors are absolute screen coordinates, not
 /// relative to the buffer's origin; anything outside the area is treated as
 /// out of bounds rather than panicking.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Buffer {
     area: Rect,
     cells: Vec<Cell>,
+    // A proof of cell equality for one opaque viewport. Kept private so
+    // no presenter can incorrectly promise that a row is still intact.
+    origin: Option<Origin>,
+}
+
+impl PartialEq for Buffer {
+    fn eq(&self, other: &Self) -> bool {
+        self.area == other.area && self.cells == other.cells
+    }
+}
+
+impl Eq for Buffer {}
+
+// On a large surface a block copy avoids storing each enum field
+// individually. Keep the seed small enough for short rows.
+fn fill_cells(cells: &mut [Cell], value: Cell) {
+    let mut filled = cells.len().min(64);
+    cells[..filled].fill(value);
+    while filled < cells.len() {
+        let (head, tail) = cells.split_at_mut(filled);
+        let len = filled.min(tail.len());
+        tail[..len].copy_from_slice(&head[..len]);
+        filled += len;
+    }
 }
 
 impl Buffer {
@@ -111,6 +139,7 @@ impl Buffer {
         Self {
             area,
             cells: vec![cell; len],
+            origin: None,
         }
     }
 
@@ -146,7 +175,16 @@ impl Buffer {
     /// A mutable reference to the cell at `position`, if it is in bounds.
     #[must_use]
     pub fn get_mut(&mut self, position: Position) -> Option<&mut Cell> {
+        if self.origin.is_some_and(|o| o.area.contains(position)) {
+            self.origin = None;
+        }
         self.index_of(position).map(|i| &mut self.cells[i])
+    }
+
+    /// The in-bounds portion of an absolute row span, clipped to this buffer.
+    #[must_use]
+    pub fn row_slice(&self, y: u16, x_range: core::ops::Range<u16>) -> &[Cell] {
+        &self.cells[self.row_indices(y, x_range)]
     }
 
     /// A mutable slice over the in-bounds part of row `y` within `x_range`.
@@ -161,21 +199,34 @@ impl Buffer {
     /// pairs each row with the span to pass here.
     #[must_use]
     pub fn row_slice_mut(&mut self, y: u16, x_range: core::ops::Range<u16>) -> &mut [Cell] {
+        if self.origin.is_some() {
+            self.invalidate(Rect::new(
+                x_range.start,
+                y,
+                x_range.end.saturating_sub(x_range.start),
+                1,
+            ));
+        }
+        let range = self.row_indices(y, x_range);
+        &mut self.cells[range]
+    }
+
+    fn row_indices(&self, y: u16, x_range: core::ops::Range<u16>) -> core::ops::Range<usize> {
         // Clip the requested span to the row's columns, mirroring the
         // half-open bounds `index_of`/`Rect::contains` enforce per cell.
         if y < self.area.top() || y >= self.area.bottom() {
-            return &mut [];
+            return 0..0;
         }
         let lo = x_range.start.max(self.area.left());
         let hi = x_range.end.min(self.area.right());
         if lo >= hi {
-            return &mut [];
+            return 0..0;
         }
         let row = (y - self.area.y) as usize;
         let base = row * self.area.width as usize;
         let start = base + (lo - self.area.x) as usize;
         let end = base + (hi - self.area.x) as usize;
-        &mut self.cells[start..end]
+        start..end
     }
 
     /// Writes `text` starting at `position`, clipped to the buffer.
@@ -241,6 +292,7 @@ impl Buffer {
         if clipped.is_empty() {
             return;
         }
+        self.invalidate(clipped);
         let stride = usize::from(self.area.width);
         let start = usize::from(clipped.y - self.area.y) * stride;
         let x = usize::from(clipped.x - self.area.x);
@@ -251,6 +303,15 @@ impl Buffer {
         // foreground, glyph and modifier data untouched in that case.
         for row in rows {
             let cells = &mut row[x..x + usize::from(clipped.width)];
+            if let (Some(fg), Some(bg)) = (style.fg, style.bg) {
+                if style.add_modifier.is_empty() && style.sub_modifier.is_empty() {
+                    for cell in cells {
+                        cell.fg = fg;
+                        cell.bg = bg;
+                    }
+                    continue;
+                }
+            }
             if let Some(bg) = style.bg {
                 if style.fg.is_none()
                     && style.add_modifier.is_empty()
@@ -281,24 +342,49 @@ impl Buffer {
     /// through the gaps. Cells outside the buffer are ignored, so it is total
     /// for any `area`.
     pub fn clear_region(&mut self, area: Rect) {
-        // Same row-slice rewrite as `set_style`: the clipped overlap means
-        // each row span is in bounds, so `fill` lowers to a contiguous
-        // store loop rather than N bounds-checked `get_mut`s. A region
-        // wholly outside the buffer yields no rows — still a total no-op.
-        for (y, xs) in area.intersection(self.area).rows() {
-            self.row_slice_mut(y, xs).fill(Cell::EMPTY);
+        self.fill_region(area, Cell::EMPTY);
+    }
+
+    /// Replace every cell in the clipped rectangle, including the glyph
+    /// and all its attributes. For a partial style patch use [`Self::set_style`].
+    pub fn fill_region(&mut self, area: Rect, cell: Cell) {
+        let clip = area.intersection(self.area);
+        if clip.is_empty() {
+            return;
+        }
+        self.invalidate(clip);
+        let width = usize::from(clip.width);
+        let stride = usize::from(self.area.width);
+        let start = usize::from(clip.y - self.area.y) * stride;
+        let count = usize::from(clip.height) * stride;
+        let rows = &mut self.cells[start..start + count];
+        if width == stride {
+            fill_cells(rows, cell);
+        } else {
+            let x = usize::from(clip.x - self.area.x);
+            let (head, rest) = rows.split_at_mut(stride);
+            let seed = &mut head[x..x + width];
+            seed.fill(cell);
+            for row in rest.chunks_exact_mut(stride) {
+                row[x..x + width].copy_from_slice(seed);
+            }
         }
     }
 
     /// Resets every cell to [`Cell::EMPTY`] without changing the area.
-    ///
-    /// A single contiguous `slice::fill` rather than a per-cell method call:
-    /// the runtime blanks the back buffer once per frame in
-    /// `Terminal::swap_buffers`, so this is on the idle render path and the
-    /// fill lowers to a tight, vectorizable store loop instead of N method
-    /// calls.
     pub fn reset(&mut self) {
-        self.cells.fill(Cell::EMPTY);
+        self.origin = None;
+        fill_cells(&mut self.cells, Cell::EMPTY);
+    }
+
+    /// Reuse this buffer for a new rectangle, discarding all content.
+    /// Unlike [`Self::resize`], moving the origin or changing the stride
+    /// needs no new allocation when the backing capacity already fits.
+    pub fn reset_area(&mut self, area: Rect) {
+        self.area = area;
+        self.origin = None;
+        self.cells.clear();
+        self.cells.resize(area.area() as usize, Cell::EMPTY);
     }
 
     /// Resizes the buffer to cover `area`, preserving overlapping cells.
@@ -338,34 +424,31 @@ impl Buffer {
     /// reported, since a resize invalidates the whole surface.
     #[must_use]
     pub fn diff<'a>(&'a self, previous: &Buffer) -> Vec<(Position, &'a Cell)> {
-        if self.area != previous.area {
-            let position = self.position_mapper();
-            return self
-                .cells
-                .iter()
-                .enumerate()
-                .map(|(i, c)| (position(i), c))
-                .collect();
-        }
-        self.changes_since(previous).collect()
+        self.diff_iter(previous).collect()
     }
 
-    /// Streams a same-area diff straight into a backend. Keeping the zip
-    /// separate from the resize case avoids a bounds check per cell.
-    pub(crate) fn changes_since<'a>(
+    /// Streams the same changes as [`Self::diff`] without allocating.
+    /// A different area invalidates the whole surface.
+    pub fn diff_iter<'a>(
         &'a self,
         previous: &Buffer,
     ) -> impl Iterator<Item = (Position, &'a Cell)> {
-        debug_assert_eq!(self.area, previous.area);
         let position = self.position_mapper();
-        self.cells
+        // Split once so a regular frame never tests for resize per cell.
+        let (shared, fresh) = self.cells.split_at(if self.area == previous.area {
+            self.cells.len()
+        } else {
+            0
+        });
+        shared
             .iter()
             .zip(&previous.cells)
             .enumerate()
-            .filter(|(_, (current, prev))| current != prev)
-            .map(move |(i, (current, _))| (position(i), current))
+            .filter_map(|(i, (current, prev))| (current != prev).then_some((i, current)))
+            .chain(fresh.iter().enumerate())
+            .map(move |(i, current)| (position(i), current))
     }
-    // The caller checked containment in both grids.
+
     /// Copies a rectangle of cells from another buffer, preserving styles.
     /// The source rectangle's top left maps to `dest`. Both buffers clip
     /// the copy without shifting the visible cells.
@@ -384,6 +467,7 @@ impl Buffer {
         if visible.is_empty() {
             return;
         }
+        self.invalidate(visible);
         let stride = usize::from(self.area.width);
         let start =
             usize::from(visible.y - self.area.y) * stride + usize::from(visible.x - self.area.x);
@@ -396,6 +480,59 @@ impl Buffer {
             let dst = start + row * stride;
             let src = from + row * src_stride;
             self.cells[dst..dst + width].copy_from_slice(&other.cells[src..src + width]);
+        }
+    }
+
+    /// Apply just the differences to an identically positioned memory
+    /// surface. Zip the flat rows directly, avoiding a coordinate round trip.
+    pub(crate) fn apply_diff(&mut self, previous: &Self, current: &Self, unchanged: Rect) {
+        debug_assert_eq!(previous.area, current.area);
+        debug_assert_eq!(self.area, current.area);
+        self.origin = None;
+        let mut regions = [unchanged, Rect::ZERO];
+        if let Some((source, target)) = current.reused_rows(previous) {
+            // A memory display can issue a rectangular scroll while a
+            // neighbouring pane stays in place. Exclude both from the diff.
+            if source != target {
+                self.blit(previous, source, target.position());
+            }
+            regions[1] = target;
+        }
+        let area = self.area;
+        let mut compare = |range: std::ops::Range<usize>| {
+            for ((out, old), new) in self.cells[range.clone()]
+                .iter_mut()
+                .zip(&previous.cells[range.clone()])
+                .zip(&current.cells[range])
+            {
+                if new != old {
+                    *out = *new;
+                }
+            }
+        };
+        if regions.iter().all(|r| r.is_empty()) {
+            compare(0..current.cells.len());
+            return;
+        }
+        if regions[1].x < regions[0].x {
+            regions.swap(0, 1);
+        }
+        let mut offset = 0;
+        for y in area.top()..area.bottom() {
+            let mut x = area.left();
+            let index = |col| offset + usize::from(col - area.left());
+            for region in regions {
+                if y >= region.top() && y < region.bottom() {
+                    if x < region.left() {
+                        compare(index(x)..index(region.left()));
+                    }
+                    x = x.max(region.right());
+                }
+            }
+            if x < area.right() {
+                compare(index(x)..index(area.right()));
+            }
+            offset += usize::from(area.width);
         }
     }
 
@@ -578,7 +715,7 @@ mod tests {
         prev.set_cell(Position::new(6, 8), 'x', Style::new());
         let mut now = Buffer::empty(prev.area());
         now.set_cell(Position::new(5, 9), ' ', Style::new().bg(Color::Blue));
-        let changes = now.changes_since(&prev).collect::<Vec<_>>();
+        let changes = now.diff_iter(&prev).collect::<Vec<_>>();
         assert_eq!(changes.len(), 2);
         assert_eq!(changes[0], (Position::new(6, 8), &Cell::EMPTY));
         assert_eq!(changes[1].0, Position::new(5, 9));

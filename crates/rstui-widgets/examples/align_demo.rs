@@ -23,10 +23,10 @@ fn main() {
             let splash = Align::new()
                 .width(Constraint::Length(22))
                 .height(Constraint::Length(3))
-                .block(Block::bordered().title("align"));
+                .block(Block::bordered().title_str("align"));
             let body = splash.inner(frame.area());
             frame.render_widget(splash, frame.area());
-            frame.render_widget(Paragraph::new("centred on both axes"), body);
+            frame.render_widget(Paragraph::plain("centred on both axes"), body);
 
             // A bottom-right corner hint, same primitive, different anchors.
             let hint = Align::new()
@@ -34,7 +34,7 @@ fn main() {
                 .height(Constraint::Length(1))
                 .horizontal(Alignment::Right)
                 .vertical(VerticalAlignment::Bottom);
-            frame.render_widget(Paragraph::new("q: quit"), hint.rect(frame.area()));
+            frame.render_widget(Paragraph::plain("q: quit"), hint.rect(frame.area()));
         })
         .expect("TestBackend is infallible");
 

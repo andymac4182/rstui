@@ -580,6 +580,10 @@ impl State {
 
     // --- keyboard ---------------------------------------------------------
 
+    pub(crate) fn editing(&self) -> bool {
+        self.modal == Modal::Editor
+    }
+
     /// Route a key. The screen is text-entry, so it receives every key; it
     /// consumes the ones it acts on.
     pub(crate) fn on_key(&mut self, code: KeyCode) -> ScreenOutcome {

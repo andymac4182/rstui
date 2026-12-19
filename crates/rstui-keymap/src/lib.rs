@@ -108,7 +108,12 @@
 //! app whose vocabulary is entirely its own can instead build complete
 //! maps with [`Keymap::new`]/[`Keymap::bound`] and [`Keymaps::from_maps`].
 
+mod recorder;
+mod sequence;
+pub use recorder::{Recording, ShortcutRecorder};
 use rstui_core::{KeyCode, KeyEvent, KeyModifiers};
+pub use sequence::{BindingConflict, KeySequence, MAX_CHORDS};
+use std::fmt::Write as _;
 
 /// Every shell-level thing the keymap can trigger. Screen-level keys (arrows,
 /// typing, `PageUp`, …) are deliberately *not* here — they fall through to
@@ -267,24 +272,38 @@ impl Chord {
             return None;
         }
         let mut mods = KeyModifiers::NONE;
-        let parts: Vec<&str> = s.split('+').collect();
-        let (mod_parts, key) = parts.split_at(parts.len() - 1);
-        for p in mod_parts {
-            mods = match p.trim().to_ascii_lowercase().as_str() {
-                "ctrl" | "control" | "c" => mods.union(KeyModifiers::CONTROL),
-                "alt" | "opt" | "option" | "meta" => mods.union(KeyModifiers::ALT),
-                "shift" => mods.union(KeyModifiers::SHIFT),
-                "cmd" | "command" | "super" | "win" => mods.union(KeyModifiers::SUPER),
-                _ => return None,
-            };
+        // The longest supported key name is "backspace". All aliases
+        // and a single Unicode scalar fit in this local token buffer.
+        fn token<'a>(part: &str, buf: &'a mut [u8; 12]) -> Option<&'a str> {
+            let part = part.trim();
+            let dest = buf.get_mut(..part.len())?;
+            dest.copy_from_slice(part.as_bytes());
+            dest.make_ascii_lowercase();
+            std::str::from_utf8(dest).ok()
         }
-        let k = key[0].trim();
-        let code = match k.to_ascii_lowercase().as_str() {
+        let mut buf = [0; 12];
+        let key = if let Some((prefix, key)) = s.rsplit_once('+') {
+            for part in prefix.split('+') {
+                mods = mods.union(match token(part, &mut buf)? {
+                    "ctrl" | "control" | "c" => KeyModifiers::CONTROL,
+                    "alt" | "opt" | "option" | "meta" => KeyModifiers::ALT,
+                    "shift" => KeyModifiers::SHIFT,
+                    "cmd" | "command" | "super" | "win" => KeyModifiers::SUPER,
+                    _ => return None,
+                });
+            }
+            key
+        } else {
+            s
+        };
+        let code = match token(key, &mut buf)? {
             "esc" | "escape" => KeyCode::Esc,
             "enter" | "return" | "cr" => KeyCode::Enter,
             "tab" => KeyCode::Tab,
             "backtab" => KeyCode::BackTab,
             "space" => KeyCode::Char(' '),
+            "comma" => KeyCode::Char(','),
+            "plus" => KeyCode::Char('+'),
             "up" => KeyCode::Up,
             "down" => KeyCode::Down,
             "left" => KeyCode::Left,
@@ -325,7 +344,13 @@ impl Chord {
     /// A canonical, **`parse`-able** spec (`"ctrl+c"`, `"esc"`, `"f2"`,
     /// `"q"`) — what a captured chord is stored as in an override.
     pub fn spec(&self) -> String {
-        let mut s = String::new();
+        let mut text = String::with_capacity(16);
+        self.append_spec(&mut text);
+        text
+    }
+
+    /// Append to an existing buffer without a temporary string.
+    pub fn append_spec(&self, s: &mut String) {
         if self.mods.contains(KeyModifiers::CONTROL) {
             s.push_str("ctrl+");
         }
@@ -339,68 +364,84 @@ impl Chord {
             s.push_str("super+");
         }
         let k = match self.code {
-            KeyCode::Char(' ') => "space".to_string(),
-            KeyCode::Char(c) => c.to_ascii_lowercase().to_string(),
-            KeyCode::F(n) => format!("f{n}"),
-            KeyCode::Esc => "esc".to_string(),
-            KeyCode::Enter => "enter".to_string(),
-            KeyCode::Tab => "tab".to_string(),
-            KeyCode::BackTab => "backtab".to_string(),
-            KeyCode::Up => "up".to_string(),
-            KeyCode::Down => "down".to_string(),
-            KeyCode::Left => "left".to_string(),
-            KeyCode::Right => "right".to_string(),
-            KeyCode::Home => "home".to_string(),
-            KeyCode::End => "end".to_string(),
-            KeyCode::PageUp => "pageup".to_string(),
-            KeyCode::PageDown => "pagedown".to_string(),
-            KeyCode::Delete => "del".to_string(),
-            KeyCode::Insert => "ins".to_string(),
-            KeyCode::Backspace => "bs".to_string(),
+            KeyCode::Char(' ') => "space",
+            KeyCode::Char(',') => "comma",
+            KeyCode::Char('+') => "plus",
+            KeyCode::Char(c) => return s.push(c.to_ascii_lowercase()),
+            KeyCode::F(n) => {
+                write!(s, "f{n}").unwrap();
+                return;
+            }
+            KeyCode::Esc => "esc",
+            KeyCode::Enter => "enter",
+            KeyCode::Tab => "tab",
+            KeyCode::BackTab => "backtab",
+            KeyCode::Up => "up",
+            KeyCode::Down => "down",
+            KeyCode::Left => "left",
+            KeyCode::Right => "right",
+            KeyCode::Home => "home",
+            KeyCode::End => "end",
+            KeyCode::PageUp => "pageup",
+            KeyCode::PageDown => "pagedown",
+            KeyCode::Delete => "del",
+            KeyCode::Insert => "ins",
+            KeyCode::Backspace => "bs",
         };
-        s.push_str(&k);
-        s
+        s.push_str(k);
     }
 
     /// Human-readable, OS-aware (`⌘K` on macOS, `Super+K` elsewhere).
     pub fn display(&self) -> String {
+        let mut text = String::with_capacity(16);
+        self.append_display(&mut text);
+        text
+    }
+
+    /// Append to an existing buffer without a temporary string.
+    pub fn append_display(&self, out: &mut String) {
+        self.write_display(out).expect("writing to String");
+    }
+
+    /// Formats the platform-specific label into a caller-owned writer.
+    pub fn write_display(&self, out: &mut impl std::fmt::Write) -> std::fmt::Result {
         let mac = cfg!(target_os = "macos");
-        let mut out = String::new();
         let m = self.mods;
         if m.contains(KeyModifiers::CONTROL) {
-            out.push_str(if mac { "⌃" } else { "Ctrl+" });
+            out.write_str(if mac { "⌃" } else { "Ctrl+" })?;
         }
         if m.contains(KeyModifiers::ALT) {
-            out.push_str(if mac { "⌥" } else { "Alt+" });
+            out.write_str(if mac { "⌥" } else { "Alt+" })?;
         }
         if m.contains(KeyModifiers::SHIFT) {
-            out.push_str(if mac { "⇧" } else { "Shift+" });
+            out.write_str(if mac { "⇧" } else { "Shift+" })?;
         }
         if m.contains(KeyModifiers::SUPER) {
-            out.push_str(if mac { "⌘" } else { "Super+" });
+            out.write_str(if mac { "⌘" } else { "Super+" })?;
         }
         let key = match self.code {
-            KeyCode::Char(' ') => "Space".to_string(),
-            KeyCode::Char(c) => c.to_ascii_uppercase().to_string(),
-            KeyCode::F(n) => format!("F{n}"),
-            KeyCode::Esc => "Esc".to_string(),
-            KeyCode::Enter => "⏎".to_string(),
-            KeyCode::Tab => "Tab".to_string(),
-            KeyCode::BackTab => "⇧Tab".to_string(),
-            KeyCode::Up => "↑".to_string(),
-            KeyCode::Down => "↓".to_string(),
-            KeyCode::Left => "←".to_string(),
-            KeyCode::Right => "→".to_string(),
-            KeyCode::Home => "Home".to_string(),
-            KeyCode::End => "End".to_string(),
-            KeyCode::PageUp => "PgUp".to_string(),
-            KeyCode::PageDown => "PgDn".to_string(),
-            KeyCode::Delete => "Del".to_string(),
-            KeyCode::Insert => "Ins".to_string(),
-            KeyCode::Backspace => "⌫".to_string(),
+            KeyCode::Char(' ') => "Space",
+            KeyCode::Char(c) => return out.write_char(c.to_ascii_uppercase()),
+            KeyCode::F(n) => {
+                return write!(out, "F{n}");
+            }
+            KeyCode::Esc => "Esc",
+            KeyCode::Enter => "⏎",
+            KeyCode::Tab => "Tab",
+            KeyCode::BackTab => "⇧Tab",
+            KeyCode::Up => "↑",
+            KeyCode::Down => "↓",
+            KeyCode::Left => "←",
+            KeyCode::Right => "→",
+            KeyCode::Home => "Home",
+            KeyCode::End => "End",
+            KeyCode::PageUp => "PgUp",
+            KeyCode::PageDown => "PgDn",
+            KeyCode::Delete => "Del",
+            KeyCode::Insert => "Ins",
+            KeyCode::Backspace => "⌫",
         };
-        out.push_str(&key);
-        out
+        out.write_str(key)
     }
 }
 
@@ -414,45 +455,10 @@ pub enum Trigger {
     Chain(Chord, Chord),
 }
 
-impl Trigger {
-    /// Display form (`<leader>` is shown when `lead` is the chain prefix).
-    fn display(&self, lead: Option<Chord>) -> String {
-        match self {
-            Trigger::Key(c) => c.display(),
-            Trigger::Chain(a, b) => {
-                let head = if Some(*a) == lead {
-                    "⟨leader⟩".to_string()
-                } else {
-                    a.display()
-                };
-                format!("{head} {}", b.display())
-            }
-        }
-    }
-
-    /// Parse one trigger token: `"ctrl+c"`, or a chain `"g ?"` /
-    /// `"<leader> n"` (space-separated). `lead` substitutes `<leader>`.
-    fn parse(tok: &str, lead: Option<Chord>) -> Option<Self> {
-        let tok = tok.trim();
-        if let Some((a, b)) = tok.split_once(' ') {
-            let first = if a.trim().eq_ignore_ascii_case("<leader>") {
-                lead?
-            } else {
-                Chord::parse(a)?
-            };
-            Some(Trigger::Chain(first, Chord::parse(b)?))
-        } else {
-            Some(Trigger::Key(Chord::parse(tok)?))
-        }
-    }
-}
-
-/// One action bound to its triggers, optionally scoped to a **context**
-/// (`None` = global, eligible in every context — today's behaviour).
 #[derive(Debug, Clone)]
 struct Bind {
     action: Action,
-    triggers: Vec<Trigger>,
+    triggers: Vec<KeySequence>,
     context: Option<&'static str>,
 }
 
@@ -480,7 +486,7 @@ pub struct Keymap {
     pub name: &'static str,
     /// The leader chord for `⟨leader⟩`-prefixed chains, if any.
     pub leader: Option<Chord>,
-    /// How long (ms) a pressed leader waits for the second key.
+    /// Per-chord timeout in milliseconds. Zero uses one second for sequences.
     pub leader_timeout_ms: u64,
     binds: Vec<Bind>,
 }
@@ -539,8 +545,8 @@ impl Keymap {
 
     /// A `Key` trigger equal to this keymap's leader is invalid — the
     /// prefix is reserved, it can never also fire a plain action.
-    fn keeps(&self, t: &Trigger) -> bool {
-        !matches!((t, self.leader), (Trigger::Key(c), Some(l)) if *c == l)
+    fn keeps(&self, t: &KeySequence) -> bool {
+        !matches!((t.chords(), self.leader), ([c], Some(l)) if *c == l)
     }
 
     /// Bind `action` to one or more trigger specs (`"ctrl+s"`, `"g s"`,
@@ -554,9 +560,9 @@ impl Keymap {
     /// [`bind_in`](Self::bind_in): a global (`context == None`) or
     /// context-scoped binding.
     fn bind_ctx(&mut self, context: Option<&'static str>, action: Action, specs: &[&str]) {
-        let mut triggers: Vec<Trigger> = Vec::new();
+        let mut triggers: Vec<KeySequence> = Vec::new();
         for s in specs {
-            if let Some(t) = Trigger::parse(s, self.leader) {
+            if let Some(t) = KeySequence::parse(s, self.leader) {
                 // De-dupe (a per-OS chord that equals the portable one,
                 // e.g. `ctrl+c` on Linux) and never shadow the leader.
                 if self.keeps(&t) && !triggers.contains(&t) {
@@ -576,7 +582,7 @@ impl Keymap {
     fn bind_goto(&mut self) {
         for n in 1u8..=9 {
             let d = char::from(b'0' + n).to_string();
-            if let Some(t) = Trigger::parse(&d, self.leader) {
+            if let Some(t) = KeySequence::parse(&d, self.leader) {
                 self.binds.push(Bind {
                     action: Action::Goto(n),
                     triggers: vec![t],
@@ -590,12 +596,12 @@ impl Keymap {
     /// `keybinds`): replace this action's triggers, or disable it with
     /// `"none"`/`""`. Comma-separates alternatives.
     pub fn override_action(&mut self, action: Action, keys: &str) {
-        let triggers: Vec<Trigger> =
+        let triggers: Vec<KeySequence> =
             if keys.trim().eq_ignore_ascii_case("none") || keys.trim().is_empty() {
                 Vec::new()
             } else {
                 keys.split(',')
-                    .filter_map(|t| Trigger::parse(t, self.leader))
+                    .filter_map(|t| KeySequence::parse(t, self.leader))
                     .filter(|t| self.keeps(t))
                     .collect()
             };
@@ -614,37 +620,70 @@ impl Keymap {
     /// or `—` when it is unbound/disabled. Powers help + footer + settings,
     /// so they always show the *live* binding.
     pub fn keys_for(&self, action: Action) -> String {
-        // The nine `Goto(n)` binds collapse to one help row.
-        if matches!(action, Action::Goto(_)) {
-            let mut digits: Vec<String> = self
+        self.key_labels(action).to_string()
+    }
+
+    /// Formats the live shortcut list without building a vector of strings.
+    /// Use with [`rstui_core::format_inline!`] in a view.
+    pub fn key_labels(&self, action: Action) -> impl std::fmt::Display + '_ {
+        KeyLabels { map: self, action }
+    }
+}
+
+struct KeyLabels<'a> {
+    map: &'a Keymap,
+    action: Action,
+}
+
+impl std::fmt::Display for KeyLabels<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut first = true;
+        let mut emit = |t: &KeySequence| {
+            if !first {
+                f.write_str(" / ")?;
+            }
+            first = false;
+            t.write_display(self.map.leader, f)
+        };
+        if matches!(self.action, Action::Goto(_)) {
+            // The nine default number bindings collapse to a single help row.
+            let digits = self
+                .map
                 .binds
                 .iter()
                 .filter(|b| matches!(b.action, Action::Goto(_)))
-                .flat_map(|b| b.triggers.iter().map(|t| t.display(self.leader)))
-                .collect();
-            if digits.is_empty() {
-                return "—".to_string();
+                .flat_map(|b| b.triggers.iter());
+            if digits
+                .clone()
+                .map(|t| match t.chords() {
+                    [
+                        Chord {
+                            code: KeyCode::Char(c),
+                            mods,
+                        },
+                    ] if mods.is_empty() => Some(*c),
+                    _ => None,
+                })
+                .eq(('1'..='9').map(Some))
+            {
+                return f.write_str("1–9");
             }
-            if digits == ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
-                return "1–9".to_string();
-            }
-            digits.dedup();
-            return digits.join(" / ");
-        }
-        for b in &self.binds {
-            if b.action == action {
-                if b.triggers.is_empty() {
-                    return "—".to_string();
+            let mut last = None;
+            for t in digits {
+                if last != Some(t) {
+                    emit(t)?;
                 }
-                return b
-                    .triggers
-                    .iter()
-                    .map(|t| t.display(self.leader))
-                    .collect::<Vec<_>>()
-                    .join(" / ");
+                last = Some(t);
+            }
+        } else if let Some(b) = self.map.binds.iter().find(|b| b.action == self.action) {
+            for t in &b.triggers {
+                emit(t)?;
             }
         }
-        "—".to_string()
+        if first {
+            f.write_str("—")?;
+        }
+        Ok(())
     }
 }
 
@@ -685,7 +724,7 @@ pub struct Keymaps {
     /// `(action, keys)` user customisations, applied over the active map.
     overrides: Vec<(Action, String)>,
     /// The first chord of an in-flight sequence + the tick it must beat.
-    pending: Option<(Chord, u64)>,
+    pending: Option<(KeySequence, u64)>,
     /// The active **context stack** (Vim modes / VS Code focus chain). The
     /// top decides eligibility + [`Capture`]; empty = only globals resolve
     /// (exactly the pre-context behaviour, so this is fully back-compat).
@@ -756,7 +795,10 @@ impl Keymaps {
         self.effective_ref().clone()
     }
 
-    fn effective_ref(&self) -> &Keymap {
+    /// Borrow the effective map. A custom map is rebuilt only when the
+    /// active map, bindings or overrides change.
+    #[must_use]
+    pub fn effective_ref(&self) -> &Keymap {
         if self.overrides.is_empty() {
             return &self.sets[self.active];
         }
@@ -781,6 +823,7 @@ impl Keymaps {
     pub fn set_override(&mut self, action: Action, keys: impl Into<String>) {
         let keys = keys.into();
         self.customized.take();
+        self.pending = None;
         self.overrides.retain(|(a, _)| *a != action);
         self.overrides.push((action, keys));
     }
@@ -806,6 +849,7 @@ impl Keymaps {
             .filter(|s| !s.is_empty())
             .collect();
         self.customized.take();
+        self.pending = None;
         for km in &mut self.sets {
             km.bind(action, &specs);
         }
@@ -822,6 +866,7 @@ impl Keymaps {
             .filter(|s| !s.is_empty())
             .collect();
         self.customized.take();
+        self.pending = None;
         for km in &mut self.sets {
             km.bind_in(context, action, &specs);
         }
@@ -918,16 +963,20 @@ impl Keymaps {
     /// nothing is armed, so a view can `if !empty { popup }`
     /// unconditionally. A pure read of the live (effective) keymap.
     pub fn continuations(&self) -> Vec<(String, Action, &'static str)> {
-        let Some((first, _)) = self.pending else {
+        let prefix = self.pending_keys();
+        if prefix.is_empty() {
             return Vec::new();
-        };
-        let km = self.effective_ref();
+        }
         let mut out = Vec::new();
-        for b in &km.binds {
+        for b in self.eligible() {
             for t in &b.triggers {
-                if let Trigger::Chain(a, c) = t {
-                    if *a == first {
-                        out.push((c.display(), b.action, b.action.help()));
+                if let Some(rest) = t.chords().strip_prefix(prefix) {
+                    if !rest.is_empty() {
+                        out.push((
+                            sequence::join(rest, Chord::append_display),
+                            b.action,
+                            b.action.help(),
+                        ));
                     }
                 }
             }
@@ -943,7 +992,7 @@ impl Keymaps {
     /// test/guard or surface it in the keymap editor.
     pub fn conflicts(&self) -> Vec<(String, Vec<Action>)> {
         let km = self.effective_ref();
-        let mut seen: Vec<(Trigger, Vec<Action>)> = Vec::new();
+        let mut seen: Vec<(KeySequence, Vec<Action>)> = Vec::new();
         for b in &km.binds {
             for t in &b.triggers {
                 if let Some(slot) = seen.iter_mut().find(|(tr, _)| tr == t) {
@@ -1043,49 +1092,51 @@ impl Keymaps {
     /// an app whose keymap has no leader sequence can pass `0` forever.
     /// Most apps should call [`Keymaps::dispatch`] instead.
     pub fn resolve(&mut self, ev: &KeyEvent, now_ms: u64) -> Option<Action> {
-        let pending = self.pending.take();
+        self.expire(now_ms);
+        if ev.kind == rstui_core::KeyEventKind::Release {
+            return None;
+        }
+        let next = Chord::from_event(ev);
+        let mut candidate = self
+            .pending
+            .take()
+            .map_or_else(KeySequence::default, |(keys, _)| keys);
+        let extending = !candidate.is_empty();
+        candidate.push(next);
+        let mut resolved = Self::match_sequence(self.eligible(), &candidate);
+        if extending && matches!(resolved, Resolved::Fall) {
+            // A mismatch can itself be the first key of a new binding.
+            candidate = Trigger::Key(next).into();
+            resolved = Self::match_sequence(self.eligible(), &candidate);
+        }
+        match resolved {
+            Resolved::Act(action) => Some(action),
+            Resolved::Pending => {
+                let timeout = self.effective_ref().leader_timeout_ms;
+                let timeout = if timeout == 0 { 1000 } else { timeout };
+                self.pending = Some((candidate, now_ms.saturating_add(timeout)));
+                None
+            }
+            Resolved::Fall => None,
+        }
+    }
+
+    fn eligible(&self) -> impl Iterator<Item = &Bind> {
         let km = self.effective_ref();
-        let timeout = km.leader_timeout_ms;
         let top = self.ctx.last().copied();
         let text = top.is_some_and(|t| self.capture_of(t) == Capture::Text);
-        // Preserve declaration order within each group. Text captures only
-        // its explicit bindings. Layered contexts shadow globals.
-        let scoped = km.binds.iter().filter(|b| {
+        let scoped = km.binds.iter().filter(move |b| {
             if text {
                 b.context == top
             } else {
                 b.context.is_some_and(|name| self.ctx.contains(&name))
             }
         });
-        let global = km.binds.iter().filter(|b| !text && b.context.is_none());
-        let eligible = scoped.chain(global);
-
-        // An armed, un-expired leader: this key completes (or breaks) it.
-        if let Some((first, deadline)) = pending {
-            if now_ms <= deadline {
-                for b in eligible.clone() {
-                    for t in &b.triggers {
-                        if let Trigger::Chain(a, c) = t {
-                            if *a == first && c.matches(ev) {
-                                return Some(b.action);
-                            }
-                        }
-                    }
-                }
-            }
-            // Fell through: not a valid continuation — treat as a fresh key.
-        }
-
-        match Self::match_event(eligible, ev) {
-            Resolved::Act(a) => Some(a),
-            Resolved::Pending => {
-                let c = Chord::norm(ev.code, ev.modifiers);
-                let deadline = now_ms.saturating_add(timeout);
-                self.pending = Some((c, deadline));
-                None
-            }
-            Resolved::Fall => None,
-        }
+        scoped.chain(
+            km.binds
+                .iter()
+                .filter(move |b| !text && b.context.is_none()),
+        )
     }
 
     /// Drop a leader that has sat un-completed past its timeout, so a
@@ -1128,30 +1179,6 @@ impl Keymaps {
             None if self.armed() => Dispatch::Pending,
             None => Dispatch::Fall,
         }
-    }
-
-    /// One-shot match against the *armed* state: a complete `Key` wins; a
-    /// chord that only ever starts a `Chain` arms the leader.
-    fn match_event<'a>(binds: impl Iterator<Item = &'a Bind> + Clone, ev: &KeyEvent) -> Resolved {
-        for b in binds.clone() {
-            for t in &b.triggers {
-                if let Trigger::Key(c) = t {
-                    if c.matches(ev) {
-                        return Resolved::Act(b.action);
-                    }
-                }
-            }
-        }
-        for b in binds {
-            for t in &b.triggers {
-                if let Trigger::Chain(a, _) = t {
-                    if a.matches(ev) {
-                        return Resolved::Pending;
-                    }
-                }
-            }
-        }
-        Resolved::Fall
     }
 }
 

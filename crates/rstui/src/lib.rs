@@ -1,0 +1,138 @@
+//! Build a terminal application with one dependency.
+//!
+//! ```
+//! use rstui::prelude::*;
+//!
+//! struct Hello;
+//! impl App for Hello {
+//!     type Message = ();
+//!     fn on_event(&self, event: Event) -> Option<()> {
+//!         matches!(event, Event::Key(_)).then_some(())
+//!     }
+//!     fn update(&mut self, _: ()) -> Cmd<()> { Cmd::quit() }
+//!     fn view(&self, frame: &mut Frame<'_>) {
+//!         frame.render_widget(Paragraph::new("Hello"), frame.area());
+//!     }
+//! }
+//! assert!(Harness::new(Hello, 100, 32).snapshot().contains("Hello"));
+//! // In an interactive main function, call rstui::run(Hello)?;
+//! ```
+//!
+//! The default features include data loading, JSON persistence, themes and
+//! keyboard shortcuts. Enable `http`, `sqlite`, `code` or `async` as needed.
+//! The `full` feature selects them all. Use `default-features = false` for
+//! the terminal, runtime and widget set alone.
+
+#[cfg(feature = "code")]
+pub use rstui_code as code;
+pub use rstui_core as core;
+pub use rstui_crossterm as terminal;
+#[cfg(feature = "data")]
+pub use rstui_data as data;
+#[cfg(feature = "keymap")]
+pub use rstui_keymap as keymap;
+pub use rstui_runtime as runtime;
+#[cfg(feature = "theme")]
+pub use rstui_theme as theme;
+pub use rstui_widgets as widgets;
+
+#[cfg(feature = "data")]
+mod table_settings;
+#[cfg(feature = "data")]
+pub use table_settings::TableSettings;
+
+/// Frequently used building blocks. The complete API is also available
+/// through the individual module re-exports.
+pub mod prelude {
+    #[cfg(feature = "data")]
+    pub use crate::TableSettings;
+    pub use crate::core::{
+        Alignment, Buffer, Cell, Color, Constraint, Direction, Event, FocusId, FocusRing, Frame,
+        KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Layout, Line, Margin, Modifier, MouseButton,
+        MouseEvent, MouseEventKind, Placement, Position, Rect, Reveal, RowCache, ScrollState, Size,
+        Span, Style, Stylize, Text, TextArea, TextEdit, ViewAnchor, VirtualAxis, Widget,
+        WidgetCache,
+    };
+    #[cfg(feature = "http")]
+    pub use crate::data::HttpClient;
+    #[cfg(feature = "data")]
+    pub use crate::data::{
+        AppDir, CachePolicy, Change, Collection, DataError, DeliveryReply, DeliveryRequest,
+        Document, DocumentRevision, DurableOutbox, EnqueueError, Feed, FeedState, Fetch, JsonFile,
+        JsonLines, Location, Outbox, Page, PageChange, PageLoader, PageReply, PageShift,
+        PageTarget, Pages, Persisted, PrefetchQueue, Projection, QueryObserver, Reply,
+        ResourceCache, RouteStack, SaveReply, SaveStatus, SecondaryIndex, Store,
+    };
+    #[cfg(feature = "sqlite")]
+    pub use crate::data::{HistoryCursor, HistoryEntry, SqliteStore};
+    #[cfg(feature = "keymap")]
+    pub use crate::keymap::{Action, Dispatch, KeySequence, Keymaps, Recording, ShortcutRecorder};
+    pub use crate::runtime::{App, Cmd, Harness};
+    pub use crate::widgets::{
+        AxisWindow, Block, Borders, Button, CellSource, CellValue, CheckState, Checkbox, Choice,
+        Column, ComboAction, ComboState, Combobox, ErrorSummary, FieldFeedback, Form, FormState,
+        Input, List, ListItem, Markdown, MarkdownDocument, NumberField, NumberInput, Paragraph,
+        RangeSlider, RangeState, RenderCache, ResourcePhase, ResourceStatus, Row, Table,
+        TableModel, Tabs, VirtualGrid, VirtualList, VirtualTable, Wrap,
+    };
+}
+
+/// Run a full-screen application with up to four background workers.
+/// Workers start on demand. Delayed commands share one timer queue. Render
+/// caches live for this run and are released on exit or unwind. Use
+/// [`runtime::Harness`] to test the same reducer without a terminal.
+pub fn run<A: runtime::App>(app: A) -> Result<A, terminal::CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    run_with(app, terminal::LifecycleOptions::default())
+}
+
+/// Run with explicit terminal options and the default worker limit.
+pub fn run_with<A: runtime::App>(
+    app: A,
+    options: terminal::LifecycleOptions,
+) -> Result<A, terminal::CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    run_pooled(app, options, std::num::NonZeroUsize::new(4).unwrap())
+}
+
+/// Choose a worker limit and terminal options. Keep independent tasks in
+/// separate commands and use bounded feeds for long-lived streams.
+/// See [`runtime::run_pooled`] for scheduling and shutdown behavior.
+pub fn run_pooled<A: runtime::App>(
+    app: A,
+    options: terminal::LifecycleOptions,
+    workers: std::num::NonZeroUsize,
+) -> Result<A, terminal::CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    widgets::RenderCache::new().scope(|| terminal::run_app_pooled(app, options, workers))
+}
+
+/// Map a resource to the built-in status label, preserving the distinction
+/// between a cold load, a refresh and a failed refresh with usable data.
+#[cfg(feature = "data")]
+#[must_use]
+pub fn phase<V, E>(state: &data::Resource<'_, V, E>) -> widgets::ResourcePhase {
+    use widgets::ResourcePhase::*;
+    match (
+        state.saving,
+        state.pending,
+        state.error.is_some(),
+        state.value.is_some(),
+        state.stale,
+    ) {
+        (true, ..) => Saving,
+        (_, true, _, false, _) => Loading,
+        (_, true, _, true, _) => Refreshing,
+        (_, _, true, false, _) => Failed,
+        (_, _, true, true, _) => CachedError,
+        (_, _, _, false, _) => Idle,
+        (_, _, _, true, true) => Stale,
+        _ => Ready,
+    }
+}

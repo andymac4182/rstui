@@ -33,17 +33,17 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("Settings");
+            let outer = Block::bordered().title_str("Settings");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
-            let rows = Layout::vertical([Constraint::Length(1); 4]).split(inner);
+            let rows = Layout::vertical([Constraint::Length(1); 4]).areas::<4>(inner);
             for (i, ((label, on), row)) in settings.iter().zip(rows.iter()).enumerate() {
                 frame.render_widget(
                     Switch::new()
                         .on(*on)
-                        .on_label(*label)
-                        .off_label(*label)
+                        .on_label_str(label)
+                        .off_label_str(label)
                         .focused(i == focused_index)
                         .focus_style(Style::new().fg(Color::Black).bg(Color::Cyan)),
                     *row,

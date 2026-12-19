@@ -27,7 +27,7 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("members");
+            let outer = Block::bordered().title_str("members");
             let area = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
@@ -39,15 +39,15 @@ fn main() {
                 Constraint::Length(1),
                 Constraint::Fill(1),
             ])
-            .split(area);
+            .areas::<4>(area);
             for (row, (initials, name, accent)) in rows.iter().zip(members) {
-                let cols =
-                    Layout::horizontal([Constraint::Length(4), Constraint::Fill(1)]).split(*row);
+                let cols = Layout::horizontal([Constraint::Length(4), Constraint::Fill(1)])
+                    .areas::<2>(*row);
                 frame.render_widget(
                     Avatar::new(initials).style(Style::new().fg(Color::Black).bg(accent)),
                     cols[0],
                 );
-                frame.render_widget(Paragraph::new(name), cols[1]);
+                frame.render_widget(Paragraph::plain(name), cols[1]);
             }
         })
         .expect("TestBackend is infallible");

@@ -31,7 +31,8 @@
 //! Parsing is lenient: a malformed line is skipped, never fatal; a source with
 //! nothing parseable falls through to [`super::diagram_placeholder`].
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
@@ -418,7 +419,13 @@ fn draw_elem(s: &mut Surface, x: i32, y: i32, e: &ElementNode, theme: &MermaidTh
 }
 
 /// Renders a `requirementDiagram` Mermaid diagram from `src` into `area`.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let model = parse(src);
     if model.is_empty() {
         super::diagram_placeholder("requirement", "no nodes", area, buf, base, theme);
@@ -505,7 +512,7 @@ mod tests {
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row.
     fn lines<W: Widget>(widget: W, width: u16, height: u16) -> String {
-        let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
+        let mut buf = rstui_core::Buffer::empty(Rect::new(0, 0, width, height));
         widget.render(buf.area(), &mut buf);
         let mut out = String::new();
         for y in 0..height {

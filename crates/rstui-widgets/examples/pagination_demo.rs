@@ -23,7 +23,7 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("Search results");
+            let outer = Block::bordered().title_str("Search results");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 

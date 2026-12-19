@@ -6,21 +6,39 @@
 - A terminal for the live examples. The headless examples and the entire test
   suite need no TTY at all.
 
+## Generate a standalone app
+
+Run these commands at the root of this checkout.
+
+```sh
+cargo xtask new ../my-counter
+cd ../my-counter
+cargo test
+cargo run --release
+```
+
+The app saves the counter across launches. Press **+** or **-** to edit
+and **q** to quit. The [application guide](building-apps.md#start-a-new-application)
+also covers the inbox and SQLite history starters.
+
 ## Add rstui to a project
 
-rstui is a Cargo workspace. Depend on the layers you need:
+Start with the [one-dependency guide](building-apps.md) for pooled workers,
+render caching, data and persistence. The examples below use individual
+layers. These paths assume a project beside this checkout.
 
 ```toml
 [dependencies]
-rstui-core = { git = "https://github.com/andymac4182/rstui" }      # primitives + the Widget trait
-rstui-widgets = { git = "https://github.com/andymac4182/rstui" }   # the concrete widget set
-rstui-runtime = { git = "https://github.com/andymac4182/rstui" }   # App / Cmd / Harness / run
-rstui-crossterm = { git = "https://github.com/andymac4182/rstui" } # the real terminal driver
+rstui-core = { path = "../rstui/crates/rstui-core" }
+rstui-widgets = { path = "../rstui/crates/rstui-widgets" }
+rstui-runtime = { path = "../rstui/crates/rstui-runtime" }
+rstui-crossterm = { path = "../rstui/crates/rstui-crossterm" }
 ```
 
-`rstui-core` has **zero external dependencies**. `rstui-crossterm` is the only
-crate that pulls in a third-party dependency (crossterm), deliberately isolated
-([ADR 0001](adr/0001-terminal-backend-strategy.md)).
+`rstui-core` has zero external dependencies. The
+[terminal driver](adr/0001-terminal-backend-strategy.md) isolates terminal
+I/O. Enable additional services in the facade or depend on `rstui-data`
+directly.
 
 ## The smallest app
 

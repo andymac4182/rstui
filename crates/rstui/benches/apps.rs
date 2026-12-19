@@ -1,0 +1,376 @@
+//! Workspace-only allocation checks for the shipped examples.
+//! Run `cargo bench -p rstui --bench apps --features sqlite`.
+
+#[allow(dead_code)]
+#[path = "../examples/data_flow.rs"]
+mod data_flow;
+#[allow(dead_code)]
+#[path = "../examples/inbox/main.rs"]
+mod inbox;
+#[allow(dead_code)]
+#[path = "../examples/traffic/main.rs"]
+mod traffic;
+
+#[cfg(feature = "sqlite")]
+#[allow(dead_code)]
+#[path = "../examples/history/main.rs"]
+mod history;
+
+use inbox::model::{Config, Source};
+use rstui::prelude::*;
+use rstui_devtools::alloc::{CountingAllocator, snapshot};
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator::system();
+
+fn measure(label: &str, run: &mut dyn FnMut()) {
+    let start = snapshot();
+    run();
+    let delta = snapshot().delta(&start);
+    assert_eq!((delta.allocs, delta.bytes), (0, 0), "{label}");
+    println!("{label} passed with 0 allocations and 0 bytes");
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().any(|arg| arg == "--projection") {
+        projection_checks();
+        relation_checks();
+        return Ok(());
+    }
+    struct Actions(usize);
+    impl App for Actions {
+        type Message = bool;
+        fn update(&mut self, done: bool) -> Cmd<bool> {
+            if done {
+                self.0 += 1;
+                Cmd::none()
+            } else {
+                Cmd::batch([Cmd::none(), Cmd::perform(|| true), Cmd::none()])
+            }
+        }
+        fn view(&self, _: &mut Frame<'_>) {}
+    }
+    let mut actions = Harness::new(Actions(0), 16, 1);
+    measure("10,000 inline command chains", &mut || {
+        for _ in 0..10_000 {
+            actions.message(false)
+        }
+    });
+    assert_eq!(actions.app().0, 10_000);
+    let now = std::time::Instant::now();
+    let mut queries = ResourceCache::<String, usize>::new(CachePolicy::default());
+    let mut watcher = QueryObserver::new("inbox:team".to_owned());
+    queries.insert(watcher.key().clone(), 42, now)?;
+    measure(
+        "10,000 observer cache hits and query inspections",
+        &mut || {
+            for _ in 0..10_000 {
+                watcher.set_focused(false);
+                watcher.set_focused(true);
+                assert!(watcher.request(&mut queries, now).unwrap().is_none());
+                let status = queries.inspect(now).next().unwrap();
+                assert_eq!(status.resource.value, Some(&42));
+            }
+        },
+    );
+    assert_eq!(queries.stats().hits, 10_000);
+    let mut prefetch = PrefetchQueue::new(128, 4);
+    let mut hot = ResourceCache::<usize, usize>::new(CachePolicy::default());
+    for key in 0..128 {
+        hot.insert(key, key, now)?;
+    }
+    measure("12,800 warmed viewport prefetch hits", &mut || {
+        for _ in 0..100 {
+            for key in 0..128 {
+                assert_eq!(prefetch.enqueue(key), Ok(true));
+            }
+            assert!(prefetch.request(&mut hot, now).unwrap().is_none());
+        }
+    });
+    assert_eq!(hot.stats().hits, 12_800);
+    let lines = "\"channel\"\n".repeat(10_001);
+    let mut input = JsonLines::new(lines.as_bytes(), 64);
+    assert_eq!(input.read::<&str>()?, Some("channel"));
+    measure("10,000 borrowed JSON Lines records", &mut || {
+        for _ in 0..10_000 {
+            assert_eq!(input.read::<&str>().unwrap(), Some("channel"));
+        }
+    });
+    let dir = tempfile::tempdir()?;
+    traffic_checks(dir.path())?;
+    let json = Document::json(JsonFile::new(dir.path().join("prefs.json"), 1));
+    let check = |name: &str, storage| {
+        let cfg = Config {
+            source: Source::Demo,
+            storage,
+            cache: None,
+        };
+        RenderCache::new().scope(|| inbox::cli::check(cfg, true, |run| measure(name, run)))
+    };
+    check("JSON navigation", json.clone())?;
+    let app = inbox::Inbox::new(
+        Config {
+            source: Source::Demo,
+            storage: json,
+            cache: None,
+        },
+        Size::new(400, 120),
+    );
+    RenderCache::new().scope(|| {
+        let mut h = Harness::new(app, 400, 120);
+        let toggle = KeyEvent::from_code(KeyCode::Char('i'));
+        h.handle(toggle.into());
+        h.handle(toggle.into());
+        measure("400×120 inspector open and close", &mut || {
+            for _ in 0..50 {
+                h.handle(toggle.into());
+                h.handle(toggle.into());
+            }
+        });
+        assert!(h.is_running());
+    });
+    #[cfg(feature = "sqlite")]
+    check(
+        "SQLite navigation",
+        Document::sqlite(dir.path().join("prefs.db"), "app", "prefs", 1)?,
+    )?;
+    #[cfg(feature = "sqlite")]
+    history_checks(dir.path())?;
+    projection_checks();
+    relation_checks();
+    data_flow::run(|run| measure("One million updates with 1,954 live sorts", run))
+}
+
+fn traffic_checks(dir: &std::path::Path) -> Result<(), DataError> {
+    let mut ui = Harness::new(
+        traffic::Traffic::open(JsonFile::new(dir.join("traffic.json"), 1))?,
+        400,
+        120,
+    );
+    let mut step = |key| ui.handle(KeyEvent::from_code(key).into());
+    let layout = [
+        KeyCode::Enter,
+        KeyCode::Enter,
+        KeyCode::Char('+'),
+        KeyCode::Char('-'),
+        KeyCode::Char(']'),
+        KeyCode::Char('['),
+        KeyCode::Char('p'),
+        KeyCode::Char('p'),
+        KeyCode::Char('p'),
+    ];
+    for key in layout {
+        step(key);
+    }
+    measure("Fold, expand, resize, move and pin columns", &mut || {
+        for _ in 0..12 {
+            for key in layout {
+                step(key);
+            }
+        }
+    });
+    // Rebuild both the ordered leaf projection and nested summaries.
+    // Warm all three states (descending, ascending and unsorted).
+    let mut cycle_sort = || {
+        for _ in 0..3 {
+            step(KeyCode::Char('s'));
+        }
+    };
+    cycle_sort();
+    measure("Sort and regroup 10,000 channels", &mut cycle_sort);
+    let start = std::time::Instant::now();
+    measure("Grouped table, 10,000 channels, 400×120", &mut || {
+        for i in 0..1000 {
+            step(if i % 100 < 50 {
+                KeyCode::PageDown
+            } else {
+                KeyCode::PageUp
+            });
+        }
+    });
+    println!(
+        "1,000 grouped frames, {:.1} FPS in the harness",
+        1000.0 / start.elapsed().as_secs_f64()
+    );
+    assert!(ui.snapshot().contains("Row 1 / 10024"));
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+fn history_checks(dir: &std::path::Path) -> Result<(), DataError> {
+    let path = dir.join("history.db");
+    history::store::prepare(&path)?;
+    let mut ui = Harness::new(history::History::new(path, 120), 400, 120);
+    for _ in 0..3 {
+        ui.handle(KeyEvent::char('[').into());
+    }
+    for _ in 0..2 {
+        ui.handle(KeyEvent::from_code(KeyCode::PageUp).into());
+    }
+    let start = std::time::Instant::now();
+    measure("SQLite history scrolling, 400×120", &mut || {
+        for _ in 0..4 {
+            for key in [KeyCode::Up, KeyCode::Down] {
+                for _ in 0..64 {
+                    ui.handle(KeyEvent::from_code(key).into());
+                }
+            }
+        }
+    });
+    println!(
+        "512 history frames, {:.1} FPS in the harness",
+        512.0 / start.elapsed().as_secs_f64()
+    );
+
+    // Native SQLite allocations are outside the Rust global allocator.
+    let mut db = SqliteStore::memory()?;
+    use rstui::data::sqlite::Condition;
+    db.put("ui", "key", 1, "example", Condition::Any)?;
+    measure("SQLite document updates", &mut || {
+        for _ in 0..100 {
+            db.put("ui", "key", 1, "example", Condition::Any).unwrap();
+        }
+    });
+    db.append_history(1, [("channel", "event")])?;
+    measure("SQLite mixed batches", &mut || {
+        for batch in [1, 16, 1024] {
+            let written = db
+                .transaction(|tx| {
+                    tx.put("ui", "key", 1, "example", Condition::Any)?;
+                    tx.append_history(1, std::iter::repeat_n(("channel", "event"), batch))
+                })
+                .unwrap();
+            assert_eq!(written, batch);
+        }
+    });
+    {
+        let mut writer = db.history_writer()?;
+        writer.append(1, [("channel", "event")])?;
+        measure("SQLite prepared history batches", &mut || {
+            for batch in [1, 16, 1024] {
+                let written = writer
+                    .append(1, std::iter::repeat_n(("channel", "event"), batch))
+                    .unwrap();
+                assert_eq!(written, batch);
+            }
+        });
+    }
+    let mut tail = db.tail_history("channel", 1, 0)?;
+    let mut count = 0;
+    measure("SQLite borrowed history reads", &mut || {
+        while tail
+            .drain(128, |event| {
+                assert_eq!(event.decode::<&str>()?, "event");
+                count += 1;
+                Ok(())
+            })
+            .unwrap()
+            > 0
+        {}
+    });
+    assert_eq!(count, 2 * (1 + 1 + 16 + 1024));
+    Ok(())
+}
+
+// Keep a filtered table live while updating 50 of its 10,000 rows per tick.
+// The two paths must always select and order the same records.
+fn projection_checks() {
+    const N: usize = 10_000;
+    const BATCH: usize = 50;
+    const TICKS: usize = 1_000;
+    let run = |incremental, latest| {
+        let mut rows: Collection<_, _> = (0..N).map(|i| (i, i)).collect();
+        if incremental {
+            rows.track_changes(BATCH);
+        }
+        let mut visible = Projection::default();
+        let filter = |_: &usize, v: &usize| v % 4 != 0;
+        let order = |a: &(usize, usize), b: &(usize, usize)| b.1.cmp(&a.1);
+        // Include a fully populated view in the warmup so neither path
+        // has to grow its result when a row becomes visible again.
+        visible.refresh(&rows, |_, _| true, order);
+        visible.invalidate();
+        visible.refresh(&rows, filter, order);
+        let label = if incremental {
+            "Incremental"
+        } else {
+            "Full sort"
+        };
+        let mut checksum = 0;
+        let mut elapsed = std::time::Duration::ZERO;
+        measure(label, &mut || {
+            let begin = std::time::Instant::now();
+            for tick in 0..TICKS {
+                for edit in tick * BATCH..(tick + 1) * BATCH {
+                    let value = if latest {
+                        N + edit * 3
+                    } else {
+                        (edit * 6131) % (N + 3)
+                    };
+                    rows.insert((edit * 7919) % N, value);
+                }
+                visible.refresh(&rows, filter, order);
+                checksum += *visible.get(&rows, tick % 120).unwrap().0;
+            }
+            elapsed = begin.elapsed();
+        });
+        let time = elapsed.as_secs_f64() * 1e6 / TICKS as f64;
+        println!("{label}, {N} rows, {BATCH} updates per tick, {time:.2} µs/tick");
+        (checksum, visible.indices(&rows).to_vec())
+    };
+    for latest in [true, false] {
+        println!(
+            "Order by {}",
+            if latest {
+                "latest event"
+            } else {
+                "changing score"
+            }
+        );
+        assert_eq!(run(false, latest), run(true, latest));
+    }
+}
+
+// Join a viewport of channels with unread counts, keeping both membership
+// and source order current. Each room starts with ten read and ten unread.
+fn relation_checks() {
+    const ROOMS: usize = 10_000;
+    const POSTS: usize = ROOMS * 20;
+    const BATCH: usize = 50;
+    const TICKS: usize = 2_000;
+    let rooms: Collection<_, _> = (0..ROOMS).map(|id| (id, ())).collect();
+    let mut posts: Collection<_, _> = (0..POSTS)
+        .map(|id| (id, (id % ROOMS, id / ROOMS % 2 == 1)))
+        .collect();
+    posts.track_changes(BATCH);
+    let mut index = SecondaryIndex::default();
+    index.refresh(&posts, |_, &membership| membership);
+    let mut total = 0;
+    let mut elapsed = std::time::Duration::ZERO;
+    measure("Channel unread counts and previews", &mut || {
+        let start = std::time::Instant::now();
+        for tick in 0..TICKS {
+            let first = tick * BATCH % ROOMS;
+            for room in first..first + BATCH {
+                let post = posts.get_mut(&(POSTS - ROOMS + room)).unwrap();
+                post.1 = !post.1;
+            }
+            index.refresh(&posts, |_, &membership| membership);
+            // Read the count and newest unread post in the visible channels.
+            let offset = first.min(ROOMS - 120);
+            for &(id, ()) in &rooms.rows()[offset..offset + 120] {
+                let mut matches = index.rows(&posts, &(id, true));
+                total += matches.len();
+                let (&last, _) = matches.next_back().unwrap();
+                let read = !posts.rows()[POSTS - ROOMS + id].1.1;
+                assert_eq!(last, POSTS - ROOMS + id - usize::from(read) * 2 * ROOMS);
+            }
+        }
+        elapsed = start.elapsed();
+    });
+    assert_eq!(total, 120 * TICKS * 19 / 2);
+    println!(
+        "{POSTS} posts, {BATCH} edits, 120 joined rows, {:.2} µs/tick",
+        elapsed.as_secs_f64() * 1e6 / TICKS as f64
+    );
+}

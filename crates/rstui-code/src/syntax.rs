@@ -119,7 +119,7 @@ impl Language {
 /// populated by the `treesitter` `Analyzer`, which has a real parse tree.
 /// They [`Default`] to an empty (no-colour) [`Style`], so a Tier-0 caller
 /// can leave them unset and a Tier-1 caller fills the ones it wants coloured.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct SyntaxStyles {
     /// Line and block comments.
     pub comment: Style,

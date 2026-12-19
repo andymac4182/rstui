@@ -19,37 +19,43 @@ use rstui_widgets::{Accordion, AccordionSection, Block, List, Paragraph};
 fn main() {
     let mut terminal = Terminal::new(TestBackend::new(34, 12)).expect("TestBackend is infallible");
 
+    let sections = [
+        AccordionSection::new("Appearance")
+            .expanded(true)
+            .body_height(2),
+        AccordionSection::new("Keybindings"),
+        AccordionSection::new("Advanced")
+            .expanded(true)
+            .body_height(3),
+    ];
+    let items =
+        ["Telemetry: off", "Beta:      on", "Logs:      verbose"].map(rstui_widgets::ListItem::new);
+
     terminal
         .draw(|frame| {
             // Caller-owned expansion state: section 0 and 2 are open here.
-            let acc = Accordion::new([
-                AccordionSection::new("Appearance")
-                    .expanded(true)
-                    .body_height(2),
-                AccordionSection::new("Keybindings"),
-                AccordionSection::new("Advanced")
-                    .expanded(true)
-                    .body_height(3),
-            ])
-            .block(Block::bordered().title("Settings"))
-            .header_style(Style::new().fg(Color::Black).bg(Color::Cyan));
+            let acc = Accordion::from_slice(&sections)
+                .block(Block::bordered().title_str("Settings"))
+                .header_style(Style::new().fg(Color::Black).bg(Color::Cyan));
 
             // Pure layout: the widget draws the headers, the caller fills the
             // bodies it reserved.
-            let bodies = acc.layout(frame.area());
+            let bodies: [_; 3] = {
+                let mut slots = acc.bodies(frame.area());
+                std::array::from_fn(|_| slots.next().unwrap())
+            };
             frame.render_widget(acc, frame.area());
 
             if let Some(Some(rect)) = bodies.first() {
                 frame.render_widget(
-                    Paragraph::new("Theme: dark\nFont:  14pt")
+                    Paragraph::plain("Theme: dark\nFont:  14pt")
                         .style(Style::new().fg(Color::DarkGray)),
                     *rect,
                 );
             }
             if let Some(Some(rect)) = bodies.get(2) {
                 frame.render_widget(
-                    List::new(["Telemetry: off", "Beta:      on", "Logs:      verbose"])
-                        .style(Style::new().fg(Color::DarkGray)),
+                    List::from_slice(&items).style(Style::new().fg(Color::DarkGray)),
                     *rect,
                 );
             }

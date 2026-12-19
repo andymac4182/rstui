@@ -27,6 +27,7 @@
 //! list, a zero/tiny area, and an item **wider than the whole area** (clipped
 //! to the row, taking its own line) are all safe no-ops/clips — never a panic.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 /// A wrapped horizontal run of [`Line`] items, packed left-to-right and
@@ -61,7 +62,7 @@ use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 /// ```
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Flow<'a> {
-    items: Vec<Line<'a>>,
+    items: Items<'a, Line<'a>>,
     horizontal_gap: u16,
     vertical_gap: u16,
     style: Style,
@@ -76,10 +77,19 @@ impl<'a> Flow<'a> {
         T: Into<Line<'a>>,
     {
         Self {
-            items: items.into_iter().map(Into::into).collect(),
+            items: Items::Owned(items.into_iter().map(Into::into).collect()),
             horizontal_gap: 0,
             vertical_gap: 0,
             style: Style::new(),
+        }
+    }
+
+    /// Borrow prepared items without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(items: &'a [Line<'a>]) -> Self {
+        Self {
+            items: Items::Borrowed(items),
+            ..Self::default()
         }
     }
 
@@ -90,7 +100,7 @@ impl<'a> Flow<'a> {
         I: IntoIterator<Item = T>,
         T: Into<Line<'a>>,
     {
-        self.items = items.into_iter().map(Into::into).collect();
+        self.items = Items::Owned(items.into_iter().map(Into::into).collect());
         self
     }
 

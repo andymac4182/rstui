@@ -51,7 +51,7 @@ fn main() {
                     .row_labels(&rows)
                     .col_labels(&cols)
                     .label_style(Style::new().fg(Color::DarkGray))
-                    .block(Block::bordered().title("latency ░▒▓█")),
+                    .block(Block::bordered().title_str("latency ░▒▓█")),
                 glyphs,
             );
 
@@ -67,7 +67,7 @@ fn main() {
                     .row_labels(&rows)
                     .col_labels(&cols)
                     .label_style(Style::new().fg(Color::Gray))
-                    .block(Block::bordered().title("latency /60ms")),
+                    .block(Block::bordered().title_str("latency /60ms")),
                 colour,
             );
         })

@@ -57,6 +57,15 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# Reviewed the two upstream LICENSE files for rstui-data on 2026-12-19.
+# The optional bundled SQLite adapter uses hashlink -> hashbrown -> foldhash.
+# The optional HTTP adapter uses rustls -> subtle. Keep these exceptions
+# version-specific and keep the notices in rstui-data with binary releases.
+exceptions = [
+    { name = "foldhash", version = "=0.2.0", allow = ["Zlib"] },
+    { name = "subtle", version = "=2.6.1", allow = ["BSD-3-Clause"] },
+]
+
 [bans]
 # Duplicate transitive versions are usually benign; surface them without
 # failing the gate (a hard deny here is brittle churn — ADR 0003's explicit

@@ -23,21 +23,24 @@ fn main() {
     let selected = 1usize;
     let panels = ["the files pane", "the search pane", "the help pane"];
 
+    let titles = ["Files", "Search", "Help"].map(rstui_core::Line::from);
+
     terminal
         .draw(|frame| {
             let [strip, body] =
                 Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(frame.area());
 
             frame.render_widget(
-                Tabs::new(["Files", "Search", "Help"])
-                    .block(Block::bordered().title("rstui"))
+                Tabs::from_slice(&titles)
+                    .block(Block::bordered().title_str("rstui"))
                     .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan))
                     .selected(Some(selected)),
                 strip,
             );
 
             frame.render_widget(
-                Paragraph::new(format!("Showing {}.", panels[selected])).block(Block::bordered()),
+                Paragraph::plain(&rstui_core::format_inline!("Showing {}.", panels[selected]))
+                    .block(Block::bordered()),
                 body,
             );
         })

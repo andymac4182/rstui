@@ -1,7 +1,7 @@
 //! Project only the visible channel and history windows into the frame.
 
 use super::{Chat, Mode, PaneKey, RATE, USERS};
-use rstui_core::{Buffer, Color, Modifier, Rect, Style};
+use rstui_core::{Buffer, Cell, Color, Modifier, Position, Rect, Style};
 use rstui_runtime::Frame;
 use std::fmt::{Arguments, Write};
 
@@ -31,9 +31,9 @@ struct Canvas<'a> {
 
 impl Canvas<'_> {
     fn fill(&mut self, x: u16, y: u16, w: u16, h: u16, bg: Color) {
-        self.buf.set_style(
+        self.buf.fill_region(
             Rect::new(self.area.x + x, self.area.y + y, w, h),
-            Style::new().bg(bg),
+            Cell { bg, ..Cell::EMPTY },
         );
     }
 
@@ -196,38 +196,99 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
     };
     c.put(1, h - 1, w - 1, fg(MUTED), format_args!("{hint}"));
 
-    let latest = |id: usize| app.channels[id].posts.back().map(|post| post.id);
-    let key = preview.map(|id| PaneKey {
-        active: id,
-        last: latest(id),
-        scroll: if id == app.active { app.scroll } else { 0 },
-        pinned: app.pinned.map(|id| (id, latest(id))),
-    });
-    let pane = Rect::new(area.x + rail, area.y + 1, w - rail, h - 3);
-    if app.pane.replace(key) == key && key.is_some() && frame.reuse_region(pane) {
-        return;
-    }
-    let mut c = Canvas {
-        buf: frame.buffer_mut(),
-        scratch: &mut scratch,
-        area,
-    };
-    let right = if let Some(id) = pinned {
-        let divider = rail + (w - rail) / 2;
-        transcript(app, &mut c, Some(id), divider, w, true);
-        divider
+    let divider = if pinned.is_some() {
+        rail + (w - rail) / 2
     } else {
         w
     };
-    transcript(app, &mut c, preview, rail, right, false);
-    if w >= 180 && app.pinned.is_some() && pinned.is_none() {
-        c.put(
-            x,
-            3,
-            width,
-            fg(MUTED),
-            format_args!("Pinned · open another channel to view both"),
+    let whole = Rect::new(area.x + rail, area.y + 1, w - rail, h - 3);
+    let panes = [
+        Rect::new(whole.x, whole.y, divider - rail, whole.height),
+        Rect::new(area.x + divider, whole.y, w - divider, whole.height),
+    ];
+    let hint = w >= 180 && app.pinned.is_some() && pinned.is_none();
+    let keys = [0, 1].map(|index| {
+        [preview, pinned][index].map(|id| PaneKey {
+            active: id,
+            last: app.channels[id].posts.back().map(|p| p.id),
+            scroll: if index == 0 && id == app.active {
+                app.scroll
+            } else {
+                0
+            },
+            area: panes[index],
+            hint: index == 0 && hint,
+        })
+    });
+    let previous = app.pane.replace(Some(keys)).unwrap_or([None; 2]);
+    if preview.is_some() && previous == keys && frame.reuse_region(whole) {
+        return;
+    }
+    for (index, id) in [preview, pinned].into_iter().enumerate() {
+        let rect = panes[index];
+        if rect.is_empty() {
+            continue;
+        }
+        if id.is_some() && keys[index] == previous[index] && frame.reuse_region(rect) {
+            continue;
+        }
+        let reused = previous[index]
+            .zip(keys[index])
+            .map_or(0, |(old, new)| copy_posts(app, frame, old, new));
+        let mut c = Canvas {
+            buf: frame.buffer_mut(),
+            scratch: &mut scratch,
+            area,
+        };
+        transcript(
+            app,
+            &mut c,
+            id,
+            rect.x - area.x,
+            rect.right() - area.x,
+            index == 1,
+            reused,
         );
+        if index == 0 && hint {
+            c.put(
+                x,
+                3,
+                width,
+                fg(MUTED),
+                format_args!("Pinned · open another channel to view both"),
+            );
+        }
+    }
+}
+
+// Each channel is an append-only ring. A previous tail still present in
+// the visible range identifies the entire shared prefix of the new rows.
+// A switch, resize, scroll, clear or eviction falls back to a full redraw.
+fn copy_posts(app: &Chat, frame: &mut Frame<'_>, old: PaneKey, new: PaneKey) -> u16 {
+    if old.active != new.active || old.scroll != 0 || new.scroll != 0 || old.area != new.area {
+        return 0;
+    }
+    let Some(last) = old.last else {
+        return 0;
+    };
+    let room = &app.channels[new.active];
+    let count = room.posts.len().min(usize::from(new.area.height - 4));
+    let Some(shift) = room
+        .posts
+        .iter()
+        .rev()
+        .take(count)
+        .position(|p| p.id == last)
+    else {
+        return 0;
+    };
+    let rows = (count - shift) as u16;
+    let y = new.area.bottom() - 1 - count as u16;
+    let source = Rect::new(new.area.x, y + shift as u16, new.area.width, rows);
+    if frame.copy_previous(source, Position::new(new.area.x, y)) {
+        rows
+    } else {
+        0
     }
 }
 
@@ -238,11 +299,15 @@ fn transcript(
     rail: u16,
     w: u16,
     pinned: bool,
+    reused: u16,
 ) {
     let h = c.area.height;
     let x = rail + 2;
     let width = w - x - 1;
-    c.fill(rail, 1, w - rail, h - 3, if pinned { RAIL } else { BACK });
+    let background = if pinned { RAIL } else { BACK };
+    if reused == 0 {
+        c.fill(rail, 1, w - rail, h - 3, background);
+    }
     if let Some(id) = preview {
         let room = &app.channels[id];
         let scroll = if !pinned && id == app.active {
@@ -250,6 +315,20 @@ fn transcript(
         } else {
             0
         };
+        let rows = usize::from(h - 7);
+        let end = room.posts.len().saturating_sub(scroll);
+        let start = end.saturating_sub(rows);
+        let first = h - 3 - (end - start) as u16;
+        if reused != 0 {
+            c.fill(rail, 1, w - rail, first - 1, background);
+            c.fill(
+                rail,
+                first + reused,
+                w - rail,
+                h - 2 - first - reused,
+                background,
+            );
+        }
         if pinned {
             c.put(
                 x,
@@ -278,14 +357,15 @@ fn transcript(
                 format_args!("{scroll:>5} newer"),
             );
         }
-        let rows = usize::from(h - 7);
-        let end = room.posts.len().saturating_sub(scroll);
-        let start = end.saturating_sub(rows);
-        let first = h - 3 - (end - start) as u16;
-        for (i, post) in room.posts.range(start..end).enumerate() {
-            let y = first + i as u16;
-            let name = USERS[post.author];
-            let tint = [LILAC, MINT, PEACH, BLUE][post.author % 4];
+        for (i, post) in room
+            .posts
+            .range(start + usize::from(reused)..end)
+            .enumerate()
+        {
+            let y = first + reused + i as u16;
+            let author = usize::from(post.author);
+            let name = USERS[author];
+            let tint = [LILAC, MINT, PEACH, BLUE][author % 4];
             c.put(
                 x,
                 y,

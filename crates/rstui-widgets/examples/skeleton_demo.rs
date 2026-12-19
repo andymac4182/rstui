@@ -20,11 +20,12 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("loading…");
+            let outer = Block::bordered().title_str("loading…");
             let area = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
-            let cols = Layout::horizontal([Constraint::Length(8), Constraint::Fill(1)]).split(area);
+            let cols =
+                Layout::horizontal([Constraint::Length(8), Constraint::Fill(1)]).areas::<2>(area);
 
             let dim = Style::new().fg(Color::DarkGray);
             let shimmer = Style::new().fg(Color::White);

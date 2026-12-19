@@ -28,7 +28,8 @@
 //! Every axis number and bar height is integer fixed-point so a snapshot is
 //! deterministic.
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::Surface;
@@ -219,7 +220,13 @@ fn fmt_fp(v: i64) -> String {
 /// one series is present. The value scale is the explicit `y-axis` range or,
 /// absent that, the data extent (clamped to include zero). Empty input draws
 /// the shared placeholder; everything is integer-scaled and deterministic.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let chart = parse(src);
     if chart.series.is_empty() {
         super::diagram_placeholder("xychart", "no series", area, buf, base, theme);
@@ -398,7 +405,7 @@ mod tests {
     /// Renders `src` through the [`Mermaid`] widget into a fresh buffer and
     /// returns the glyphs as one newline-terminated line per row.
     fn lines(src: &str, w: u16, h: u16) -> String {
-        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        let mut buf = rstui_core::Buffer::empty(Rect::new(0, 0, w, h));
         Mermaid::new(src).render(buf.area(), &mut buf);
         let mut out = String::new();
         for y in 0..h {

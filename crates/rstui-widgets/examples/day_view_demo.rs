@@ -57,7 +57,7 @@ fn main() {
                     .hours(8, 14)
                     .now(Some(11 * 60 + 20)) // 11:20, inside the window
                     .selected_event(Some(4))
-                    .block(Block::bordered().title("Day"))
+                    .block(Block::bordered().title_str("Day"))
                     .header_style(Style::new().fg(Color::White).bg(Color::Indexed(24)))
                     .ruler_style(Style::new().fg(Color::DarkGray))
                     .grid_style(Style::new().fg(Color::Indexed(236)))

@@ -102,7 +102,7 @@ fn main() {
         f.render_widget(
             Structurizr::new(WORKSPACE)
                 .view(1)
-                .block(Block::bordered().title("structurizr · C4 Container view")),
+                .block(Block::bordered().title_str("structurizr · C4 Container view")),
             f.area(),
         );
     })

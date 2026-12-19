@@ -8,16 +8,32 @@
 //! `on_frame` and then `view` on the same thread, never overlapping, so
 //! the `RefCell` is never double-borrowed.
 //!
-//! # Wiring (live overlay)
+//! # Wiring a live overlay
 //!
-//! ```ignore
-//! use std::rc::Rc;
-//! use rstui_devtools::{PerfMeter, DevToolsAdapter};
+//! Share the application's meter with the observer. This example runs a
+//! single frame on a test backend and quits on the first key.
 //!
-//! let perf = Rc::new(PerfMeter::with_capacity(240));
-//! let app = MyApp::new(Rc::clone(&perf));      // app reads it in `view`
-//! let mut dt = DevToolsAdapter::new(&perf);    // observer writes it
-//! rstui_runtime::run_with_observer(app, backend, &mut events, &mut dt)?;
+//! ```
+//! use rstui_core::{Event, KeyEvent, TestBackend, TestEventSource};
+//! use rstui_devtools::{DevTools, DevToolsAdapter, PerfMeter};
+//! use rstui_runtime::{App, Cmd, Frame, run_with_observer};
+//!
+//! struct Dashboard<'a>(&'a PerfMeter);
+//! impl App for Dashboard<'_> {
+//!     type Message = ();
+//!     fn on_event(&self, _: Event) -> Option<()> { Some(()) }
+//!     fn update(&mut self, _: ()) -> Cmd<()> { Cmd::quit() }
+//!     fn view(&self, frame: &mut Frame<'_>) {
+//!         frame.render_widget(DevTools::new(self.0), frame.area());
+//!     }
+//! }
+//!
+//! let meter = PerfMeter::with_capacity(240);
+//! let mut observer = DevToolsAdapter::new(&meter);
+//! let mut events = TestEventSource::with_events([Event::from(KeyEvent::char('q'))]);
+//! let backend = TestBackend::new(120, 40);
+//! run_with_observer(Dashboard(&meter), backend, &mut events, &mut observer).unwrap();
+//! assert_eq!(meter.with_session(|s| s.total_frames()), 1);
 //! ```
 
 use std::cell::{Cell, RefCell};

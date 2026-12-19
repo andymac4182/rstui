@@ -28,6 +28,7 @@
 //! title/body far wider than the area (clipped/wrapped) are all safe
 //! clips/no-ops — never a panic.
 
+use crate::widget_data::Caption;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Text, Widget};
 
 use crate::block::Block;
@@ -90,8 +91,8 @@ impl AlertLevel {
 #[derive(Debug, Clone)]
 pub struct Alert<'a> {
     level: AlertLevel,
-    title: Line<'a>,
-    body: Option<Text<'a>>,
+    title: Caption<'a>,
+    body: Option<Paragraph<'a>>,
     icon: Option<char>,
     block: Option<Block<'a>>,
     style: Style,
@@ -105,9 +106,19 @@ impl<'a> Alert<'a> {
     /// An alert of `level` with `title` (anything convertible to a [`Line`]),
     /// no body, the level's default icon, and no frame.
     pub fn new(level: AlertLevel, title: impl Into<Line<'a>>) -> Self {
+        Self::with_title(level, Caption::rich(title))
+    }
+
+    /// Borrows a plain title.
+    #[must_use]
+    pub fn plain(level: AlertLevel, title: &'a str) -> Self {
+        Self::with_title(level, Caption::Text(title))
+    }
+
+    fn with_title(level: AlertLevel, title: Caption<'a>) -> Self {
         Self {
             level,
-            title: title.into(),
+            title,
             body: None,
             icon: None,
             block: None,
@@ -122,7 +133,14 @@ impl<'a> Alert<'a> {
     /// Sets the optional wrapped body (anything convertible to a [`Text`]).
     #[must_use]
     pub fn body(mut self, body: impl Into<Text<'a>>) -> Self {
-        self.body = Some(body.into());
+        self.body = Some(Paragraph::new(body));
+        self
+    }
+
+    /// Borrows the wrapped plain body.
+    #[must_use]
+    pub fn body_str(mut self, body: &'a str) -> Self {
+        self.body = Some(Paragraph::plain(body));
         self
     }
 
@@ -229,17 +247,12 @@ impl Widget for Alert<'_> {
         let mut x = inner.left();
         buf.set_cell(Position::new(x, y), glyph, accent);
         x = x.saturating_add(2); // icon + one separator space
-        let title_base = accent.patch(title.style);
-        'title: for span in &title.spans {
-            let style = title_base.patch(span.style);
-            for ch in span.content.chars() {
-                if x >= right {
-                    break 'title;
-                }
-                buf.set_cell(Position::new(x, y), ch, style);
-                x = x.saturating_add(1);
-            }
-        }
+        title.paint(
+            buf,
+            Rect::new(x, y, right.saturating_sub(x), 1),
+            accent,
+            None,
+        );
 
         // Rows 1..: the optional body, soft-wrapped through a reused
         // Paragraph, in the accent (its own text styles cascade on top).
@@ -251,10 +264,7 @@ impl Widget for Alert<'_> {
                     inner.width,
                     inner.height - 1,
                 );
-                Paragraph::new(body)
-                    .wrap(BODY_WRAP)
-                    .style(accent)
-                    .render(body_area, buf);
+                body.wrap(BODY_WRAP).style(accent).render(body_area, buf);
             }
         }
     }

@@ -639,8 +639,23 @@ impl State {
         Layout::horizontal([Constraint::Length(20), Constraint::Fill(1)]).areas(area)
     }
 
-    /// Draw the chat client. `tick` animates the typing spinner.
-    pub(crate) fn view(&self, theme: &Theme, tick: u64, frame: &mut Frame<'_>, area: Rect) {
+    /// Refresh the typing spinner without rebuilding the message bubbles.
+    pub(crate) fn animate(&self, theme: &Theme, tick: u64, frame: &mut Frame<'_>, area: Rect) {
+        if self.awaiting && !self.chan().room {
+            let [_, convo] = Self::split(area);
+            if convo.width >= 2 && convo.height != 0 {
+                frame.render_widget(
+                    Spinner::new()
+                        .tick(tick as usize)
+                        .style(Style::new().fg(theme.accent)),
+                    Rect::new(convo.right() - 2, convo.y, 1, 1),
+                );
+            }
+        }
+    }
+
+    /// Draw the chat client after a change to its content or geometry.
+    pub(crate) fn view(&self, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         let [rail, convo] = Self::split(area);
 
         // Channel rail with unread badges.
@@ -703,12 +718,6 @@ impl State {
             frame.render_widget(
                 Line::from(label.fg(theme.dim)),
                 Rect::new(lx, header.y, lw, 1),
-            );
-            frame.render_widget(
-                Spinner::new()
-                    .tick(tick as usize)
-                    .style(Style::new().fg(theme.accent)),
-                Rect::new(header.right().saturating_sub(2), header.y, 1, 1),
             );
         }
 

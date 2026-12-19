@@ -21,7 +21,8 @@
 //! lenient (an unknown or malformed command line is skipped); a script with
 //! no commits renders the shared honest [`super::diagram_placeholder`].
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::Surface;
@@ -268,7 +269,13 @@ fn parse(src: &str) -> GitGraph {
 /// column per global commit order, draws every commit node, the branch-point
 /// drops, and the merge joins, with ids/tags on the row above, then blits
 /// once centred. A script with no commits falls back to the placeholder.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let g = parse(src);
     if g.commits.is_empty() {
         super::diagram_placeholder("gitGraph", "no commits", area, buf, base, theme);
@@ -402,7 +409,7 @@ mod tests {
     /// Renders `src` as a `gitGraph` into a fresh `w`×`h` buffer; returns the
     /// glyphs as one newline-terminated line per row.
     fn lines(src: &str, w: u16, h: u16) -> String {
-        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        let mut buf = rstui_core::Buffer::empty(Rect::new(0, 0, w, h));
         render(
             src,
             buf.area(),

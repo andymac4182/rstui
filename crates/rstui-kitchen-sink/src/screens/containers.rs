@@ -98,7 +98,7 @@ impl State {
         let card_in = card.inner(card_a);
         frame.render_widget(card, card_a);
         frame.render_widget(
-            Paragraph::new("A framed surface with optional header and footer rows.")
+            Paragraph::plain("A framed surface with optional header and footer rows.")
                 .style(theme.body())
                 .wrap(Wrap { trim: true }),
             card_in,
@@ -192,7 +192,7 @@ impl State {
             Rect::new(vdiv.x + vdiv.width / 2, vdiv.y, 1, vdiv.height),
         );
         frame.render_widget(
-            Paragraph::new("standalone\nScrollbar →")
+            Paragraph::plain("standalone\nScrollbar →")
                 .style(theme.caption())
                 .wrap(Wrap { trim: true }),
             Rect::new(vdiv.x + 2, vdiv.y + 1, vdiv.width.saturating_sub(2), 2),

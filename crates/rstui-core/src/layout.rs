@@ -218,7 +218,7 @@ pub struct Layout {
 
 // Most views build two- or three-way splits inline. Keep those constraints
 // with the layout even when the app constructs a fresh layout on each draw.
-const INLINE_CONSTRAINTS: usize = 4;
+const INLINE_CONSTRAINTS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Constraints {
@@ -385,40 +385,16 @@ impl Layout {
     /// single owner of the size→geometry math: [`split_into`](Self::split_into)
     /// pushes into a `Vec`, [`areas`](Self::areas) writes into a stack array,
     /// and neither path allocates here (the scratch is stack-backed for the
-    /// small-N common case via `ScratchBuf`).
-    pub fn for_each_rect(&self, area: Rect, mut emit: impl FnMut(Rect)) {
-        let n = self.constraints.len();
-        if n == 0 {
-            return;
-        }
-
-        let inner = area.inner(Margin::new(self.horizontal_margin, self.vertical_margin));
-        let span = match self.direction {
-            Direction::Horizontal => inner.width,
-            Direction::Vertical => inner.height,
-        };
-
-        // Scratch-free for the small-N common case (layouts are 2–5
-        // constraints): `solve` borrows a stack array sliced to `n` and only
-        // touches the heap when `n` exceeds the inline capacity.
-        let mut sizes = ScratchBuf::new(n);
-        solve(span, &self.constraints, self.spacing, sizes.as_mut_slice());
-
-        let mut cursor = match self.direction {
-            Direction::Horizontal => inner.x,
-            Direction::Vertical => inner.y,
-        };
-        for (i, &size) in sizes.as_slice().iter().enumerate() {
-            let rect = match self.direction {
-                Direction::Horizontal => Rect::new(cursor, inner.y, size, inner.height),
-                Direction::Vertical => Rect::new(inner.x, cursor, inner.width, size),
-            };
-            emit(rect);
-            cursor = cursor.saturating_add(size);
-            if i + 1 < n {
-                cursor = cursor.saturating_add(self.spacing);
-            }
-        }
+    /// common case of up to sixteen segments). For wider layouts use
+    /// [`LayoutScratch`] to reuse storage across frames.
+    pub fn for_each_rect(&self, area: Rect, emit: impl FnMut(Rect)) {
+        LayoutScratch::default().for_each_rect(
+            self.direction,
+            area.inner(Margin::new(self.horizontal_margin, self.vertical_margin)),
+            self.spacing,
+            self.constraints.iter().copied(),
+            emit,
+        );
     }
 
     /// Like [`split`](Self::split) but returns a fixed-size array, so callers
@@ -450,107 +426,92 @@ fn div_round(num: u64, den: u64) -> u64 {
     (num + den / 2) / den
 }
 
-/// Inline capacity for [`solve`]'s per-segment scratch. Real layouts are 2–5
-/// constraints (header/body/footer, sidebar/content/aside, a form's rows); 16
-/// covers every layout in the codebase with zero heap traffic and keeps the
-/// stack frame small (a `[u64; 16]` is 128 B). Larger layouts fall back to a
-/// one-off `Vec`, which is correct but no longer the hot path.
 const SCRATCH_INLINE: usize = 16;
 
-/// A length-`n` scratch slice that lives on the stack while `n <=
-/// SCRATCH_INLINE` and spills to a single heap `Vec` only for the rare large
-/// layout. `T: Copy + Default` so the inline array can be value-initialized
-/// with no `unsafe` and no per-element drop. Used both for [`solve`]'s
-/// per-segment work arrays and for the size output buffer.
-enum ScratchBuf<T: Copy + Default> {
-    /// Stack-backed: a fixed array plus the live length (`<= SCRATCH_INLINE`).
-    Inline {
-        data: [T; SCRATCH_INLINE],
-        len: usize,
-    },
-    /// Heap fallback for `n > SCRATCH_INLINE`; a single allocation.
-    Spill(Vec<T>),
-}
-
-impl<T: Copy + Default> ScratchBuf<T> {
-    /// A zero-initialized buffer of length `n` (stack if it fits inline).
-    fn new(n: usize) -> Self {
-        if n <= SCRATCH_INLINE {
-            Self::Inline {
-                data: [T::default(); SCRATCH_INLINE],
-                len: n,
-            }
-        } else {
-            Self::Spill(vec![T::default(); n])
-        }
-    }
-
-    /// A buffer of length `n` with every element set to `value`.
-    fn filled(n: usize, value: T) -> Self {
-        if n <= SCRATCH_INLINE {
-            Self::Inline {
-                data: [value; SCRATCH_INLINE],
-                len: n,
-            }
-        } else {
-            Self::Spill(vec![value; n])
-        }
-    }
-
-    #[inline]
-    fn as_slice(&self) -> &[T] {
-        match self {
-            Self::Inline { data, len } => &data[..*len],
-            Self::Spill(v) => v.as_slice(),
-        }
-    }
-
-    #[inline]
-    fn as_mut_slice(&mut self) -> &mut [T] {
-        match self {
-            Self::Inline { data, len } => &mut data[..*len],
-            Self::Spill(v) => v.as_mut_slice(),
-        }
-    }
-}
-
-/// Per-axis core: resolves `constraints` against a `total` span (including
-/// `spacing` between segments) into one size per constraint, always summing to
-/// the span exactly. See [`Layout`] for the documented algorithm.
+/// Reusable storage for streaming a split directly from an iterator.
+/// No constraint vector or output vector is built. Small layouts stay on
+/// the stack. Larger ones grow a single reusable array per workspace.
 ///
-/// Priority is `Min` floors → fixed requests (`Length`/`Percentage`/`Ratio`) →
-/// flexible growth (`Fill`/`Min`/`Max`), so the canonical
-/// `[Percentage(100), Min(20)]` reserve-the-sidebar idiom resolves the way
-/// ratatui's solver does even though this is plain integer arithmetic.
-fn solve(total: u16, constraints: &[Constraint], spacing: u16, out: &mut [u16]) {
+/// ```
+/// use rstui_core::{Constraint, Direction, LayoutScratch, Rect};
+/// let mut widths = LayoutScratch::default();
+/// let columns = [Constraint::Fill(1); 80];
+/// let mut sum = 0;
+/// widths.for_each_rect(Direction::Horizontal, Rect::new(0,0,400,120), 0,
+///     columns.iter().copied(), |column| sum += column.width);
+/// assert_eq!(sum, 400);
+/// ```
+#[derive(Debug, Default)]
+pub struct LayoutScratch {
+    storage: Vec<u64>,
+}
+
+impl LayoutScratch {
+    /// Visits every segment in order, including zero-sized segments.
+    /// Pass an already inset area for a layout with margins.
+    pub fn for_each_rect(
+        &mut self,
+        direction: Direction,
+        area: Rect,
+        spacing: u16,
+        constraints: impl ExactSizeIterator<Item = Constraint>,
+        mut emit: impl FnMut(Rect),
+    ) {
+        let n = constraints.len();
+        if n == 0 {
+            return;
+        }
+        let (span, mut cursor) = match direction {
+            Direction::Horizontal => (area.width, area.x),
+            Direction::Vertical => (area.height, area.y),
+        };
+        let mut inline = [0; 4 * SCRATCH_INLINE];
+        let fields = if n <= SCRATCH_INLINE {
+            &mut inline[..4 * n]
+        } else {
+            self.storage.resize(4 * n, 0);
+            &mut self.storage[..]
+        };
+        solve(span, constraints, spacing, fields);
+        for &size in &fields[..n] {
+            let size = size as u16; // bounded by the u16 extent in solve
+            emit(match direction {
+                Direction::Horizontal => Rect::new(cursor, area.y, size, area.height),
+                Direction::Vertical => Rect::new(area.x, cursor, area.width, size),
+            });
+            cursor = cursor.saturating_add(size).saturating_add(spacing);
+        }
+        // A single enormous user-supplied layout must not pin its peak.
+        if self.storage.capacity() > 4 * 65_536 {
+            self.storage = Vec::new();
+        }
+    }
+}
+
+// Priority is Min floors, then fixed requests, then weighted slack. Store
+// floors directly in the result and freeze a full segment by zeroing its
+// weight. This keeps the four fields contiguous even for very wide tables.
+fn solve(
+    total: u16,
+    constraints: impl ExactSizeIterator<Item = Constraint>,
+    spacing: u16,
+    fields: &mut [u64],
+) {
     let n = constraints.len();
-    debug_assert_eq!(
-        out.len(),
-        n,
-        "solve out buffer must be one slot per constraint"
-    );
+    let (size, rest) = fields.split_at_mut(n);
+    let (req, rest) = rest.split_at_mut(n);
+    let (weight, ceil) = rest.split_at_mut(n);
     let gaps = u64::from(spacing) * (n as u64 - 1);
     let available = u64::from(total).saturating_sub(gaps);
+    size.fill(0);
     if available == 0 {
-        out.fill(0);
         return;
     }
-    let mut size_buf = ScratchBuf::<u64>::new(n);
-    let size = size_buf.as_mut_slice();
-
-    // Per-segment: a hard floor (Min), a fixed request
-    // (Length/Percentage/Ratio), a flex weight, and an upper ceiling.
-    // Stack-backed for the small-N common case; see `ScratchBuf`.
-    let mut floor_buf = ScratchBuf::<u64>::new(n);
-    let mut req_buf = ScratchBuf::<u64>::new(n);
-    let mut weight_buf = ScratchBuf::<u64>::new(n);
-    let mut ceil_buf = ScratchBuf::<u64>::filled(n, u64::MAX);
-    let floor = floor_buf.as_mut_slice();
-    let req = req_buf.as_mut_slice();
-    let weight = weight_buf.as_mut_slice();
-    let ceil = ceil_buf.as_mut_slice();
-    for (i, c) in constraints.iter().enumerate() {
-        match *c {
+    req.fill(0);
+    weight.fill(0);
+    ceil.fill(u64::MAX);
+    for (i, c) in constraints.take(n).enumerate() {
+        match c {
             Constraint::Length(v) => req[i] = u64::from(v),
             Constraint::Percentage(p) => {
                 req[i] = div_round(u64::from(p) * available, 100).min(available);
@@ -560,7 +521,7 @@ fn solve(total: u16, constraints: &[Constraint], spacing: u16, out: &mut [u16]) 
                     div_round(u64::from(num) * available, u64::from(den.max(1))).min(available);
             }
             Constraint::Min(v) => {
-                floor[i] = u64::from(v);
+                size[i] = u64::from(v);
                 weight[i] = 1;
             }
             Constraint::Max(v) => {
@@ -571,15 +532,14 @@ fn solve(total: u16, constraints: &[Constraint], spacing: u16, out: &mut [u16]) 
         }
     }
 
-    let floor_sum: u64 = floor.iter().sum();
+    let floor_sum: u64 = size.iter().sum();
     if floor_sum >= available {
         // The reserved minimums alone overflow the span: honor them in
         // proportion and leave nothing for anyone else.
-        for i in 0..n {
-            size[i] = div_round(floor[i] * available, floor_sum);
+        for part in size.iter_mut() {
+            *part = div_round(*part * available, floor_sum);
         }
     } else {
-        size.copy_from_slice(floor);
         let budget = available - floor_sum;
         let req_sum: u64 = req.iter().sum();
         if req_sum > budget {
@@ -603,20 +563,15 @@ fn solve(total: u16, constraints: &[Constraint], spacing: u16, out: &mut [u16]) 
             } else {
                 // Water-fill the leftover by weight, freezing any Max segment
                 // that reaches its ceiling and redistributing the excess.
-                let mut frozen_buf = ScratchBuf::<bool>::new(n);
-                let frozen = frozen_buf.as_mut_slice();
                 while leftover > 0 {
-                    let active: u64 = (0..n)
-                        .filter(|&i| weight[i] > 0 && !frozen[i])
-                        .map(|i| weight[i])
-                        .sum();
+                    let active: u64 = weight.iter().sum();
                     if active == 0 {
                         break;
                     }
                     let mut progressed = false;
                     let mut spent = 0u64;
                     for i in 0..n {
-                        if weight[i] == 0 || frozen[i] {
+                        if weight[i] == 0 {
                             continue;
                         }
                         let mut grant = div_round(leftover * weight[i], active);
@@ -631,7 +586,7 @@ fn solve(total: u16, constraints: &[Constraint], spacing: u16, out: &mut [u16]) 
                             progressed = true;
                         }
                         if size[i] >= ceil[i] {
-                            frozen[i] = true;
+                            weight[i] = 0;
                         }
                         if spent == leftover {
                             break;
@@ -652,13 +607,19 @@ fn solve(total: u16, constraints: &[Constraint], spacing: u16, out: &mut [u16]) 
     match available.cmp(&assigned) {
         std::cmp::Ordering::Greater => size[n - 1] += available - assigned,
         std::cmp::Ordering::Less => {
-            size[n - 1] = size[n - 1].saturating_sub(assigned - available);
+            // Independent rounding may overrun by more than one segment.
+            // Walk backwards if the final segment alone cannot absorb it.
+            let mut excess = assigned - available;
+            for part in size.iter_mut().rev() {
+                let remove = (*part).min(excess);
+                *part -= remove;
+                excess -= remove;
+                if excess == 0 {
+                    break;
+                }
+            }
         }
         std::cmp::Ordering::Equal => {}
-    }
-
-    for (slot, &s) in out.iter_mut().zip(size.iter()) {
-        *slot = s.min(u64::from(u16::MAX)) as u16;
     }
 }
 
@@ -938,8 +899,41 @@ mod tests {
     }
 
     #[test]
+    fn crowded_rows_never_draw_past_the_edge_and_reused_scratch_resets() {
+        let mut scratch = LayoutScratch::default();
+        for n in [100, 60, 80, 3, 0, 40] {
+            for width in [0, 1, 20, 50, 51, 100, 131] {
+                let rect = Rect::new(9, 1, width, 20);
+                for c in [
+                    Constraint::Ratio(1, n as u32),
+                    Constraint::Length(6),
+                    Constraint::Min(4),
+                    Constraint::Fill(1),
+                    Constraint::Max(7),
+                ] {
+                    let mut end = rect.x;
+                    scratch.for_each_rect(
+                        Direction::Horizontal,
+                        rect,
+                        0,
+                        std::iter::repeat_n(c, n),
+                        |slot| {
+                            assert_eq!(slot.x, end);
+                            assert!(slot.right() <= rect.right());
+                            end = slot.right();
+                        },
+                    );
+                    if n != 0 {
+                        assert_eq!(end, rect.right());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn large_n_layout_spills_scratch_to_heap_but_stays_correct() {
-        // 20 > SCRATCH_INLINE (16): exercises the `ScratchBuf::Spill` path in
+        // 20 > SCRATCH_INLINE (16): exercises the reusable heap path in
         // `solve`; the result must still tile exactly like any other layout.
         let n = 20usize;
         let layout = Layout::horizontal(vec![Constraint::Fill(1); n]);

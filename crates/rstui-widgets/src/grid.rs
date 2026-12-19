@@ -14,7 +14,7 @@
 //! deterministically headless-testable.
 //!
 //! The cell sizing is **not** a new algorithm: each axis is resolved by the
-//! core [`Layout`] divider — the very same deterministic, integer-only,
+//! core [`Layout`](rstui_core::Layout) divider — the very same deterministic, integer-only,
 //! float-free solver [`SplitPane`](crate::SplitPane) and
 //! [`Table`](crate::Table) columns use. `Grid` only composes it twice (rows
 //! down the area, then columns across each row band), so a degenerate
@@ -28,10 +28,10 @@
 //! shape rather than changing it — so they are not smuggled in here. The
 //! inter-cell [`row_spacing`](Grid::row_spacing) /
 //! [`column_spacing`](Grid::column_spacing) gutters (the core
-//! [`Layout::spacing`] every divider already reserves) are the only spacing
+//! [`Layout::spacing`](rstui_core::Layout::spacing) every divider already reserves) are the only spacing
 //! this slice grows.
 
-use rstui_core::{Buffer, Constraint, Direction, Layout, Rect, Style, Widget};
+use rstui_core::{Buffer, Constraint, Direction, Rect, Style, Widget};
 
 use crate::Block;
 
@@ -41,7 +41,7 @@ use crate::Block;
 /// [`split`](Self::split) divides the area top-to-bottom by the
 /// [`rows`](Self::rows) constraints into row bands, then divides each band
 /// left-to-right by the [`columns`](Self::columns) constraints — reusing the
-/// core [`Layout`] divider on each axis (never a new solver). The result is a
+/// core [`Layout`](rstui_core::Layout) divider on each axis (never a new solver). The result is a
 /// `Vec<Vec<Rect>>` (`cells[row][column]`); render your own content into each.
 /// An optional framing [`Block`] composes exactly as it does for every other
 /// container widget, and the base [`style`](Self::style) fills the content area
@@ -68,8 +68,8 @@ use crate::Block;
 /// ```
 #[derive(Debug, Clone)]
 pub struct Grid<'a> {
-    rows: Vec<Constraint>,
-    columns: Vec<Constraint>,
+    rows: std::borrow::Cow<'a, [Constraint]>,
+    columns: std::borrow::Cow<'a, [Constraint]>,
     row_spacing: u16,
     column_spacing: u16,
     style: Style,
@@ -87,8 +87,21 @@ impl<'a> Grid<'a> {
         C: Into<Constraint>,
     {
         Self {
-            rows: rows.into_iter().map(Into::into).collect(),
-            columns: columns.into_iter().map(Into::into).collect(),
+            rows: std::borrow::Cow::Owned(rows.into_iter().map(Into::into).collect()),
+            columns: std::borrow::Cow::Owned(columns.into_iter().map(Into::into).collect()),
+            row_spacing: 0,
+            column_spacing: 0,
+            style: Style::new(),
+            block: None,
+        }
+    }
+
+    /// Borrows both axes from a prepared model.
+    #[must_use]
+    pub fn from_slices(rows: &'a [Constraint], columns: &'a [Constraint]) -> Self {
+        Self {
+            rows: std::borrow::Cow::Borrowed(rows),
+            columns: std::borrow::Cow::Borrowed(columns),
             row_spacing: 0,
             column_spacing: 0,
             style: Style::new(),
@@ -103,7 +116,7 @@ impl<'a> Grid<'a> {
         I: IntoIterator<Item = T>,
         T: Into<Constraint>,
     {
-        self.rows = rows.into_iter().map(Into::into).collect();
+        self.rows = std::borrow::Cow::Owned(rows.into_iter().map(Into::into).collect());
         self
     }
 
@@ -114,12 +127,12 @@ impl<'a> Grid<'a> {
         I: IntoIterator<Item = T>,
         T: Into<Constraint>,
     {
-        self.columns = columns.into_iter().map(Into::into).collect();
+        self.columns = std::borrow::Cow::Owned(columns.into_iter().map(Into::into).collect());
         self
     }
 
     /// Sets both the row and column gutter to `spacing` cells (the core
-    /// [`Layout::spacing`] every divider reserves).
+    /// [`Layout::spacing`](rstui_core::Layout::spacing) every divider reserves).
     #[must_use]
     pub fn spacing(mut self, spacing: u16) -> Self {
         self.row_spacing = spacing;
@@ -173,79 +186,77 @@ impl<'a> Grid<'a> {
     /// A pure function of `area` and the configuration: the inner area is
     /// divided top-to-bottom by [`rows`](Self::rows), then each band
     /// left-to-right by [`columns`](Self::columns), each axis through the core
-    /// [`Layout`] divider. With no rows the result is empty; with rows but no
+    /// [`Layout`](rstui_core::Layout) divider. With no rows the result is empty; with rows but no
     /// columns each row is an empty `Vec`; a zero-area or oversized area clamps
     /// to well-formed (possibly zero-sized) cells rather than panicking.
     #[must_use]
     pub fn split(&self, area: Rect) -> Vec<Vec<Rect>> {
-        if self.rows.is_empty() {
-            return Vec::new();
-        }
-        let bands = Layout::new(Direction::Vertical, self.rows.clone())
-            .spacing(self.row_spacing)
-            .split(self.inner(area));
-        bands
-            .into_iter()
-            .map(|band| {
-                if self.columns.is_empty() {
-                    Vec::new()
-                } else {
-                    Layout::new(Direction::Horizontal, self.columns.clone())
-                        .spacing(self.column_spacing)
-                        .split(band)
-                }
-            })
-            .collect()
+        let mut out = Vec::with_capacity(self.rows.len());
+        out.resize_with(self.rows.len(), || Vec::with_capacity(self.columns.len()));
+        self.for_each_cell(area, |r, _, rect| out[r].push(rect));
+        out
     }
 
-    /// The rect of a single cell, or `None` if `row`/`column` is out of range.
-    ///
-    /// The flat-indexed companion to [`split`](Self::split) for the common
-    /// "just give me cell (r, c)" call site.
+    /// Visits cells in row-major order. Solves each axis once.
+    pub fn for_each_cell(&self, area: Rect, mut visit: impl FnMut(usize, usize, Rect)) {
+        if self.rows.is_empty() || self.columns.is_empty() {
+            return;
+        }
+        let (rows, cols) = self.axes(area);
+        for (r, row) in rows.iter().enumerate() {
+            for (c, col) in cols.iter().enumerate() {
+                visit(r, c, Rect::new(col.x, row.y, col.width, row.height));
+            }
+        }
+    }
+
+    fn axes(&self, area: Rect) -> (crate::scratch::Scratch<Rect>, crate::scratch::Scratch<Rect>) {
+        let inner = self.inner(area);
+        (
+            crate::scratch::axis(
+                Direction::Vertical,
+                inner,
+                self.row_spacing,
+                self.rows.iter().copied(),
+            ),
+            crate::scratch::axis(
+                Direction::Horizontal,
+                inner,
+                self.column_spacing,
+                self.columns.iter().copied(),
+            ),
+        )
+    }
+
+    /// The rect of a single cell, or `None` if either index is out of range.
     #[must_use]
     pub fn cell(&self, area: Rect, row: usize, column: usize) -> Option<Rect> {
-        // GRID-1: resolve only the one band, then that band's columns —
-        // not the whole `Vec<Vec<Rect>>`. The old `self.split(area)` ran a
-        // horizontal solve (cloning `self.columns`) for *every* band just to
-        // read one cell, so a caller filling an R×C grid via `cell()` paid
-        // O(R) wasted horizontal solves + clones per call. Behaviour is
-        // identical (same vertical solve, same band's horizontal solve).
-        if self.rows.is_empty() || self.columns.is_empty() {
+        if row >= self.rows.len() || column >= self.columns.len() {
             return None;
         }
-        let bands = Layout::new(Direction::Vertical, self.rows.clone())
-            .spacing(self.row_spacing)
-            .split(self.inner(area));
-        let band = *bands.get(row)?;
-        Layout::new(Direction::Horizontal, self.columns.clone())
-            .spacing(self.column_spacing)
-            .split(band)
-            .get(column)
-            .copied()
+        let (rows, cols) = self.axes(area);
+        let (r, c) = (rows[row], cols[column]);
+        Some(Rect::new(c.x, r.y, c.width, r.height))
+    }
+
+    /// Paints the grid background while keeping it available for layout.
+    pub fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        if area.is_empty() {
+            return;
+        }
+        let inner = self.inner(area);
+        if let Some(block) = &self.block {
+            block.render_ref(area, buf);
+        }
+        if !inner.is_empty() {
+            buf.set_style(inner, self.style);
+        }
     }
 }
 
 impl Widget for Grid<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        if area.is_empty() {
-            return;
-        }
-
-        // The block (if any) frames the content and reserves the inner area.
-        let inner = match &self.block {
-            Some(b) => b.inner(area),
-            None => area,
-        };
-        if let Some(b) = self.block {
-            b.render(area, buf);
-        }
-        if inner.is_empty() {
-            return;
-        }
-
-        // Base fills the content area so a background covers the whole region;
-        // the caller's per-cell content layers on top (Grid draws no content).
-        buf.set_style(inner, self.style);
+        self.render_ref(area, buf);
     }
 }
 

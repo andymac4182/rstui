@@ -34,6 +34,12 @@ fn main() {
         })
         .collect();
 
+    let series1 = [
+        Series::new(&trend, Color::Green),
+        Series::new(&cluster, Color::Magenta).marker(Marker::HalfBlock),
+    ];
+    let series2 = [Series::new(&trend, Color::Cyan).marker(Marker::Dot)];
+
     terminal
         .draw(|frame| {
             let [auto, bounded] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(28)])
@@ -41,22 +47,19 @@ fn main() {
 
             // Two series, axes auto-fitted to the data union.
             frame.render_widget(
-                ScatterPlot::new([
-                    Series::new(&trend, Color::Green),
-                    Series::new(&cluster, Color::Magenta).marker(Marker::HalfBlock),
-                ])
-                .block(Block::bordered().title("latency vs. load"))
-                .style(Style::new().fg(Color::Gray)),
+                ScatterPlot::from_slice(&series1)
+                    .block(Block::bordered().title_str("latency vs. load"))
+                    .style(Style::new().fg(Color::Gray)),
                 auto,
             );
 
             // The same trend against fixed bounds: points outside the window
             // clip away (no panic — the totality rule).
             frame.render_widget(
-                ScatterPlot::new([Series::new(&trend, Color::Cyan).marker(Marker::Dot)])
+                ScatterPlot::from_slice(&series2)
                     .x_bounds(Some([0.0, 20.0]))
                     .y_bounds(Some([0.0, 40.0]))
-                    .block(Block::bordered().title("clipped 0..20")),
+                    .block(Block::bordered().title_str("clipped 0..20")),
                 bounded,
             );
         })

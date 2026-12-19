@@ -66,7 +66,7 @@ fn main() {
     term.draw(|f| {
         f.render_widget(
             JsonCanvas::new(CANVAS)
-                .block(Block::bordered().title("JSON Canvas · explicit placement")),
+                .block(Block::bordered().title_str("JSON Canvas · explicit placement")),
             f.area(),
         );
     })

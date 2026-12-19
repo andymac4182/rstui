@@ -30,7 +30,7 @@ fn main() {
     terminal
         .draw(|frame| {
             let cols = Layout::horizontal([Constraint::Length(6), Constraint::Fill(1)])
-                .split(frame.area());
+                .areas::<2>(frame.area());
 
             // Collapsed: a narrow icon-only rail (group headers become rules).
             frame.render_widget(
@@ -47,7 +47,7 @@ fn main() {
             frame.render_widget(
                 Sidebar::new(&items)
                     .selected(Some(1))
-                    .block(Block::bordered().title("nav"))
+                    .block(Block::bordered().title_str("nav"))
                     .highlight_style(Style::new().bg(Color::Blue).fg(Color::White))
                     .group_style(Style::new().fg(Color::DarkGray)),
                 cols[1],

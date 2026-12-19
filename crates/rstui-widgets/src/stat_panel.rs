@@ -204,7 +204,14 @@ impl<'a> StatPanel<'a> {
     /// glyph on the delta row (e.g. `"+9 ms"`).
     #[must_use]
     pub fn delta(mut self, delta: impl Into<Line<'a>>) -> Self {
-        self.delta = Some(Caption::Rich(WidgetData::Owned(delta.into())));
+        self.delta = Some(Caption::rich(delta));
+        self
+    }
+
+    /// Borrows a plain delta for a live display.
+    #[must_use]
+    pub fn delta_str(mut self, delta: &'a str) -> Self {
+        self.delta = Some(Caption::Text(delta));
         self
     }
 

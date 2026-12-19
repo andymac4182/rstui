@@ -32,6 +32,7 @@
 //! rather than changing it — so they are not smuggled in here. An over-tall
 //! body simply clips; sections past the area get `None`.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::Block;
@@ -60,6 +61,16 @@ impl<'a> AccordionSection<'a> {
             expanded: false,
             body_height: 0,
         }
+    }
+
+    /// Edit the title while retaining its storage.
+    pub fn title_mut(&mut self) -> &mut Line<'a> {
+        &mut self.title
+    }
+
+    /// Update the expansion state of a prepared section.
+    pub fn set_expanded(&mut self, expanded: bool) {
+        self.expanded = expanded;
     }
 
     /// Sets whether the section is open (caller-owned state the reducer
@@ -118,7 +129,7 @@ impl<'a> AccordionSection<'a> {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Accordion<'a> {
-    sections: Vec<AccordionSection<'a>>,
+    sections: Items<'a, AccordionSection<'a>>,
     block: Option<Block<'a>>,
     style: Style,
     header_style: Style,
@@ -129,7 +140,7 @@ pub struct Accordion<'a> {
 impl Default for Accordion<'_> {
     fn default() -> Self {
         Self {
-            sections: Vec::new(),
+            sections: Items::default(),
             block: None,
             style: Style::new(),
             header_style: Style::new(),
@@ -146,7 +157,16 @@ impl<'a> Accordion<'a> {
         I: IntoIterator<Item = AccordionSection<'a>>,
     {
         Self {
-            sections: sections.into_iter().collect(),
+            sections: Items::Owned(sections.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared sections without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(sections: &'a [AccordionSection<'a>]) -> Self {
+        Self {
+            sections: Items::Borrowed(sections),
             ..Self::default()
         }
     }
@@ -200,7 +220,12 @@ impl<'a> Accordion<'a> {
     /// [`SplitPane::split`](crate::SplitPane::split).
     #[must_use]
     pub fn layout(&self, area: Rect) -> Vec<Option<Rect>> {
-        self.place(area).map(|p| p.body).collect()
+        self.bodies(area).collect()
+    }
+
+    /// Streams one optional content area per section, in model order.
+    pub fn bodies(&self, area: Rect) -> impl Iterator<Item = Option<Rect>> + '_ {
+        self.place(area).map(|p| p.body)
     }
 
     /// Per-section header row + body rect, computed exactly one way so

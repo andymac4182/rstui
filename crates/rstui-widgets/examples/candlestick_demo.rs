@@ -36,22 +36,22 @@ fn main() {
 
             // Auto-scaled to the lowest low / highest high across the window.
             frame.render_widget(
-                Candlestick::new(bars)
+                Candlestick::from_slice(&bars)
                     .candle_width(2)
                     .gap(1)
-                    .block(Block::bordered().title("AAPL (auto)")),
+                    .block(Block::bordered().title_str("AAPL (auto)")),
                 auto,
             );
 
             // The same bars against a fixed price window: anything outside
             // 8..14 clamps to the edge row (no panic — the totality rule).
             frame.render_widget(
-                Candlestick::new(bars)
+                Candlestick::from_slice(&bars)
                     .bounds(Some([8.0, 14.0]))
                     .gap(1)
                     .bullish_style(Style::new().fg(Color::Cyan))
                     .bearish_style(Style::new().fg(Color::Magenta))
-                    .block(Block::bordered().title("window 8..14")),
+                    .block(Block::bordered().title_str("window 8..14")),
                 capped,
             );
         })

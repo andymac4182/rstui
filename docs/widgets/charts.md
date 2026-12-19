@@ -55,6 +55,8 @@ An X/Y point cloud inside framed, auto-fitting axes — the correlation panel.
 ScatterPlot::new(impl IntoIterator<Item = Series>)   // Series::new(&[(f64,f64)], Color).marker(Marker)
 .x_bounds(Option<[f64; 2]>) .y_bounds(Option<[f64; 2]>)
 .block(Block) .style(Style)
+ScatterPlot::from_slice(&[Series])
+.render_series(area: Rect, &mut Buffer, impl Iterator<Item = Series<'a>> + Clone)
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example scatter_plot_demo`
@@ -74,6 +76,7 @@ A proportional disc (or donut) of coloured wedges with an optional legend.
 ```rust
 PieChart::new(impl IntoIterator<Item = Slice>)        // Slice::new(u64, Color, impl Into<Line>)
 .donut(Option<f64>) .legend(bool) .block(Block) .style(Style)
+PieChart::from_slice(&[Slice])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example pie_chart_demo`
@@ -114,6 +117,7 @@ A box-and-whisker plot over a shared value scale — the distribution panel.
 BoxPlot::new(impl IntoIterator<Item = BoxStats>)      // BoxStats::new(label,min,q1,median,q3,max).outliers(Vec<f64>)
 .bounds(Option<[f64; 2]>) .orientation(BoxPlotOrientation) .block(Block)
 .style(Style) .box_style(Style) .whisker_style(Style) .median_style(Style) .outlier_style(Style)
+BoxPlot::from_slice(&[BoxStats])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example box_plot_demo`
@@ -137,6 +141,7 @@ sibling of [BoxPlot](#boxplot), which shows only the five-number summary.
 ViolinChart::new(impl IntoIterator<Item = Violin>)   // Violin::new(label, Vec<f64>).median(f64)
 .bounds(Option<[f64; 2]>) .orientation(ViolinOrientation) .block(Block)
 .style(Style) .violin_style(Style) .median_style(Style) .label_style(Style)
+ViolinChart::from_slice(&[Violin])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example violin_chart_demo`
@@ -157,6 +162,7 @@ An OHLC financial chart with eighth-block sub-cell bodies and a price axis.
 Candlestick::new(impl IntoIterator<Item = Candle>)    // Candle::new(open,high,low,close)
 .bounds(Option<[f64; 2]>) .candle_width(u16) .gap(u16) .block(Block)
 .style(Style) .bullish_style(Style) .bearish_style(Style)
+Candlestick::from_slice(&[Candle])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example candlestick_demo`
@@ -179,6 +185,7 @@ cumulative, with absolute `Total` bars and connectors.
 Waterfall::new(impl IntoIterator<Item = WaterfallStep>)
 .max(Option<u64>) .direction(WaterfallDirection) .bar_gap(u16) .block(Block)
 .rise_style(Style) .fall_style(Style) .total_style(Style) .connector_style(Style) .label_style(Style)
+Waterfall::from_slice(&[WaterfallStep])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example waterfall_demo`
@@ -199,6 +206,7 @@ each stage's value, with per-stage conversion percentages.
 ```rust
 Funnel::new(impl IntoIterator<Item = FunnelStage>)    // FunnelStage::new(u64, impl Into<Line>)
 .percent(bool) .block(Block) .style(Style) .bar_style(Style) .label_style(Style)
+Funnel::from_slice(&[FunnelStage])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example funnel_demo`
@@ -220,6 +228,7 @@ target tick — the compact KPI strip.
 BulletChart::new(impl IntoIterator<Item = Bullet>)    // Bullet::new(value,target,Vec<ranges>,label)
 .max(Option<u64>) .direction(BulletChartDirection) .block(Block)
 .style(Style) .bar_style(Style) .target_style(Style) .label_style(Style)
+BulletChart::from_slice(&[Bullet])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example bullet_chart_demo`
@@ -240,6 +249,7 @@ its share, laid out squarified.
 ```rust
 Treemap::new(impl IntoIterator<Item = TreemapTile>)   // TreemapTile::new(u64, Color, impl Into<Line>)
 .padding(u16) .block(Block) .style(Style) .label_style(Style)
+Treemap::from_slice(&[TreemapTile])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example treemap_demo`
@@ -285,6 +295,7 @@ with a progress fill and a today marker.
 Gantt::new(impl IntoIterator<Item = GanttTask>)
 .range(Option<(u64, u64)>) .today(Option<u64>) .block(Block)
 .style(Style) .bar_style(Style) .progress_style(Style) .today_style(Style) .label_style(Style)
+Gantt::from_slice(&[GanttTask])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example gantt_demo`
@@ -329,6 +340,7 @@ sub-cell precise.
 StackedBarChart::new(impl IntoIterator<Item = StackedBar>)
 .mode(StackMode) .direction(BarChartDirection) .max(Option<u64>)
 .bar_width(u16) .bar_gap(u16) .block(Block) .style(Style) .label_style(Style)
+StackedBarChart::from_slice(&[StackedBar])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example stacked_bar_chart_demo`

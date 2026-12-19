@@ -18,7 +18,7 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let block = Block::bordered().title("paragraph");
+            let block = Block::bordered().title_str("paragraph");
             let inner = block.inner(frame.area());
             frame.render_widget(block, frame.area());
 
@@ -31,7 +31,7 @@ fn main() {
 
             // Soft word wrap, with the paragraph style cascading into glyphs.
             frame.render_widget(
-                Paragraph::new("rstui reflows long copy at word boundaries to fit the pane.")
+                Paragraph::plain("rstui reflows long copy at word boundaries to fit the pane.")
                     .wrap(Wrap { trim: true })
                     .style(Style::new().fg(Color::Cyan)),
                 wrapped,
@@ -39,14 +39,14 @@ fn main() {
 
             // trim:false keeps indentation, so continuations align under text.
             frame.render_widget(
-                Paragraph::new("  - keep indentation across wrapped continuation rows")
+                Paragraph::plain("  - keep indentation across wrapped continuation rows")
                     .wrap(Wrap { trim: false }),
                 indented,
             );
 
             // Vertical scroll past the first two rows, right-aligned.
             frame.render_widget(
-                Paragraph::new("line A\nline B\nline C\nline D")
+                Paragraph::plain("line A\nline B\nline C\nline D")
                     .scroll((0, 2))
                     .right_aligned()
                     .style(Style::new().fg(Color::DarkGray)),

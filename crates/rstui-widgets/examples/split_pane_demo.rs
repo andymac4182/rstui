@@ -22,10 +22,13 @@ fn main() {
     // Caller-owned split position: the reducer would mutate this on a drag.
     let split_at = Constraint::Percentage(40);
 
+    let items = ["src/", "  main.rs", "  lib.rs", "Cargo.toml", "README.md"]
+        .map(rstui_widgets::ListItem::new);
+
     terminal
         .draw(|frame| {
             let split = SplitPane::new(split_at)
-                .block(Block::bordered().title("explorer  (drag │ to resize)"))
+                .block(Block::bordered().title_str("explorer  (drag │ to resize)"))
                 .handle('║')
                 .divider_style(Style::new().fg(Color::DarkGray));
 
@@ -35,7 +38,7 @@ fn main() {
             frame.render_widget(split, frame.area());
 
             frame.render_widget(
-                List::new(["src/", "  main.rs", "  lib.rs", "Cargo.toml", "README.md"])
+                List::from_slice(&items)
                     .highlight_symbol("> ")
                     .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan))
                     .selected(Some(1)),
@@ -43,7 +46,7 @@ fn main() {
             );
 
             frame.render_widget(
-                Paragraph::new(
+                Paragraph::plain(
                     "fn main() {\n    println!(\"a preview pane to the right of \
                      the divider, rendered by the caller\");\n}",
                 )

@@ -39,6 +39,40 @@ use std::fmt::{self, Write as _};
 use crate::buffer::{Buffer, Cell};
 use crate::geometry::{Position, Rect, Size};
 
+/// A transition with a known unchanged rectangle. Only the frame driver
+/// constructs this proof. The default backend uses [`Self::changes`].
+#[derive(Debug, Clone, Copy)]
+pub struct PartialDiff<'a> {
+    pub(crate) previous: &'a Buffer,
+    pub(crate) current: &'a Buffer,
+    pub(crate) unchanged: Rect,
+}
+
+impl<'a> PartialDiff<'a> {
+    /// The last presented surface.
+    #[must_use]
+    pub fn previous(self) -> &'a Buffer {
+        self.previous
+    }
+
+    /// The complete surface to present.
+    #[must_use]
+    pub fn current(self) -> &'a Buffer {
+        self.current
+    }
+
+    /// A region whose contents and position are identical in both buffers.
+    #[must_use]
+    pub fn unchanged(self) -> Rect {
+        self.unchanged
+    }
+
+    /// Changed cells in row order, skipping the proven overlap.
+    pub fn changes(self) -> impl Iterator<Item = (Position, &'a Cell)> {
+        self.current.changes_outside(self.previous, self.unchanged)
+    }
+}
+
 /// An abstraction over a drawable terminal surface.
 ///
 /// Implementors translate buffer cells into whatever the target understands:
@@ -70,6 +104,27 @@ pub trait Backend {
     fn draw<'a, I>(&mut self, cells: I) -> Result<(), Self::Error>
     where
         I: IntoIterator<Item = (Position, &'a Cell)>;
+
+    /// Updates a surface displaying the previous buffer. The default streams
+    /// changed cells to [`Self::draw`]. Backends can use the two grids to
+    /// encode equivalent operations such as scrolling a row region.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if the surface could not be written.
+    fn draw_diff(&mut self, previous: &Buffer, current: &Buffer) -> Result<(), Self::Error> {
+        self.draw(current.diff_iter(previous))
+    }
+
+    /// Presents an update with a preserved region. The default streams its
+    /// changed cells. Backends can inspect the grids to coalesce short gaps.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if the surface could not be written.
+    fn draw_partial(&mut self, diff: PartialDiff<'_>) -> Result<(), Self::Error> {
+        self.draw(diff.changes())
+    }
 
     /// Hides the cursor.
     ///
@@ -198,6 +253,25 @@ impl Backend for TestBackend {
             }
         }
         Ok(())
+    }
+
+    fn draw_diff(&mut self, previous: &Buffer, current: &Buffer) -> Result<(), Self::Error> {
+        if self.buffer.area() == current.area() && previous.area() == current.area() {
+            self.buffer.apply_diff(previous, current, Rect::ZERO);
+            Ok(())
+        } else {
+            self.draw(current.diff_iter(previous))
+        }
+    }
+
+    fn draw_partial(&mut self, diff: PartialDiff<'_>) -> Result<(), Self::Error> {
+        if self.buffer.area() == diff.current.area() {
+            self.buffer
+                .apply_diff(diff.previous, diff.current, diff.unchanged);
+            Ok(())
+        } else {
+            self.draw(diff.changes())
+        }
     }
 
     fn hide_cursor(&mut self) -> Result<(), Self::Error> {

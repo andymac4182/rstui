@@ -5,22 +5,23 @@
 //!
 //! The left pane is the real [`Editor`] code-editor widget over a
 //! caller-owned [`TextArea`] (line-number gutter, caret, typing, paste —
-//! the same composition the IDE scene uses). The right pane re-parses
-//! that buffer and re-projects it **every frame**, so editing the JSON
-//! live-updates the rendered UI — pure projection, no retained tree,
-//! exactly how the ACP client renders agent UI. `PgUp`/`PgDn` switch
+//! the same composition the IDE scene uses). The right pane borrows the
+//! current projection until the document changes. Edits invalidate it, while
+//! cursor moves only repaint the preview. `PgUp`/`PgDn` switch
 //! between the worked examples (edits persist per example).
 
 use rstui_core::{
-    Buffer, Constraint, KeyCode, Layout, Line, Position, Rect, Style, TextArea, Widget,
+    Buffer, Constraint, InlineText, KeyCode, Layout, Line, Position, Rect, Span, Style, TextArea,
+    Widget,
 };
 use rstui_jsonui::a2ui::A2uiSurface;
 use rstui_jsonui::jsonrender::JsonRenderDoc;
-use rstui_jsonui::tree::{HitMap, UiNode};
+use rstui_jsonui::tree::UiNode;
 use rstui_runtime::Frame;
+use std::cell::OnceCell;
 // ADR 0024: `Editor`/`LineNumberGutter` moved to `rstui-code`.
 use rstui_code::{Editor, LineNumberGutter};
-use rstui_widgets::{Block, BorderType, Paragraph};
+use rstui_widgets::{Block, BorderType};
 
 use crate::screens::ScreenOutcome;
 use crate::theme::Theme;
@@ -39,21 +40,21 @@ pub(crate) struct Sample {
 /// document renders through the normal `frame.render_widget` path. Hits
 /// are discarded — the demo is read-only (the live ACP client is what
 /// wires interaction back to the agent).
-struct NodeView(UiNode);
+struct NodeView<'a>(&'a UiNode);
 
-impl Widget for NodeView {
+impl Widget for NodeView<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let mut hits = HitMap::new();
-        self.0.render(area, buf, &mut hits);
+        self.0.render_read_only(area, buf);
     }
 }
 
 /// A rounded, titled panel in the active theme (the kitchen-sink house
 /// frame, kept local so this scene stays self-contained).
-fn framed(theme: &Theme, title: &str) -> Block<'static> {
+fn framed<'a>(theme: &Theme, title: &'a str) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(Line::from(format!(" {title} ")).style(theme.caption()))
+        .title_str(title)
+        .title_style(theme.caption())
         .border_style(theme.border())
         .style(theme.body())
 }
@@ -119,6 +120,7 @@ pub(crate) struct Scene {
     format: Format,
     docs: Vec<(&'static str, TextArea)>,
     active: usize,
+    preview: OnceCell<UiNode>,
 }
 
 impl Scene {
@@ -138,6 +140,7 @@ impl Scene {
             format,
             docs,
             active: 0,
+            preview: OnceCell::new(),
         }
     }
 
@@ -145,11 +148,24 @@ impl Scene {
         &mut self.docs[self.active].1
     }
 
+    fn edit(&mut self) -> &mut TextArea {
+        self.preview.take();
+        self.doc()
+    }
+
+    pub(crate) fn projected(&self) -> &UiNode {
+        self.preview.get_or_init(|| {
+            self.format
+                .project(&self.docs[self.active].1.lines().join("\n"))
+        })
+    }
+
     /// `PgUp`/`PgDn` switch examples (edits persist per example); arrows
     /// move the caret; typing / `Enter` / `Backspace` edit the buffer —
     /// the right pane re-projects it live. Like a real editor, `←` is a
     /// caret move, not a rail fall-back (use the rail / palette to leave).
     pub(crate) fn on_key(&mut self, code: KeyCode) -> ScreenOutcome {
+        let active = self.active;
         match code {
             KeyCode::PageUp => self.active = self.active.saturating_sub(1),
             KeyCode::PageDown => {
@@ -167,24 +183,27 @@ impl Scene {
             KeyCode::Down => {
                 self.doc().move_down();
             }
-            KeyCode::Enter => self.doc().insert_newline(),
+            KeyCode::Enter => self.edit().insert_newline(),
             KeyCode::Backspace => {
-                self.doc().delete_backward();
+                self.edit().delete_backward();
             }
-            KeyCode::Char(c) => self.doc().insert_char(c),
+            KeyCode::Char(c) => self.edit().insert_char(c),
             _ => return ScreenOutcome::ignored(),
+        }
+        if active != self.active {
+            self.preview.take();
         }
         ScreenOutcome::consumed()
     }
 
     /// Pasted text is inserted at the caret.
     pub(crate) fn on_paste(&mut self, text: &str) {
-        self.doc().insert_str(text);
+        self.edit().insert_str(text);
     }
 
     /// Cut `sel` out of the active buffer.
     pub(crate) fn cut(&mut self, sel: &str) -> bool {
-        crate::screens::cut_area(self.doc(), sel)
+        crate::screens::cut_area(self.edit(), sel)
     }
 
     /// Wheel scroll nudges the caret a line at a time (the IDE idiom).
@@ -219,26 +238,27 @@ impl Scene {
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
         let (name, doc) = &self.docs[self.active];
 
-        frame.render_widget(
-            Paragraph::new(Line::from(format!(
-                " {}  ·  example {}/{}: {name}   PgUp/PgDn switch · \
+        let caption = InlineText::<256>::new(format_args!(
+            " {}  ·  example {}/{}: {name}   PgUp/PgDn switch · \
                  type to edit — the output re-renders live ",
-                self.format.label(),
-                self.active + 1,
-                self.docs.len(),
-            )))
-            .style(theme.caption()),
+            self.format.label(),
+            self.active + 1,
+            self.docs.len(),
+        ));
+        Line::render_spans(
+            &[Span::raw(caption.as_str())],
             header,
+            frame.buffer_mut(),
+            theme.caption(),
         );
 
         let [left, right] =
             Layout::horizontal([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).areas(body);
 
         // Left: the editable agent document (line-number gutter + Editor).
-        let left_block = framed(
-            theme,
-            &format!("Agent response · {} (editable)", self.format.label()),
-        );
+        let title =
+            rstui_core::format_inline!(" Agent response · {} (editable) ", self.format.label());
+        let left_block = framed(theme, &title);
         let ia = left_block.inner(left);
         frame.render_widget(left_block, left);
         let gutter = LineNumberGutter::new(1, doc.row_count())
@@ -255,13 +275,10 @@ impl Scene {
             text_rect,
         );
 
-        // Right: the live projection of whatever is in the buffer *now*
-        // (re-parsed every frame — edit the JSON, watch it re-render).
-        let right_block = framed(theme, "Rendered output (live)");
+        let right_block = framed(theme, " Rendered output (live) ");
         let right_inner = right_block.inner(right);
         frame.render_widget(right_block, right);
-        let source = doc.lines().join("\n");
-        frame.render_widget(NodeView(self.format.project(&source)), right_inner);
+        frame.render_widget(NodeView(self.projected()), right_inner);
     }
 }
 

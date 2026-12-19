@@ -33,16 +33,16 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("Settings");
+            let outer = Block::bordered().title_str("Settings");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
             // One row per control: a Layout splits the pane, each Checkbox is
             // a single-line leaf the form places.
-            let rows = Layout::vertical([Constraint::Length(1); 4]).split(inner);
+            let rows = Layout::vertical([Constraint::Length(1); 4]).areas::<4>(inner);
             for (i, ((label, checked), row)) in options.iter().zip(rows.iter()).enumerate() {
                 frame.render_widget(
-                    Checkbox::new(*label)
+                    Checkbox::plain(label)
                         .checked(*checked)
                         .focused(i == focused_index)
                         .focus_style(Style::new().fg(Color::Black).bg(Color::Cyan)),

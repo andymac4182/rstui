@@ -77,7 +77,7 @@ use crate::paragraph::Paragraph;
 /// ```
 #[derive(Debug, Clone)]
 pub struct Tooltip<'a> {
-    text: Text<'a>,
+    text: crate::widget_data::WidgetData<'a, Text<'a>>,
     block: Option<Block<'a>>,
     style: Style,
 }
@@ -87,7 +87,17 @@ impl<'a> Tooltip<'a> {
     /// [`Text`]), unframed and unstyled.
     pub fn new(text: impl Into<Text<'a>>) -> Self {
         Self {
-            text: text.into(),
+            text: crate::widget_data::WidgetData::Owned(text.into()),
+            block: None,
+            style: Style::new(),
+        }
+    }
+
+    /// Borrows prepared text for both placement and rendering.
+    #[must_use]
+    pub fn from_text(text: &'a Text<'a>) -> Self {
+        Self {
+            text: crate::widget_data::WidgetData::Borrowed(text),
             block: None,
             style: Style::new(),
         }
@@ -196,7 +206,7 @@ impl<'a> Tooltip<'a> {
         // `clear_region` affordance), then compose the body through
         // `Paragraph` inside the optional frame.
         buf.clear_region(rect);
-        let mut paragraph = Paragraph::new(self.text).style(self.style);
+        let mut paragraph = Paragraph::from_text(&self.text).style(self.style);
         if let Some(block) = self.block {
             paragraph = paragraph.block(block);
         }

@@ -95,7 +95,7 @@ use tree_sitter::{Parser, Query, Tree};
 /// feature is enabled exist** — each variant is `cfg`-gated to its feature,
 /// so a build that disables a language also drops the variant (the public
 /// surface is exactly the enabled languages). All eight are on by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TsLanguage {
     /// Rust (`.rs`) — `tree-sitter-rust`.
     #[cfg(feature = "rust")]

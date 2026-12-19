@@ -40,7 +40,7 @@
 //!
 //! ## Minimal output
 //!
-//! [`draw`](Backend::draw) consumes the [`Buffer`](rstui_core::Buffer) diff and
+//! [`draw`](Backend::draw) consumes the [`Buffer`] diff and
 //! carries the proven running-state algorithm: a cursor `MoveTo` is emitted
 //! only when the next cell is not the one immediately to the right of the last;
 //! foreground/background colors and text attributes are re-emitted only when
@@ -55,6 +55,12 @@
 
 use std::io::{self, Write};
 
+#[cfg(not(windows))]
+mod ansi;
+#[cfg(not(windows))]
+mod runs;
+
+use crate::scroll::Scroll;
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::queue;
 use crossterm::style::{
@@ -63,7 +69,7 @@ use crossterm::style::{
 };
 use crossterm::terminal::{Clear, ClearType};
 use rstui_core::backend::Backend;
-use rstui_core::buffer::Cell;
+use rstui_core::buffer::{Buffer, Cell};
 use rstui_core::geometry::{Position, Size};
 use rstui_core::style::{Color, ColorLevel, Modifier};
 
@@ -99,6 +105,7 @@ pub struct CrosstermBackend<W: Write> {
     /// frame's ANSI here, then issues one `write_all` of it. Cleared (capacity
     /// retained) each frame, so steady state allocates nothing.
     frame: Vec<u8>,
+    scroll_regions: bool,
 }
 
 impl<W: Write> CrosstermBackend<W> {
@@ -112,7 +119,20 @@ impl<W: Write> CrosstermBackend<W> {
             writer,
             color: ColorLevel::TrueColor,
             frame: Vec::new(),
+            scroll_regions: false,
         }
+    }
+
+    /// Enable single-row vertical moves and compact same-row cursor moves
+    /// on a full-screen terminal supporting DECSTBM, SU/SD and CHA.
+    /// On Unix truecolor terminals this also groups disjoint ASCII runs by
+    /// style to reduce repeated RGB escapes. Off for custom writers by default.
+    /// The supplied shell enables this on known terminals unless the
+    /// RSTUI_NO_SCROLL environment variable is present.
+    #[must_use]
+    pub fn with_scroll_regions(mut self, enabled: bool) -> Self {
+        self.scroll_regions = enabled;
+        self
     }
 
     /// Render at `level`, degrading every colour to fit it.
@@ -156,12 +176,16 @@ impl<W: Write> CrosstermBackend<W> {
     pub fn writer_mut(&mut self) -> &mut W {
         &mut self.writer
     }
-}
-
-impl<W: Write> Backend for CrosstermBackend<W> {
-    type Error = io::Error;
-
-    fn draw<'a, I>(&mut self, cells: I) -> io::Result<()>
+    fn queue_colors(&mut self, fg: Color, bg: Color) -> io::Result<()> {
+        let colors = CtColors::new(to_crossterm_color(fg), to_crossterm_color(bg));
+        queue!(self.frame, SetColors(colors))
+    }
+    fn write_frame<'a, I>(
+        &mut self,
+        cells: I,
+        scroll: Option<Scroll>,
+        surface: Option<&Buffer>,
+    ) -> io::Result<()>
     where
         I: IntoIterator<Item = (Position, &'a Cell)>,
     {
@@ -174,6 +198,8 @@ impl<W: Write> Backend for CrosstermBackend<W> {
         // Copied out so the per-cell `degrade` does not borrow `self` while
         // `self.writer` is borrowed mutably below.
         let level = self.color;
+        #[cfg(not(windows))]
+        let direct_colors = !crossterm::style::Colored::ansi_color_disabled_memoized();
 
         // Assemble the whole frame in the reused scratch buffer. `queue!` into
         // a `Vec<u8>` is `extend_from_slice` — no syscall, no stdout lock —
@@ -182,14 +208,28 @@ impl<W: Write> Backend for CrosstermBackend<W> {
         // thousands of per-fragment writes. `clear` keeps the allocation.
         self.frame.clear();
 
-        for (pos, cell) in cells {
+        #[cfg(not(windows))]
+        let group = self.scroll_regions
+            && scroll.is_none()
+            && direct_colors
+            && level == ColorLevel::TrueColor;
+        #[cfg(windows)]
+        let group = {
+            let _ = surface;
+            false
+        };
+        let mut emit = |pos: Position, cell: &Cell, text: &[u8]| -> io::Result<()> {
             // Lazily open a synchronized update on the first changed cell, so
             // the whole repaint is presented atomically. Doing it here (not in
             // `flush`) keeps the invariant below: an empty diff never enters
             // this loop, so `self.frame` stays empty and *zero* bytes are
             // written.
-            if last_pos.is_none() {
+            let first = last_pos.is_none();
+            if first {
                 self.frame.extend_from_slice(BEGIN_SYNC);
+                if let Some(scroll) = scroll {
+                    scroll.write(&mut self.frame)?;
+                }
             }
             // `Print` advances the cursor one column, so a `MoveTo` is only
             // needed when this cell is not immediately right of the last one.
@@ -197,9 +237,19 @@ impl<W: Write> Backend for CrosstermBackend<W> {
             let adjacent =
                 matches!(last_pos, Some(p) if p.y == pos.y && p.x.checked_add(1) == Some(pos.x));
             if !adjacent {
+                #[cfg(not(windows))]
+                if self.scroll_regions && last_pos.is_some_and(|p| p.y == pos.y && p.x < pos.x) {
+                    ansi::column(&mut self.frame, pos.x);
+                } else {
+                    ansi::move_to(&mut self.frame, pos);
+                }
+                #[cfg(windows)]
                 queue!(self.frame, MoveTo(pos.x, pos.y))?;
             }
-            last_pos = Some(pos);
+            last_pos = Some(Position::new(
+                pos.x + text.len().saturating_sub(1) as u16,
+                pos.y,
+            ));
 
             if cell.modifier != modifier {
                 write_modifier_diff(modifier, cell.modifier, &mut self.frame)?;
@@ -215,18 +265,39 @@ impl<W: Write> Backend for CrosstermBackend<W> {
             let dfg = cell.fg.degrade(level);
             let dbg = cell.bg.degrade(level);
             if dfg != fg || dbg != bg {
-                let colors = CtColors::new(to_crossterm_color(dfg), to_crossterm_color(dbg));
-                queue!(self.frame, SetColors(colors))?;
+                #[cfg(not(windows))]
+                if direct_colors {
+                    ansi::colors(
+                        &mut self.frame,
+                        (first || dfg != fg).then_some(dfg),
+                        (first || dbg != bg).then_some(dbg),
+                    );
+                } else {
+                    self.queue_colors(dfg, dbg)?;
+                }
+                #[cfg(windows)]
+                self.queue_colors(dfg, dbg)?;
                 fg = dfg;
                 bg = dbg;
             }
             // Print(char) writes exactly the UTF-8 bytes. Append them directly
             // to avoid a formatter and command dispatch for every glyph.
-            if cell.symbol.is_ascii() {
+            if !text.is_empty() {
+                self.frame.extend_from_slice(text);
+            } else if cell.symbol.is_ascii() {
                 self.frame.push(cell.symbol as u8);
             } else {
                 self.frame
                     .extend_from_slice(cell.symbol.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+            Ok(())
+        };
+        if group {
+            #[cfg(not(windows))]
+            runs::clustered(cells, surface, &mut emit)?;
+        } else {
+            for (pos, cell) in cells {
+                emit(pos, cell, &[])?;
             }
         }
 
@@ -246,6 +317,30 @@ impl<W: Write> Backend for CrosstermBackend<W> {
             self.writer.write_all(&self.frame)?;
         }
         Ok(())
+    }
+}
+
+impl<W: Write> Backend for CrosstermBackend<W> {
+    type Error = io::Error;
+
+    fn draw<'a, I>(&mut self, cells: I) -> io::Result<()>
+    where
+        I: IntoIterator<Item = (Position, &'a Cell)>,
+    {
+        self.write_frame(cells, None, None)
+    }
+
+    fn draw_diff(&mut self, previous: &Buffer, current: &Buffer) -> io::Result<()> {
+        if self.scroll_regions {
+            if let Some(scroll) = Scroll::detect(previous, current) {
+                return self.write_frame(scroll.changes(previous, current), Some(scroll), None);
+            }
+        }
+        self.write_frame(current.diff_iter(previous), None, Some(current))
+    }
+
+    fn draw_partial(&mut self, diff: rstui_core::backend::PartialDiff<'_>) -> io::Result<()> {
+        self.write_frame(diff.changes(), None, Some(diff.current()))
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
@@ -369,19 +464,11 @@ fn color_level_from(get: impl Fn(&str) -> Option<String>, is_tty: bool) -> Color
     }
 }
 
-// Crossterm 0.29 formats Attribute::sgr() into a fresh String. Cache each
-// finite SGR sequence on ANSI terminals. Keep native dispatch on Windows.
+// Keep crossterm dispatch for Windows and uncommon attributes.
 fn write_attribute(w: &mut impl Write, attr: CtAttribute) -> io::Result<()> {
     #[cfg(not(windows))]
-    {
-        use std::sync::OnceLock;
-        static SGR: [OnceLock<String>; 32] = [const { OnceLock::new() }; 32];
-        if let Some(slot) = SGR.get(attr as usize) {
-            return w.write_all(
-                slot.get_or_init(|| SetAttribute(attr).to_string())
-                    .as_bytes(),
-            );
-        }
+    if let Some(bytes) = ansi::attribute(attr) {
+        return w.write_all(bytes);
     }
     queue!(w, SetAttribute(attr))
 }
@@ -426,7 +513,9 @@ fn write_modifier_diff(from: Modifier, to: Modifier, w: &mut impl Write) -> io::
     if removed.contains(Modifier::HIDDEN) {
         write_attribute(w, CtAttribute::NoHidden)?;
     }
-    if removed.contains(Modifier::SLOW_BLINK) || removed.contains(Modifier::RAPID_BLINK) {
+    let reset_blink =
+        removed.contains(Modifier::SLOW_BLINK) || removed.contains(Modifier::RAPID_BLINK);
+    if reset_blink {
         write_attribute(w, CtAttribute::NoBlink)?;
     }
 
@@ -452,10 +541,12 @@ fn write_modifier_diff(from: Modifier, to: Modifier, w: &mut impl Write) -> io::
     if added.contains(Modifier::HIDDEN) {
         write_attribute(w, CtAttribute::Hidden)?;
     }
-    if added.contains(Modifier::SLOW_BLINK) {
+    // NoBlink clears both modes. Restore a surviving mode as well.
+    let blink = if reset_blink { to } else { added };
+    if blink.contains(Modifier::SLOW_BLINK) {
         write_attribute(w, CtAttribute::SlowBlink)?;
     }
-    if added.contains(Modifier::RAPID_BLINK) {
+    if blink.contains(Modifier::RAPID_BLINK) {
         write_attribute(w, CtAttribute::RapidBlink)?;
     }
     Ok(())
@@ -554,6 +645,44 @@ mod tests {
                 SetForegroundColor(CtColor::Reset),
                 SetBackgroundColor(CtColor::Reset),
                 SetAttribute(CtAttribute::Reset),
+            )
+        });
+        assert_eq!(backend.writer(), &synced(expected));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn same_row_gaps_and_color_changes_only_send_the_missing_state() {
+        if crossterm::style::Colored::ansi_color_disabled_memoized() {
+            return;
+        }
+        use crossterm::cursor::MoveToColumn;
+        let mut backend = CrosstermBackend::new(Vec::new()).with_scroll_regions(true);
+        let a = cell('a', Color::Red, Color::Blue, Modifier::EMPTY);
+        let b = cell('b', Color::Green, Color::Blue, Modifier::EMPTY);
+        let c = cell('c', Color::Green, Color::Reset, Modifier::EMPTY);
+        backend
+            .draw([
+                (Position::new(2, 3), &a),
+                (Position::new(8, 3), &b),
+                (Position::new(9, 4), &c),
+            ])
+            .unwrap();
+        let expected = encoded(|w| {
+            queue!(
+                w,
+                MoveTo(2, 3),
+                SetColors(CtColors::new(CtColor::DarkRed, CtColor::DarkBlue)),
+                Print('a'),
+                MoveToColumn(8),
+                SetForegroundColor(CtColor::DarkGreen),
+                Print('b'),
+                MoveTo(9, 4),
+                SetBackgroundColor(CtColor::Reset),
+                Print('c'),
+                SetForegroundColor(CtColor::Reset),
+                SetBackgroundColor(CtColor::Reset),
+                SetAttribute(CtAttribute::Reset)
             )
         });
         assert_eq!(backend.writer(), &synced(expected));
@@ -734,6 +863,20 @@ mod tests {
                 Ok(())
             })
         };
+
+        for (keep, attr) in [
+            (Modifier::SLOW_BLINK, CtAttribute::SlowBlink),
+            (Modifier::RAPID_BLINK, CtAttribute::RapidBlink),
+        ] {
+            assert_eq!(
+                encoded(|w| write_modifier_diff(
+                    Modifier::SLOW_BLINK | Modifier::RAPID_BLINK,
+                    keep,
+                    w
+                )),
+                attrs(&[CtAttribute::NoBlink, attr])
+            );
+        }
 
         // Add a single attribute.
         assert_eq!(

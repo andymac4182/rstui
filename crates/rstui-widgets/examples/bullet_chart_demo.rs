@@ -19,13 +19,11 @@ fn main() {
 
     // The KPIs an app's model would own: each a measure, a target, and the
     // poor/satisfactory/good qualitative thresholds.
-    let kpis = || {
-        [
-            Bullet::new(78, 85, vec![50, 75, 100], "Revenue"),
-            Bullet::new(91, 80, vec![60, 80, 100], "SLA %"),
-            Bullet::new(42, 60, vec![40, 70, 100], "p99 ms"),
-        ]
-    };
+    let kpis = [
+        Bullet::new(78, 85, vec![50, 75, 100], "Revenue"),
+        Bullet::new(91, 80, vec![60, 80, 100], "SLA %"),
+        Bullet::new(42, 60, vec![40, 70, 100], "p99 ms"),
+    ];
 
     terminal
         .draw(|frame| {
@@ -34,22 +32,22 @@ fn main() {
 
             // Horizontal bullets stacked as labelled rows, scaled to 100.
             frame.render_widget(
-                BulletChart::new(kpis())
+                BulletChart::from_slice(&kpis)
                     .max(Some(100))
                     .bar_style(Style::new().fg(Color::Cyan))
                     .target_style(Style::new().fg(Color::Red))
-                    .block(Block::bordered().title("KPIs vs. target")),
+                    .block(Block::bordered().title_str("KPIs vs. target")),
                 horiz,
             );
 
             // The same KPIs as vertical columns with bottom labels.
             frame.render_widget(
-                BulletChart::new(kpis())
+                BulletChart::from_slice(&kpis)
                     .direction(BulletChartDirection::Vertical)
                     .max(Some(100))
                     .bar_style(Style::new().fg(Color::Green))
                     .target_style(Style::new().fg(Color::Yellow))
-                    .block(Block::bordered().title("vertical")),
+                    .block(Block::bordered().title_str("vertical")),
                 vert,
             );
         })

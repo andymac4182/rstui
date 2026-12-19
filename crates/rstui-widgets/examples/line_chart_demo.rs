@@ -55,7 +55,7 @@ fn main() {
                     .y_bounds(AxisBounds::new(0.0, 180.0))
                     .axis_style(Style::new().fg(Color::DarkGray))
                     .legend(true)
-                    .block(Block::bordered().title("latency ms")),
+                    .block(Block::bordered().title_str("latency ms")),
                 chart,
             );
         })

@@ -1,0 +1,703 @@
+# Build a full-screen app with data
+
+Run the inbox from the workspace root. It generates 10,000 channels locally,
+loads on a worker and keeps preferences across launches.
+
+```sh
+cargo run --release -p rstui --example inbox
+```
+
+Press **g** and type `team-8921` to jump to a channel. Use **Space** to
+star it, **n** to edit a note and **Enter** to save. Press **q**, relaunch,
+and check the note. **/** filters the rows, **s** sorts and **r** reloads.
+Press **i** for the query inspector. It shows row counts, freshness, request
+counters and cache status. Close it with **Esc** or **i**. The live app follows the terminal dimensions. On macOS, put the terminal
+window in full screen before launching.
+
+At 118 terminal columns the reading pane opens beside the table.
+When the table itself has at least 128 columns, it shows a one-line
+message preview between subject and owner. The preview borrows the first
+line of the body for visible rows. Narrowing the window hides that column.
+Private notes stay in the reading pane and editor.
+
+[Watch the inbox walkthrough](media/inbox.gif) or [record it locally](recording.md#record-the-inbox-and-chat-examples).
+
+| Start here | What it demonstrates |
+|---|---|
+| [Tally](../crates/rstui/examples/tally.rs) | One persisted value, edits during a write, retry and graceful exit |
+| [Inbox](../crates/rstui/examples/inbox/main.rs) | Loading, selection by ID, virtual table, search, validation and optimistic writes |
+| [History](../crates/rstui/examples/history/main.rs) | SQLite message storage, background loads, bounded paging, composing and retry |
+| [Traffic](../crates/rstui/examples/traffic/main.rs) | Nested group totals, scrolling and saved table layouts |
+| [Data flow](../crates/rstui/examples/data_flow.rs) | Bounded live updates, history, projections and replay after restart |
+| [Campfire](../crates/rstui-kitchen-sink/examples/chat/main.rs) | High-throughput local Slack/IRC-style channels, message history and pinned panes |
+
+## Start a new application
+
+From the checkout, generate a standalone Cargo project beside it. Choose
+a new directory in an existing parent. The generator refuses to overwrite
+an existing path.
+
+```sh
+cargo xtask new ../team-inbox inbox
+cd ../team-inbox
+cargo test
+cargo run --release
+```
+
+| Starter | Example command from the checkout | Included |
+|---|---|---|
+| `tally` (default) | `cargo xtask new ../my-counter` | Smallest app, JSON state and graceful quit |
+| `inbox` | `cargo xtask new ../my-inbox inbox` | Load, filter, edit, refresh and use offline cache. Enable `http` or `sqlite` in the new project as needed. |
+| `traffic` | `cargo xtask new ../my-report traffic` | A grouped 10,000-row report with persistent column preferences |
+| `history` | `cargo xtask new ../my-history history` | SQLite storage, stable pagination and composer |
+
+Each starter copies the example's Rust sources and tests, creates an
+independent Cargo workspace and links to this checkout. Keep the relative
+path in `Cargo.toml` valid when moving projects. The package name determines
+the default state directory. Generated projects have their own entry point.
+For example, run `cargo run --release --features sqlite -- --sqlite` in a
+generated inbox, or `cargo run --release -- --bench` in a history project.
+
+### Add the facade by hand
+
+Use the local [facade crate](../crates/rstui/src/lib.rs) from an app beside
+this checkout. Adjust the relative path if the two directories differ.
+
+```toml
+[dependencies]
+rstui = { path = "../rstui/crates/rstui" }
+```
+
+```rust
+use rstui::prelude::*;
+
+struct Home;
+
+impl App for Home {
+    type Message = ();
+
+    fn on_event(&self, event: Event) -> Option<()> {
+        matches!(event, Event::Key(_)).then_some(())
+    }
+
+    fn update(&mut self, _: ()) -> Cmd<()> {
+        Cmd::quit()
+    }
+
+    fn view(&self, frame: &mut Frame<'_>) {
+        frame.render_widget("Hello. Press a key to exit.", frame.area());
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    rstui::run(Home)?;
+    Ok(())
+}
+```
+
+The default install includes the terminal, runtime, widgets, local data,
+themes and keymaps. Choose features in the app's dependency entry.
+
+| Feature | Adds |
+|---|---|
+| `data` (default) | Background resources, live updates, selectors, JSON files, routes, pagination, offline edits and scheduling |
+| `theme`, `keymap` (default) | Theme presets, action bindings, shortcut sequences and a recorder |
+| `http` | Blocking HTTP/JSON client for worker commands, with TLS using native roots |
+| `sqlite` | Bundled SQLite, transactions and revision checks |
+| `code` | Editor, syntax analysis, diffs and gutters |
+| `async` | Async terminal driver APIs. `rstui::run` always uses the pooled shell |
+| `full` | All features above |
+
+Use `default-features = false` for only the terminal, runtime and widgets.
+Applications can also depend on individual crates. See
+[ADR 0027](adr/0027-terminal-app-services.md) for the boundaries.
+
+## Persist a local document
+
+```sh
+cargo run -p rstui --example tally -- /tmp/example-tally.json
+```
+
+Press **+** or **-** to change the count. **q** waits for the latest save.
+A failed write leaves the draft visible. **s** retries and **Esc** discards
+the unsaved draft after an error.
+
+[`Persisted<T>`](../crates/rstui-data/src/persisted.rs) is the short path
+for a single document. Open it once at startup or inside a worker.
+`Persisted::json(JsonFile::new(path, 1), || 0_i64)` initializes missing
+data. Invalid documents return errors. The initial value stays in memory
+until an edit is saved.
+
+1. Use `get()` in the view. Use `set` or `update` in the reducer.
+2. Return `state.save(Msg::Saved)`. Only one snapshot can be in flight.
+   Consecutive edits replace the draft. The first edit during an in-flight
+   write copies the value if the worker still holds it.
+3. Pass the reply to `state.apply(reply)`. On `Dirty`, save again.
+   On `Clean`, the latest value is on disk. Ignore `Obsolete` replies.
+4. Handle errors explicitly. Keep the draft available, wait for confirmation
+   before quitting and avoid automatically retrying a conflict.
+
+Use `Persisted::sqlite(path, namespace, key, version, initial)` for the same
+flow with optimistic concurrency. Work directly with the adapters for
+multi-document transactions or a long-lived database connection.
+
+| Adapter | Consistency and recovery |
+|---|---|
+| [`JsonFile`](../crates/rstui-data/src/storage.rs) | Versioned envelope. Encode into a sibling temporary file before replacing the original. Sync the file and, on Unix, its parent directory. One logical writer per path. A directory-sync error occurs **after** replacement. Re-read before retrying. |
+| [`SqliteStore`](../crates/rstui-data/src/sqlite.rs) | Independent namespaces, sorted key pages and transactions. Use `Condition::Absent` for first creation or `Condition::Revision` for updates. A conflict preserves the other writer's version. Returning an error aborts a transaction. `open_read_only` skips schema initialization. |
+
+The default limit is 8 MiB of encoded data per document, including its
+version envelope. `with_limit` changes the limit on the adapters.
+`load_with` and `get_with` accept explicit migration functions. Save the
+converted value after validation. The stores contain plaintext. Keep secrets
+out of preferences and filter private fields before persisting a cache.
+
+### Upgrade existing data
+
+Both file and SQLite documents support `Persisted::load_with`. This example
+changes a single selected tab in version 1 to a list of tabs in version 2.
+
+```rust
+use rstui::data::{DataError, Document, Persisted, json};
+
+fn open_tabs(doc: &Document) -> Result<Persisted<Vec<u64>>, DataError> {
+    Persisted::load_with(doc, Vec::new, |found, raw| match found {
+        1 => Ok(vec![json::from_str(raw.get())?]),
+        _ => Err(DataError::Version { expected: doc.version(), found }),
+    })
+}
+```
+
+Pass a document configured for version 2. Missing data uses the initializer
+and current data decodes directly. Only a different version invokes the
+callback. A successful conversion starts dirty without writing anything.
+Validate it before calling `save`. The write checks the original revision,
+so a competing edit causes a conflict. To manage the token yourself use
+`Document::load_with`. See [the file and SQLite tests](../crates/rstui-data/tests/documents.rs).
+
+## Use your own inbox data
+
+```sh
+cat > /tmp/rstui-rooms.json <<'JSON'
+[
+  {"id": 7, "room": "#builds", "subject": "Release review", "owner": "Ari",
+   "replies": 12, "body": "Review the latest test results."},
+  {"id": 8, "room": "#ops", "subject": "Upcoming maintenance"}
+]
+JSON
+cargo run --release -p rstui --example inbox -- \
+  --source /tmp/rstui-rooms.json --state /tmp/rstui-rooms-prefs.json --refresh 15
+cargo run --release -p rstui --features sqlite --example inbox -- \
+  --sqlite --state /tmp/rstui-rooms.sqlite3 --source /tmp/rstui-rooms.json
+```
+
+IDs must be unique unsigned 64-bit numbers. The feed is read-only. The
+[model](../crates/rstui/examples/inbox/model.rs) stores stars, notes and
+the selected ID separately. Use a different state file for each unrelated
+feed to avoid sharing preferences across matching IDs.
+
+Use `--features http` and replace `--source PATH` with `--url URL` to read
+the same JSON array via HTTP. The inbox applies a 15-second request timeout.
+Use `--features http,sqlite` to combine both adapters.
+
+For interactive files or HTTP feeds, `--refresh 15` checks for changes
+every 15 seconds while browsing. The interval pauses on focus loss,
+during an edit and while a request is active. Refocusing checks freshness.
+No timer runs by default. A manual **r** refreshes immediately. A new
+edit can supersede a background read. The document revision still
+protects a competing write to preferences.
+
+Within a session, a JSON array endpoint that supplies an ETag can
+respond with HTTP 304. The inbox reuses the existing rows and index,
+rereads local preferences and avoids rewriting the offline copy. The
+validator stays in memory. File and JSON Lines feeds still decode a
+complete response, then compare rows before replacing the index.
+
+For newline-delimited feeds, name the file or URL path `.jsonl` or
+`.ndjson` and put one JSON object on each line. The inbox reads up to
+256 KiB per record and 8 MiB total. A failed reload leaves the last good
+feed visible. [`JsonLines`](../crates/rstui-data/src/json_lines.rs) can
+borrow fields from a reusable buffer. Move owned rows into a `Feed` for
+live consumption. With HTTP, `HttpClient::get_json_lines` checks response
+status and limits chunked bodies too. The configured timeout applies to
+the whole request.
+
+The [CLI](../crates/rstui/examples/inbox/cli.rs) uses `--state PATH` if
+given. Otherwise it chooses `XDG_STATE_HOME`, then `LOCALAPPDATA`, then
+`~/Library/Application Support` on macOS or `~/.local/state` on other
+platforms. Look under `rstui/inbox.json` or `rstui/inbox.sqlite3`.
+Create the parent directory before supplying a custom SQLite path.
+
+## Open a feed offline
+
+Opt into a separate cache if you want to reopen saved messages. Run the
+first command once, wait for the live rows, then quit and run the second.
+
+```sh
+cargo run --release -p rstui --example inbox -- \
+  --source /tmp/rstui-rooms.json --state /tmp/rstui-rooms-prefs.json \
+  --cache /tmp/rstui-rooms-cache.json
+cargo run --release -p rstui --example inbox -- \
+  --offline /tmp/rstui-rooms-cache.json --state /tmp/rstui-rooms-prefs.json
+```
+
+With `--cache`, the app loads the saved rows first and refreshes them in
+the background. A failed refresh leaves the cached rows available. Invalid
+cache data produces a warning and the app leaves that file alone. With
+`--offline`, the app reads only the saved feed. A star or note still goes to
+the preferences file. Each feed needs its own cache path. The copy contains
+the message fields, including bodies. Source URLs and preferences stay out
+of the copy.
+
+For your own app, [`AppDir`](../crates/rstui-data/src/paths.rs) resolves
+`Config`, `Data`, `State` and `Cache`. Use `path("my-app")?` to resolve a
+location and `ensure("my-app")?` to create it. On macOS the default state
+directory is `~/Library/Application Support/my-app`, and disposable data
+belongs under `~/Library/Caches/my-app`. Explicit absolute XDG paths win.
+
+### Protect external edits
+
+For a manual save, keep the revision next to the data in your model.
+[`Document::load`](../crates/rstui-data/src/document.rs) returns
+`(Option<T>, DocumentRevision)`. Call `revision.save(&value)` on a worker
+and retain its new revision on success. A missing document gets a
+create-only revision. `Document::read_only()` returns a handle whose
+revisions reject writes.
+
+A JSON revision retains one shared copy of the bounded source bytes. The
+writer compares the current contents with those bytes before replacing
+the file. Writers using this library in the same process serialize that
+check and replacement. An external process can still race between them.
+Use SQLite for concurrent writers. On `DataError::Conflict`, reload and
+offer to reconcile the changes. The inbox keeps an external edit intact
+and rolls back a failed optimistic save.
+
+## Load and refresh resources
+
+Keep a [`ResourceCache`](../crates/rstui-data/src/resource.rs) per data type.
+A key identifies an entire request, including parameters that affect the
+result. Start work in `init` or `update`. For example, this function loads
+a JSON array of strings on a worker.
+
+```rust
+use rstui::{data::{Busy, storage::{read_json, DEFAULT_LIMIT}}, prelude::*};
+use std::{fs::File, path::PathBuf, time::Instant};
+
+type Files = ResourceCache<PathBuf, Vec<String>>;
+
+enum Msg {
+    Loaded(Reply<PathBuf, Vec<String>>),
+}
+
+fn load(files: &mut Files, path: PathBuf) -> Result<Cmd<Msg>, Busy> {
+    files.load(
+        path,
+        Instant::now(),
+        Fetch::IfStale,
+        |path, _| read_json(File::open(path)?, DEFAULT_LIMIT),
+        Msg::Loaded,
+    )
+}
+
+fn receive(files: &mut Files, Msg::Loaded(reply): Msg) -> bool {
+    files.apply(reply, Instant::now())
+}
+```
+
+Only rebuild the projection when `apply` accepts the reply. In `view`, use
+`files.read(&path, now)` to borrow a value. Display it while refreshing.
+`ResourceStatus::new(rstui::phase(&resource))` can show a compact status
+beside the data. Make a separate decision about what an empty result means.
+
+| Situation | Operation |
+|---|---|
+| Navigate or prefetch | `Fetch::IfStale` shares a pending request or reuses a fresh value. |
+| Reload | `Fetch::Refresh` also refreshes fresh results. `Fetch::Replace` supersedes an active read. |
+| Change a filter | Key by the new filter or use `invalidate_where` for a family of requests. |
+| Limit memory | Set `CachePolicy`, call `touch` for recently used entries and `prune` for idle ones. `Busy` lets the app defer work when no slot is free. |
+| Retry | Use `request` and `Request::retrying` for idempotent work. Supply a retry cap, delays and a transient error predicate. |
+| Cancel | `cancel` drops interest in the reply. Check the cancellation flag between chunks. Set real timeouts on blocking I/O. |
+| Edit optimistically | `optimistic` shows a tentative value while a write runs. Apply its reply to confirm the server value or restore the last committed one. |
+| Persist a query | Write `snapshot()` or filter `committed()` to keep only safe fields. `restore` adds stale entries without displacing live work. |
+
+With `http`, create one [`HttpClient`](../crates/rstui-data/src/http.rs)
+and reuse it on workers. `get_json` and `put_json` handle bounded JSON.
+`get_if_changed` returns `Revalidated::Modified` with a new value and
+optional ETag, or `Unchanged` on a validated 304. Scope each tag to the
+same request and account as the cached value. Supply a custom blocking
+client through `from_client` for additional transport settings.
+
+### Follow a resource while its screen is active
+
+Keep a [`QueryObserver`](../crates/rstui-data/src/observer.rs) alongside
+the cache. `QueryObserver::new(key).every(Duration::from_secs(15))`
+starts with a freshness check. Call `request(&mut cache, now)` in the
+reducer and dispatch any job with `perform` or `retrying`.
+
+- Return `observer.tick_rate()` from the app timer subscription. Call
+  `tick()` on each timer event. Multiple ticks coalesce.
+- Forward focus changes to `set_focused` and transport reachability to
+  `set_online`. Disable a dependent query with `set_enabled(false)` until
+  its parent data is available. Use `select` when parameters change.
+- Call `request` after a state change or a write completion. Work blocked
+  by capacity or an optimistic write stays pending. Hidden observers leave
+  shared reads alone. Only the application can determine actual connectivity.
+- Use `ResourceCache::request_ref` to avoid cloning a key on a hit.
+  `inspect(now)` borrows each entry with its age, idle time and status.
+  Inspection leaves eviction order intact. [The inbox](../crates/rstui/examples/inbox/view.rs)
+  displays metadata without revealing request keys, notes, URLs or values
+  in the inspector itself.
+
+### Limit work during fast scrolling
+
+[`PrefetchQueue`](../crates/rstui-data/src/prefetch.rs) holds the next
+few visible keys without starting workers. The [data flow example](../crates/rstui/examples/data_flow.rs)
+uses a queue of 32 keys, removes rows that moved out of view and
+checks that at most three requests are outstanding.
+
+1. Choose a waiting capacity and an in-flight limit. Add stable keys
+   with `enqueue`. The queue returns a key when it is full and coalesces
+   duplicates. Keep the window small because deduplication scans it.
+2. On a scroll, use `retain` to keep only keys near the new viewport.
+   `set_limit(0)` pauses dispatch. Adjust the limit again to resume.
+3. Call `request(&mut cache, now)` until it returns `Ok(None)` or `Busy`.
+   Dispatch jobs with `perform` or `retrying`. Fresh results and shared
+   reads consume no new slots. A capacity error preserves the waiting key.
+4. Apply replies to the same cache and refill the window. A cancelled job
+   still occupies a slot until its request or reply drops. A completed
+   response waiting in the event queue also counts against the limit.
+
+## Stream large collections
+
+The [data flow example](../crates/rstui/examples/data_flow.rs) applies one
+million updates over 10,000 channels. It first isolates allocation costs in
+a preallocated queue and reducer, updating a sorted view on each batch.
+It then measures delivery from a producer thread to the collection.
+
+```sh
+cargo run --release -p rstui --example data_flow
+```
+
+- Use [`Feed::channel`](../crates/rstui-data/src/feed.rs) for a bounded
+  queue. `send` waits for space on a producer thread. `try_send` returns the
+  undelivered item when full. Pick an explicit overflow policy.
+- Drain a fixed budget per tick using `drain` or `apply_to`. When the
+  producer finishes, keep draining through `FeedState::Closed`. Drop the
+  receiver before joining a producer that could be waiting for capacity.
+- [`Collection`](../crates/rstui-data/src/collection.rs) indexes rows by
+  stable key. Batch upserts, moves and removals before refreshing a
+  `Projection`. Invalidate it when a filter or comparator changes. Use
+  `VirtualTable` or `VirtualList` to paint only the visible rows.
+- [`Store` and `Selector`](../crates/rstui-data/src/store.rs) track revisions
+  for derived values. Keep independent state in separate stores when their
+  changes should invalidate different calculations.
+- For paged history, initialize [`Pages`](../crates/rstui-data/src/pages.rs)
+  with a page limit and `reset` to the first page. Capture the edge using
+  `request(Direction::Before)` or `request(Direction::After)` from
+  `rstui::data::pages`. Apply the reply against its request. Use
+  `PageShift::restore(old_index, old_len)` to retain a visible item across
+  prepends or detect its eviction. Store reverse cursors to revisit evicted pages.
+- For edits while disconnected, use the [offline queue](#save-and-replay-offline-edits).
+
+### Keep a sorted view current
+
+Use `track_changes` before the first refresh. This reserves a ring of
+source indices for recent edits. Each view can advance on its own schedule.
+
+```rust
+use rstui::prelude::*;
+let mut channels: Collection<u32, u64> = (0..10_000).map(|id| (id, 0)).collect();
+channels.track_changes(512);
+let mut active = Projection::default();
+let include = |_: &u32, last: &u64| *last != 0;
+let newest = |a: &(u32, u64), b: &(u32, u64)| b.1.cmp(&a.1);
+active.refresh(&channels, include, newest);
+channels.apply([Change::Upsert(7, 401), Change::Upsert(3, 413)]);
+active.refresh(&channels, include, newest);
+assert_eq!(active.get(&channels, 0), Some((&3, &413)));
+```
+
+Set the log capacity to the number of changes you expect between refreshes.
+An edit to the same key counts again but gets filtered only once per batch.
+A refresh sorts the changed rows and merges them with the unchanged order.
+It can still scan the visible indices. Ties keep their source order.
+If the log wraps past a reader, a row moves or disappears, or the source
+changes, the next refresh rebuilds the projection. Call `invalidate()`
+when an external filter or ordering changes. A stale view returns no rows
+until refreshed. Tracking is off by default and stays out of saved files.
+
+On an M1 Pro the median of five runs updating 50 of 10,000 rows per tick
+was 5.93 µs for a recent-activity view and 20.54 µs for a changing score.
+Full sorts took 159.21 and 168.57 µs respectively. Each run used 1,000
+ticks. Both paths recorded zero Rust allocations after warmup. This times
+only the reducer and view index. Reproduce the comparison with
+`cargo bench -p rstui --bench apps -- --projection`. The [tests](../crates/rstui-data/tests/projection.rs)
+compare against fresh results across missed batches and mixed edits.
+
+### Join records by key
+
+For a single parent lookup, use `rooms.get(&post.room_id)`. For the other
+direction, keep a [`SecondaryIndex`](../crates/rstui-data/src/collection/secondary.rs)
+alongside the posts. It maintains a list of source positions for each key.
+A room with no matches still appears in a left join. Use a composite key
+to index the unread subset directly.
+
+```rust
+use rstui::prelude::*;
+
+let rooms: Collection<_, _> = [(1, "general"), (2, "ops")].into_iter().collect();
+let mut posts = Collection::default();
+posts.track_changes(512);
+posts.insert(20, (2, true, "deploy started"));
+posts.insert(21, (2, true, "deploy finished"));
+let mut unread = SecondaryIndex::default();
+let group = |_: &i32, post: &(i32, bool, &str)| (post.0, post.1);
+unread.refresh(&posts, group);
+
+// After a batch in update, refresh once.
+posts.get_mut(&20).unwrap().1 = false;
+unread.refresh(&posts, group);
+
+// In view, do this only for the visible rooms.
+for &(room, name) in rooms.rows() {
+    let mut matches = unread.rows(&posts, &(room, true));
+    let count = matches.len();
+    let preview = matches.next_back().map(|(_, post)| post.2);
+    match name {
+        "general" => assert_eq!((count, preview), (0, None)),
+        "ops" => assert_eq!((count, preview), (1, Some("deploy finished"))),
+        _ => unreachable!(),
+    }
+}
+```
+
+Counting matches and reading the last record take expected constant time.
+The last record is the newest when the source is in chronological order.
+For random access, `indices(&posts, &key)` returns a slice. Moves between
+groups can shift entries within their two vectors. The index coalesces
+repeat edits, uses the same bounded change log as `Projection` and safely
+rebuilds after structural edits or missed batches. It retains compact keys
+most efficiently. Keep large text in the source record. Use `invalidate()`
+when the grouping rule changes. Empty or stale lookups return no rows.
+
+The [app benchmark](../crates/rstui/benches/apps.rs) exercises 200,000
+posts in 10,000 channels. Each of 2,000 batches changes 50 read flags,
+refreshes the index and checks 120 counts and previews without a Rust
+allocation after setup. The median on an M1 Pro was 17.43 µs per batch
+across five runs, ranging from 8.42 to 26.81 µs. These times include
+the changes, lookups and result checks. Run it with the projection
+command above.
+
+## Save and replay offline edits
+
+Use [`DurableOutbox`](../crates/rstui-data/src/outbox/durable.rs) with
+a JSON or SQLite `Document`. It keeps one delivery in flight and only
+offers edits in a confirmed checkpoint. Newer arrivals can keep filling
+the queue while earlier edits are being saved or sent.
+
+```rust
+use rstui::prelude::*;
+
+type Edits = DurableOutbox<u64, String>;
+
+enum Msg {
+    Saved(SaveReply),
+    Delivered(DeliveryReply<(), DataError>),
+}
+
+fn next(
+    edits: &mut Edits,
+    online: bool,
+    submit: impl FnOnce(u64, &str) -> Result<(), DataError> + Send + 'static,
+) -> Cmd<Msg> {
+    if edits.dirty() {
+        return edits.save(Msg::Saved);
+    }
+    if online {
+        return edits.deliver(move |job| submit(job.id, &job.value), Msg::Delivered);
+    }
+    Cmd::none()
+}
+```
+
+Supply your own `submit` function. The [runtime test](../crates/rstui-data/tests/durable.rs)
+shows the complete reducer and an in-process receiver. Use the following
+sequence for an application that can go offline.
+
+1. Open `Edits::load(&document, 128)` before drawing or on a worker.
+   The saved capacity applies when reopening a queue. Call `next` at
+   startup and when connectivity returns.
+2. Call `edits.enqueue(id, value)`. Generate a stable unique operation ID.
+   On a duplicate or full queue, `EnqueueError` returns the input to the
+   caller. Keep it available and show the error. On success call `next`.
+3. On `Saved`, pass the reply to `apply_save`. Request another save when
+   the result is `Dirty`. Call `next` on `Clean`. A failed checkpoint pauses
+   delivery. Resolve conflicts before retrying. A busy producer can also
+   call `deliver` when `ready()` reports an already durable edit.
+4. On `Delivered`, use `apply_delivery`. Ignore `None` from late attempts.
+   On `Some(Ok(_))` checkpoint the receipt with `next`. On failure keep the
+   edit and schedule a retry or show a conflict. To release an interrupted
+   attempt use `cancel_delivery`. A request already sent can still succeed.
+5. On exit stop dispatching, release interrupted attempts and wait for
+   `!dirty() && !saving()`. Unsent durable edits are available at restart.
+
+Use a single dispatcher and an idempotent receiver. A crash after remote
+acceptance but before a local checkpoint can replay the same ID. For a
+single atomic snapshot of application state and pending changes, embed
+[`Outbox`](../crates/rstui-data/src/outbox.rs) in your document and control
+the checkpoint sequence manually.
+
+## Group and save a table
+
+```sh
+cargo run --release -p rstui --example traffic
+```
+
+The [traffic app](../crates/rstui/examples/traffic/main.rs) groups 10,000
+generated channels by region and team. Select a header with the arrow
+keys and press **Enter** to fold or expand it. Totals cover all matching
+records, including collapsed rows. The member total counts memberships
+across channels. A person in two channels would count twice.
+
+Use **Left** or **Right** to select a column, **+** or **-** to resize,
+**[** or **]** to move within a pin group, **p** to cycle pinning,
+**h** to hide a detail column and **s** to cycle its sort. Press **q**
+to save, then run the command again. **r** restores the full layout.
+Pass `-- --state PATH` for a separate preferences file.
+
+1. Implement [`CellSource`](../crates/rstui/examples/traffic/source.rs)
+   with stable row IDs. Update its revision when the dataset changes.
+   Run `TableModel::project` on the input when filtering or sorting.
+2. Call [`TableGroups::project`](../crates/rstui-widgets/src/virtual_table/groups.rs)
+   with label columns, summaries and a function mapping each source row
+   and level to a stable group ID. Include the parent path in a subgroup's
+   identity. Keep group IDs disjoint from record IDs. Groups use the first
+   record's label and keep their first-seen order.
+3. Pass `groups.view(&source)` to a second display model with an empty
+   query. Reproject that model after `toggle` or a data change. Use
+   `VirtualTable::sort_indicators` to show the original sort and apply
+   paging on the final display order. For server-side paging, compute
+   global summaries on the server. Local summaries only see loaded rows.
+4. Save [`TableSettings::capture(&model)`](../crates/rstui/src/table_settings.rs)
+   for a regular table. For grouped or server-ordered data use
+   `TableSettings::from_columns(&display.columns, &sort)`. Call `update`
+   to reuse an existing snapshot. Store the result in `Persisted` with
+   JSON or SQLite. The snapshot omits filters, row data and selections.
+   Save `groups.collapsed()` separately if those IDs should survive.
+5. On startup, call `settings.restore(&mut model.columns)` and use its
+   returned sort keys in the input query. Removed IDs are ignored, new
+   columns keep their defaults and widths respect current limits.
+
+The group index uses space proportional to records, groups and summaries.
+Filtering, sorting and regrouping run in the reducer. Collapsing uses the
+existing totals. Drawing requests only the visible cells.
+
+## Browse persistent chat history
+
+```sh
+cargo run --release -p rstui --features sqlite --example history
+cargo run --release -p rstui --features sqlite --example history -- --state /tmp/rstui-history.sqlite3
+```
+
+The [example](../crates/rstui/examples/history/main.rs) seeds three channels
+once, in the same transaction as its initialization marker. The default
+database is `history.sqlite3` in the app state directory. This is a local
+demo. Entered messages stay in the database.
+
+Use **Left** and **Right** to change channels and **Up**, **Down** or
+**Page Up** and **Page Down** to scroll. **[** and **]** fetch adjacent
+pages. **r** jumps to the latest page. Press **Enter** to write a message,
+then **Enter** to commit or **Esc** to discard. **q** waits for an active
+write before quitting. If a write fails, the draft remains available.
+
+[The loader](../crates/rstui-data/src/page_loader.rs) accepts a cursor and
+cancellation token on a worker. Pass the resulting `PageReply` to `apply`
+in `update`. `PageTarget::First` refreshes the window while keeping existing
+items visible. `Before` and `After` can run independently. Duplicate requests
+produce an empty command. Call `clear` before switching channels to discard
+late completions. The example keeps four pages of at most 128 messages each.
+It uses `PageShift::restore` to keep the same message selected across prepends.
+The byte limit also applies to each page. A short page can still have a cursor.
+
+Choose the [SQLite history API](../crates/rstui-data/src/sqlite/history.rs)
+that matches the task.
+
+| Task | Method |
+|---|---|
+| Load the newest messages or follow exclusive cursors | `SqliteStore::history` returns rows in chronological order for either direction. |
+| Persist a batch and its upstream checkpoint atomically | Within `transaction`, use `tx.append_history` and `tx.put`. Propagate errors to roll back both. |
+| Import a sustained stream | Keep a `history_writer()` on a worker. Each `append` reuses a prepared statement and commits a separate batch. |
+| Catch up from a saved position | Keep `tail_history(stream, version, after)` on a reader connection. Start at zero and `drain` a bounded number of rows at a time. Decode borrowed fields inside the handler. |
+| Limit local history | `retain_history(stream, count)` keeps the newest entries of one stream. Zero clears it. |
+
+Sequence numbers belong to the database and can have gaps within a channel.
+A tail advances after each successful callback. Save its `position()` with
+the consumer state. A crash between processing and saving can replay events.
+Choose a retention window long enough for offline readers. Keep callbacks
+short because they hold a read snapshot. SQLite may allocate internally.
+The zero-allocation checks cover Rust allocations for the measured payloads.
+
+## Navigation and scheduling
+
+[`RouteStack`](../crates/rstui-data/src/route.rs) keeps a bounded history
+of typed routes plus each screen's scroll, selection or focus. Update
+`state_mut()` before leaving a screen. Use `try_push` for an unsaved-edit
+guard or a redirect. `back` and `forward` restore the stored state. Retain
+stable IDs and validate them against the current data when restoring.
+
+Use a [`Debounce`](../crates/rstui-data/src/schedule.rs) for replaceable
+search text, `RateLimit` for a request budget, and `Batcher` for ordered
+updates with a size or time threshold. The reducer supplies the clock.
+Schedule the next wakeup with `Cmd::tick` or an app tick subscription.
+
+`rstui::run` starts up to four workers on demand. With no pending work or
+ticks the shell can wait for input. Delayed commands share one deadline
+queue. `rstui::run_pooled` accepts a different worker limit. Queued commands
+can still grow without bound. Use a [prefetch queue](#limit-work-during-fast-scrolling)
+for speculative reads and a bounded feed for high-rate producers. A long-running job or retry delay occupies a worker. Keep queued
+jobs independent, and settle important writes before returning `Cmd::quit()`.
+
+## Verify the app
+
+```sh
+cargo test -p rstui-data --all-features
+cargo test -p rstui --all-features --examples
+cargo run --release -p rstui --example inbox -- --headless
+cargo bench -p rstui --bench apps --features sqlite
+cargo run --release -p rstui --features sqlite --example history -- --bench
+python3 scripts/check-inbox.py --sqlite --http
+```
+
+The HTTP tests use a loopback server. The interactive test verifies the
+initial request, an unchanged response and a changed feed on the timer.
+The history benchmark creates a
+temporary database, writes 200,000 posts in 200 transactions across 10,000
+streams, reopens it and verifies the busiest stream and each channel.
+On an M1 Pro the median of five runs was 156,756 posts/s with batches
+of 1,000. Reading back the busiest 10,000 posts took a median 161 µs per
+page across 79 pages. Storage and transaction size affect both results.
+
+Five release runs with the in-memory terminal on an M1 Pro gave the
+following 400×120 rates. The workload column counts measured frames
+per run. Rendering uses loaded data. Initial I/O and terminal output
+are separate. Each measured run used zero Rust allocation calls.
+
+| Example | Workload | Median fps | Range |
+|---|---:|---:|---:|
+| Inbox, JSON preferences | 1,000 | 2,772 | 1,619–3,648 |
+| Inbox, SQLite preferences | 1,000 | 3,072 | 1,313–3,595 |
+| Grouped traffic table | 1,000 | 3,037 | 1,076–3,338 |
+| SQLite history scrolling | 512 | 4,439 | 3,514–4,503 |
+
+The two inbox modes read the same in-memory rows during navigation.
+Their overlapping ranges illustrate scheduling variability. Use the
+separate history benchmark above to assess disk performance.
+
+The app benchmark checks the examples with the workspace allocator. It
+also measures scrolling a grouped table, changing its column layout,
+inspecting the cache and opening the inbox diagnostics panel.
+The PTY check sends keys to real processes
+at 400×120, reopens their data and verifies the reconstructed screen. Both
+use temporary stores. Headless inbox runs treat explicit state and cache
+paths as read-only. Supplying a state path in headless mode requires an
+existing file. See [testing](testing.md) and [performance](benchmarking.md).

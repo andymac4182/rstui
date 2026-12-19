@@ -81,6 +81,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+mod document;
 use crate::block::Block;
 use crate::diagram_cache::DiagramCache;
 use crate::json_canvas::JsonCanvas;
@@ -88,6 +89,8 @@ use crate::link::Link;
 use crate::markdown_cache::MarkdownCache;
 use crate::mermaid::Mermaid;
 use crate::structurizr::Structurizr;
+use document::Navigation;
+pub use document::{DocumentView, Heading, MarkdownDocument};
 use rstui_core::{Alignment, Buffer, Color, Line, Modifier, Position, Rect, Span, Style, Widget};
 
 /// The styles [`Markdown`] applies to each kind of element.
@@ -218,12 +221,13 @@ pub struct Markdown<'a> {
     source: Cow<'a, str>,
     block: Option<Block<'a>>,
     style: Style,
-    scroll: u16,
+    scroll: usize,
     theme: MarkdownTheme,
     focused_link: Option<usize>,
     diagrams: bool,
     diagram_cache: Option<&'a DiagramCache>,
     cache: Option<&'a MarkdownCache>,
+    opaque: bool,
 }
 
 /// Where a link's label landed on screen, returned by
@@ -253,7 +257,19 @@ impl<'a> Markdown<'a> {
             diagrams: false,
             diagram_cache: None,
             cache: None,
+            opaque: false,
         }
+    }
+
+    /// Own the entire inner rectangle, including blank cells.
+    /// Defaults to `false` so content beneath the widget shows through.
+    /// With a [`MarkdownCache`] or [`RenderCache`](crate::RenderCache)
+    /// this reuses up to one viewport of painted cells (262,144 cells max).
+    /// Supply a background through [`style`](Self::style) or the block.
+    #[must_use]
+    pub fn opaque(mut self, opaque: bool) -> Self {
+        self.opaque = opaque;
+        self
     }
 
     /// Frames the document in `block`; content renders into
@@ -275,7 +291,13 @@ impl<'a> Markdown<'a> {
     /// Skips the first `offset` composed (post-wrap) rows: the vertical scroll
     /// position for a document taller than its area.
     #[must_use]
-    pub fn scroll(mut self, offset: u16) -> Self {
+    pub fn scroll(self, offset: u16) -> Self {
+        self.scroll_rows(usize::from(offset))
+    }
+
+    /// Skip composed rows in a document of any length.
+    #[must_use]
+    pub fn scroll_rows(mut self, offset: usize) -> Self {
         self.scroll = offset;
         self
     }
@@ -402,38 +424,73 @@ impl<'a> Markdown<'a> {
     }
 
     fn cached_lines(&self, width: u16) -> Option<Rc<[Line<'static>]>> {
-        let cache = self.cache?;
+        self.with_cache(width, |_, rows| rows)
+    }
+
+    fn with_cache<R>(
+        &self,
+        width: u16,
+        use_rows: impl FnOnce(&MarkdownCache, Rc<[Line<'static>]>) -> R,
+    ) -> Option<R> {
         if width == 0 {
             return None;
         }
-        Some(cache.resolve(
-            &self.source,
-            width,
-            self.focused_link,
-            self.diagrams,
-            &self.theme,
-            || self.layout_lines(width),
+        let scoped;
+        let cache = match self.cache {
+            Some(cache) => cache,
+            None => {
+                scoped = crate::RenderCache::resource::<MarkdownCache>()?;
+                &scoped
+            }
+        };
+        Some(use_rows(
+            cache,
+            cache.resolve(
+                &self.source,
+                width,
+                self.focused_link,
+                self.diagrams,
+                &self.theme,
+                || self.layout_lines(width),
+            ),
         ))
     }
 
     fn layout_lines(&self, width: u16) -> Vec<Line<'static>> {
+        self.layout(width, &mut Vec::new(), None)
+    }
+
+    fn layout(
+        &self,
+        width: u16,
+        links: &mut Vec<Link<'static>>,
+        navigation: Option<&mut Navigation>,
+    ) -> Vec<Line<'static>> {
         if width == 0 {
             return Vec::new();
         }
         let (defs, src) = collect_defs(self.source.as_ref());
-        let mut links = Vec::new();
-        let blocks = blocks_into(&src, &mut links, self.focused_link, &self.theme, &defs);
+        let blocks = blocks_into(&src, links, self.focused_link, &self.theme, &defs);
         let mut rows = Vec::new();
+        let mut context = LayoutContext {
+            theme: &self.theme,
+            diagrams: self.diagrams,
+            cache: self.diagram_cache,
+            navigation,
+        };
         layout_blocks(
             &blocks,
             width as usize,
-            &self.theme,
             true,
-            self.diagrams,
-            self.diagram_cache,
+            &mut context,
+            (0, 0),
             &mut rows,
         );
         rows
+    }
+
+    fn inner(&self, area: Rect) -> Rect {
+        self.block.as_ref().map_or(area, |b| b.inner(area))
     }
 
     /// The document's links, in reading order — the activation registry.
@@ -449,78 +506,17 @@ impl<'a> Markdown<'a> {
         document_links(self.source.as_ref())
     }
 
-    /// The screen rectangles every link label occupies when this widget is
-    /// rendered into `area` (same block/scroll/width as
-    /// [`render`](Widget::render)) — the geometry half of clickable links.
-    ///
-    /// Deterministic and side-effect-free: it renders into a scratch buffer
-    /// twice with the link style toggled, so the cells that differ are exactly
-    /// the link-label cells (no other theme element sets `REVERSED`, and the
-    /// widget applies the link style only to labels). Those cells are then
-    /// segmented in [`links`](Self::links) order by each label's char length,
-    /// so a soft-wrapped label keeps one `index` across its rows and two
-    /// back-to-back links split at the right boundary. (Edge: a label with a
-    /// space at the exact wrap column loses that trimmed space from its
-    /// measured width — a rare under-measure, never a panic.)
+    /// Link rectangles in screen coordinates with the same block, width
+    /// and scroll as rendering. Use a prepared document for repeated queries.
     #[must_use]
     pub fn link_regions(&self, area: Rect) -> Vec<LinkRegion> {
-        let links = self.links();
-        if area.is_empty() || links.is_empty() {
+        let inner = self.inner(area);
+        if inner.is_empty() {
             return Vec::new();
         }
-        let probe = |reversed: bool| -> Buffer {
-            let mut md = self.clone();
-            let mark = if reversed {
-                Style::new().add_modifier(Modifier::REVERSED)
-            } else {
-                Style::new()
-            };
-            md.theme.link = mark;
-            md.theme.link_focused = mark;
-            let mut buf = Buffer::empty(area);
-            md.render(area, &mut buf);
-            buf
-        };
-        let plain = probe(false);
-        let marked = probe(true);
-        let key =
-            |buf: &Buffer, p: Position| buf.get(p).map(|c| (c.symbol, c.fg, c.bg, c.modifier));
-        let is_link = |p: Position| key(&plain, p) != key(&marked, p);
-
-        let label_len: Vec<usize> = links.iter().map(Link::width).collect();
-        let mut cursor = 0usize;
-        let mut remaining = label_len.first().copied().unwrap_or(0);
-        let mut out = Vec::new();
-        for y in area.top()..area.bottom() {
-            let mut x = area.left();
-            while x < area.right() {
-                if !is_link(Position::new(x, y)) {
-                    x += 1;
-                    continue;
-                }
-                while cursor < links.len() && remaining == 0 {
-                    cursor += 1;
-                    remaining = label_len.get(cursor).copied().unwrap_or(0);
-                }
-                if cursor >= links.len() {
-                    break;
-                }
-                let start = x;
-                while x < area.right() && remaining > 0 && is_link(Position::new(x, y)) {
-                    remaining -= 1;
-                    x += 1;
-                }
-                out.push(LinkRegion {
-                    index: cursor,
-                    rect: Rect::new(start, y, x - start, 1),
-                });
-                if remaining == 0 {
-                    cursor += 1;
-                    remaining = label_len.get(cursor).copied().unwrap_or(0);
-                }
-            }
-        }
-        out
+        self.prepare(inner.width)
+            .link_regions(inner, self.scroll)
+            .collect()
     }
 
     /// The registry index of the link whose label covers `position` (screen
@@ -533,10 +529,12 @@ impl<'a> Markdown<'a> {
     /// (no caller-side index/`links()` desync).
     #[must_use]
     pub fn link_at(&self, position: Position, area: Rect) -> Option<usize> {
-        self.link_regions(area).into_iter().find_map(|r| {
-            let in_x = position.x >= r.rect.x && position.x < r.rect.x.saturating_add(r.rect.width);
-            (in_x && position.y == r.rect.y).then_some(r.index)
-        })
+        let inner = self.inner(area);
+        if !inner.contains(position) {
+            return None;
+        }
+        self.prepare(inner.width)
+            .link_at(position, inner, self.scroll)
     }
 
     /// Resolve a click `position` straight to the
@@ -565,8 +563,13 @@ impl<'a> Markdown<'a> {
         position: Position,
         area: Rect,
     ) -> Option<crate::link::LinkActivation> {
-        let index = self.link_at(position, area)?;
-        self.links().get(index).map(|link| link.activate(index))
+        let inner = self.inner(area);
+        if !inner.contains(position) {
+            return None;
+        }
+        let doc = self.prepare(inner.width);
+        let index = doc.link_at(position, inner, self.scroll)?;
+        Some(doc.links()[index].activate(index))
     }
 }
 
@@ -575,21 +578,50 @@ impl Widget for Markdown<'_> {
         if area.is_empty() {
             return;
         }
-        let inner = match &self.block {
-            Some(b) => b.inner(area),
-            None => area,
-        };
+        let inner = self.inner(area);
         if let Some(b) = &self.block {
-            b.render_ref(area, buf);
+            if self.opaque {
+                b.render_around(area, inner, buf);
+            } else {
+                b.render_ref(area, buf);
+            }
         }
         if inner.is_empty() {
             return;
         }
-        buf.set_style(inner, self.style);
+        if self.opaque {
+            let mut base = rstui_core::Cell::EMPTY;
+            if let Some(block) = &self.block {
+                base.apply_style(block.fill_style());
+            }
+            base.apply_style(self.style);
+            if self
+                .with_cache(inner.width, |cache, rows| {
+                    cache.window.paint(&rows, self.scroll, inner, buf, base)
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let clip = inner.intersection(buf.area());
+            for y in clip.top()..clip.bottom() {
+                buf.row_slice_mut(y, clip.left()..clip.right()).fill(base);
+            }
+        }
+        // A block already filled its whole interior. Apply any extra
+        // base patch exactly once, including padding below the final line.
+        if !self.opaque
+            && self
+                .block
+                .as_ref()
+                .is_none_or(|b| b.fill_style() != self.style)
+        {
+            buf.set_style(inner, self.style);
+        }
 
         if self.is_plain_row(inner.width) {
             if self.scroll == 0 {
-                Line::render_spans(&[Span::raw(self.source.as_ref())], inner, buf, self.style);
+                Line::render_spans(&[Span::raw(self.source.as_ref())], inner, buf, Style::new());
             }
             return;
         }
@@ -602,16 +634,18 @@ impl Widget for Markdown<'_> {
                 &fresh
             }
         };
-        for (i, line) in rows
-            .iter()
-            .skip(self.scroll as usize)
-            .take(inner.height as usize)
-            .enumerate()
-        {
-            // Each composed line inherits the widget base beneath its own
-            // (theme-derived) style — the same patch cascade Text uses.
-            let row = Rect::new(inner.x, inner.y.saturating_add(i as u16), inner.width, 1);
-            line.render_with_style(row, buf, self.style);
+        paint_rows(rows, self.scroll, inner, buf);
+    }
+}
+
+fn paint_rows(rows: &[Line<'_>], scroll: usize, area: Rect, buf: &mut Buffer) {
+    let top = area.top().max(buf.area().top());
+    let bottom = area.bottom().min(buf.area().bottom());
+    let first = scroll.saturating_add(usize::from(top - area.top()));
+    if let Some(visible) = rows.get(first..) {
+        for (y, line) in (top..bottom).zip(visible) {
+            let row = Rect::new(area.x, y, area.width, 1);
+            line.render_with_style(row, buf, Style::new());
         }
     }
 }
@@ -626,9 +660,9 @@ impl Widget for Markdown<'_> {
 enum MdBlock {
     Heading {
         level: u8,
-        spans: Vec<Span<'static>>,
+        spans: Inline,
     },
-    Paragraph(Vec<Span<'static>>),
+    Paragraph(Inline),
     Code {
         lines: Vec<String>,
         /// The fenced info string's first word (the language), or empty for
@@ -648,8 +682,8 @@ enum MdBlock {
     /// header row, then body rows. Each cell is already inline-parsed spans.
     Table {
         aligns: Vec<Alignment>,
-        header: Vec<Vec<Span<'static>>>,
-        rows: Vec<Vec<Vec<Span<'static>>>>,
+        header: Vec<Inline>,
+        rows: Vec<Vec<Inline>>,
     },
     Rule,
 }
@@ -689,7 +723,7 @@ fn inline(
     focused: Option<usize>,
     theme: &MarkdownTheme,
     defs: &LinkDefs,
-) -> Vec<Span<'static>> {
+) -> Inline {
     let (spans, mut found) = inline_spans_and_links(text, links.len(), focused, theme, defs);
     links.append(&mut found);
     spans
@@ -1216,6 +1250,7 @@ enum InlineTok {
         label: String,
         href: String,
         focused: bool,
+        index: Option<usize>,
     },
     /// A resolved `![alt](src)` image. Terminals can't show the bitmap, so the
     /// `alt` text is rendered (styled) in its place; `src` is intentionally
@@ -1234,7 +1269,9 @@ enum InlineTok {
 /// Plain-text + default-theme inline parse: used to derive a link's registry
 /// label (markup stripped) and by the inline unit tests.
 fn parse_inline(text: &str) -> Vec<Span<'static>> {
-    inline_spans_and_links(text, 0, None, &MarkdownTheme::default(), &LinkDefs::new()).0
+    inline_spans_and_links(text, 0, None, &MarkdownTheme::default(), &LinkDefs::new())
+        .0
+        .spans
 }
 
 /// Like [`parse_inline`] but also returns the links it contains, in order,
@@ -1248,7 +1285,7 @@ fn inline_spans_and_links(
     focused: Option<usize>,
     theme: &MarkdownTheme,
     defs: &LinkDefs,
-) -> (Vec<Span<'static>>, Vec<Link<'static>>) {
+) -> (Inline, Vec<Link<'static>>) {
     let resolved = resolve_refs(text, defs);
     let prepared = prepare_html(&resolved);
     let mut toks = lex_inline(&prepared);
@@ -1258,8 +1295,10 @@ fn inline_spans_and_links(
             label,
             href,
             focused: is_focused,
+            index,
         } = t
         {
+            *index = Some(base + links.len());
             let plain: String = parse_inline(label)
                 .iter()
                 .map(|s| s.content.as_ref())
@@ -1270,9 +1309,9 @@ fn inline_spans_and_links(
             links.push(Link::new(plain, href.clone()));
         }
     }
-    let mut out = Vec::new();
+    let mut out = Inline::default();
     render_toks(&toks, Style::new(), theme, &mut out);
-    (coalesce(out), links)
+    (out, links)
 }
 
 /// Document-scoped link reference definitions: a normalised label → its
@@ -1698,6 +1737,7 @@ fn lex_inline(text: &str) -> Vec<InlineTok> {
                     label,
                     href,
                     focused: false,
+                    index: None,
                 });
                 i = next;
                 continue;
@@ -1714,6 +1754,7 @@ fn lex_inline(text: &str) -> Vec<InlineTok> {
                     label: target,
                     href,
                     focused: false,
+                    index: None,
                 });
                 i = next;
                 continue;
@@ -1866,12 +1907,7 @@ fn trim_code_span(s: &str) -> String {
 /// Finds the first balanced delimiter pair, emits the literal text before it,
 /// recurses into the emphasised inner slice with the patched style, then
 /// recurses over the remainder so trailing emphasis is handled too.
-fn render_toks(
-    toks: &[InlineTok],
-    base: Style,
-    theme: &MarkdownTheme,
-    out: &mut Vec<Span<'static>>,
-) {
+fn render_toks(toks: &[InlineTok], base: Style, theme: &MarkdownTheme, out: &mut Inline) {
     if let Some((open, need, close, _)) = find_emph_tok(toks) {
         emit_literal(&toks[..open], base, theme, out);
         let style = match need {
@@ -1888,12 +1924,7 @@ fn render_toks(
 
 /// Emits a delimiter-free token slice as styled spans: literals (and inert
 /// stray delimiters) become text under `base`; a code token is its own span.
-fn emit_literal(
-    toks: &[InlineTok],
-    base: Style,
-    theme: &MarkdownTheme,
-    out: &mut Vec<Span<'static>>,
-) {
+fn emit_literal(toks: &[InlineTok], base: Style, theme: &MarkdownTheme, out: &mut Inline) {
     let mut buf = String::new();
     for t in toks {
         match t {
@@ -1904,7 +1935,12 @@ fn emit_literal(
                 }
                 out.push(Span::styled(s.clone(), base.patch(theme.code)));
             }
-            InlineTok::Link { label, focused, .. } => {
+            InlineTok::Link {
+                label,
+                focused,
+                index,
+                ..
+            } => {
                 if !buf.is_empty() {
                     out.push(Span::styled(std::mem::take(&mut buf), base));
                 }
@@ -1918,7 +1954,14 @@ fn emit_literal(
                     base.patch(theme.link)
                 };
                 let inner = lex_inline(label);
+                let start = out.len;
                 render_toks(&inner, link_style, theme, out);
+                if let Some(index) = index {
+                    out.links.push(InlineLink {
+                        index: *index,
+                        cells: start..out.len,
+                    });
+                }
             }
             InlineTok::Image { alt } => {
                 if !buf.is_empty() {
@@ -2001,27 +2044,50 @@ fn find_close_tok(toks: &[InlineTok], from: usize, c: char, need: usize) -> Opti
     None
 }
 
-/// Merges adjacent spans that share a style so output is compact and snapshot
-/// diffs stay readable.
-fn coalesce(spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
-    let mut out: Vec<Span<'static>> = Vec::with_capacity(spans.len());
-    for s in spans {
+// Track source cell ranges separately from styling. Adjacent links can
+// share the same style, and wrapping can discard a space inside a label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InlineLink {
+    index: usize,
+    cells: std::ops::Range<usize>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Inline {
+    spans: Vec<Span<'static>>,
+    links: Vec<InlineLink>,
+    len: usize,
+}
+
+impl Inline {
+    fn push(&mut self, s: Span<'static>) {
         if s.content.is_empty() {
-            continue;
+            return;
         }
-        match out.last_mut() {
-            Some(last) if last.style == s.style => {
-                last.content.to_mut().push_str(&s.content);
-            }
-            _ => out.push(s),
+        self.len += s.content.chars().count();
+        match self.spans.last_mut() {
+            Some(last) if last.style == s.style => last.content.to_mut().push_str(&s.content),
+            _ => self.spans.push(s),
         }
     }
-    out
+    #[cfg(test)]
+    fn plain(text: &'static str) -> Self {
+        let mut inline = Self::default();
+        inline.push(Span::raw(text));
+        inline
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------
+
+struct LayoutContext<'a> {
+    theme: &'a MarkdownTheme,
+    diagrams: bool,
+    cache: Option<&'a DiagramCache>,
+    navigation: Option<&'a mut Navigation>,
+}
 
 /// Appends the display rows for `blocks` (a content area `width` wide) to
 /// `out`. When `spacing` is set, a blank spacer row separates adjacent blocks
@@ -2032,12 +2098,15 @@ fn coalesce(spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
 fn layout_blocks(
     blocks: &[MdBlock],
     width: usize,
-    theme: &MarkdownTheme,
     spacing: bool,
-    diagrams: bool,
-    cache: Option<&DiagramCache>,
+    context: &mut LayoutContext<'_>,
+    origin: (usize, usize),
     out: &mut Vec<Line<'static>>,
 ) {
+    let theme = context.theme;
+    let diagrams = context.diagrams;
+    let cache = context.cache;
+    let (x, y) = origin;
     for (idx, block) in blocks.iter().enumerate() {
         if spacing && idx > 0 {
             out.push(Line::default());
@@ -2045,15 +2114,21 @@ fn layout_blocks(
         match block {
             MdBlock::Heading { level, spans } => {
                 let color = theme.heading_color(*level);
+                if let Some(nav) = context.navigation.as_deref_mut() {
+                    nav.heading(*level, spans, y + out.len());
+                }
                 let styled = spans
+                    .spans
                     .iter()
                     .map(|s| {
                         Span::styled(s.content.clone(), s.style.patch(theme.heading).fg(color))
                     })
                     .collect::<Vec<_>>();
-                wrap_spans(&styled, width, &[], out);
+                wrap_spans(&styled, spans, width, context, origin, out);
             }
-            MdBlock::Paragraph(spans) => wrap_spans(spans, width, &[], out),
+            MdBlock::Paragraph(spans) => {
+                wrap_spans(&spans.spans, spans, width, context, origin, out)
+            }
             MdBlock::Code { lines, lang } => {
                 // Opt-in: a ```mermaid / ```structurizr / ```canvas fence is
                 // the diagram it describes, rasterised into the document flow
@@ -2092,10 +2167,9 @@ fn layout_blocks(
                 layout_blocks(
                     inner,
                     width.saturating_sub(rail_w),
-                    theme,
                     spacing,
-                    diagrams,
-                    cache,
+                    context,
+                    (x + 2, y + out.len()),
                     &mut sub,
                 );
                 for line in sub {
@@ -2116,7 +2190,7 @@ fn layout_blocks(
                         out.push(Line::default());
                     }
                     let label = if *ordered {
-                        format!("{}. ", start + n as u64)
+                        format!("{}. ", start.saturating_add(n as u64))
                     } else {
                         "• ".to_owned()
                     };
@@ -2127,10 +2201,9 @@ fn layout_blocks(
                     layout_blocks(
                         item,
                         width.saturating_sub(label.chars().count()),
-                        theme,
                         *loose,
-                        diagrams,
-                        cache,
+                        context,
+                        (x + label.chars().count(), y + out.len()),
                         &mut sub,
                     );
                     for (k, line) in sub.into_iter().enumerate() {
@@ -2145,7 +2218,7 @@ fn layout_blocks(
                 aligns,
                 header,
                 rows,
-            } => layout_table(aligns, header, rows, width, theme, out),
+            } => layout_table(aligns, header, rows, width, context, origin, out),
             MdBlock::Rule => {
                 out.push(Line::from(Span::styled("─".repeat(width), theme.rule)));
             }
@@ -2489,13 +2562,9 @@ fn clip_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
 }
 
 /// The display width of a cell: the `char` count across its spans.
-fn cell_width(spans: &[Span<'static>]) -> usize {
-    spans.iter().map(|s| s.content.chars().count()).sum()
-}
-
 /// Clips/pads a cell's spans to exactly `colw` columns under `align`. Padding
 /// is unstyled spaces so only the text carries the cell's own styling.
-fn fit_cell(spans: &[Span<'static>], colw: usize, align: Alignment) -> Vec<Span<'static>> {
+fn fit_cell(spans: &[Span<'static>], colw: usize, align: Alignment) -> (Vec<Span<'static>>, usize) {
     let mut cells: Vec<(char, Style)> = spans
         .iter()
         .flat_map(|s| s.content.chars().map(|c| (c, s.style)))
@@ -2511,7 +2580,7 @@ fn fit_cell(spans: &[Span<'static>], colw: usize, align: Alignment) -> Vec<Span<
     row.extend((0..left).map(|_| (' ', Style::new())));
     row.extend(cells);
     row.extend((0..right).map(|_| (' ', Style::new())));
-    group_cells(&row)
+    (group_cells(&row), left)
 }
 
 /// Renders a parsed table as a width-fitted box-drawing grid. Column widths
@@ -2520,12 +2589,14 @@ fn fit_cell(spans: &[Span<'static>], colw: usize, align: Alignment) -> Vec<Span<
 /// table is left at its natural size rather than stretched.
 fn layout_table(
     aligns: &[Alignment],
-    header: &[Vec<Span<'static>>],
-    rows: &[Vec<Vec<Span<'static>>>],
+    header: &[Inline],
+    rows: &[Vec<Inline>],
     width: usize,
-    theme: &MarkdownTheme,
+    context: &mut LayoutContext<'_>,
+    origin: (usize, usize),
     out: &mut Vec<Line<'static>>,
 ) {
+    let theme = context.theme;
     let ncols = aligns.len();
     // Each column costs colw + 2 padding spaces; plus one vertical rule
     // between/around columns (ncols + 1). Too narrow for even 1-wide columns:
@@ -2536,9 +2607,9 @@ fn layout_table(
     }
     let mut colw: Vec<usize> = (0..ncols)
         .map(|c| {
-            let h = cell_width(&header[c]);
+            let h = header[c].len;
             rows.iter()
-                .map(|r| cell_width(&r[c]))
+                .map(|r| r[c].len)
                 .chain([h])
                 .max()
                 .unwrap_or(1)
@@ -2569,19 +2640,26 @@ fn layout_table(
         }
         Line::from(Span::styled(s, theme.rule))
     };
-    let content_row = |cells: &[Vec<Span<'static>>], header: bool| -> Line<'static> {
+    let mut content_row = |cells: &[Inline], header: bool, row: usize| -> Line<'static> {
         let mut spans = Vec::new();
+        let mut x = origin.0 + 2;
         for c in 0..ncols {
             spans.push(Span::styled("│ ", theme.rule));
             let styled: Vec<Span<'static>> = if header {
                 cells[c]
+                    .spans
                     .iter()
                     .map(|s| Span::styled(s.content.clone(), s.style.patch(theme.strong)))
                     .collect()
             } else {
-                cells[c].clone()
+                cells[c].spans.clone()
             };
-            spans.extend(fit_cell(&styled, colw[c], aligns[c]));
+            let (parts, left) = fit_cell(&styled, colw[c], aligns[c]);
+            if let Some(nav) = context.navigation.as_deref_mut() {
+                nav.include(&cells[c], 0..colw[c], origin.1 + row, x + left);
+            }
+            x += colw[c] + 3;
+            spans.extend(parts);
             spans.push(Span::styled(" ", theme.rule));
         }
         spans.push(Span::styled("│", theme.rule));
@@ -2589,10 +2667,10 @@ fn layout_table(
     };
 
     out.push(rule('┌', '┬', '┐'));
-    out.push(content_row(header, true));
+    out.push(content_row(header, true, out.len()));
     out.push(rule('├', '┼', '┤'));
     for r in rows {
-        out.push(content_row(r, false));
+        out.push(content_row(r, false, out.len()));
     }
     out.push(rule('└', '┴', '┘'));
 }
@@ -2606,8 +2684,10 @@ fn layout_table(
 /// blank line just as a blank source line does.
 fn wrap_spans(
     spans: &[Span<'static>],
+    source: &Inline,
     width: usize,
-    prefix: &[Span<'static>],
+    context: &mut LayoutContext<'_>,
+    origin: (usize, usize),
     out: &mut Vec<Line<'static>>,
 ) {
     let avail = width.max(1);
@@ -2618,31 +2698,27 @@ fn wrap_spans(
     let mut start = 0;
     for idx in 0..=cells.len() {
         if idx == cells.len() || cells[idx].0 == '\n' {
-            wrap_segment(&cells[start..idx], avail, prefix, out);
+            wrap_segment(&cells[start..idx], avail, |a, b| {
+                let range = (start + a)..(start + b);
+                if let Some(nav) = context.navigation.as_deref_mut() {
+                    nav.include(source, range.clone(), origin.1 + out.len(), origin.0);
+                }
+                out.push(Line::from(group_cells(&cells[range])));
+            });
             start = idx + 1;
         }
     }
 }
 
-/// Word-wraps one hard-break-free cell run, appending its rows. An empty run
-/// still yields one (prefix-only) row.
-fn wrap_segment(
-    cells: &[(char, Style)],
-    avail: usize,
-    prefix: &[Span<'static>],
-    out: &mut Vec<Line<'static>>,
-) {
-    // Each row is a contiguous slice of the input. Leading whitespace
-    // and a wrap-point separator can be skipped without copying a token.
+/// Emit the visible ranges of each wrapped row, excluding trimmed whitespace.
+fn wrap_segment(cells: &[(char, Style)], avail: usize, mut emit: impl FnMut(usize, usize)) {
     let mut start = 0;
     let mut end = 0;
-    let flush = |start: usize, mut end: usize, out: &mut Vec<Line<'static>>| {
+    let mut flush = |start: usize, mut end: usize| {
         while end > start && cells[end - 1].0.is_whitespace() {
             end -= 1;
         }
-        let mut spans = prefix.to_vec();
-        append_groups(&mut spans, &cells[start..end]);
-        out.push(Line::from(spans));
+        emit(start, end);
     };
     for token in cells.chunk_by(|a, b| a.0.is_whitespace() == b.0.is_whitespace()) {
         let ws = token[0].0.is_whitespace();
@@ -2652,7 +2728,7 @@ fn wrap_segment(
             continue;
         }
         if end - start + token.len() > avail && (ws || token.len() <= avail) {
-            flush(start, end, out);
+            flush(start, end);
             start = end;
             if ws {
                 start += token.len();
@@ -2660,11 +2736,11 @@ fn wrap_segment(
         }
         end += token.len();
         while end - start > avail {
-            flush(start, start + avail, out);
+            flush(start, start + avail);
             start += avail;
         }
     }
-    flush(start, end, out);
+    flush(start, end);
 }
 
 /// Groups consecutive equal-style cells back into spans.
@@ -2740,7 +2816,7 @@ mod tests {
             blocks,
             vec![MdBlock::Heading {
                 level: 2,
-                spans: vec![Span::raw("Hello")],
+                spans: Inline::plain("Hello"),
             }]
         );
         let mut buf = Buffer::empty(Rect::new(0, 0, 5, 1));
@@ -2758,7 +2834,7 @@ mod tests {
             blocks,
             vec![MdBlock::Heading {
                 level: 1,
-                spans: vec![Span::raw("Title")],
+                spans: Inline::plain("Title"),
             }]
         );
     }
@@ -3243,14 +3319,14 @@ mod tests {
             parse_blocks("Big Title\n==="),
             vec![MdBlock::Heading {
                 level: 1,
-                spans: vec![Span::raw("Big Title")]
+                spans: Inline::plain("Big Title")
             }]
         );
         assert_eq!(
             parse_blocks("A Sub\n-----"),
             vec![MdBlock::Heading {
                 level: 2,
-                spans: vec![Span::raw("A Sub")]
+                spans: Inline::plain("A Sub")
             }]
         );
     }
@@ -3262,7 +3338,7 @@ mod tests {
             parse_blocks("para\n---"),
             vec![MdBlock::Heading {
                 level: 2,
-                spans: vec![Span::raw("para")]
+                spans: Inline::plain("para")
             }]
         );
         // …but a standalone `---` (no preceding paragraph) is still a rule.
@@ -3270,7 +3346,7 @@ mod tests {
         // And a blank line between text and `---` breaks the setext link.
         assert_eq!(
             parse_blocks("para\n\n---"),
-            vec![MdBlock::Paragraph(vec![Span::raw("para")]), MdBlock::Rule]
+            vec![MdBlock::Paragraph(Inline::plain("para")), MdBlock::Rule]
         );
     }
 

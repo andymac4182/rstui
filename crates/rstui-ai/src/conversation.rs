@@ -48,7 +48,7 @@
 //! clips/no-ops (the [`Gauge`](rstui_widgets::Gauge) totality rule).
 
 use rstui_core::scroll::ScrollState;
-use rstui_core::{Buffer, Color, Line, Rect, Style, Widget};
+use rstui_core::{Buffer, Color, Rect, Style, Widget};
 
 use crate::conversation_cache::ConversationCache;
 use crate::message::{Message, message_body_markdown, role_label};
@@ -78,7 +78,7 @@ pub fn messages_to_markdown(messages: &[UiMessage]) -> String {
 }
 
 /// One row between consecutive turns (the ai-elements `gap-8`).
-const TURN_GAP: u16 = 1;
+pub(crate) const TURN_GAP: u16 = 1;
 
 /// An auto-stick-to-bottom transcript of `&[UiMessage]`, a pure
 /// projection of the slice plus a caller-owned [`ScrollState`] (`row`
@@ -108,6 +108,7 @@ pub struct Conversation<'a> {
     style: Style,
     empty_text: &'a str,
     cache: Option<&'a ConversationCache>,
+    history: Option<&'a crate::Transcript>,
 }
 
 impl<'a> Conversation<'a> {
@@ -121,6 +122,14 @@ impl<'a> Conversation<'a> {
             style: Style::new(),
             empty_text: "No messages yet",
             cache: None,
+            history: None,
+        }
+    }
+
+    pub(crate) fn indexed(history: &'a crate::Transcript, scroll: &'a ScrollState) -> Self {
+        Self {
+            history: Some(history),
+            ..Self::new(history.messages(), scroll)
         }
     }
 
@@ -148,20 +157,30 @@ impl<'a> Conversation<'a> {
         self
     }
 
-    /// The total content height in rows at `width`: every turn's
-    /// [`Message::height`] plus a one-row gap between turns. The
-    /// `content_len` the caller passes to [`ScrollState`] (a pure
-    /// measurement; saturates at [`u16::MAX`]).
+    /// Content height, saturated for compatibility with terminal dimensions.
+    /// Use [`Self::content_len`] for scroll positions in long histories.
     #[must_use]
     pub fn content_rows(&self, width: u16) -> u16 {
-        let mut rows: u32 = 0;
-        for (i, message) in self.messages.iter().enumerate() {
-            if i > 0 {
-                rows += u32::from(TURN_GAP);
-            }
-            rows += u32::from(Message::new(message).cache_opt(self.cache).height(width));
+        u16::try_from(self.content_len(width)).unwrap_or(u16::MAX)
+    }
+
+    /// Total content length in logical rows. A prepared [`crate::Transcript`]
+    /// supplies this in constant time at its measured width.
+    #[must_use]
+    pub fn content_len(&self, width: u16) -> usize {
+        if let Some(history) = self.history.filter(|t| t.width() == width) {
+            return history.content_len();
         }
-        u16::try_from(rows).unwrap_or(u16::MAX)
+        let gaps = self
+            .messages
+            .len()
+            .saturating_sub(1)
+            .saturating_mul(usize::from(TURN_GAP));
+        self.messages.iter().fold(gaps, |total, m| {
+            total.saturating_add(usize::from(
+                Message::new(m).cache_opt(self.cache).height(width),
+            ))
+        })
     }
 
     /// Whether the offset is at the last full window — i.e. the newest
@@ -171,7 +190,7 @@ impl<'a> Conversation<'a> {
     #[must_use]
     pub fn is_at_bottom(&self, area: Rect) -> bool {
         self.scroll
-            .at_end(self.content_rows(area.width) as usize, area.height as usize)
+            .at_end(self.content_len(area.width), area.height as usize)
     }
 
     /// The starting row of every turn at `width` (a prefix sum over
@@ -204,14 +223,25 @@ impl Widget for Conversation<'_> {
         // Empty state: the centred ai-elements `ConversationEmptyState`.
         if self.messages.is_empty() {
             let y = area.top() + area.height / 2;
-            let line =
-                Line::styled(self.empty_text.to_owned(), base.fg(Color::DarkGray)).centered();
-            line.render(Rect::new(area.left(), y, area.width, 1), buf);
+            let row = Rect::new(area.left(), y, area.width, 1);
+            let style = base.fg(Color::DarkGray);
+            buf.set_style(row, style);
+            rstui_widgets::Paragraph::render_runs(
+                std::iter::once((self.empty_text, style)),
+                rstui_core::Alignment::Center,
+                None,
+                row,
+                buf,
+            );
             return;
         }
 
         let width = area.width;
         let offset = self.scroll.offset();
+        if let Some(history) = self.history.filter(|t| t.width() == width) {
+            history.render_visible(offset, area, buf, base);
+            return;
+        }
         let view_top = offset;
         let view_bottom = offset.saturating_add(area.height as usize);
         let mut next = 0usize;

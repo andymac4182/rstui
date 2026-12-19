@@ -21,7 +21,8 @@
 //! shape degrades to its raw text, and a source with no nodes at all renders
 //! the shared honest [`super::diagram_placeholder`] rather than panicking.
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
@@ -316,7 +317,13 @@ impl Layouter<'_> {
 /// per leaf, draws every node as a shaped box, then joins each parent to its
 /// children with `├`/`└`/`│` connectors before a single centred blit. An
 /// empty/header-only source falls back to the shared placeholder.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let nodes = parse(src);
     if nodes.is_empty() {
         super::diagram_placeholder("mindmap", "no nodes", area, buf, base, theme);
@@ -463,7 +470,7 @@ mod tests {
     /// the glyphs as one newline-terminated line per row (the shared mermaid
     /// snapshot idiom).
     fn lines(src: &str, w: u16, h: u16) -> String {
-        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        let mut buf = rstui_core::Buffer::empty(Rect::new(0, 0, w, h));
         render(
             src,
             buf.area(),

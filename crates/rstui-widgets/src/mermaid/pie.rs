@@ -25,7 +25,8 @@
 //! shared honest placeholder. Percentages are computed in fixed-point tenths
 //! and rounded half-up so a snapshot is deterministic.
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
@@ -175,7 +176,13 @@ fn fmt_tenths(t: u64) -> String {
 /// form `▇ Label …… 42.5 (35.0%)`, the bar column width-proportional to the
 /// share; finally a `total N` line. Percentages are integer tenths summing
 /// deterministically. Empty or unparseable input draws the shared placeholder.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let mut pie = parse(src);
     if pie.slices.is_empty() {
         super::diagram_placeholder("pie", "no slices", area, buf, base, theme);
@@ -303,7 +310,7 @@ mod tests {
     /// Renders `widget` into a fresh `w`×`h` buffer; returns its glyphs as one
     /// newline-terminated line per row (the shared mermaid snapshot idiom).
     fn lines(src: &str, w: u16, h: u16) -> String {
-        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        let mut buf = rstui_core::Buffer::empty(Rect::new(0, 0, w, h));
         Mermaid::new(src).render(buf.area(), &mut buf);
         let mut out = String::new();
         for y in 0..h {

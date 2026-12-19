@@ -7,6 +7,7 @@
 //! sample — driving the app *is* the demo of the chrome.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::fmt::Write;
 
 use rstui_core::{Constraint, Line, Modifier, Position, Rect, Style, TextEdit, stylize::Stylize};
@@ -20,6 +21,22 @@ use rstui_widgets::{
 use crate::keymap;
 use crate::screens::Screen;
 use crate::{KitchenSink, Overlay, Pane};
+
+/// Prepare only the currently open overlay. Input, theme changes and
+/// keymap edits invalidate these labels. Clock ticks can borrow them.
+#[derive(Debug, Default)]
+pub(crate) struct OverlayLabels {
+    help: OnceCell<Vec<HelpEntry<'static>>>,
+    drawer: OnceCell<DrawerLabels>,
+    leader: OnceCell<Vec<(Cow<'static, str>, Line<'static>)>>,
+}
+
+#[derive(Debug)]
+struct DrawerLabels {
+    header: Line<'static>,
+    footer: Line<'static>,
+    rows: Vec<KeymapRow<'static>>,
+}
 
 /// Split a `keys_for` display string into [`KeymapView`] caps:
 /// `"⌘K / :"` → `["⌘K", ":"]`; the unbound sentinel `"—"` → `[]` (so the
@@ -41,20 +58,25 @@ const RAW_HELP: &[(&str, &str)] = &[
     ("Ctrl+T", "theme picker (browse + preview live)"),
 ];
 
-/// The screen indices whose label or title contains `query`
-/// (case-insensitive). The command palette is a pure projection of this.
-pub(crate) fn palette_matches(query: &TextEdit) -> Vec<usize> {
-    let q = query.value().to_lowercase();
-    Screen::ALL
+/// Prefer an exact label over an earlier title containing the same word.
+/// Screen labels and the alphabetic part of each title are ASCII. Matching
+/// bytes preserves punctuation and icons without allocating lowercase copies.
+pub(crate) fn palette_matches(query: &TextEdit) -> impl Iterator<Item = usize> + '_ {
+    let q = query.value().as_bytes();
+    let exact = Screen::ALL
         .iter()
-        .enumerate()
-        .filter(|(_, s)| {
-            q.is_empty()
-                || s.label().to_lowercase().contains(&q)
-                || s.title().to_lowercase().contains(&q)
-        })
-        .map(|(i, _)| i)
-        .collect()
+        .position(|s| s.label().as_bytes().eq_ignore_ascii_case(q));
+    let contains = move |s: &str| {
+        q.is_empty()
+            || s.as_bytes()
+                .windows(q.len())
+                .any(|part| part.eq_ignore_ascii_case(q))
+    };
+    exact
+        .into_iter()
+        .chain(Screen::ALL.iter().enumerate().filter_map(move |(i, s)| {
+            (Some(i) != exact && (contains(s.label()) || contains(s.title()))).then_some(i)
+        }))
 }
 
 /// The title bar: brand on the left, the active screen title centred, the
@@ -64,15 +86,39 @@ pub(crate) fn view_header(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     let bar = Style::new().fg(theme.text).bg(theme.raised);
     let buffer = frame.buffer_mut();
     buffer.set_style(area, bar);
-    buffer.set_str(
+    // Reserve enough room for the rate to grow from "---" to a multi-digit
+    // number. A changing FPS must never cover the title or shift it around.
+    let brand = if area.width >= 72 {
+        " rstui ✦ kitchen-sink"
+    } else {
+        " rstui"
+    };
+    let end = buffer.set_str(
         area.position(),
-        " rstui ✦ kitchen-sink",
+        brand,
         bar.fg(theme.accent).add_modifier(Modifier::BOLD),
     );
-
-    let title = ks.screen().title();
-    let cx = area.x + area.width.saturating_sub(title.len() as u16) / 2;
-    buffer.set_str(Position::new(cx, area.y), title, bar);
+    let first = end.x.saturating_add(1);
+    const METER_SPACE: u16 = 32;
+    let meter = area.width >= 48;
+    let last = if meter {
+        area.right().saturating_sub(METER_SPACE + 1)
+    } else {
+        area.right()
+    };
+    let screen = ks.screen();
+    for title in [screen.title(), screen.label()] {
+        let width = title.chars().count() as u16;
+        if width <= last.saturating_sub(first) {
+            let centered = area.x + (area.width - width) / 2;
+            let x = centered.clamp(first, last - width);
+            buffer.set_str(Position::new(x, area.y), title, bar);
+            break;
+        }
+    }
+    if !meter {
+        return;
+    }
 
     let mut right = ks.header_text.borrow_mut();
     right.clear();
@@ -83,7 +129,9 @@ pub(crate) fn view_header(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
         theme.mode.label(),
         ks.tick() % 10_000
     );
-    let rx = area.right().saturating_sub(right.len() as u16 + 1);
+    let rx = area
+        .right()
+        .saturating_sub(right.chars().count() as u16 + 1);
     buffer.set_str(
         Position::new(rx, area.y),
         &right,
@@ -123,7 +171,7 @@ pub(crate) fn view_sidebar(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) 
         .title_ref(&ks.rail_title)
         .title_style(theme.heading())
         .border_style(border)
-        .style(Style::new().bg(theme.raised));
+        .style(Style::new().fg(theme.text).bg(theme.raised));
 
     frame.render_widget(
         Sidebar::new(&ks.sidebar_items)
@@ -153,7 +201,7 @@ pub(crate) fn view_content(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) 
         .border_style(border)
         .style(theme.body());
     let inner = block.inner(area);
-    frame.render_widget(block, area);
+    block.render_opaque(area, frame.buffer_mut());
     ks.screen_state()
         .view(ks.screen(), theme, ks.tick(), frame, inner);
 }
@@ -163,7 +211,9 @@ pub(crate) fn view_content(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) 
 #[derive(Debug)]
 pub(crate) struct Footer {
     key: (Screen, Pane, bool, Style, Style),
-    bar: StatusBar<'static>,
+    left: rstui_core::InlineText<256>,
+    center: rstui_core::InlineText,
+    right: rstui_core::InlineText,
 }
 
 /// The footer — a real [`StatusBar`]: focus hint left, the screen position
@@ -179,9 +229,22 @@ pub(crate) fn view_footer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
         style,
         highlight,
     );
+    let render = |footer: &Footer, frame: &mut Frame<'_>| {
+        use rstui_core::Span;
+        StatusBar::render_spans(
+            area,
+            frame.buffer_mut(),
+            style,
+            [
+                &[Span::raw(footer.left.as_str())],
+                &[Span::styled(footer.center.as_str(), highlight)],
+                &[Span::raw(footer.right.as_str())],
+            ],
+        );
+    };
     let mut cached = ks.footer.borrow_mut();
     if let Some(footer) = cached.as_ref().filter(|footer| footer.key == key) {
-        footer.bar.render_ref(area, frame.buffer_mut());
+        render(footer, frame);
         return;
     }
     let pane = match ks.pane() {
@@ -190,34 +253,34 @@ pub(crate) fn view_footer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     };
     // Hints derive from the *live* keymap, so they always show the real
     // keys (per-OS, per-keymap, after any user remap).
-    let km = ks.keymaps().effective();
+    let km = ks.keymaps().effective_ref();
     let (kmname, armed) = ks.keymaps().status();
-    let left = format!(
+    let left = rstui_core::InlineText::new(format_args!(
         " {} palette · {} help · {} settings · {} quit",
-        km.keys_for(keymap::Action::Palette),
-        km.keys_for(keymap::Action::Help),
-        km.keys_for(keymap::Action::Drawer),
-        km.keys_for(keymap::Action::Quit),
-    );
+        km.key_labels(keymap::Action::Palette),
+        km.key_labels(keymap::Action::Help),
+        km.key_labels(keymap::Action::Drawer),
+        km.key_labels(keymap::Action::Quit),
+    ));
     let right = if armed {
-        format!(" ⟨leader⟩… · {} · {} ", kmname, keymap::Keymaps::os_name())
+        rstui_core::format_inline!(" ⟨leader⟩… · {} · {} ", kmname, keymap::Keymaps::os_name())
     } else {
-        format!(" {} · {} ", kmname, keymap::Keymaps::os_name())
+        rstui_core::format_inline!(" {} · {} ", kmname, keymap::Keymaps::os_name())
     };
-    let bar = StatusBar::new()
-        .left(Line::from(left).style(style))
-        .center(
-            Line::from(format!(
-                "[{pane}]  {} / {}",
-                ks.screen().index() + 1,
-                Screen::ALL.len()
-            ))
-            .style(highlight),
-        )
-        .right(Line::from(right).style(style))
-        .style(style);
-    bar.render_ref(area, frame.buffer_mut());
-    *cached = Some(Footer { key, bar });
+    let center = rstui_core::format_inline!(
+        "[{pane}]  {} / {}",
+        ks.screen().index() + 1,
+        Screen::ALL.len()
+    );
+    render(
+        cached.insert(Footer {
+            key,
+            left,
+            center,
+            right,
+        }),
+        frame,
+    );
 }
 
 /// Every floating layer, drawn last so it sits above the screen. Toasts are
@@ -235,15 +298,16 @@ pub(crate) fn view_overlays(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect)
     }
 
     if !ks.notices().is_empty() {
-        let msgs: Vec<ToastMessage> = ks
-            .notices()
-            .iter()
-            .rev()
-            .take(4)
-            .map(|n| ToastMessage::new(n.level, n.body.as_str()))
-            .collect();
+        let msgs = ks.toast_labels.get_or_init(|| {
+            ks.notices()
+                .iter()
+                .rev()
+                .take(4)
+                .map(|n| ToastMessage::new(n.level, n.body.clone()))
+                .collect()
+        });
         frame.render_widget(
-            Toast::new(&msgs)
+            Toast::new(msgs)
                 .corner(ToastCorner::TopRight)
                 .max_visible(4)
                 .gap(1)
@@ -265,21 +329,24 @@ pub(crate) fn view_which_key(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect
     if !ks.keymaps().armed() {
         return;
     }
-    let cont = ks.keymaps().continuations();
-    if cont.is_empty() {
+    let theme = ks.theme();
+    let rows = ks.overlay_labels.leader.get_or_init(|| {
+        ks.keymaps()
+            .continuations()
+            .into_iter()
+            .map(|(key, _, help)| (Cow::Owned(key), Line::from(help)))
+            .collect()
+    });
+    if rows.is_empty() {
         return;
     }
-    let theme = ks.theme();
-    let rows: Vec<(Cow<'_, str>, Line<'_>)> = cont
-        .iter()
-        .map(|(keydisp, _action, help)| (Cow::Owned(keydisp.clone()), Line::from(*help)))
-        .collect();
     frame.render_widget(
-        WhichKey::new(&rows)
+        WhichKey::new(rows)
             .block(
                 Block::bordered()
                     .border_type(BorderType::Rounded)
-                    .title(Line::from(" ⟨leader⟩ ").style(theme.heading())),
+                    .title_str(" ⟨leader⟩ ")
+                    .title_style(theme.heading()),
             )
             .max_height(12)
             .column_gap(2)
@@ -296,34 +363,31 @@ pub(crate) fn view_which_key(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect
 /// immediately (the Textual footer-doesn't-follow bug, done right).
 fn view_help(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     let theme = ks.theme();
-    let km = ks.keymaps().effective();
-    // Owned so the borrowed `HelpEntry`s outlive the render call.
-    let mut rows: Vec<(String, &'static str)> = keymap::Action::shown()
-        .into_iter()
-        .map(|a| (km.keys_for(a), a.help()))
-        .collect();
-    for (k, d) in RAW_HELP {
-        rows.push(((*k).to_string(), *d));
-    }
-    // The universal gateway, listed right where a lost user looks: from
-    // this help overlay, `k` opens the keymap editor (same key in every
-    // app). Shown last so it reads as the call-to-action.
-    rows.push(("k".to_string(), "Customise these keybindings ↵"));
-    let entries: Vec<HelpEntry> = rows
-        .iter()
-        .map(|(k, d)| HelpEntry::new([k.as_str()], *d))
-        .collect();
-    let title = format!(
+    let entries = ks.overlay_labels.help.get_or_init(|| {
+        let km = ks.keymaps().effective_ref();
+        keymap::Action::shown()
+            .into_iter()
+            .map(|action| HelpEntry::new([km.keys_for(action)], action.help()))
+            .chain(
+                RAW_HELP
+                    .iter()
+                    .map(|&(keys, desc)| HelpEntry::new([keys], desc)),
+            )
+            .chain([HelpEntry::new(["k"], "Customise these keybindings ↵")])
+            .collect()
+    });
+    let title = rstui_core::format_inline!(
         " Keyboard · {} · {} ",
         ks.keymaps().active_name(),
         keymap::Keymaps::os_name()
     );
     frame.render_widget(
-        HelpOverlay::new(&entries)
+        HelpOverlay::new(entries)
             .block(
                 Block::bordered()
                     .border_type(BorderType::Rounded)
-                    .title(Line::from(title).style(theme.heading())),
+                    .title_str(&title)
+                    .title_style(theme.heading()),
             )
             .style(theme.body())
             .key_style(theme.accent_text())
@@ -337,32 +401,29 @@ fn view_help(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
 /// and the live screen matches.
 fn view_palette(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     let theme = ks.theme();
-    let results: Vec<Line> = palette_matches(ks.palette_query())
-        .into_iter()
-        .map(|i| {
-            Line::from(format!(
-                "{}  {}",
-                Screen::ALL[i].icon(),
-                Screen::ALL[i].label()
-            ))
-            .style(theme.body())
-        })
-        .collect();
-    frame.render_widget(
-        CommandPalette::new(ks.palette_query(), &results)
-            .highlight(ks.palette_row())
-            .focused(true)
-            .prompt("› ")
-            .block(
-                Block::bordered()
-                    .border_type(BorderType::Rounded)
-                    .title(Line::from(" Go to screen ").style(theme.heading())),
-            )
-            .style(theme.body())
-            .highlight_style(theme.selection())
-            .backdrop_style(Style::new().fg(theme.dim)),
-        area,
-    );
+    let labels = ks.palette_labels.get_or_init(|| {
+        Screen::ALL
+            .iter()
+            .map(|s| Line::from(format!("{}  {}", s.icon(), s.label())))
+            .collect()
+    });
+    let mut palette = CommandPalette::new(ks.palette_query(), &[])
+        .highlight(ks.palette_row())
+        .focused(true)
+        .prompt("› ")
+        .block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title_str(" Go to screen ")
+                .title_style(theme.heading()),
+        )
+        .style(theme.body())
+        .highlight_style(theme.selection())
+        .backdrop_style(Style::new().fg(theme.dim));
+    let rows = palette.inner(area).height.saturating_sub(1) as usize;
+    palette = palette.offset(ks.palette_row().saturating_sub(rows.saturating_sub(1)));
+    let matches = palette_matches(ks.palette_query()).map(|i| &labels[i]);
+    palette.render_lines(area, frame.buffer_mut(), matches);
 }
 
 /// The settings drawer — a real right-side [`Drawer`]; `t` toggles the
@@ -376,7 +437,8 @@ fn view_drawer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
         .block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .title(Line::from(" Settings ").style(theme.heading())),
+                .title_str(" Settings ")
+                .title_style(theme.heading()),
         )
         .style(theme.body())
         .backdrop_style(Style::new().fg(theme.dim));
@@ -388,48 +450,55 @@ fn view_drawer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     // keymap, so a switch or a user remap is reflected immediately. The
     // reducer still owns `drawer_sel` and the capture FSM (`rebind`); the
     // widget only draws state and (when wired) reports the clicked row.
-    let km = ks.keymaps().effective();
-    let leader = km.leader.map_or_else(|| "—".to_string(), |c| c.display());
-    let sel = ks.drawer_sel();
-    let rows: Vec<KeymapRow> = keymap::Action::shown()
-        .into_iter()
-        .enumerate()
-        .map(|(i, a)| {
-            let keys = km.keys_for(a);
-            let state = if ks.rebind() == Some(a) {
-                RowState::Capturing
-            } else if i == sel {
-                RowState::Selected
-            } else if keys == "—" {
-                RowState::Disabled
-            } else {
-                RowState::Normal
-            };
-            KeymapRow::new(a.help(), caps(&keys))
-                .id(a.id())
-                .state(state)
-        })
-        .collect();
-    let header = format!(
-        " {} · {} · leader {} · {}",
-        ks.keymaps().active_name(),
-        keymap::Keymaps::os_name(),
-        leader,
-        ks.theme_name(),
-    );
-    let footer = if let Some(act) = ks.rebind() {
-        format!("● press a key to bind “{}” — Esc cancels", act.help())
-    } else {
-        "↑↓ select · r/⏎ rebind · x disable · c keymap · t theme · Esc close".to_string()
-    };
-    frame.render_widget(
-        KeymapView::new(&rows)
-            .header(Line::from(header).style(theme.heading()))
-            .footer(Line::from(footer).style(if ks.rebind().is_some() {
+    let labels = ks.overlay_labels.drawer.get_or_init(|| {
+        let km = ks.keymaps().effective_ref();
+        let leader = km.leader.map_or_else(|| "—".to_string(), |c| c.display());
+        let sel = ks.drawer_sel();
+        let rows: Vec<KeymapRow> = keymap::Action::shown()
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let keys = km.keys_for(a);
+                let state = if ks.rebind() == Some(a) {
+                    RowState::Capturing
+                } else if i == sel {
+                    RowState::Selected
+                } else if keys == "—" {
+                    RowState::Disabled
+                } else {
+                    RowState::Normal
+                };
+                KeymapRow::new(a.help(), caps(&keys))
+                    .id(a.id())
+                    .state(state)
+            })
+            .collect();
+        let header = format!(
+            " {} · {} · leader {} · {}",
+            ks.keymaps().active_name(),
+            keymap::Keymaps::os_name(),
+            leader,
+            ks.theme_name(),
+        );
+        let footer = if let Some(act) = ks.rebind() {
+            format!("● press a key to bind “{}” — Esc cancels", act.help())
+        } else {
+            "↑↓ select · r/⏎ rebind · x disable · c keymap · t theme · Esc close".to_string()
+        };
+        DrawerLabels {
+            rows,
+            header: Line::from(header).style(theme.heading()),
+            footer: Line::from(footer).style(if ks.rebind().is_some() {
                 theme.accent_text()
             } else {
                 theme.caption()
-            }))
+            }),
+        }
+    });
+    frame.render_widget(
+        KeymapView::new(&labels.rows)
+            .header_ref(&labels.header)
+            .footer_ref(&labels.footer)
             .separator("")
             .style(theme.body())
             .label_style(Style::new().fg(theme.text))
@@ -453,7 +522,8 @@ fn view_theme_picker(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
         .block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .title(Line::from(" Theme picker ").style(theme.heading())),
+                .title_str(" Theme picker ")
+                .title_style(theme.heading()),
         )
         .style(theme.body())
         .backdrop_style(Style::new().fg(theme.dim));
@@ -480,9 +550,12 @@ fn view_devtools(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(
         rstui_devtools::DevTools::new(ks.perf())
             .tab(ks.devtools_tab())
-            .block(Block::bordered().border_type(BorderType::Rounded).title(
-                Line::from(" DevTools · Tab/1–4 switch · F12/Esc close ").style(theme.heading()),
-            ))
+            .block(
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .title_str(" DevTools · Tab/1–4 switch · F12/Esc close ")
+                    .title_style(theme.heading()),
+            )
             .style(theme.body()),
         area,
     );
@@ -494,30 +567,31 @@ fn view_quit_confirm(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
         .block(
             Block::bordered()
                 .border_type(BorderType::Double)
-                .title(Line::from(" Quit? ").style(theme.heading())),
+                .title_str(" Quit? ")
+                .title_style(theme.heading()),
         )
         .style(theme.body())
         .backdrop_style(Style::new().fg(theme.dim));
     let inner = modal.inner(area);
     frame.render_widget(modal, area);
     frame.render_widget(
-        Paragraph::new(
-            Line::from("Leave the kitchen sink?")
-                .style(theme.body())
-                .centered(),
-        ),
+        Paragraph::plain("Leave the kitchen sink?")
+            .style(theme.body())
+            .centered(),
         inner,
     );
     if inner.height >= 3 {
         let prompt = Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1);
-        frame.render_widget(
-            Line::from(vec![
+        Line::render_spans(
+            &[
                 " y ".bold().fg(theme.base).bg(theme.err),
                 "  Yes      ".fg(theme.dim),
                 " n ".bold().fg(theme.base).bg(theme.accent),
                 "  Stay".fg(theme.dim),
-            ]),
+            ],
             prompt,
+            frame.buffer_mut(),
+            Style::new(),
         );
     }
 }

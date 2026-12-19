@@ -2,7 +2,20 @@
 //! Sample storage is fixed before any render starts.
 
 use std::cell::RefCell;
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+
+pub static FULL_SCREEN: AtomicBool = AtomicBool::new(false);
+
+pub fn grid(width: u16, height: u16) -> (u16, u16) {
+    if FULL_SCREEN.load(Ordering::Relaxed) {
+        (400, 120)
+    } else {
+        (width, height)
+    }
+}
 use std::time::Instant;
 
 pub static COUNTERS: OnceLock<fn() -> (u64, u64)> = OnceLock::new();
@@ -19,6 +32,7 @@ struct Record {
     own_bytes: u64,
     max_ns: u64,
     over_budget: u64,
+    full_screen: u64,
 }
 
 #[derive(Default)]
@@ -42,17 +56,19 @@ pub fn reset(n: usize) {
 
 pub struct Sample {
     id: usize,
+    full_screen: bool,
     start: Instant,
     allocs: u64,
     bytes: u64,
     siblings: (u64, u64),
 }
 
-pub fn begin(id: usize) -> Sample {
+pub fn begin(id: usize, area: crate::Rect) -> Sample {
     let siblings = STATE.with_borrow_mut(|s| std::mem::take(&mut s.nested));
     let (allocs, bytes) = COUNTERS.get().unwrap()();
     Sample {
         id,
+        full_screen: (area.width, area.height) == (400, 120),
         start: Instant::now(),
         allocs,
         bytes,
@@ -72,6 +88,7 @@ impl Drop for Sample {
                 rec.min_ns = ns;
             }
             rec.n += 1;
+            rec.full_screen += u64::from(self.full_screen);
             rec.allocs += calls;
             rec.own_allocs += calls - child_calls;
             rec.bytes += bytes;
@@ -88,8 +105,8 @@ impl Drop for Sample {
 pub fn report(label: &str) {
     STATE.with_borrow(|s| {
         for (id, r) in s.records.iter().enumerate().filter(|(_, r)| r.n != 0) {
-            println!(
-                "RSTUI_SAMPLE,{label},{id},{},{},{},{},{},{},{},{},{},{}",
+            eprintln!(
+                "RSTUI_SAMPLE,{label},{id},{},{},{},{},{},{},{},{},{},{},{}",
                 r.n,
                 r.allocs,
                 r.max_allocs,
@@ -99,7 +116,8 @@ pub fn report(label: &str) {
                 r.own_allocs,
                 r.own_bytes,
                 r.max_ns,
-                r.over_budget
+                r.over_budget,
+                r.full_screen
             );
         }
     });

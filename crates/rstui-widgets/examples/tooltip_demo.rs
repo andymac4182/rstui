@@ -25,11 +25,14 @@ fn main() {
     let top_field = Rect::new(2, 1, 14, 1);
     let bottom_field = Rect::new(2, 10, 14, 1);
 
+    let name = rstui_core::Text::from("Your full legal name");
+    let privacy = rstui_core::Text::from("We never share this");
+
     terminal
         .draw(|frame| {
             let form =
-                Paragraph::new("Name:  [_____________]\n\n\n\n\n\n\n\n\nEmail: [_____________]")
-                    .block(Block::bordered().title("Sign up"));
+                Paragraph::plain("Name:  [_____________]\n\n\n\n\n\n\n\n\nEmail: [_____________]")
+                    .block(Block::bordered().title_str("Sign up"));
             frame.render_widget(form, frame.area());
 
             // `Widget::render` anchors off the area it is handed and uses the
@@ -38,7 +41,7 @@ fn main() {
 
             // Anchored to the top field: there is room below, so it drops down.
             frame.render_widget(
-                Tooltip::new("Your full legal name")
+                Tooltip::from_text(&name)
                     .block(Block::bordered())
                     .style(Style::new().fg(Color::Black).bg(Color::Cyan)),
                 top_field,
@@ -46,7 +49,7 @@ fn main() {
 
             // Anchored to the bottom field: no room below, so it flips above.
             frame.render_widget(
-                Tooltip::new("We never share this")
+                Tooltip::from_text(&privacy)
                     .block(Block::bordered())
                     .style(Style::new().fg(Color::Black).bg(Color::Cyan)),
                 bottom_field,

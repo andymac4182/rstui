@@ -18,7 +18,8 @@ use rstui_runtime::{App, Cmd, Event, FRAME_BUDGET, Frame};
 use rstui_runtime::Harness;
 
 const CHANNELS: usize = 10_000;
-const HISTORY: usize = 64;
+// A 120-row Mac terminal shows 113 messages, with space to page back.
+const HISTORY: usize = 128;
 const BODY_BYTES: usize = 110;
 const RATE: u64 = 50_000;
 const USERS: [&str; 8] = ["maya", "leo", "nina", "kai", "ava", "theo", "sam", "you"];
@@ -41,8 +42,8 @@ const POSTS: [&str; 12] = [
 // input buffer. Display only validated text and never forward control codes.
 struct Post {
     id: u64,
-    author: usize,
-    len: usize,
+    author: u8,
+    len: u8,
     body: [u8; BODY_BYTES],
 }
 
@@ -56,14 +57,15 @@ impl Post {
         body[..len].copy_from_slice(&text.as_bytes()[..len]);
         Self {
             id,
-            author,
-            len,
+            author: u8::try_from(author).expect("author index fits in a byte"),
+            len: u8::try_from(len).expect("message length fits in a byte"),
             body,
         }
     }
 
     fn text(&self) -> &str {
-        std::str::from_utf8(&self.body[..self.len]).expect("copied a complete UTF-8 prefix")
+        std::str::from_utf8(&self.body[..usize::from(self.len)])
+            .expect("copied a complete UTF-8 prefix")
     }
 }
 
@@ -118,7 +120,8 @@ struct PaneKey {
     active: usize,
     last: Option<u64>,
     scroll: usize,
-    pinned: Option<(usize, Option<u64>)>,
+    area: rstui_core::Rect,
+    hint: bool,
 }
 
 struct Chat {
@@ -138,7 +141,7 @@ struct Chat {
     credit: u128,
     scratch: RefCell<String>,
     // Geometry changes also invalidate reuse in the terminal.
-    pane: std::cell::Cell<Option<PaneKey>>,
+    pane: std::cell::Cell<Option<[Option<PaneKey>; 2]>>,
 }
 
 impl Chat {

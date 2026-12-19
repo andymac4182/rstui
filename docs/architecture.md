@@ -56,23 +56,17 @@ models; `view` reads them.
 The workspace introduces a crate boundary only when there is enough real API
 surface to justify it.
 
-```
-                 rstui-core         (zero deps; the substrate + the Widget trait)
-                /     |      \
-   rstui-widgets  rstui-runtime  rstui-plugin-host   (each depends only on core)
-        |              |                 (zero deps, no unsafe)
-   rstui-code     rstui-crossterm
-  (core+widgets+   (the only crate with an external dep: crossterm)
-   tree-sitter;          |
-   the only        rstui-acp-client     (a real app: ACP chat, plugins in the TUI)
-   tree-sitter
-   consumer — ADR 0024)
-```
+The [application facade](building-apps.md) re-exports the core, widget,
+runtime and terminal layers. The default installation adds data, keymaps
+and themes. HTTP, SQLite, async and the code widgets are optional. Widgets
+accept borrowed data, independent of its origin.
 
 | Crate | Owns | Depends on | Doc |
 |-------|------|-----------|-----|
+| `rstui` | Full-screen launch, scoped render cache and prelude | core, widgets, runtime, terminal and selected services | [Build an app](building-apps.md) |
+| `rstui-data` | Query lifecycle, storage, streams, pagination and navigation | runtime, serde, serde_json, tempfile, optional reqwest and rusqlite | [Data](building-apps.md#load-and-refresh-resources) |
 | `rstui-core` | Geometry, style, layout, buffer, terminal, event, focus, the `Widget` trait, text, the editing/scroll/selection models | *nothing* | [Core reference](core-reference.md) |
-| `rstui-widgets` | The ~72 concrete general widgets, one module each; tree-sitter-free | `rstui-core` | [Component library](widgets/README.md) |
+| `rstui-widgets` | General widgets, charts, forms, virtual views and render caches | `rstui-core` | [Component library](widgets/README.md) |
 | `rstui-code` | The code-editing widgets (`Editor`, `Diff`, `LineNumberGutter`) + the syntax/outline/changeset models + the first-class tree-sitter engine; the only crate that pulls tree-sitter (ADR 0024) | `rstui-core`, `rstui-widgets`, `tree-sitter` | [Code widgets](widgets/code.md) |
 | `rstui-runtime` | `App`/`Cmd`, the `Harness`, the live `run` loop | `rstui-core` | [Runtime](runtime.md) |
 | `rstui-crossterm` | crossterm `Backend` + `EventSource` + panic-safe lifecycle, `run_app` | `rstui-core`, `rstui-runtime`, crossterm | [Runtime](runtime.md#crossterm-the-live-terminal) |
@@ -81,7 +75,7 @@ surface to justify it.
 | `rstui-ai` | The AI-app widget set: the AI-SDK message model, a streaming-markdown view, the ai-elements vocabulary | `rstui-core`, `rstui-widgets` | [Agent UI](agent-ui.md) |
 | `rstui-jsonui` | The declarative agent-UI engine: parses A2UI + json-render, projects them to one `UiNode` tree | core, widgets, `rstui-ai` | [Agent UI](agent-ui.md) |
 | `rstui-git-review` | A full-screen git history review + code editing app (git is a `Cmd`-seam subprocess) | core, runtime, crossterm, widgets | [git review](git-review.md) |
-| `rstui-kitchen-sink` | The interactive showcase of every widget | the above | [Kitchen sink](kitchen-sink.md) |
+| `rstui-kitchen-sink` | The interactive showcase of the widget families | the above | [Kitchen sink](kitchen-sink.md) |
 | `rstui-bench` / `xtask` | Non-gating benchmarks; workspace automation | — | [development.md](development.md) / [benchmarking.md](benchmarking.md) |
 
 `rstui-core` being dependency-free is the keystone: it lets *every* higher
@@ -143,6 +137,8 @@ you are changing.
 | [0023](adr/0023-treesitter-tier1-excluded-leaf-crate.md) | tree-sitter Tier-1 as a workspace-`exclude`d opt-in leaf crate — *superseded by [0024](adr/0024-code-widget-crate-and-treesitter-exemption.md)* |
 | [0024](adr/0024-code-widget-crate-and-treesitter-exemption.md) | `rstui-code` widget crate (move `Editor`/`Diff`/code modules + fold the tree-sitter engine in) with a first-class, gate-protected tree-sitter exemption — supersedes 0023, amends 0022 & 0002; only `rstui-code` consumers pull tree-sitter |
 | [0026](adr/0026-calendar-app-widget-suite.md) | Calendar-app widget suite — one shared caller-owned `CalendarEvent` model (+ `pack_day` overlap packer) and nine pure-projection views/controls (Month/Week/Day/Agenda/Year, TimePicker, EventCard, EventEditor, DateNavigator); no date math (ADR 0002 §4), the app owns move/schedule via hit accessors (ADR 0012); purely additive |
+| [0027](adr/0027-terminal-app-services.md) | Application facade and data services |
+| [0028](adr/0028-reusable-render-storage.md) | Reusable render storage, virtual views and terminal scrolling |
 
 This table is a curated subset; see [`docs/adr/README.md`](adr/README.md) for
 the complete ADR index, format and statuses.

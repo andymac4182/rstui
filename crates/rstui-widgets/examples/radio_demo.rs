@@ -32,16 +32,16 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("Quality");
+            let outer = Block::bordered().title_str("Quality");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
             // One row per option: a Layout splits the pane, each Radio is a
             // single-line leaf. Exclusivity is the projection `i == chosen`.
-            let rows = Layout::vertical([Constraint::Length(1); 4]).split(inner);
+            let rows = Layout::vertical([Constraint::Length(1); 4]).areas::<4>(inner);
             for (i, (label, row)) in options.iter().zip(rows.iter()).enumerate() {
                 frame.render_widget(
-                    Radio::new(*label)
+                    Radio::plain(label)
                         .selected(i == chosen)
                         .focused(i == focused_index)
                         .focus_style(Style::new().fg(Color::Black).bg(Color::Cyan)),

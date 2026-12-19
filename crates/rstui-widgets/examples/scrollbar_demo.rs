@@ -33,9 +33,9 @@ fn main() {
             // The text pane: a Paragraph scrolled by `offset`, framed so the
             // scrollbar has a border column to live on.
             frame.render_widget(
-                Paragraph::new(body.as_str())
+                Paragraph::plain(body.as_str())
                     .scroll((0, offset as u16))
-                    .block(Block::bordered().title("log")),
+                    .block(Block::bordered().title_str("log")),
                 area,
             );
 

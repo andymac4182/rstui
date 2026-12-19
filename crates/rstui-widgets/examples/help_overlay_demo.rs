@@ -29,14 +29,14 @@ fn main() {
     terminal
         .draw(|frame| {
             // Busy background the opaque overlay must not let bleed through.
-            let editor = Paragraph::new(
+            let editor = Paragraph::plain(
                 "fn main() {\n    let app = App::new();\n    app.run();\n}\n\n\
                  // … the editor buffer scrolls on underneath, proving the \
                  cheat-sheet clears its own region before drawing.",
             )
             .wrap(Wrap { trim: true })
             .style(Style::new().fg(Color::DarkGray))
-            .block(Block::bordered().title("src/main.rs"));
+            .block(Block::bordered().title_str("src/main.rs"));
             frame.render_widget(editor, frame.area());
 
             frame.render_widget(
@@ -44,7 +44,7 @@ fn main() {
                     .width(Constraint::Length(34))
                     .height(Constraint::Length(6))
                     .separator("+")
-                    .block(Block::bordered().title("Keybindings"))
+                    .block(Block::bordered().title_str("Keybindings"))
                     .key_style(Style::new().fg(Color::Black).bg(Color::Cyan))
                     .backdrop_style(Style::new().bg(Color::Black)),
                 frame.area(),

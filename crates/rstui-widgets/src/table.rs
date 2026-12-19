@@ -7,7 +7,7 @@
 //! [`List`](crate::List) is a column of single-cell rows. `Table` is the same
 //! pure projection one dimension wider: each [`Row`] is several cells whose
 //! columns are placed by the very same [`Constraint`] vocabulary and
-//! deterministic divider [`Layout`] uses, so column widths,
+//! deterministic divider [`Layout`](rstui_core::Layout) uses, so column widths,
 //! percentages, fills, and inter-column spacing all behave exactly as they do
 //! for top-level layout — no second width algorithm to learn.
 //!
@@ -22,7 +22,7 @@
 //! * A pure projection must be **total**: where ratatui *panics* if a width
 //!   [`Constraint::Percentage`] exceeds 100, `Table` cannot — a caller-owned
 //!   number must never abort the TUI — so it leans on
-//!   [`Layout`], which already clamps. Out-of-range
+//!   [`Layout`](rstui_core::Layout), which already clamps. Out-of-range
 //!   selection/offset simply paint no bar; an empty area is a no-op.
 //!
 //! Per-cell alignment, a `footer`, column and cell (2D) selection, and column
@@ -36,7 +36,7 @@ use std::borrow::Cow;
 
 use crate::block::Block;
 use crate::paragraph::{Paragraph, Wrap};
-use rstui_core::{Buffer, Constraint, Layout, Line, Position, Rect, Style, Widget};
+use rstui_core::{Buffer, Constraint, Line, Position, Rect, Style, Widget};
 
 /// How [`Table`] derives its column widths when not sized by hand.
 ///
@@ -44,7 +44,7 @@ use rstui_core::{Buffer, Constraint, Layout, Line, Position, Rect, Style, Widget
 /// caller's [`widths`](Table::widths) constraints (or an equal share when
 /// none are given). The two auto-fit modes are opt-in and ignore `widths`,
 /// feeding their derived constraints through the *same* deterministic
-/// [`Layout`] divider, so they still clamp to the area and never panic.
+/// [`Layout`](rstui_core::Layout) divider, so they still clamp to the area and never panic.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TableColumnFit {
     /// Use the caller's [`widths`](Table::widths) (equal [`Fill`] when empty)
@@ -104,7 +104,7 @@ impl<'a> Row<'a> {
 /// per row — below an optional non-scrolling [`header`](Self::header). Columns
 /// are placed by resolving [`widths`](Self::widths) (any [`Constraint`]s) with
 /// [`column_spacing`](Self::column_spacing) through the same deterministic
-/// [`Layout`] divider top-level layout uses; when no widths
+/// [`Layout`](rstui_core::Layout) divider top-level layout uses; when no widths
 /// are given the columns split the space equally.
 ///
 /// Styling cascades table → row → cell-line → span (the
@@ -148,8 +148,8 @@ impl<'a> Row<'a> {
 #[derive(Debug, Clone)]
 pub struct Table<'a> {
     rows: Cow<'a, [Row<'a>]>,
-    header: Option<Row<'a>>,
-    widths: Vec<Constraint>,
+    header: Option<crate::widget_data::WidgetData<'a, Row<'a>>>,
+    widths: Cow<'a, [Constraint]>,
     column_spacing: u16,
     column_fit: TableColumnFit,
     wrap_cells: bool,
@@ -166,7 +166,7 @@ impl Default for Table<'_> {
         Self {
             rows: Cow::Owned(Vec::new()),
             header: None,
-            widths: Vec::new(),
+            widths: Cow::Borrowed(&[]),
             // ratatui's default, and the sensible one: one blank column
             // between cells so adjacent values never visually merge.
             column_spacing: 1,
@@ -193,7 +193,7 @@ impl<'a> Table<'a> {
     {
         Self {
             rows: Cow::Owned(rows.into_iter().collect()),
-            widths: widths.into_iter().collect(),
+            widths: Cow::Owned(widths.into_iter().collect()),
             ..Self::default()
         }
     }
@@ -212,7 +212,18 @@ impl<'a> Table<'a> {
     {
         Self {
             rows: Cow::Borrowed(rows),
-            widths: widths.into_iter().collect(),
+            widths: Cow::Owned(widths.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrows both the model rows and their width constraints. See
+    /// [`header_ref`](Self::header_ref) for a borrowed header.
+    #[must_use]
+    pub fn borrowed(rows: &'a [Row<'a>], widths: &'a [Constraint]) -> Self {
+        Self {
+            rows: Cow::Borrowed(rows),
+            widths: Cow::Borrowed(widths),
             ..Self::default()
         }
     }
@@ -231,13 +242,20 @@ impl<'a> Table<'a> {
     /// selected. Its cells align with the data columns.
     #[must_use]
     pub fn header(mut self, header: Row<'a>) -> Self {
-        self.header = Some(header);
+        self.header = Some(crate::widget_data::WidgetData::Owned(header));
+        self
+    }
+
+    /// Borrows the fixed header row.
+    #[must_use]
+    pub fn header_ref(mut self, header: &'a Row<'a>) -> Self {
+        self.header = Some(crate::widget_data::WidgetData::Borrowed(header));
         self
     }
 
     /// Sets the per-column width [`Constraint`]s.
     ///
-    /// Resolved through the same deterministic [`Layout`]
+    /// Resolved through the same deterministic [`Layout`](rstui_core::Layout)
     /// divider as top-level layout. Unlike ratatui this never panics on an
     /// out-of-range [`Constraint::Percentage`]; it is clamped.
     #[must_use]
@@ -245,7 +263,7 @@ impl<'a> Table<'a> {
     where
         C: IntoIterator<Item = Constraint>,
     {
-        self.widths = widths.into_iter().collect();
+        self.widths = Cow::Owned(widths.into_iter().collect());
         self
     }
 
@@ -262,7 +280,7 @@ impl<'a> Table<'a> {
     /// [`Proportional`](TableColumnFit::Proportional) /
     /// [`Balanced`](TableColumnFit::Balanced) are opt-in auto-fit modes that
     /// ignore `widths`; both still resolve through the same clamping
-    /// [`Layout`] divider, so an over-wide table scales down rather than
+    /// [`Layout`](rstui_core::Layout) divider, so an over-wide table scales down rather than
     /// panicking.
     #[must_use]
     pub fn column_fit(mut self, fit: TableColumnFit) -> Self {
@@ -347,15 +365,28 @@ impl<'a> Table<'a> {
     /// there is nothing to lay out.
     #[must_use]
     pub fn column_rects(&self, area: Rect) -> Vec<Rect> {
+        self.columns(area).to_vec()
+    }
+
+    /// Visits the exact draw geometry, without building an owned result.
+    pub fn for_each_column(&self, area: Rect, mut visit: impl FnMut(usize, Rect)) {
+        for (i, &r) in self.columns(area).iter().enumerate() {
+            visit(i, r);
+        }
+    }
+
+    // Only the visible window plus the header participates in auto-fit.
+    // Hit testing and rendering share both the measurement and the solver.
+    fn columns(&self, area: Rect) -> crate::scratch::Scratch<Rect> {
         if area.is_empty() {
-            return Vec::new();
+            return Default::default();
         }
         let inner = match &self.block {
             Some(b) => b.inner(area),
             None => area,
         };
         if inner.is_empty() {
-            return Vec::new();
+            return Default::default();
         }
         let gutter_width = self
             .highlight_symbol
@@ -377,7 +408,7 @@ impl<'a> Table<'a> {
                 .iter()
                 .skip(self.offset)
                 .take(vis_h)
-                .chain(self.header.iter())
+                .chain(self.header.as_deref())
         };
         let col_count = if self.widths.is_empty() {
             sized_rows().map(|r| r.cells.len()).max().unwrap_or(0)
@@ -385,31 +416,39 @@ impl<'a> Table<'a> {
             self.widths.len()
         };
         if col_count == 0 {
-            return Vec::new();
+            return Default::default();
         }
-        let constraints: Vec<Constraint> = match self.column_fit {
-            TableColumnFit::Manual => {
-                if self.widths.is_empty() {
-                    vec![Constraint::Fill(1); col_count]
-                } else {
-                    self.widths.clone()
-                }
-            }
-            TableColumnFit::Balanced => vec![Constraint::Fill(1); col_count],
+        use crate::scratch::axis;
+        use rstui_core::Direction::Horizontal;
+        match self.column_fit {
+            TableColumnFit::Manual if !self.widths.is_empty() => axis(
+                Horizontal,
+                columns_area,
+                self.column_spacing,
+                self.widths.iter().copied(),
+            ),
+            TableColumnFit::Manual | TableColumnFit::Balanced => axis(
+                Horizontal,
+                columns_area,
+                self.column_spacing,
+                std::iter::repeat_n(Constraint::Fill(1), col_count),
+            ),
             TableColumnFit::Proportional => {
-                let mut max_w = vec![0u16; col_count];
+                let mut max_w = crate::scratch::Scratch::filled(0u16, col_count);
                 for r in sized_rows() {
                     for (i, cell) in r.cells.iter().enumerate().take(col_count) {
                         let w = u16::try_from(cell.width()).unwrap_or(u16::MAX);
                         max_w[i] = max_w[i].max(w);
                     }
                 }
-                max_w.into_iter().map(Constraint::Length).collect()
+                axis(
+                    Horizontal,
+                    columns_area,
+                    self.column_spacing,
+                    max_w.iter().copied().map(Constraint::Length),
+                )
             }
-        };
-        Layout::horizontal(constraints)
-            .spacing(self.column_spacing)
-            .split(columns_area)
+        }
     }
 
     /// The column whose **header cell** is at `pos` for `area`, if any.
@@ -430,7 +469,7 @@ impl<'a> Table<'a> {
         if inner.is_empty() || pos.y != inner.top() {
             return None;
         }
-        self.column_rects(area)
+        self.columns(area)
             .iter()
             .position(|r| !r.is_empty() && pos.x >= r.x && pos.x < r.right())
     }
@@ -441,12 +480,10 @@ impl Widget for Table<'_> {
         if area.is_empty() {
             return;
         }
+        let column_rects = self.columns(area);
         let Table {
             rows,
             header,
-            widths,
-            column_spacing,
-            column_fit,
             wrap_cells,
             block,
             style,
@@ -454,6 +491,7 @@ impl Widget for Table<'_> {
             highlight_symbol,
             selected,
             offset,
+            ..
         } = self;
 
         // The block (if any) frames the content and reserves the inner area.
@@ -476,61 +514,10 @@ impl Widget for Table<'_> {
         // The selection gutter is reserved on every row (including the
         // header), exactly like List, so columns never shift on selection.
         let gutter = highlight_symbol.as_deref().unwrap_or("");
-        let gutter_width = gutter.chars().count() as u16;
         let bar_style = style.patch(highlight_style);
-
-        // Columns are placed in the area *after* the gutter, by the same
-        // deterministic divider top-level layout uses.
-        let columns_area = Rect::new(
-            inner.x.saturating_add(gutter_width),
-            inner.y,
-            inner.width.saturating_sub(gutter_width),
-            inner.height,
-        );
-        // T3/T5 (the `tree.rs` windowing precedent the audit prescribes):
-        // size columns from the rows that can actually be on screen —
-        // `[offset, offset + data_height)` plus the always-drawn header —
-        // not the whole dataset. `render` only paints that window, so a
-        // 100k-row table no longer scans every row's cell count / width
-        // each frame. This is byte-identical wherever the scan ran on the
-        // full set anyway: the common explicit-`widths` path takes no scan
-        // at all, and at `offset == 0` with the data shorter than the
-        // viewport the window *is* every row. It only differs — by intent,
-        // the immediate-mode "fit the visible content" behaviour — for a
-        // `widths`-empty/`Proportional` table scrolled past rows whose cell
-        // count/width differs from the visible ones.
-        let vis_h = inner.height.saturating_sub(u16::from(header.is_some())) as usize;
-        let sized_rows = || rows.iter().skip(offset).take(vis_h).chain(header.iter());
-        let col_count = if widths.is_empty() {
-            sized_rows().map(|r| r.cells.len()).max().unwrap_or(0)
-        } else {
-            widths.len()
-        };
-        if col_count == 0 {
+        if column_rects.is_empty() {
             return;
         }
-        // Manual (default) is unchanged: caller widths, or an equal Fill when
-        // none. The two auto-fit modes are opt-in and override `widths`.
-        let layout = match column_fit {
-            TableColumnFit::Manual if !widths.is_empty() => Layout::horizontal(widths),
-            TableColumnFit::Manual | TableColumnFit::Balanced => {
-                Layout::horizontal(std::iter::repeat_n(Constraint::Fill(1), col_count))
-            }
-            TableColumnFit::Proportional => {
-                let mut max_w = crate::scratch::Scratch::filled(0u16, col_count);
-                for r in sized_rows() {
-                    for (i, cell) in r.cells.iter().enumerate().take(col_count) {
-                        let w = u16::try_from(cell.width()).unwrap_or(u16::MAX);
-                        max_w[i] = max_w[i].max(w);
-                    }
-                }
-                Layout::horizontal(max_w.iter().copied().map(Constraint::Length))
-            }
-        };
-        let mut column_rects = crate::scratch::Scratch::<Rect>::default();
-        layout
-            .spacing(column_spacing)
-            .for_each_rect(columns_area, |r| column_rects.push(r));
         let has_header = header.is_some();
         let header_rows = u16::from(has_header);
         if let Some(header) = header {
@@ -592,7 +579,7 @@ impl Widget for Table<'_> {
                     );
                     let mut x = inner.left();
                     for ch in gutter.chars() {
-                        if x >= columns_area.x || x >= inner.right() {
+                        if x >= column_rects[0].x || x >= inner.right() {
                             break;
                         }
                         buf.set_cell(Position::new(x, y), ch, bar_style);
@@ -625,7 +612,7 @@ impl Widget for Table<'_> {
                 // other row leaves it blank so columns stay put.
                 let mut x = inner.left();
                 for ch in gutter.chars() {
-                    if x >= columns_area.x || x >= inner.right() {
+                    if x >= column_rects[0].x || x >= inner.right() {
                         break;
                     }
                     buf.set_cell(Position::new(x, y), ch, bar_style);

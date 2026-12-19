@@ -19,26 +19,22 @@ fn main() {
     let mut terminal = Terminal::new(TestBackend::new(60, 12)).expect("TestBackend is infallible");
 
     // The P&L bridge an app's model would own (a quarterly walk, $k).
-    let pnl = || {
-        [
-            WaterfallStep::delta(120, "Rev"),
-            WaterfallStep::delta(-45, "COGS"),
-            WaterfallStep::delta(-18, "S&M"),
-            WaterfallStep::delta(-12, "R&D"),
-            WaterfallStep::total("OpInc"),
-        ]
-    };
+    let pnl = [
+        WaterfallStep::delta(120, "Rev"),
+        WaterfallStep::delta(-45, "COGS"),
+        WaterfallStep::delta(-18, "S&M"),
+        WaterfallStep::delta(-12, "R&D"),
+        WaterfallStep::total("OpInc"),
+    ];
 
     // A sales-pipeline variance bridge (opening → closing), drawn sideways.
-    let pipeline = || {
-        [
-            WaterfallStep::delta(80, "Open"),
-            WaterfallStep::delta(35, "New"),
-            WaterfallStep::delta(-14, "Slip"),
-            WaterfallStep::delta(-9, "Lost"),
-            WaterfallStep::total("Close"),
-        ]
-    };
+    let pipeline = [
+        WaterfallStep::delta(80, "Open"),
+        WaterfallStep::delta(35, "New"),
+        WaterfallStep::delta(-14, "Slip"),
+        WaterfallStep::delta(-9, "Lost"),
+        WaterfallStep::total("Close"),
+    ];
 
     terminal
         .draw(|frame| {
@@ -49,20 +45,20 @@ fn main() {
             // Vertical bridge: rises green, falls red, the total in cyan,
             // connectors dim.
             frame.render_widget(
-                Waterfall::new(pnl())
+                Waterfall::from_slice(&pnl)
                     .bar_gap(2)
                     .rise_style(Style::new().fg(Color::Green))
                     .fall_style(Style::new().fg(Color::Red))
                     .total_style(Style::new().fg(Color::Cyan))
                     .connector_style(Style::new().fg(Color::DarkGray))
-                    .block(Block::bordered().title("P&L bridge ($k)")),
+                    .block(Block::bordered().title_str("P&L bridge ($k)")),
                 bridge,
             );
 
             // The same idea sideways, with a fixed ceiling so the floating
             // ends land mid-cell and render a partial eighth-block glyph.
             frame.render_widget(
-                Waterfall::new(pipeline())
+                Waterfall::from_slice(&pipeline)
                     .direction(WaterfallDirection::Horizontal)
                     .max(Some(140))
                     .bar_gap(1)
@@ -70,7 +66,7 @@ fn main() {
                     .fall_style(Style::new().fg(Color::Magenta))
                     .total_style(Style::new().fg(Color::Cyan))
                     .connector_style(Style::new().fg(Color::DarkGray))
-                    .block(Block::bordered().title("pipeline /140")),
+                    .block(Block::bordered().title_str("pipeline /140")),
                 variance,
             );
         })

@@ -109,7 +109,7 @@ fn main() {
                 // a non-diagram fence stays verbatim code).
                 Markdown::new(DOC)
                     .diagrams(true)
-                    .block(Block::bordered().title("markdown")),
+                    .block(Block::bordered().title_str("markdown")),
                 frame.area(),
             );
         })

@@ -91,9 +91,7 @@ use crate::checkbox::Checkbox;
 use crate::input::Input;
 use crate::list::List;
 use crate::switch::Switch;
-use rstui_core::{
-    Buffer, Constraint, Layout, Line, Position, Rect, ScrollState, Style, TextEdit, Widget,
-};
+use rstui_core::{Buffer, Constraint, Line, Position, Rect, ScrollState, Style, TextEdit, Widget};
 
 /// Whether a cell's text reads as "true" for a [`CellField::Checkbox`] /
 /// [`CellField::Switch`] column.
@@ -282,7 +280,7 @@ impl<'a> DataColumn<'a> {
     }
 
     /// Sets this column's width [`Constraint`] (resolved through the same
-    /// deterministic [`Layout`] divider top-level layout uses, so it is
+    /// deterministic [`Layout`](rstui_core::Layout) divider top-level layout uses, so it is
     /// total and clamps rather than panicking).
     #[must_use]
     pub fn width(mut self, width: Constraint) -> Self {
@@ -1304,7 +1302,7 @@ pub fn materialize_window<S: RowSource + ?Sized>(
 /// row (sort arrows on the sorted column) above the body. The body shows only
 /// the projected window `[offset, offset + body_height)` — one
 /// [`VisualRow`] per row — so render cost is independent of total row count.
-/// Columns are placed by the same deterministic [`Layout`] divider
+/// Columns are placed by the same deterministic [`Layout`](rstui_core::Layout) divider
 /// [`Table`](crate::Table) and top-level layout use. Styling cascades base →
 /// header/group/row → cell-line → span, with the selection
 /// [`highlight_style`](Self::highlight_style) patched **last** across the full
@@ -1362,6 +1360,16 @@ pub struct DataTable<'a> {
 }
 
 impl<'a> DataTable<'a> {
+    /// Project a borrowed, virtualized source with a separate reducer-side
+    /// model. Only intersecting cells are requested during a render.
+    #[must_use]
+    pub fn virtualized(
+        source: &'a dyn crate::CellSource,
+        model: &'a crate::TableModel,
+    ) -> crate::VirtualTable<'a> {
+        crate::VirtualTable::new(source, model)
+    }
+
     /// A grid over `columns`, the caller's source `rows`, the flattened
     /// `visual` projection (from [`project`]), and the caller-owned `state` —
     /// header shown, default column spacing of 1, otherwise unstyled.
@@ -1505,12 +1513,12 @@ impl<'a> DataTable<'a> {
             inner.width,
             inner.height.saturating_sub(header_h),
         );
-        let mut columns = crate::scratch::Scratch::<Rect>::default();
-        Layout::horizontal(self.columns.iter().map(|c| c.width))
-            .spacing(self.column_spacing)
-            .for_each_rect(Rect::new(inner.x, inner.y, inner.width, 1), |r| {
-                columns.push(r)
-            });
+        let mut columns = crate::scratch::axis(
+            rstui_core::Direction::Horizontal,
+            Rect::new(inner.x, inner.y, inner.width, 1),
+            self.column_spacing,
+            self.columns.iter().map(|c| c.width),
+        );
         let off = self.state.col_offset().min(columns.len().saturating_sub(1));
         if off != 0 {
             let shift = columns[off].x.saturating_sub(inner.x);

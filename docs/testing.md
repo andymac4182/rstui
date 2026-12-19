@@ -111,7 +111,7 @@ gates (`vhs/e2e/*.tape` + `.expect`):
 | `text-input` | the `text_input_e2e` fixture | Left/Right/Backspace/Delete + `Ctrl+A`/`Ctrl+E` reach a `TextEdit` and assemble the exact final value/cursor |
 | `data-table` | the `data_table_e2e` fixture | keys drive sort → in-cell edit → commit → filter through `DataTableState` + the reducer `project()` pipeline + a borrowed `TextEdit` write-back to the exact final `STATE` |
 | `colour-lab` | the `rstui-kitchen-sink` binary | the Colour Lab paints and arrow keys move the 256-cube cursor |
-| `themes` *(generated, per theme)* | the `rstui-kitchen-sink` binary under `RSTUI_THEME=<name>` | every gpui-component theme boots and the whole 21-screen app is walked under it (`cargo xtask record themes --check`) |
+| `themes` *(generated, per theme)* | the `rstui-kitchen-sink` binary under `RSTUI_THEME=<name>` | every gpui-component theme boots and the whole 27-screen app is walked under it (`cargo xtask record themes --check`) |
 
 ### The deterministic E2E suites (layer 2, in the `test` gate)
 
@@ -122,11 +122,47 @@ These run with no TTY and gate every push via `cargo xtask ci`:
 | `rstui-crossterm` `event.rs` matrix | every special key × every modeled modifier (Home/End/arrows/Delete + Ctrl/Alt/Shift) round-trips, incl. press/repeat/release |
 | `rstui-smoke/tests/text_input_e2e.rs` | the full key set routes through `Harness` *and* the real `run` loop into `TextEdit`/`TextArea`, asserting model + caret cell + focus colour |
 | `rstui-smoke/tests/render_e2e.rs` | every `Color` (incl. `Indexed`/`Rgb`) and all 9 `Modifier` flags survive the text▸line▸span cascade onto the exact `Cell` |
-| `rstui-kitchen-sink/tests/render_e2e.rs` | all 8 screens render, are themed (cell colour, not glyphs), and survive navigation/resize/ticks |
+| `rstui-kitchen-sink/src/lib.rs` | cached panels match a fresh terminal and cursor across ticks, input, focus and theme changes |
+| [Gallery allocation test](component-performance.md#composed-screens) | 27 screens, nine overlays, text selection and search input at 400×120 |
+| `rstui-kitchen-sink/tests/render_e2e.rs` | the palette opens all 27 screens and their cells carry the theme |
 | `rstui-runtime/tests/runtime_e2e.rs` | resize reflow, focus routing, paste, window focus through the production loop |
 
 See [Recording](recording.md) for the tape format and
 [Kitchen sink](kitchen-sink.md) for the multi-resolution captures.
+
+## Data and allocation regression checks
+
+```sh
+cargo test -p rstui-data --all-features
+cargo test -p rstui --all-features --examples
+cargo xtask bench --check-allocations
+python3 scripts/check-inbox.py --sqlite
+```
+
+The data tests use local storage and a temporary HTTP loopback server.
+`--check-allocations` runs two app benchmarks and both component profiles.
+The [app benchmark](../crates/rstui/benches/apps.rs) checks inline command
+chains, warmed 400×120 navigation and history scrolling, borrowed JSON Lines
+records, SQLite transactions and tail reads, and preallocated feed updates.
+It also folds and reorders the [grouped table](building-apps.md#group-and-save-a-table),
+pins and resizes columns, sorts and recomputes group statistics. The
+[review benchmark](git-review.md#large-patches) pages through a long patch
+in both layouts. Both count the Rust global allocator. SQLite also manages
+native memory. The
+[inbox PTY test](../scripts/check-inbox.py) replays terminal controls,
+checks the screen after restarts, verifies saved column settings and
+tests immediate quit during writes.
+With `--sqlite` it also checks changing channels and paging in the history app.
+[Component probes](component-performance.md) count allocations inside
+individual render calls and complete draws. They also require every
+widget to run on a 400×120 buffer with the shared cache enabled.
+Run time-sensitive benchmarks
+separately from compilation, recording and the test suite.
+
+For terminal output changes, run
+`python3 scripts/bench-pty.py --runs 1 --size 400x120 --verify-screen`.
+It compares plain and optimized ANSI streams across 1,101 frames per
+workload. Include `--size 80x24` to check the compact layout too.
 
 ## What runs in CI
 

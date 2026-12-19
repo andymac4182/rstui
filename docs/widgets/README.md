@@ -1,22 +1,27 @@
 # Component library
 
-Every widget in `rstui-widgets`, grouped the way the crate groups them. Each
+A guide to `rstui-widgets` and the optional shortcut recorder. Each
 one is a **pure projection** of caller-owned state: it implements
 `rstui_core::Widget`, stamps glyphs through `Buffer::set_cell`/`set_str`, and
 is total (degenerate input clips or no-ops, never panics). The crate is the
 worked reference for building your own widget crate
 ([ADR 0002](../adr/0002-widget-crate-boundary.md)).
 
-- Every widget has a runnable demo: `cargo run -p rstui-widgets --example <name>`.
+- Run `cargo run -p rstui-widgets --example <name>` for a widget demo. The shortcut recorder uses `-p rstui-keymap`.
 - Every widget has a recorded GIF under [`media/`](media/) (regenerate with
   `cargo xtask record`, see [Recording](../recording.md)).
-- The flagship `gallery` composes **all** of them in one Elm-loop app:
+- The `gallery` composes widgets in one Elm-loop app.
   `cargo run -p rstui-widgets --example gallery`.
 
 For repeated draws, prepare stable content in the model. Use
 [`List::from_slice` and `Paragraph::from_text`](core-set.md) to borrow
 existing rows and spans. Attach a [`MarkdownCache`](rich-rendering.md#markdown)
 to reuse a document when measuring and painting a scrolling viewport.
+
+For large datasets, see [virtual lists](overlays-and-control.md#virtuallist),
+[virtual tables](forms-and-data.md#virtualtable) and the
+[full-screen inbox](../building-apps.md). The [component audit](../component-performance.md)
+covers rendering and complete demo draws separately.
 
 ## Reading a widget entry
 
@@ -35,12 +40,12 @@ caller-owned state it projects — this is the part that matters most), the
 | Family | Widgets | Reference |
 |--------|---------|-----------|
 | **Core set** | Block, Paragraph, List, Tabs, Gauge, Scrollbar, Spinner, FpsCounter, Table, Checkbox, Button, Radio, Input, Modal, StatusBar, Toast, Tree, Select | [core-set.md](core-set.md) |
-| **Rich rendering** | Markdown, Link, Mermaid, Structurizr, JsonCanvas, Extmark | [rich-rendering.md](rich-rendering.md) |
+| **Rich rendering** | Markdown, Link, Mermaid, Structurizr, JsonCanvas, Extmark, DocumentView | [rich-rendering.md](rich-rendering.md) |
 | **Code** | Editor, Diff, LineNumberGutter | [code.md](code.md) |
-| **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable | [forms-and-data.md](forms-and-data.md) |
+| **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable | [forms-and-data.md](forms-and-data.md) |
 | **Calendar app** | MonthView, WeekView, DayView, AgendaView, YearView, TimePicker, EventCard, EventEditor, DateNavigator | [calendar-app.md](calendar-app.md) |
 | **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination | [navigation-and-layout.md](navigation-and-layout.md) |
-| **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow | [overlays-and-control.md](overlays-and-control.md) |
+| **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder | [overlays-and-control.md](overlays-and-control.md) |
 | **Observability** | LineChart, Heatmap, Histogram, StatPanel, FlameGraph, TraceWaterfall, LogStream | [observability.md](observability.md) |
 | **Charts & visualization** | Canvas, ScatterPlot, PieChart, RadarChart, BoxPlot, ViolinChart, Candlestick, Waterfall, Funnel, BulletChart, Treemap, Sankey, Gantt, CalendarHeatmap, StackedBarChart | [charts.md](charts.md) |
 
@@ -67,6 +72,8 @@ caller-owned state it projects — this is the part that matters most), the
 | [Canvas](charts.md#canvas) | charts | `canvas_demo` |
 | [Card](navigation-and-layout.md#card) | nav/layout | `card_demo` |
 | [Checkbox](core-set.md#checkbox) | core | `checkbox_demo` |
+| [ColumnMenu](forms-and-data.md#columnmenu) | forms/data | `column_menu_demo` |
+| [Combobox](forms-and-data.md#combobox) | forms/data | `combobox_demo` |
 | [CommandPalette](navigation-and-layout.md#commandpalette) | nav/layout | `command_palette_demo` |
 | [DataTable](forms-and-data.md#datatable) | forms/data | `data_table_demo` |
 | [DateNavigator](calendar-app.md#datenavigator) | calendar | `date_navigator_demo` |
@@ -75,14 +82,18 @@ caller-owned state it projects — this is the part that matters most), the
 | [DescriptionList](forms-and-data.md#descriptionlist) | forms/data | `description_list_demo` |
 | [Diff](code.md#diff) | code | `diff_demo` |
 | [Divider](forms-and-data.md#divider) | forms/data | `divider_demo` |
+| [DocumentView](rich-rendering.md#documentview) | rich | `document_view_demo` |
 | [Drawer](overlays-and-control.md#drawer) | overlays | `drawer_demo` |
 | [Editor](code.md#editor) | code | `editor_demo` |
+| [ErrorSummary](forms-and-data.md#errorsummary) | forms/data | `error_summary_demo` |
 | [EventCard](calendar-app.md#eventcard) | calendar | `event_card_demo` |
 | [EventEditor](calendar-app.md#eventeditor) | calendar | `event_editor_demo` |
 | [Extmark](rich-rendering.md#extmark) | rich | `extmark_demo` |
+| [FieldFeedback](forms-and-data.md#fieldfeedback) | forms/data | `field_feedback_demo` |
 | [FlameGraph](observability.md#flamegraph) | observability | `flame_graph_demo` |
 | [Flow](overlays-and-control.md#flow) | overlays | `flow_demo` |
 | [Form](forms-and-data.md#form) | forms/data | `form_demo` |
+| [FpsCounter](core-set.md#fpscounter) | core | `fps_counter_demo` |
 | [Funnel](charts.md#funnel) | charts | `funnel_demo` |
 | [Gantt](charts.md#gantt) | charts | `gantt_demo` |
 | [Gauge](core-set.md#gauge) | core | `gauge_demo` |
@@ -105,23 +116,26 @@ caller-owned state it projects — this is the part that matters most), the
 | [Mermaid](rich-rendering.md#mermaid) | rich | `mermaid_demo` |
 | [Modal](core-set.md#modal) | core | `modal_demo` |
 | [MonthView](calendar-app.md#monthview) | calendar | `month_view_demo` |
+| [NumberInput](forms-and-data.md#numberinput) | forms/data | `number_input_demo` |
 | [Pagination](navigation-and-layout.md#pagination) | nav/layout | `pagination_demo` |
 | [Paragraph](core-set.md#paragraph) | core | `paragraph_demo` |
 | [PieChart](charts.md#piechart) | charts | `pie_chart_demo` |
 | [Popover](overlays-and-control.md#popover) | overlays | `popover_demo` |
 | [RadarChart](charts.md#radarchart) | charts | `radar_chart_demo` |
 | [Radio](core-set.md#radio) | core | `radio_demo` |
+| [RangeSlider](forms-and-data.md#rangeslider) | forms/data | `range_slider_demo` |
+| [ResourceStatus](forms-and-data.md#resourcestatus) | forms/data | `resource_status_demo` |
 | [Sankey](charts.md#sankey) | charts | `sankey_demo` |
 | [ScatterPlot](charts.md#scatterplot) | charts | `scatter_plot_demo` |
 | [Scrollbar](core-set.md#scrollbar) | core | `scrollbar_demo` |
 | [ScrollView](overlays-and-control.md#scrollview) | overlays | `scroll_view_demo` |
 | [Select](core-set.md#select) | core | `select_demo` |
+| [ShortcutRecorder](overlays-and-control.md#shortcutrecorder) | overlays | `shortcut_recorder_demo` |
 | [Sidebar](navigation-and-layout.md#sidebar) | nav/layout | `sidebar_demo` |
 | [Skeleton](overlays-and-control.md#skeleton) | overlays | `skeleton_demo` |
 | [Slider](forms-and-data.md#slider) | forms/data | `slider_demo` |
 | [Sparkline](forms-and-data.md#sparkline) | forms/data | `sparkline_demo` |
 | [Spinner](core-set.md#spinner) | core | `spinner_demo` |
-| [FpsCounter](core-set.md#fpscounter) | core | `fps_counter_demo` |
 | [SplitPane](navigation-and-layout.md#splitpane) | nav/layout | `split_pane_demo` |
 | [StackedBarChart](charts.md#stackedbarchart) | charts | `stacked_bar_chart_demo` |
 | [StatPanel](observability.md#statpanel) | observability | `stat_panel_demo` |
@@ -138,6 +152,9 @@ caller-owned state it projects — this is the part that matters most), the
 | [Tree](core-set.md#tree) | core | `tree_demo` |
 | [Treemap](charts.md#treemap) | charts | `treemap_demo` |
 | [ViolinChart](charts.md#violinchart) | charts | `violin_chart_demo` |
+| [VirtualGrid](overlays-and-control.md#virtualgrid) | overlays | `virtual_grid_demo` |
+| [VirtualList](overlays-and-control.md#virtuallist) | overlays | `virtual_list_demo` |
+| [VirtualTable](forms-and-data.md#virtualtable) | forms/data | `virtual_table_demo` |
 | [Waterfall](charts.md#waterfall) | charts | `waterfall_demo` |
 | [WeekView](calendar-app.md#weekview) | calendar | `week_view_demo` |
 | [WhichKey](overlays-and-control.md#whichkey) | overlays | `which_key_demo` |

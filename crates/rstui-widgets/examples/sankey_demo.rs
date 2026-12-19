@@ -41,7 +41,7 @@ fn main() {
                     .node_style(Style::new().fg(Color::Cyan))
                     .link_style(Style::new().fg(Color::Blue))
                     .label_style(Style::new().fg(Color::White))
-                    .block(Block::bordered().title("request funnel")),
+                    .block(Block::bordered().title_str("request funnel")),
                 frame.area(),
             );
         })

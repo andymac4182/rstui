@@ -48,8 +48,8 @@ fn main() {
                 CalendarHeatmap::new(&days)
                     .start_weekday(0)
                     .weekday_labels(true)
-                    .months(months.clone())
-                    .block(Block::bordered().title("contributions")),
+                    .month_labels(&months)
+                    .block(Block::bordered().title_str("contributions")),
                 top,
             );
 

@@ -21,7 +21,7 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let inner = Block::bordered().title("build status");
+            let inner = Block::bordered().title_str("build status");
             let area = inner.inner(frame.area());
             frame.render_widget(inner, frame.area());
 
@@ -34,23 +34,23 @@ fn main() {
                 Constraint::Length(10),
                 Constraint::Fill(1),
             ])
-            .split(area);
+            .areas::<5>(area);
 
-            frame.render_widget(Block::new().title("pkg:"), cols[0]);
+            frame.render_widget(Block::new().title_str("pkg:"), cols[0]);
             frame.render_widget(
-                Badge::new("NEW")
+                Badge::plain("NEW")
                     .level(BadgeLevel::Info)
                     .info_style(accent(Color::Blue)),
                 cols[1],
             );
             frame.render_widget(
-                Badge::new("PASSED")
+                Badge::plain("PASSED")
                     .level(BadgeLevel::Success)
                     .success_style(accent(Color::Green)),
                 cols[2],
             );
             frame.render_widget(
-                Badge::new("2 WARN")
+                Badge::plain("2 WARN")
                     .level(BadgeLevel::Warning)
                     .warning_style(accent(Color::Yellow)),
                 cols[3],

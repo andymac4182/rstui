@@ -36,7 +36,7 @@ fn main() {
         .draw(|frame| {
             let view = ScrollView::new(&content)
                 .offset(0, row_offset)
-                .block(Block::bordered().title("scrollback  (▲▼ to scroll)"))
+                .block(Block::bordered().title_str("scrollback  (▲▼ to scroll)"))
                 .thumb_style(Style::new().fg(Color::Cyan));
             frame.render_widget(view, frame.area());
         })

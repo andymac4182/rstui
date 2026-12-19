@@ -17,30 +17,31 @@ use rstui_widgets::{Block, DescriptionList, DescriptionRow};
 fn main() {
     let mut terminal = Terminal::new(TestBackend::new(40, 9)).expect("TestBackend is infallible");
 
+    let rows = [
+        DescriptionRow::new(
+            Span::styled("Name", Style::new().fg(Color::Cyan)),
+            "rstui-widgets",
+        ),
+        DescriptionRow::new(
+            Span::styled("Status", Style::new().fg(Color::Cyan)),
+            Span::styled("Ready", Style::new().fg(Color::Green)),
+        ),
+        DescriptionRow::new(
+            Span::styled("Summary", Style::new().fg(Color::Cyan)),
+            "A pure-projection widget set whose values wrap by reusing \
+                     the Paragraph soft-wrap, never a second algorithm.",
+        ),
+    ];
+
     terminal
         .draw(|frame| {
             // The detail rows an app's model would own for the selected item.
-            let rows = [
-                DescriptionRow::new(
-                    Span::styled("Name", Style::new().fg(Color::Cyan)),
-                    "rstui-widgets",
-                ),
-                DescriptionRow::new(
-                    Span::styled("Status", Style::new().fg(Color::Cyan)),
-                    Span::styled("Ready", Style::new().fg(Color::Green)),
-                ),
-                DescriptionRow::new(
-                    Span::styled("Summary", Style::new().fg(Color::Cyan)),
-                    "A pure-projection widget set whose values wrap by reusing \
-                     the Paragraph soft-wrap, never a second algorithm.",
-                ),
-            ];
 
             frame.render_widget(
-                DescriptionList::new(rows)
+                DescriptionList::from_slice(&rows)
                     .key_width(Some(Constraint::Length(8)))
                     .column_spacing(2)
-                    .block(Block::bordered().title("Inspector")),
+                    .block(Block::bordered().title_str("Inspector")),
                 frame.area(),
             );
         })

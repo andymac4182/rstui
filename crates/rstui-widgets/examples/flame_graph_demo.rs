@@ -30,16 +30,18 @@ fn main() {
         ]
     };
 
+    let spans = frames();
+
     terminal
         .draw(|frame| {
             // A flame graph (root `main` on the bottom row), auto-scaled to
             // the widest frame, with the hot `parse` subtree selected.
             frame.render_widget(
-                FlameGraph::new(&frames())
+                FlameGraph::new(&spans)
                     .total(Some(100))
                     .selected(Some(1))
                     .selected_style(Style::new().bg(Color::Red).fg(Color::White))
-                    .block(Block::bordered().title("cpu profile")),
+                    .block(Block::bordered().title_str("cpu profile")),
                 frame.area(),
             );
         })

@@ -18,15 +18,13 @@ fn main() {
     let mut terminal = Terminal::new(TestBackend::new(44, 10)).expect("TestBackend is infallible");
 
     // The synthetic per-bucket latency counts an app's model would own.
-    let latency = || {
-        [
-            HistogramBucket::new(8, "≤5"),
-            HistogramBucket::new(31, "≤10"),
-            HistogramBucket::new(42, "≤25"),
-            HistogramBucket::new(19, "≤50"),
-            HistogramBucket::new(6, "≤99"),
-        ]
-    };
+    let latency = [
+        HistogramBucket::new(8, "≤5"),
+        HistogramBucket::new(31, "≤10"),
+        HistogramBucket::new(42, "≤25"),
+        HistogramBucket::new(19, "≤50"),
+        HistogramBucket::new(6, "≤99"),
+    ];
 
     // The p50/p95/p99 markers a reducer would compute alongside the buckets.
     let markers = [
@@ -42,25 +40,25 @@ fn main() {
 
             // Auto-scaled distribution with the percentile markers overlaid.
             frame.render_widget(
-                Histogram::new(&latency())
+                Histogram::new(&latency)
                     .bar_width(3)
                     .bar_gap(1)
                     .bar_style(Style::new().fg(Color::Magenta))
                     .percentiles(&markers)
-                    .block(Block::bordered().title("latency ms")),
+                    .block(Block::bordered().title_str("latency ms")),
                 auto,
             );
 
             // The same distribution capped above its peak so the tallest bar
             // lands mid-cell and renders a partial eighth-block glyph.
             frame.render_widget(
-                Histogram::new(&latency())
+                Histogram::new(&latency)
                     .max(Some(60))
                     .bar_width(2)
                     .bar_gap(0)
                     .bar_style(Style::new().fg(Color::Blue))
                     .percentiles(&markers)
-                    .block(Block::bordered().title("latency /60")),
+                    .block(Block::bordered().title_str("latency /60")),
                 capped,
             );
         })

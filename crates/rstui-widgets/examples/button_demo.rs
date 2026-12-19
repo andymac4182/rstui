@@ -31,14 +31,14 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("Confirm");
+            let outer = Block::bordered().title_str("Confirm");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
             // The prompt over the button row.
             let [prompt, row] =
                 Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
-            frame.render_widget(Paragraph::new("Save changes before closing?"), prompt);
+            frame.render_widget(Paragraph::plain("Save changes before closing?"), prompt);
 
             // Two equal-width cells; each Button centres its own label and the
             // focused one gets the full-width focus bar.
@@ -46,10 +46,10 @@ fn main() {
                 Direction::Horizontal,
                 [Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)],
             )
-            .split(row);
+            .areas::<2>(row);
             for (i, (label, cell)) in buttons.iter().zip(cells.iter()).enumerate() {
                 frame.render_widget(
-                    Button::new(*label)
+                    Button::plain(label)
                         .focused(i == focused_index)
                         .focus_style(Style::new().fg(Color::Black).bg(Color::Cyan)),
                     *cell,

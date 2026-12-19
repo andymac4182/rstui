@@ -85,6 +85,7 @@
 //! an empty area, an area too narrow for the marker or label, a multi-row
 //! area, and an empty label are all safe clips/no-ops — never a panic.
 
+use crate::widget_data::Caption;
 use std::borrow::Cow;
 
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
@@ -135,7 +136,7 @@ use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 /// ```
 #[derive(Debug, Clone)]
 pub struct Radio<'a> {
-    label: Line<'a>,
+    label: Caption<'a>,
     selected: bool,
     focused: bool,
     style: Style,
@@ -148,8 +149,18 @@ impl<'a> Radio<'a> {
     /// A radio showing `label`: unselected, unfocused, default symbols
     /// (`"(•) "` / `"( ) "`) and styles.
     pub fn new(label: impl Into<Line<'a>>) -> Self {
+        Self::with_label(Caption::rich(label))
+    }
+
+    /// Borrows a plain label without creating a span vector.
+    #[must_use]
+    pub fn plain(label: &'a str) -> Self {
+        Self::with_label(Caption::Text(label))
+    }
+
+    fn with_label(label: Caption<'a>) -> Self {
         Self {
-            label: label.into(),
+            label,
             selected: false,
             focused: false,
             style: Style::new(),
@@ -264,20 +275,13 @@ impl Widget for Radio<'_> {
         // The label cascades base → line → span; `focus_style` is patched
         // LAST per glyph when focused so the focus emphasis wins over per-span
         // colours, exactly as List patches `highlight_style` last.
-        let line_base = style.patch(label.style);
-        'label: for span in label.spans {
-            let mut span_style = line_base.patch(span.style);
-            if focused {
-                span_style = span_style.patch(focus_style);
-            }
-            for ch in span.content.chars() {
-                if x >= right {
-                    break 'label;
-                }
-                buf.set_cell(Position::new(x, y), ch, span_style);
-                x = x.saturating_add(1);
-            }
-        }
+        label.paint_with_overlay(
+            buf,
+            Rect::new(x, y, right.saturating_sub(x), 1),
+            style,
+            None,
+            if focused { focus_style } else { Style::new() },
+        );
     }
 }
 

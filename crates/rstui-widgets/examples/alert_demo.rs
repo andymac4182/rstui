@@ -28,8 +28,8 @@ fn main() {
 
             // A persistent error banner with a body that wraps in its area.
             frame.render_widget(
-                Alert::new(AlertLevel::Error, "Build failed")
-                    .body(
+                Alert::plain(AlertLevel::Error, "Build failed")
+                    .body_str(
                         "2 errors in crates/rstui-widgets: unresolved import, \
                          mismatched types. Fix and re-run.",
                     )
@@ -40,7 +40,7 @@ fn main() {
 
             // A compact info note (title only).
             frame.render_widget(
-                Alert::new(AlertLevel::Info, "Tip: press ? for keybindings")
+                Alert::plain(AlertLevel::Info, "Tip: press ? for keybindings")
                     .info_style(Style::new().fg(Color::Black).bg(Color::Cyan))
                     .block(Block::bordered()),
                 info,

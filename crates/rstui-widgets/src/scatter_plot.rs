@@ -33,6 +33,7 @@
 //! [`Block`] follows the container-widget convention; a legend and gridlines
 //! are deliberately deferred additive follow-ups, not smuggled into this slice.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Color, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -113,7 +114,7 @@ impl<'a> Series<'a> {
 /// ```
 #[derive(Debug, Default, Clone)]
 pub struct ScatterPlot<'a> {
-    series: Vec<Series<'a>>,
+    series: Items<'a, Series<'a>>,
     x_bounds: Option<[f64; 2]>,
     y_bounds: Option<[f64; 2]>,
     block: Option<Block<'a>>,
@@ -129,7 +130,16 @@ impl<'a> ScatterPlot<'a> {
         I: IntoIterator<Item = Series<'a>>,
     {
         Self {
-            series: series.into_iter().collect(),
+            series: Items::Owned(series.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared series without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(series: &'a [Series<'a>]) -> Self {
+        Self {
+            series: Items::Borrowed(series),
             ..Self::default()
         }
     }
@@ -167,25 +177,22 @@ impl<'a> ScatterPlot<'a> {
     }
 }
 
-/// The auto-fit `[min, max]` of `pick`ed coordinates across every finite point
-/// of `series`, or `[0.0, 0.0]` when there is no finite data (a zero-span
-/// range the [`Canvas`] pins without a panic).
-fn auto_fit(series: &[Series], pick: impl Fn(f64, f64) -> f64) -> [f64; 2] {
-    let mut lo = f64::INFINITY;
-    let mut hi = f64::NEG_INFINITY;
+// Find both bounds in one pass, dropping non-finite pairs together.
+fn auto_fit<'a>(series: impl Iterator<Item = Series<'a>>) -> ([f64; 2], [f64; 2]) {
+    let mut x = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut y = x;
     for s in series {
-        for &(x, y) in s.points {
-            if x.is_finite() && y.is_finite() {
-                let v = pick(x, y);
-                lo = lo.min(v);
-                hi = hi.max(v);
+        for &(px, py) in s.points {
+            if px.is_finite() && py.is_finite() {
+                x = [x[0].min(px), x[1].max(px)];
+                y = [y[0].min(py), y[1].max(py)];
             }
         }
     }
-    if lo.is_finite() && hi.is_finite() {
-        [lo, hi]
+    if x[0].is_finite() {
+        (x, y)
     } else {
-        [0.0, 0.0]
+        ([0.; 2], [0.; 2])
     }
 }
 
@@ -225,12 +232,26 @@ fn stamp(buf: &mut Buffer, text: &str, style: Style, x0: u16, y: u16, right: u16
 }
 
 impl Widget for ScatterPlot<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
+        let series = std::mem::take(&mut self.series);
+        self.render_series(area, buf, series.iter().cloned());
+    }
+}
+
+impl ScatterPlot<'_> {
+    /// Draws a replayable series projection instead of the stored series.
+    /// Points stay in their original model.
+    pub fn render_series<'a>(
+        self,
+        area: Rect,
+        buf: &mut Buffer,
+        series: impl Iterator<Item = Series<'a>> + Clone,
+    ) {
         if area.is_empty() {
             return;
         }
         let ScatterPlot {
-            series,
+            series: _,
             x_bounds,
             y_bounds,
             block,
@@ -254,8 +275,13 @@ impl Widget for ScatterPlot<'_> {
 
         // Resolve the bounds: the caller's, else auto-fit the data union. A
         // zero-span range is left as-is — the Canvas pins it without a panic.
-        let xb = x_bounds.unwrap_or_else(|| auto_fit(&series, |x, _| x));
-        let yb = y_bounds.unwrap_or_else(|| auto_fit(&series, |_, y| y));
+        let (xb, yb) = match (x_bounds, y_bounds) {
+            (Some(x), Some(y)) => (x, y),
+            _ => {
+                let (x, y) = auto_fit(series.clone());
+                (x_bounds.unwrap_or(x), y_bounds.unwrap_or(y))
+            }
+        };
 
         // Reserve a left gutter for Y tick labels + the Y axis column, and a
         // bottom row for the X axis + X tick labels. Each is dropped first if
@@ -285,7 +311,7 @@ impl Widget for ScatterPlot<'_> {
                 .marker(Marker::Braille)
                 .background(style)
                 .paint(|ctx| {
-                    for s in &series {
+                    for s in series.clone() {
                         // Each series is its own layer so colours never blend.
                         ctx.draw(&Points {
                             coords: s.points,
@@ -300,7 +326,7 @@ impl Widget for ScatterPlot<'_> {
             // non-Braille series through a Canvas of its own marker so a
             // caller's Dot/Block/HalfBlock choice is honoured (later layers
             // overpaint, so the coarser marker wins its cells).
-            for s in &series {
+            for s in series {
                 if s.marker != Marker::Braille {
                     let pts = s.points;
                     let color = s.color;

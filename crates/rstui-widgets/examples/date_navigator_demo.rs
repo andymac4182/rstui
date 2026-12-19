@@ -28,8 +28,8 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let rows =
-                Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(frame.area());
+            let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(0)])
+                .areas::<2>(frame.area());
 
             frame.render_widget(
                 DateNavigator::new(label)
@@ -43,7 +43,7 @@ fn main() {
 
             // The body the toolbar sits above (a stand-in for the grid).
             frame.render_widget(
-                Paragraph::new("(month grid for May 2026)")
+                Paragraph::plain("(month grid for May 2026)")
                     .style(Style::new().fg(Color::DarkGray))
                     .block(Block::bordered()),
                 rows[1],

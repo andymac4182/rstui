@@ -103,13 +103,14 @@ pub mod text;
 pub mod text_area;
 pub mod text_edit;
 pub mod undo;
+pub mod virtual_axis;
 pub mod widget;
 pub mod widget_cache;
 
 pub use widget_cache::WidgetCache;
 
 pub use backend::{Backend, TestBackend};
-pub use buffer::{Buffer, Cell};
+pub use buffer::{Buffer, Cell, RowCache};
 pub use doc_selection::{DocSelection, SelKind};
 pub use event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -118,7 +119,7 @@ pub use event_source::{ChannelEventSource, EventSource, TestEventSource};
 pub use focus::{FocusId, FocusRing};
 pub use geometry::{Margin, Position, Rect, Size};
 pub use inline_text::InlineText;
-pub use layout::{Alignment, Constraint, Direction, Layout};
+pub use layout::{Alignment, Constraint, Direction, Layout, LayoutScratch};
 pub use scroll::ScrollState;
 pub use search::{Case, Match, Query};
 pub use selection::{Selection, SelectionSpan, selected_text};
@@ -129,4 +130,5 @@ pub use text::{Line, Span, Text};
 pub use text_area::TextArea;
 pub use text_edit::TextEdit;
 pub use undo::History;
+pub use virtual_axis::{Placement, Placements, Reveal, ViewAnchor, VirtualAxis};
 pub use widget::Widget;

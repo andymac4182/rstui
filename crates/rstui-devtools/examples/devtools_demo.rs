@@ -77,7 +77,7 @@ fn main() {
                 let area = f.area();
                 DevTools::new(&meter)
                     .tab(tab)
-                    .block(Block::bordered().title(" DevTools "))
+                    .block(Block::bordered().title_str(" DevTools "))
                     .render(area, f.buffer_mut());
             })
             .expect("draw is infallible on TestBackend");

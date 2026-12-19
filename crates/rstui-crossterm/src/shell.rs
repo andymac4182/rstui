@@ -72,6 +72,7 @@
 //! handler) and the raw-mode caveat on which signals actually arrive.
 
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::sync::Once;
 
 use crossterm::terminal::disable_raw_mode;
@@ -192,6 +193,18 @@ where
     run_app_with(app, LifecycleOptions::default())
 }
 
+fn stdout_backend(options: LifecycleOptions) -> CrosstermBackend<io::Stdout> {
+    use std::io::IsTerminal;
+    let scroll = cfg!(unix)
+        && options.alternate_screen
+        && io::stdout().is_terminal()
+        && std::env::var_os("RSTUI_NO_SCROLL").is_none()
+        && std::env::var("TERM").is_ok_and(|term| crate::scroll::supported(&term));
+    CrosstermBackend::new(io::stdout())
+        .with_color_level(CrosstermBackend::<io::Stdout>::detect_color_level())
+        .with_scroll_regions(scroll)
+}
+
 /// Like [`run_app`] but with a caller-chosen [`LifecycleOptions`] preset.
 ///
 /// The panic-restore hook still restores the *full* preset regardless of
@@ -207,6 +220,30 @@ pub fn run_app_with<A: App>(app: A, options: LifecycleOptions) -> Result<A, Cros
 where
     A::Message: Send + 'static,
 {
+    let guard = enter(options)?;
+    run_threaded(app, guard, &mut CrosstermEventSource::new())
+}
+
+/// Run a full-screen app with up to `workers` concurrent commands.
+/// Delayed commands share one deadline queue and idle apps block on input.
+/// See [`rstui_runtime::run_pooled`] for scheduling and shutdown behavior.
+///
+/// # Errors
+///
+/// Identical to [`run_app`].
+pub fn run_app_pooled<A: App>(
+    app: A,
+    options: LifecycleOptions,
+    workers: NonZeroUsize,
+) -> Result<A, CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    let guard = enter(options)?;
+    rstui_runtime::run_pooled(app, guard, &mut CrosstermEventSource::new(), workers)
+}
+
+fn enter(options: LifecycleOptions) -> Result<TerminalGuard<io::Stdout>, CrosstermRunError> {
     install_panic_restore_hook();
     // Closes the last restore gap the guard's `Drop` cannot: a termination
     // signal (`kill`, closed window) ends the process without unwinding, so no
@@ -217,18 +254,11 @@ where
 
     // Detect the real terminal's colour fidelity so a truecolor theme
     // degrades to 256/16/none instead of emitting escapes it cannot parse.
-    let backend = CrosstermBackend::new(io::stdout())
-        .with_color_level(CrosstermBackend::<io::Stdout>::detect_color_level());
+    let backend = stdout_backend(options);
     // One panic-safe ownership chain: Terminal -> TerminalGuard ->
     // CrosstermBackend -> Stdout. The guard enters the modes here and restores
     // them when `run` drops the terminal, on success or panic.
-    let guard = TerminalGuard::with_options(backend, options).map_err(RunError::Backend)?;
-    let mut events = CrosstermEventSource::new();
-
-    // Off-loop commands: a slow load/timer must not freeze a full-screen UI.
-    // Same reducer as the headless harness (ADR 0008) — only effect dispatch
-    // differs — so the app is unchanged between `cargo test` and production.
-    run_threaded(app, guard, &mut events)
+    TerminalGuard::with_options(backend, options).map_err(RunError::Backend)
 }
 
 /// [`run_app`] with an ADR-0018 [`FrameObserver`] installed: the observer
@@ -258,13 +288,7 @@ pub fn run_app_with_observer<A: App>(
 where
     A::Message: Send + 'static,
 {
-    install_panic_restore_hook();
-    crate::signal::install_signal_restore_hook();
-
-    let backend = CrosstermBackend::new(io::stdout())
-        .with_color_level(CrosstermBackend::<io::Stdout>::detect_color_level());
-    let guard = TerminalGuard::with_options(backend, LifecycleOptions::default())
-        .map_err(RunError::Backend)?;
+    let guard = enter(LifecycleOptions::default())?;
     let mut events = CrosstermEventSource::new();
 
     run_threaded_with_observer(app, guard, &mut events, observer)
@@ -318,8 +342,7 @@ where
 
     // Detect the real terminal's colour fidelity so a truecolor theme
     // degrades to 256/16/none instead of emitting escapes it cannot parse.
-    let backend = CrosstermBackend::new(io::stdout())
-        .with_color_level(CrosstermBackend::<io::Stdout>::detect_color_level());
+    let backend = stdout_backend(options);
     let guard = TerminalGuard::with_options(backend, options).map_err(RunError::Backend)?;
     let mut events = crate::event_source_async::CrosstermAsyncEventSource::new();
 

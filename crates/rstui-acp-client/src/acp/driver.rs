@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sacp::schema::{
+use agent_client_protocol_schema::{
     AuthMethodId, AuthenticateRequest, ClientCapabilities, ContentBlock, ContentChunk,
     InitializeRequest, LoadSessionRequest, NewSessionRequest, PromptRequest, ProtocolVersion,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
@@ -333,7 +333,9 @@ async fn run(
                     }
                     DriverCmd::Cancel => {
                         let _ = connection.send_notification(
-                            sacp::schema::CancelNotification::new(session_id.clone()),
+                            agent_client_protocol_schema::CancelNotification::new(
+                                session_id.clone(),
+                            ),
                         );
                     }
                     DriverCmd::SetModel(model_id) => {
@@ -833,7 +835,7 @@ fn connect_timeout_secs(env: Option<&str>) -> u64 {
 #[cfg(test)]
 mod drv2_tests {
     use super::*;
-    use sacp::schema::{
+    use agent_client_protocol_schema::{
         PermissionOption as SacpOption, PermissionOptionId, PermissionOptionKind, SessionId,
         ToolCallId, ToolCallUpdate, ToolCallUpdateFields,
     };

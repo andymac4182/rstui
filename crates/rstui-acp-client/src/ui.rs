@@ -204,7 +204,7 @@ fn draw_segment(frame: &mut Frame<'_>, area: Rect, x: u16, seg: &FooterSegment) 
 
 fn render_picker(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
     let reg = app.registry();
-    let block = Block::bordered().title(" Agents — Enter launch · c custom command · q quit ");
+    let block = Block::bordered().title_str(" Agents — Enter launch · c custom command · q quit ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -230,7 +230,7 @@ fn render_picker(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
         } else {
             Line::from(format!("  {typed}▏"))
         };
-        let iblock = Block::bordered().title(" command ");
+        let iblock = Block::bordered().title_str(" command ");
         let iinner = iblock.inner(body);
         frame.render_widget(iblock, body);
         frame.render_widget(Paragraph::new(shown).wrap(Wrap { trim: false }), iinner);
@@ -247,7 +247,7 @@ fn render_picker(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
 
     if reg.agents.is_empty() {
         frame.render_widget(
-            Paragraph::new("Loading the ACP registry…\n\nIf this stays empty, network/curl is unavailable; the built-in agents will appear shortly.\n\nYou can press  c  now to run a custom ACP command instead.")
+            Paragraph::plain("Loading the ACP registry…\n\nIf this stays empty, network/curl is unavailable; the built-in agents will appear shortly.\n\nYou can press  c  now to run a custom ACP command instead.")
                 .wrap(Wrap { trim: false }),
             body,
         );
@@ -482,7 +482,7 @@ fn render_mention(app: &ChatApp, frame: &mut Frame<'_>, composer_area: Rect) {
         width: composer_area.width,
         height: h,
     };
-    let block = Block::bordered().title(" @ files — ↑↓ Tab/Enter Esc ");
+    let block = Block::bordered().title_str(" @ files — ↑↓ Tab/Enter Esc ");
     let body = block.inner(rect);
     clear(frame, rect);
     frame.render_widget(block, rect);
@@ -530,7 +530,7 @@ fn render_completion(app: &ChatApp, frame: &mut Frame<'_>, composer_area: Rect) 
         .max()
         .unwrap_or(0)
         + 1;
-    let block = Block::bordered().title(" commands — ↑↓ Tab/Enter Esc ");
+    let block = Block::bordered().title_str(" commands — ↑↓ Tab/Enter Esc ");
     let body = block.inner(rect);
     clear(frame, rect);
     frame.render_widget(block, rect);
@@ -580,7 +580,7 @@ fn section(out: &mut Vec<Line<'static>>, title: &str) {
 /// panels, and a plugin status/commands block — the opencode "sidebar
 /// slots" analogue.
 fn render_sidebar(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
-    let block = Block::bordered().title(" Sidebar ");
+    let block = Block::bordered().title_str(" Sidebar ");
     let inner = block.inner(area);
     clear(frame, area);
     frame.render_widget(block, area);
@@ -712,7 +712,7 @@ fn render_form_pane(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
 /// the slash commands it registered and any status keys it set.
 fn render_plugins_overlay(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
     let rect = centered(area, area.width.min(78), area.height.clamp(10, 22));
-    let block = Block::bordered().title(" Plugins (Esc to close) ");
+    let block = Block::bordered().title_str(" Plugins (Esc to close) ");
     let inner = block.inner(rect);
     clear(frame, rect);
     frame.render_widget(block, rect);
@@ -1022,7 +1022,7 @@ pub(crate) fn rich_hit(
     if regions.is_empty() {
         return None;
     }
-    let para = Paragraph::new(lines.clone()).wrap(Wrap { trim: false });
+    let para = Paragraph::from_lines(&lines).wrap(Wrap { trim: false });
     let total = para.line_count(inner.width.max(1)) as u16;
     let max_scroll = total.saturating_sub(inner.height);
     let scroll = if app_follows(app) {
@@ -1035,7 +1035,7 @@ pub(crate) fn rich_hit(
 
     for region in regions {
         // Wrapped rows before this block (the renderer's own measure).
-        let before = Paragraph::new(lines[..region.start].to_vec())
+        let before = Paragraph::from_lines(&lines[..region.start])
             .wrap(Wrap { trim: false })
             .line_count(inner.width.max(1));
         // RichUi rows are ≤ MD_WIDTH ≤ inner.width, so each is exactly
@@ -1199,7 +1199,7 @@ fn line_color(role: Role) -> Color {
 fn render_permission(perm: &crate::app::PendingPermission, frame: &mut Frame<'_>, area: Rect) {
     let h = (perm.options().len() as u16 + 6).min(area.height.saturating_sub(2));
     let rect = centered(area, area.width.min(72), h.max(7));
-    let block = Block::bordered().title(" Permission requested ");
+    let block = Block::bordered().title_str(" Permission requested ");
     let inner = block.inner(rect);
     clear(frame, rect);
     frame.render_widget(block, rect);
@@ -1389,7 +1389,7 @@ fn render_help(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
 fn render_keymap_panel(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
     let t = app.theme();
     let rect = centered(area, area.width.min(60), area.height.clamp(8, 16));
-    let block = Block::bordered().title(" Keymap ");
+    let block = Block::bordered().title_str(" Keymap ");
     let inner = block.inner(rect);
     clear(frame, rect);
     frame.render_widget(block, rect);
@@ -1727,7 +1727,7 @@ fn render_wire(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
 
 fn render_log(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
     let rect = centered(area, area.width.min(90), area.height.clamp(8, 20));
-    let block = Block::bordered().title(" Log (Esc to close) ");
+    let block = Block::bordered().title_str(" Log (Esc to close) ");
     let inner = block.inner(rect);
     clear(frame, rect);
     frame.render_widget(block, rect);

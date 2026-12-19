@@ -28,6 +28,21 @@ The golden rule, same as Textual: **the shell reacts to actions, never to
 physical keys**, and the UI is a *reverse lookup* of the live keymap so it
 can never disagree with what a key actually does.
 
+## Sequences and recording
+
+`KeySequence` holds up to eight normalized chords inline. Use
+`KeySequence::parse(text, leader)` for a binding, `pending_keys()` to
+display an in-progress sequence and `cancel_sequence()` on a context
+change. Use `key_labels(action)` to write labels directly into a formatter.
+
+The [shortcut recorder](widgets/overlays-and-control.md#shortcutrecorder)
+captures presses. **Backspace** removes the last chord, **Delete** proposes
+disabling the binding, **Esc** cancels and **Enter** accepts. Check
+`conflict_for` for a reserved leader, exact collision or prefix conflict.
+An accepted override is available through `overrides()` for persistence.
+Store the action ID and key specification if the app restores shortcuts
+on startup.
+
 ## Wiring it into an `App`
 
 The keymap is caller-owned model state. The reducer dispatches; the pure

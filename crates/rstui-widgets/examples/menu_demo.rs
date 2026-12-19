@@ -32,13 +32,13 @@ fn main() {
     ];
     let highlight = 1usize; // the arrows moved the keyboard to "Copy"
 
+    let source = "the quick brown fox\njumps over the lazy dog\n".repeat(6);
     terminal
         .draw(|frame| {
             // The working document the menu floats over — its glyphs must not
             // bleed through the opaque menu box.
             let document =
-                Paragraph::new("the quick brown fox\njumps over the lazy dog\n".repeat(6))
-                    .block(Block::bordered().title("editor.rs"));
+                Paragraph::plain(&source).block(Block::bordered().title_str("editor.rs"));
             frame.render_widget(document, frame.area());
 
             // The context menu, anchored where the cursor was right-clicked.
@@ -53,7 +53,7 @@ fn main() {
                     .highlight(highlight)
                     .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan))
                     .disabled_style(Style::new().fg(Color::DarkGray))
-                    .block(Block::bordered().title("Edit")),
+                    .block(Block::bordered().title_str("Edit")),
                 menu_rect,
             );
         })

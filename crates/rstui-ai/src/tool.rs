@@ -24,7 +24,7 @@
 //! error) — the same level→accent mapping a standalone
 //! [`Badge`](rstui_widgets::Badge) uses, so a theme reads consistently.
 //! When open, the **body** renders the `input` pretty-printed as JSON
-//! ([`serde_json::to_string_pretty`]) under a `PARAMETERS` caption, then
+//! ([`serde_json::to_writer_pretty`]) under a `PARAMETERS` caption, then
 //! the `output` (an object pretty-printed as JSON, a string verbatim) or
 //! the `error_text` (error-styled) under a `RESULT` / `ERROR` caption.
 //!
@@ -276,18 +276,18 @@ impl<'a> Tool<'a> {
     }
 }
 
-/// Pretty-prints a [`serde_json::Value`] (the ai-elements
-/// `JSON.stringify(x, null, 2)`); a string value is returned verbatim
-/// (ai-elements renders a string `output` as a plain code block), and a
-/// serialization failure degrades to the value's `Display` (totality —
-/// never an error path in a pure `view`).
-fn pretty_json(value: &serde_json::Value) -> std::borrow::Cow<'_, str> {
+// Serialize directly into the captioned document. A string result is
+// already formatted text and should not acquire quotes or escapes.
+fn pretty_json(doc: &mut Vec<u8>, value: &serde_json::Value) {
     if let serde_json::Value::String(text) = value {
-        return std::borrow::Cow::Borrowed(text);
+        doc.extend_from_slice(text.as_bytes());
+        return;
     }
-    serde_json::to_string_pretty(value)
-        .unwrap_or_else(|_| value.to_string())
-        .into()
+    let start = doc.len();
+    if serde_json::to_writer_pretty(&mut *doc, value).is_err() {
+        doc.truncate(start);
+        doc.extend_from_slice(value.to_string().as_bytes());
+    }
 }
 
 impl Widget for Tool<'_> {
@@ -318,37 +318,43 @@ impl Widget for Tool<'_> {
         // Build the body as a small markdown document of captioned code
         // blocks; Markdown is the house renderer (do not reinvent it) and
         // gives wrapping + a code-fence background for free.
-        let mut doc = String::new();
-        if let Some(input) = &self.part.input {
-            doc.push_str("PARAMETERS\n\n```json\n");
-            doc.push_str(&pretty_json(input));
-            doc.push_str("\n```\n");
-        }
-        match (&self.part.output, &self.part.error_text) {
-            (_, Some(err)) => {
-                doc.push_str("\nERROR\n\n");
-                doc.push_str(err);
-                doc.push('\n');
+        rstui_widgets::RenderCache::with_scratch(|doc: &mut Vec<u8>| {
+            doc.clear();
+            if let Some(input) = &self.part.input {
+                doc.extend_from_slice(b"PARAMETERS\n\n```json\n");
+                pretty_json(doc, input);
+                doc.extend_from_slice(b"\n```\n");
             }
-            (Some(out), None) => {
-                doc.push_str("\nRESULT\n\n```json\n");
-                doc.push_str(&pretty_json(out));
-                doc.push_str("\n```\n");
+            match (&self.part.output, &self.part.error_text) {
+                (_, Some(err)) => {
+                    doc.extend_from_slice(b"\nERROR\n\n");
+                    doc.extend_from_slice(err.as_bytes());
+                    doc.push(b'\n');
+                }
+                (Some(out), None) => {
+                    doc.extend_from_slice(b"\nRESULT\n\n```json\n");
+                    pretty_json(doc, out);
+                    doc.extend_from_slice(b"\n```\n");
+                }
+                (None, None) => {}
             }
-            (None, None) => {}
-        }
 
-        if doc.is_empty() {
-            return;
-        }
-        // The error body is tinted; otherwise the base. (Markdown styles
-        // code fences itself; the captions ride the body base.)
-        let body_base = if self.part.error_text.is_some() {
-            base.patch(self.error_style)
-        } else {
-            base
-        };
-        Markdown::new(doc).style(body_base).render(body, buf);
+            if doc.is_empty() {
+                return;
+            }
+            // The error body is tinted; otherwise the base. (Markdown styles
+            // code fences itself; the captions ride the body base.)
+            let body_base = if self.part.error_text.is_some() {
+                base.patch(self.error_style)
+            } else {
+                base
+            };
+            let text = std::str::from_utf8(doc).expect("JSON and captions are UTF-8");
+            Markdown::new(text).style(body_base).render(body, buf);
+            if doc.capacity() > 1024 * 1024 {
+                *doc = Vec::new();
+            }
+        });
     }
 }
 
@@ -523,9 +529,13 @@ mod tests {
 
     #[test]
     fn a_string_output_is_verbatim_and_an_object_is_pretty_json() {
-        assert_eq!(pretty_json(&json!("plain")), "plain");
+        let mut doc = Vec::new();
+        pretty_json(&mut doc, &json!("plain"));
+        assert_eq!(doc, b"plain");
+        doc.clear();
         let value = json!({ "a": 1 });
-        let obj = pretty_json(&value);
+        pretty_json(&mut doc, &value);
+        let obj = std::str::from_utf8(&doc).unwrap();
         assert!(obj.contains("\"a\": 1"), "pretty object was {obj:?}");
     }
 }

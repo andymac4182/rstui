@@ -2,9 +2,11 @@
 """Measure full-screen output to a draining POSIX pseudo-terminal."""
 
 import argparse
+import csv
 import errno
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import pty
@@ -21,24 +23,52 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def trial(binary, flags, cols, rows):
+def trial(binary, flags, cols, rows, *, verify_scroll=None, counters=None):
+    # A separate stderr pipe carries two single-byte checkpoints. The child
+    # only waits for an acknowledgment in terminal CPU measurement mode.
+    if counters is not None:
+        control, sender = os.pipe()
     pid, fd = pty.fork()
     if pid == 0:
         try:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
             os.environ.pop("NO_COLOR", None)
+            os.environ.pop("RSTUI_BENCH_PTY_CPU", None)
+            if counters is not None:
+                os.dup2(sender, 2)
+                os.environ["RSTUI_BENCH_PTY_CPU"] = "1"
             os.environ.update(TERM="xterm-256color", COLORTERM="truecolor")
+            if verify_scroll is False:
+                os.environ["RSTUI_NO_SCROLL"] = "1"
+            elif verify_scroll is True:
+                os.environ.pop("RSTUI_NO_SCROLL", None)
             os.execv(binary, [str(binary), *flags])
         finally:
             os._exit(127)
 
     data = bytearray()
+    readings = []
+    watch = [fd]
+    if counters is not None:
+        os.close(sender)
+        watch.append(control)
     deadline = time.monotonic() + 30
     try:
         while True:
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            ready = select.select(watch, [], [], max(0, remaining))[0]
+            if not ready or remaining <= 0:
                 raise TimeoutError(f"{binary.name} exceeded 30 seconds")
+            if counters is not None and control in ready:
+                marker = os.read(control, 256)
+                if marker != (b"F" if readings else b"S"):
+                    raise RuntimeError(f"{binary.name}: unexpected checkpoint {marker!r}")
+                readings.append(counters(pid))
+                os.write(fd, marker)
+                if len(readings) == 2:
+                    watch.remove(control)
+            if fd not in ready:
+                continue
             try:
                 chunk = os.read(fd, 65536)
             except OSError as err:
@@ -55,6 +85,8 @@ def trial(binary, flags, cols, rows):
             pass
         raise
     finally:
+        if counters is not None:
+            os.close(control)
         os.close(fd)
         _, status = os.waitpid(pid, 0)
 
@@ -62,31 +94,52 @@ def trial(binary, flags, cols, rows):
     output, _, summary = data.rpartition(b"\x1b[?1049l")
     updates = output.count(b"\x1b[?2026h")
     match = re.search(rb"1000 frames in [\d.]+s, ([\d.]+) fps, (\d+) allocation calls, (\d+) bytes", summary)
-    if status or updates != 1101 or not match or b"38;2;" not in output:
+    if (status or updates != 1101 or output.count(b"\x1b[?2026l") != updates
+            or not match or b"38;2;" not in output):
         raise RuntimeError(f"{binary.name}: incomplete playback ({status=}, {updates=})")
     fps, calls, size = match.groups()
     print(f"  {float(fps):8.1f} fps   {int(calls)} allocations   {int(size)} allocated bytes"
           f"   {len(output):,} terminal bytes")
-    return float(fps)
+    if int(calls) or int(size):
+        raise RuntimeError(f"{binary.name}: steady-state heap activity")
+    if counters is not None:
+        if len(readings) != 2:
+            raise RuntimeError(f"{binary.name}: missing terminal CPU checkpoints")
+        sample = [(end - start) / 1000 for start, end in zip(*readings)]
+        if min(sample) <= 0:
+            raise RuntimeError("Instruction or cycle counters unavailable")
+        return sample
+    if verify_scroll is not None:
+        return output
+    return float(fps), int(calls), int(size), len(output)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--size", default=os.getenv("RSTUI_BENCH_SIZE", "284x92"),
-                        help="COLSxROWS or 'current' for the invoking terminal")
+    parser.add_argument("--size", action="append",
+                        help="COLSxROWS or 'current' for the invoking terminal. Repeat for multiple grids.")
+    parser.add_argument("--csv", type=Path, help="write all measured runs to this CSV file")
     parser.add_argument("--paced", action="store_true", help="also measure the 1 ms timer")
+    parser.add_argument("--verify-screen", action="store_true",
+                        help="compare each frame and style with scroll regions disabled in a separate run")
+    parser.add_argument("--only", choices=("chat", "frame_rate"), help="restrict to one example")
+    parser.add_argument("--min-fps", type=float, help="fail if any unpaced median is below the threshold")
     args = parser.parse_args()
+    if args.min_fps is not None and (not math.isfinite(args.min_fps) or args.min_fps <= 0):
+        parser.error("--min-fps must be positive and finite")
     if args.runs < 1:
         parser.error("--runs must be positive")
-    try:
-        cols, rows = (os.get_terminal_size() if args.size == "current"
-                      else map(int, args.size.split("x")))
-    except (OSError, ValueError):
-        parser.error("supply COLSxROWS or run --size current from a terminal")
-    if not (80 <= cols < 65535 and 24 <= rows < 65535 and cols * rows <= 1000000):
-        parser.error("select a terminal grid of at least 80x24 and at most one million cells")
-    print(f"Grid {cols}×{rows} ({cols * rows:,} cells)")
+    grids = []
+    for size in args.size or [os.getenv("RSTUI_BENCH_SIZE", "284x92")]:
+        try:
+            cols, rows = (os.get_terminal_size() if size == "current"
+                          else map(int, size.split("x")))
+        except (OSError, ValueError):
+            parser.error("supply COLSxROWS or run --size current from a terminal")
+        if not (80 <= cols < 65535 and 24 <= rows < 65535 and cols * rows <= 1000000):
+            parser.error("select a terminal grid of at least 80x24 and at most one million cells")
+        grids.append((cols, rows))
     # Ask Cargo for the executable paths, including custom target directories.
     build = subprocess.check_output(
         ["cargo", "build", "--release", "-p", "rstui-kitchen-sink",
@@ -95,20 +148,60 @@ def main():
     )
     binaries = {obj["target"]["name"]: Path(obj["executable"])
                 for obj in map(json.loads, build.splitlines()) if obj.get("executable")}
-    workloads = [("chat", []), ("chat", ["--hot"]), ("frame_rate", [])]
+    failures = []
+    records = []
+    for cols, rows in grids:
+        print(f"Grid {cols}×{rows} ({cols * rows:,} cells)")
+        measure(args, binaries, cols, rows, failures, records)
+    if args.csv:
+        with args.csv.open("w", newline="") as output:
+            writer = csv.writer(output)
+            writer.writerow(["grid", "workload", "mode", "trial", "frames", "fps", "messages_per_second",
+                             "allocation_calls", "allocated_bytes", "terminal_bytes_including_warmup"])
+            writer.writerows(records)
+    if args.verify_screen:
+        from pty_screen import compare_frames
+
+        for cols, rows in grids:
+            for name, extra in workloads(args, cols):
+                print(f"Comparing {cols}×{rows}", name, *extra, flush=True)
+                options = (binaries[name], ["--unpaced", *extra], cols, rows)
+                reference = trial(*options, verify_scroll=False)
+                optimized = trial(*options, verify_scroll=True)
+                compare_frames(cols, rows, reference, optimized, name == "frame_rate")
+                del reference, optimized
+    if failures:
+        raise SystemExit("Missed median throughput target\n" + "\n".join(failures))
+
+
+def workloads(args, cols):
+    cases = [("chat", []), ("chat", ["--hot"]), ("frame_rate", [])]
     if cols >= 180:
-        workloads.append(("chat", ["--split"]))
-    for name, extra in workloads:
+        cases.append(("chat", ["--split"]))
+    return [(name, extra) for name, extra in cases if not args.only or args.only == name]
+
+
+def measure(args, binaries, cols, rows, failures, records):
+    for name, extra in workloads(args, cols):
         modes = [("unpaced", "--unpaced")]
         if args.paced:
             modes.append(("paced", "--paced" if name == "chat" else None))
         for mode, flag in modes:
             print(name, *extra, mode, flush=True)
             flags = ([flag] if flag else []) + extra
-            runs = [trial(binaries[name], flags, cols, rows) for _ in range(args.runs)]
+            runs = []
+            for index in range(1, args.runs + 1):
+                fps, calls, size, output = trial(binaries[name], flags, cols, rows)
+                runs.append(fps)
+                rate = round(fps * 50) if name == "chat" else ""
+                workload = " ".join([name, *extra])
+                records.append([f"{cols}x{rows}", workload, mode, index, 1000, fps,
+                                rate, calls, size, output])
             median = statistics.median(runs)
             rate = f"   {median * 50:,.0f} messages/s" if name == "chat" else ""
-            print(f"  median {median:,.1f} fps{rate}", flush=True)
+            print(f"  median {median:,.1f} fps{rate}   range {min(runs):,.1f}–{max(runs):,.1f}", flush=True)
+            if mode == "unpaced" and args.min_fps and median < args.min_fps:
+                failures.append(f"{cols}x{rows} {name} {' '.join(extra)} {median:.1f} < {args.min_fps} fps")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Benchmarking and profiling rstui
 
-Measure the renderer, input handling, widget layout and two complete applications.
+Measure the renderer, input handling, widget layout and complete applications.
 
 This is the **slow loop**. The fast loop is `cargo xtask ci` (see
 [`docs/development.md`](development.md)) and it runs on every commit. Benchmarks
@@ -14,6 +14,7 @@ Run the release checks on an idle machine from the repository root.
 
 ```sh
 cargo xtask bench --check-frames
+cargo xtask bench --check-allocations
 cargo xtask bench --alloc runtime/
 cargo xtask bench --alloc --json runtime/
 ```
@@ -22,123 +23,159 @@ cargo xtask bench --alloc --json runtime/
 or records **any allocation calls or allocated bytes** in its measurement
 window. It runs four runtime workloads and two applications in separate
 benchmark binaries using a **284×92** in-memory terminal (26,128 cells).
-Chat runs twice, once per traffic pattern. Each workload defaults to
+Chat runs in three configurations on grids at least 180 columns wide.
+Each workload defaults to
 100 warmup frames and 1,000 measured frames. A millisecond per frame
 corresponds to 1,000 fps. Keep this timing check separate from `xtask ci`
 because other processes can affect tail latency.
 
+Run `--check-allocations` for the [widget audit](component-performance.md)
+and [data examples](building-apps.md#verify-the-app). This check enforces
+allocation budgets independently of machine speed. It runs the widgets
+at demo dimensions with and without a shared cache and on a warmed
+400×120 terminal. To run only the large profile use
+`python3 scripts/components/run.py --full-screen --check`. The full suite
+also checks [37 gallery scenarios](component-performance.md#composed-screens),
+Git review, data-backed navigation, keyed lookups and incremental sorting.
+
 ### Full screen on macOS
 
-A terminal reports character cells. On the test MacBook Pro (M1 Pro,
-3456×2234 Retina panel), AppKit reported a 2056×1290-point usable desktop.
-Menlo 12 measured about 7.22×13.97 points, giving an estimated 284×92
-grid. Fonts, padding and window chrome change the actual dimensions.
-Live applications take the entire terminal on entry and resize with it.
-Enter full screen in the terminal before measuring its actual dimensions.
+The live apps follow the terminal on entry and resize. Launch in full
+screen and use `--size current` to measure the actual grid. For repeatable
+comparisons use an explicit number of columns and rows.
 
 ```sh
 python3 scripts/bench-pty.py --size current --paced
-python3 scripts/bench-pty.py --size 400x120 --runs 3
+python3 scripts/bench-pty.py --size 400x120 --only frame_rate --runs 5 --min-fps 1000
+python3 scripts/bench-pty.py --size 250x89 --size 284x92 --size 400x120 --paced --csv runs.csv
+python3 scripts/bench-cpu.py --size 250x89 --size 284x92 --size 400x120 --csv cpu.csv
+python3 scripts/bench-cpu.py --terminal --size 400x120 --csv terminal-cpu.csv
 RSTUI_BENCH_SIZE=400x120 cargo xtask bench --check-frames
-python3 scripts/bench-cpu.py
 ```
 
-The POSIX Python driver drains an isolated truecolour PTY. Each complete
-run verifies 1,101 synchronized updates including startup and warmup.
-Numbers below are measured throughput through the terminal backend.
-A terminal emulator still has to parse, rasterize and present those bytes.
-Output throttling and the display refresh rate determine what reaches
-the screen. In the live examples any key stops the finite benchmark.
+Add `--verify-screen` to `bench-pty.py` to replay two extra runs per
+workload, with and without terminal scroll regions. The check compares
+the glyph and style of each cell at every frame, including the initial
+draw. It validates and normalizes just the live digits in the Markdown
+rate meter. The replay covers the one-cell characters and ANSI commands
+used in these examples. It runs after the timing trials.
 
-The 2056×1290 VHS recording with Menlo 12 and padding reported **250×89**
-via `stty size`. The middle grid is the larger AppKit estimate, and the
-third represents a denser 48,000-cell screen. The table gives medians of
-five unpaced runs per workload and grid on the final build.
+On 19 December 2026 the test MacBook Pro used an Apple M1 Pro, macOS
+arm64 and Rust 1.95.0 in release mode. Its 3456×2234 Retina panel gave
+a 2056×1290-point usable desktop. A VHS session at that size with Menlo
+12 and padding reported 250×89 via `stty size`. The 284×92 grid uses the
+AppKit estimate without padding. The dense 400×120 grid has 48,000 cells.
 
-| Unpaced PTY workload | 250×89 | 284×92 | 400×120 |
-|---|---:|---:|---:|
-| Chat, distributed | 13,651 fps | 7,099 fps | 8,248 fps |
-| Chat, active room moves every frame | 2,583 fps | 1,725 fps | 1,245 fps |
-| Chat, active room and a pinned room | 2,233 fps | 1,591 fps | 2,300 fps |
-| Kitchen sink, scrolling Markdown | 2,055 fps | 1,402 fps | 635 fps |
+The POSIX driver drains a truecolour pseudo-terminal (PTY). Each run
+verifies 1,101 synchronized updates including startup and 100 warmup
+frames. All 120 runs recorded zero Rust allocation calls and zero growth
+bytes in the 1,000 measured frames. The medians below use five trials.
+The first three result columns show unpaced fps. The last two give paced
+fps and total unpaced output in decimal MB including warmup at 400×120.
 
-Each reported PTY run used zero counted allocations and zero growth bytes
-during 1,000 measured frames. At 284×92, the chat cases accepted 354,950,
-86,230 and 79,550 simulated messages/s. The distributed test sends one
-of every 5,000 messages to the active room. The `--hot` test forces
-at least one active post per batch, shifting the 64-message transcript
-every frame. `--split` pins `#general` alongside a busy `#team-9999` on
-grids of at least 180 columns. Chat sends roughly 0.31 MB, 15.45 MB and
-15.60 MB respectively, including warmup at 284×92. Scrolling Markdown
-sends roughly 18.25 MB at 284×92 and 28.45 MB at 400×120.
+| PTY workload | 250×89 | 284×92 | 400×120 | Paced | MB |
+|---|---:|---:|---:|---:|---:|
+| Chat, distributed | 13,663 | 4,220 | 5,649 | 887.9 | 0.18 |
+| Chat, busy room | 3,919 | 10,042 | 1,999 | 889.4 | 2.51 |
+| Chat, two rooms | 1,265 | 1,149 | 3,258 | 998.7 | 11.01 |
+| Scrolling Markdown | 3,843 | 2,692 | 2,250 | 914.3 | 2.08 |
 
-These measurements vary considerably with host load and PTY drain speed.
-The 400×120 Markdown case fell below 1,000 fps in the final run. An earlier
-three-run median was 1,283 fps at that size. In a separate 284×92 trial
-before adding pinning, pacing delivered medians of 999 fps for distributed
-chat, 997 for busy chat and 999 for Markdown. At 250×89, the paced
-Markdown median fell to 513 fps in one trial. A 1 ms timer is a target.
+All five unpaced 400×120 Markdown runs exceeded 1,000 fps. They ranged
+from 1,796 to 2,774 fps. The screen scrolls up and down
+every 32 updates, with embedded diagrams, navigation and a live FPS
+header. At this size the previous revision (`522a628`) emitted 28.45 MB.
+Reusing rows and scrolling terminal margins reduced that by about 93%.
+
+Chat accepts 50 simulated messages per frame across 10,000 channels.
+At 400×120 the median rates were 282,470, 99,930 and 162,875
+messages/s respectively. The distributed workload sends one of every
+5,000 messages to the active room. `--hot` shifts the transcript
+every frame. Each channel holds 128 posts. The 400×120 screen shows 113
+messages per visible room. `--split` also pins `#general` beside `#team-9999`.
+Scheduling and PTY backpressure varied between trials. In particular,
+two panes sometimes yielded more frames per second than one busy room
+despite the greater byte count and instruction cost shown below. Use
+the instruction counts to compare CPU work across these configurations.
+
+These figures include the app, diff, ANSI encoding and PTY writes.
+A real terminal also has to parse, rasterize and present those bytes.
+The refresh rate of the display limits visible frames. Pacing targets
+one redraw per millisecond to give the CPU time to sleep and to limit
+output. Ordinary apps can wait for input, data or timers when idle.
 
 ### Headless checks
 
-Release builds on macOS arm64, Rust 1.95.0. Each pair shows mean / p99
-in microseconds from `--check-frames` plus the explicit split check
-(`target/release/examples/chat --check --split`). Application means cover
-the complete playback interval. Their p99 measures per-frame work.
+A separate run passed all 24 checks with zero calls and zero growth bytes.
+Each cell gives mean / p99 in microseconds with the in-memory backend.
+Application means include the full playback interval. Their p99 measures
+per-frame work. Scheduling stalls can raise p99 above 1 ms on a busy host.
 
-| Workload | 250×89 µs | 284×92 µs | 400×120 µs | Heap calls / growth bytes per frame |
-|---|---:|---:|---:|---:|
-| Idle | 100 / 137 | 111 / 173 | 169 / 188 | 0 / 0 |
-| Selection and paging | 100 / 147 | 112 / 168 | 168 / 189 | 0 / 0 |
-| Cached document | 86 / 122 | 101 / 160 | 165 / 220 | 0 / 0 |
-| Mouse move | 99 / 144 | 111 / 170 | 169 / 221 | 0 / 0 |
-| Kitchen sink, scrolling Markdown | 165 / 231 | 267 / 732 | 324 / 405 | 0 / 0 |
-| Chat, distributed | 35 / 93 | 48 / 117 | 69 / 174 | 0 / 0 |
-| Chat, busy room | 103 / 145 | 117 / 206 | 241 / 483 | 0 / 0 |
-| Chat, two rooms | 120 / 179 | 138 / 326 | 201 / 261 | 0 / 0 |
+| Workload | 250×89 µs | 284×92 µs | 400×120 µs |
+|---|---:|---:|---:|
+| Idle | 97 / 100 | 105 / 112 | 163 / 167 |
+| Selection and paging | 96 / 101 | 104 / 109 | 160 / 164 |
+| Cached document | 53 / 57 | 75 / 179 | 102 / 104 |
+| Mouse move | 96 / 100 | 105 / 113 | 164 / 216 |
+| Scrolling Markdown | 65 / 69 | 76 / 80 | 130 / 141 |
+| Chat, distributed | 36 / 50 | 41 / 58 | 66 / 117 |
+| Chat, busy room | 48 / 71 | 59 / 113 | 96 / 134 |
+| Chat, two rooms | 41 / 68 | 45 / 56 | 104 / 299 |
 
-The final run passed all 24 checks. In an earlier 250×89 run the selection
-and document p99 were 1.21 ms and 1.22 ms. Three consecutive reruns
-passed without changes to the threshold. A pass cannot guarantee a deadline
-on every frame.
+### CPU instructions per frame
 
-### Comparison with 4cca62c
+`scripts/bench-cpu.py` takes two macOS `proc_pid_rusage` samples of the
+application process, after warmup and after the final frame. The interval
+includes the checkpoint handshake. Both tables show five-run medians.
+The CSV also reports cycles. Pass `--bin-dir` for a
+compatible build and `--basic` for older versions without busy-room modes.
+
+| Headless workload | 250×89 | 284×92 | 400×120 |
+|---|---:|---:|---:|
+| Chat, distributed | 417,592 | 455,597 | 677,745 |
+| Chat, busy room | 535,774 | 591,223 | 911,371 |
+| Chat, two rooms | 487,084 | 532,294 | 807,777 |
+| Scrolling Markdown | 816,392 | 903,780 | 1,342,249 |
+
+Pass `--terminal` to include input polling, ANSI encoding and unpaced
+writes to the PTY. An external reader uses a separate checkpoint pipe
+and drains output. The counters belong to the app process alone.
+
+| PTY workload | 250×89 | 284×92 | 400×120 |
+|---|---:|---:|---:|
+| Chat, distributed | 613,027 | 636,778 | 866,514 |
+| Chat, busy room | 847,026 | 906,745 | 1,254,396 |
+| Chat, two rooms | 1,962,413 | 2,143,877 | 3,219,842 |
+| Scrolling Markdown | 1,128,355 | 1,211,772 | 1,652,354 |
+
+An earlier 400×120 headless measurement with terminal scrolling but before
+the opaque viewport cache used 5,947,229 instructions per Markdown frame.
+The current path uses about 77% fewer. Chat copies unchanged rows from
+the previous buffer and draws the exposed edge. A write invalidates any
+overlapping reuse hint. See [ADR 0028](adr/0028-reusable-render-storage.md).
+
+### Historical comparison with 4cca62c
 
 In a separate comparison, five runs alternated the order of the original
-and optimized engines at 284×92 before the addition of the pin shortcut. The original used the same example
+and optimized engines at 284×92 before the addition of the pin shortcut.
+The original used the same example
 drivers with a literal 1 ms interval and a full redraw in place of
 `Frame::reuse_region`. Both builds processed the same inputs. The chat
 application is new. These results compare the engines running that app.
 
 | Median per workload | Distributed chat | Kitchen sink Markdown |
 |---|---:|---:|
-| In-memory fps, original → current | 8,455 → 23,528 | 4,279 → 5,359 |
-| Unpaced PTY fps, original → current | 6,053 → 11,777 | 1,584 → 2,003 |
+| In-memory fps, original → early optimization | 8,455 → 23,528 | 4,279 → 5,359 |
+| Unpaced PTY fps, original → early optimization | 6,053 → 11,777 | 1,584 → 2,003 |
 | PTY allocation calls/frame | 4.29 → 0 | 1,482.13 → 0 |
 | Headless instructions/frame | 2,067,303 → 482,892 (−76.6%) | 4,085,107 → 3,365,544 (−17.6%) |
 | Headless cycles/frame | 371,588 → 142,888 | 767,035 → 589,756 |
-
-`scripts/bench-cpu.py` reads macOS `proc_pid_rusage` counters for the
-child process at two explicit checkpoints, after warmup and after the last
-frame. It reports the median of five runs. The counter window includes
-the checkpoint handshake. This is the app process on an in-memory backend.
-Use `--bin-dir` with a compatible release build to repeat a comparison.
-A repeat on the final build measured 483,139 instructions per distributed
-chat frame and 3,364,468 per Markdown frame. Instruction counts help distinguish
-reductions in work from scheduling and CPU frequency changes.
-
-The largest reduction in chat comes from avoiding a transcript redraw and
-comparison while its key is unchanged. The forced scrolling case above
-measures the cost when reusing the transcript is impossible. Other savings
-come from streaming differences, row copies, precomputed labels, borrowing
-cached lines and rendering only visible rows.
 
 ### Historical allocation baseline
 
 The original runtime comparison below used a 160×48 grid. It is included
 to explain the changes to the workloads. Use the full-screen results above
 for throughput and CPU costs. See the [complete widget profile](component-performance.md)
-for cold draws and the remaining allocation sites.
+for draws without the shared cache and the remaining allocation sites.
 
 | Workload | What changes each frame | Original calls/frame | Current calls/frame |
 |---|---|---:|---:|
@@ -200,6 +237,14 @@ is the number of messages accepted during the measured frames divided by
 elapsed time. Each update handles 50 messages and draws once. This is
 local simulation with full history rings. Network, persistence and the
 display's physical refresh rate are outside the test.
+
+For split views the pinned transcript prevents a full-width scroll.
+The Unix truecolor backend can group disjoint ASCII runs by style inside
+a synchronized update. For 113 visible messages in each pane, repainting
+short gaps between cells of the same style further reduced output from
+12,251,871 to 11,013,175 bytes over 1,101 updates.
+Use `--verify-screen` to compare every frame and its styles with ordinary
+ordered diffs on the same workload.
 
 ## Run it
 

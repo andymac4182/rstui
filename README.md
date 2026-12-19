@@ -1,99 +1,70 @@
 # rstui
 
-An idiomatic Rust TUI framework for building powerful terminal applications
-quickly.
+Build full-screen Rust terminal apps with a message-driven runtime, reusable
+widgets and local or remote data. The application owns the state. Its view
+borrows what it needs to paint the current frame. The same reducer runs
+interactively and in a headless test harness.
 
-rstui learns from the architecture of OpenTUI, the real application needs of
-OpenCode, the update/view/event-loop ergonomics of Bubble Tea, the terminal
-rendering ecosystem of ratatui, and the breadth and polish of gpui-component —
-while staying idiomatic to Rust.
+## Try a full-screen app
 
-> **Status:** early foundation. The rendering substrate, the terminal
-> `Backend` boundary, the `EventSource` input boundary (with an in-memory
-> `TestEventSource`), the double-buffered `Terminal` frame driver, the
-> constraint-based `Layout` divider, the keyboard/mouse/focus/resize `Event`
-> model, the `Widget` abstraction with the foundational `Block` container,
-> the `Paragraph` text widget (word wrap, scroll, alignment), the
-> scrollable single-select `List`, the horizontal `Tabs` strip, the
-> sub-cell-precision `Gauge` progress bar, the `Scrollbar` scroll
-> indicator, the animated `Spinner` busy indicator, the column-aligned
-> `Table` grid (optional header, single-row selection), the labelled
-> boolean `Checkbox` control, the centred focusable `Button` action
-> label, the exclusive-choice `Radio` control and the single-line
-> text-entry `Input` field (the form-control family, with a focus
-> visual), the centred opaque `Modal` dialog (the visual half of the
-> modal-focus model, over the new `Buffer::clear_region` overlay
-> primitive), the optional caller-owned `focus` model (`FocusId` value
-> tokens plus a pure, total, wrapping `FocusRing` with a model-owned
-> modal **focus-scope stack** — `push_scope`/`pop_scope`, validated
-> capture/restore, declarative reducer-gated trapping) those controls'
-> `focused: bool` projects from, the optional caller-owned single-line
-> text-editing model (`TextEdit`, a pure, total
-> `String`+character-cursor value the `Input` widget projects with a
-> rendered caret), the styled-text
-> model (`Span`/`Line`/`Text`) with the `Stylize` fluent shorthand
-> (`"x".green().bold()`, `.on_blue()`), the Elm-style
-> `App`/`Cmd`/`Harness` runtime **plus the live `run` loop (the production
-> twin of `Harness`, generic over any `Backend` + `EventSource`)**, and the
-> crossterm terminal driver's input translation, `Backend` implementation,
-> panic-safe RAII lifecycle guard, **and `CrosstermEventSource` input source**
-> exist and are tested. **The framework now composes end to end — the same
-> `run` the headless tests drive runs an unmodified app on a real terminal**
-> (the `run_app` example). A broader component set is still growing; the
-> permissioned plugin host (`rstui-plugin-host`,
-> [ADR 0007](docs/adr/0007-plugin-host-and-secure-execution.md)) is
-> functionally complete and end-to-end testable — manifest, capability
-> model, policy, fail-closed frame protocol, the host mediation loop, a
-> real `std::process` runner, the plugin-side SDK
-> (`plugin_sdk::PluginConnection`), a semver `api_version` gate,
-> deadline-bounded reads, real filesystem-write/network effects, and the
-> `before_capability` veto + lifecycle hook extension points (a hook can
-> only ever *narrow* authority) — both ends of the protocol have
-> first-class support.
+```sh
+cargo run --release -p rstui --example inbox
+```
+
+Press **g** to jump to one of 10,000 channels, **Space** to star it and
+**n** to add a note. Press **Enter** to save, then **q** to quit. Reopen
+the app to see the saved selection and note. The default feed is local.
+Give it JSON or JSON Lines and add `--refresh 15` to check a live source.
+Press **i** to inspect cache activity. The [application guide](docs/building-apps.md)
+covers HTTP, an offline cache, durable edits and SQLite.
+
+![Jump to a channel, save a note and inspect the inbox cache](docs/media/inbox.gif)
+
+| Start with | Run from this checkout |
+|---|---|
+| [Small persistent counter](crates/rstui/examples/tally.rs) | `cargo run -p rstui --example tally` |
+| [Persistent chat history](crates/rstui/examples/history/main.rs) | `cargo run --release -p rstui --features sqlite --example history` |
+| [Channel totals and saved table layouts](crates/rstui/examples/traffic/main.rs) | `cargo run --release -p rstui --example traffic` |
+| [Live updates and restart](crates/rstui/examples/data_flow.rs) | `cargo run --release -p rstui --example data_flow` |
+| [Chat with 50,000 simulated messages per second](#high-throughput-chat-example) | `cargo run --release -p rstui-kitchen-sink --example chat` |
+| [Interactive gallery](docs/kitchen-sink.md) | `cargo run --release -p rstui-kitchen-sink` |
+
+Create your own app with `cargo xtask new ../team-inbox inbox`. Run
+`cargo run --release` from the generated directory. See the
+[four starters and manual setup](docs/building-apps.md#start-a-new-application),
+[widget catalogue](docs/widgets/README.md), [documentation](docs/README.md)
+and [TanStack coverage audit](docs/tanstack-coverage.md).
+
+## Performance
+
+The [component audit](docs/component-performance.md) checks both individual
+widget renders and complete example draws. All 144 measured implementations
+ran without allocations after warmup at demo dimensions and on 400×120
+buffers. The [streaming data test](docs/building-apps.md#keep-a-sorted-view-current)
+includes incremental sorting of a live 10,000-row table. Initial parsing,
+larger inputs, data loading and persistence can allocate. Scrolling Markdown
+at 400×120 reached a median **2,250 fps** over five unpaced runs on an M1 Pro
+with a draining pseudo-terminal. The [full-screen benchmarks](docs/benchmarking.md#full-screen-on-macos)
+cover CPU instructions, timing, output volume and the limits of this test.
 
 ## Workspace
 
-The project is a Cargo workspace (Rust 2024 edition). Crates are introduced
-only when there is enough real API surface to justify the boundary.
+This Rust 2024 workspace exposes a facade and individually usable layers.
 
-| Crate                  | Responsibility                                                                 |
-| ---------------------- | ------------------------------------------------------------------------------ |
-| `crates/rstui-core`      | Dependency-free substrate: geometry, style, stylize, layout, buffer, backend, terminal, event, event_source, focus, the `Widget` trait, text, text_edit, text_area, scroll, selection |
-| `crates/rstui-widgets`   | The concrete widget set ([ADR 0002](docs/adr/0002-widget-crate-boundary.md)), one module per widget — the core set (`Block`, `Paragraph`, `List`, `Tabs`, `Gauge`, `Scrollbar`, `Spinner`, `Table`, `Checkbox`, `Button`, `Radio`, `Input`, `Modal`, `StatusBar`, `Toast`, `Tree`, `Select`, `Editor`), the rich-rendering family (`Markdown`, `Link`, `Diff`, `Mermaid`), the form/data family (`Slider`, `Switch`, `Form`, `Sparkline`, `BarChart`, `Calendar`, `DescriptionList`, `Badge`, `Alert`, `Divider`), the calendar-app family (`MonthView`, `WeekView`, `DayView`, `AgendaView`, `YearView`, `TimePicker`, `EventCard`, `EventEditor`, `DateNavigator`), the navigation/layout family (`Menu`, `CommandPalette`, `Tooltip`, `Breadcrumb`, `SplitPane`, `Accordion`, `Card`), and the layout/overlay/control family (`ScrollView`, `Grid`, `Align`, `Popover`, `Drawer`, `Sidebar`, `Skeleton`, `Avatar`, `Kbd`, `HelpOverlay`, `Pagination`, `Stepper`, `MaskedInput`, `DatePicker`) — ~71 today. Depends only on `rstui-core`; the worked reference for third-party widget crates |
-| `crates/rstui-runtime`   | Elm-style `App`/`Cmd` contract, a deterministic terminal-free test harness, and the live `run` loop they share |
-| `crates/rstui-crossterm` | The crossterm-backed terminal driver ([ADR 0001](docs/adr/0001-terminal-backend-strategy.md)); the workspace's only external dependency, isolated here. The crossterm → `rstui-core` event translation, the `Backend` impl over `io::Write`, the panic-safe RAII lifecycle guard, and the `CrosstermEventSource` input source |
-| `crates/rstui-plugin-host` | Dependency-free permissioned plugin host ([ADR 0007](docs/adr/0007-plugin-host-and-secure-execution.md)): plugins run as separate OS processes the host fully mediates, deny-by-default. The closed four-capability model, the strict fail-closed manifest parser, the manifest-derived `PermissionPolicy`, the hand-rolled length-prefixed frame codec, the `PluginHost` mediation loop (host-canonicalised path, policy-checked, effect only if allowed; fail-closed + timeout), a real `env_clear`+allowlist `std::process` runner, and in-memory fakes so every security property is a `Harness`-grade deterministic test (see the `permissioned_plugin` example). No `unsafe`, no dependencies |
-| `crates/xtask`           | Workspace automation (the cargo-xtask convention; dependency-free). Hosts `lint-names`, the project-specific [vague-generic-naming gate](docs/conventions/naming.md) ([ADR 0003](docs/adr/0003-lint-and-code-quality-policy.md) §7) — the one defect class clippy/rustdoc cannot see |
-
-The `rstui-crossterm` crate ([ADR 0001](docs/adr/0001-terminal-backend-strategy.md))
-is now complete for the synchronous path: its crossterm → `rstui-core`
-event-translation layer, its `Backend` implementation over `io::Write`, its
-panic-safe terminal-lifecycle guard, and its `CrosstermEventSource`
-(`rstui-core`'s `EventSource` over sync `poll`/`read`) have all landed. With
-the live `run` loop in `rstui-runtime`, the whole framework composes end to
-end: the `run_app` example runs an unmodified `App` on a real terminal via
-the *same* `run` the headless harness tests drive. A feature-gated async
-`EventStream` source is a future enhancement. Other planned
-boundaries as the framework grows: a broader component set (the `Widget`
-trait stays in core; concrete widgets live in the grouped `rstui-widgets`
-crate per [ADR 0002](docs/adr/0002-widget-crate-boundary.md), now extracted
-— `Block`, `Paragraph`, `List`, `Tabs`, `Gauge`, `Scrollbar`, `Spinner`,
-`Table`, `Checkbox`, `Button`, `Radio`, `Input`, `Modal`, and `StatusBar`
-ship there
-today, with `Buffer::set_cell` the public cell-stamping contract third-party widgets
-build on; `Alignment`
-stays in `rstui-core::layout` as the placement primitive the text model
-needs), more widgets and examples, and the permissioned plugin host
-([ADR 0007](docs/adr/0007-plugin-host-and-secure-execution.md)) — the
-dependency-free, no-`unsafe` `rstui-plugin-host` crate (manifest, the
-closed capability model, the manifest-derived `PermissionPolicy`, the
-fail-closed frame codec, the `PluginHost` mediation loop, a real
-`std::process` runner, a semver `api_version` gate, deadline-bounded
-reads, real fs-write/network effects, the `before_capability` veto +
-lifecycle hooks, and the fakeable seams that make every security
-property a deterministic unit test, plus the plugin-side
-`plugin_sdk::PluginConnection`) is functionally complete with a
-runnable `permissioned_plugin` example.
+| Crate | Responsibility |
+|---|---|
+| [`rstui`](crates/rstui) | Full-screen entry point, pooled workers, scoped render cache and prelude |
+| [`rstui-data`](crates/rstui-data) | Resources, live collections, selectors, [keyed joins](docs/building-apps.md#join-records-by-key), pagination, navigation, scheduling, offline edits, JSON files and optional HTTP and SQLite |
+| `rstui-core` | Dependency-free layout, terminal grid, events, text, focus, scrolling and virtualization |
+| `rstui-widgets` | [Controls and visualizations](docs/widgets/README.md), including virtual grids, forms and Markdown |
+| `rstui-runtime` | Application contract, command executors, event loop and test harness |
+| `rstui-crossterm` | Terminal I/O, input translation and terminal restoration |
+| `rstui-theme`, `rstui-keymap` | Palettes, bindings, scopes and shortcut recording |
+| `rstui-code` | Editor, diff, syntax and gutter widgets |
+| `rstui-ai`, `rstui-jsonui` | [Message views, transcripts and declarative agent interfaces](docs/agent-ui.md) |
+| `rstui-plugin-core`, `rstui-plugin-host` | [Plugin protocol, permission policies and subprocess handling](docs/plugins.md) |
+| `rstui-acp-client`, `rstui-git-review`, `rstui-kitchen-sink` | Applications using the framework |
+| `rstui-devtools`, `rstui-bench`, `xtask` | Profiling, performance checks and workspace tasks |
 
 ### `rstui-core`
 
@@ -503,11 +474,9 @@ app code runs headless today and under a real terminal later.
 
 ### `rstui-crossterm`
 
-The crossterm-backed terminal driver, and the deliberate home of the
-workspace's only external dependency so `rstui-core` stays dependency-free
-(see [ADR 0001](docs/adr/0001-terminal-backend-strategy.md)). Apps never
-import crossterm; they depend on `rstui-core`'s `Backend` trait and `Event`
-vocabulary, so the backend stays swappable.
+The [terminal driver](docs/adr/0001-terminal-backend-strategy.md) translates
+events and implements the core backend interface. Use the facade for a
+pooled full-screen loop or call the [specific entry points](docs/runtime.md).
 
 - `from_crossterm` — a pure, total, terminal-free translation from a
   `crossterm::event::Event` to an `rstui-core` `Event`. Because rstui shaped
@@ -570,9 +539,9 @@ context, the options weighed, the decision, and the evidence behind it.
   widget); `rstui-core` keeps the `Widget` trait and the primitives; the
   bounds-safe cell-stamping helper becomes a public `Buffer` method so
   third-party widget crates have the same authoring contract; a widget is
-  feature-gated only when it adds a transitive dependency; an umbrella
-  `rstui` crate is deferred until a second backend or a feature-gated
-  widget exists.
+  feature-gated when it adds a transitive dependency. The
+  [facade and data services](docs/adr/0027-terminal-app-services.md)
+  preserve that boundary.
 - [ADR 0003 — Lint and code-quality policy](docs/adr/0003-lint-and-code-quality-policy.md):
   an evidence-shaped tiered policy rolled out in reviewable phases.
   Clippy default groups stay denied in CI; `clippy::pedantic` is
@@ -620,6 +589,8 @@ room and open another beside it on terminals at least 180 columns wide.
 
 ## Build & test
 
+Run `cargo xtask bench --check-allocations` to check all 144 widgets and
+the data examples, including prepared SQLite batches and history reads.
 Run `cargo xtask bench --check-frames` to enforce a 1 ms mean and p99
 and zero heap allocations after warmup at 284×92 cells. To benchmark
 the size of your full-screen terminal, run
@@ -688,7 +659,7 @@ cargo run -p rstui-widgets --example date_picker_demo
 cargo run -p rstui-widgets --example extmark_demo
 cargo run -p rstui-widgets --example line_number_gutter_demo
 cargo run -p rstui-widgets --example flow_demo
-# The flagship: one dynamic full-screen app exercising every widget +
+# The flagship: one dynamic full-screen app exercising widgets +
 # layout, driven by the public runtime, headless-testable. The executable
 # proof of docs/composition.md / ADR 0012.
 cargo run -p rstui-widgets --example gallery

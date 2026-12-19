@@ -14,11 +14,12 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+TARGET = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 IMPL = re.compile(r"^impl[^\n]*?\bWidget for (&?\w+)[^\n]*\n(?:where\n[^{}]*\{\n)?    fn render\((?:mut )?self, area: Rect, buf: &mut Buffer\) \{", re.M)
 DRAW = "        self.autoresize()?;"
 FIELDS = ["fixture", "crate", "component", "samples", "allocations", "max_calls",
           "allocated_bytes", "total_ns", "min_ns", "own_allocations", "own_bytes",
-          "max_ns", "over_1ms"]
+          "max_ns", "over_1ms", "samples_400x120"]
 
 
 def prepare(source, folder, repeats):
@@ -39,7 +40,7 @@ def prepare(source, folder, repeats):
 
         def mark(match):
             names.append((package, match[1]))
-            return match[0] + f"\n        let _sample = {prefix}::probe::begin({len(names)-1});"
+            return match[0] + f"\n        let _sample = {prefix}::probe::begin({len(names)-1}, buf.area());"
 
         text, count = IMPL.subn(mark, original)
         expected = len(re.findall(r"^impl[^\n]*?\bWidget for ", original, re.M))
@@ -47,7 +48,13 @@ def prepare(source, folder, repeats):
             raise RuntimeError(f"Instrumented {count}/{expected} implementations in {path}")
         if path == core / "terminal.rs":
             assert text.count(DRAW) == 1
-            text = text.replace(DRAW, "        let _draw = crate::probe::begin(0);\n" + DRAW)
+            text = text.replace(DRAW, "        let _draw = crate::probe::begin(0, self.last_known_area);\n" + DRAW)
+        if path == core / "backend.rs":
+            # Override the in-memory terminal surface only in this temporary
+            # build. Keep each demo's own child layout, data and interactions.
+            ctor = "    pub fn new(width: u16, height: u16) -> Self {"
+            assert text.count(ctor) == 1
+            text = text.replace(ctor, ctor + "\n        let (width, height) = crate::probe::grid(width, height);")
         if original != text:
             path.write_text(text)
     assert len(names) == len(set(names)), "duplicate component ID"
@@ -57,7 +64,7 @@ def prepare(source, folder, repeats):
     modules, runs = [], []
     for path in sorted(crates.glob("*/examples/*_demo.rs")):
         package = path.relative_to(crates).parts[0]
-        if package not in ("rstui-widgets", "rstui-code", "rstui-ai", "rstui-jsonui", "rstui-theme", "rstui-devtools"):
+        if package not in ("rstui-widgets", "rstui-keymap", "rstui-code", "rstui-ai", "rstui-jsonui", "rstui-theme", "rstui-devtools"):
             continue
         src = path.read_text()
         for constant in ("CANVAS", "WORKSPACE", "DIAGRAMS"):
@@ -71,6 +78,9 @@ def prepare(source, folder, repeats):
         modules.append(f"mod {path.stem} {{\n{src}\n}}")
         runs.append(f'("{path.stem}", {path.stem}::main as fn()),')
     modules.append((HERE / "fixtures.rs").read_text())
+    if (crates / "rstui-widgets/src/virtual_view.rs").exists():
+        modules.append((HERE / "extra.rs").read_text())
+        runs.append('("additional-states", additional_states as fn()),')
     modules.append((HERE / "prepared.rs").read_text())
     runs.append('("supplement", supplement as fn()),')
     body = """
@@ -83,17 +93,38 @@ fn main() {
         let a = snapshot();
         (a.total_allocs, a.total_bytes)
     }).unwrap();
+    let wide = std::env::args().any(|arg| arg == "--full-screen");
+    rstui_core::probe::FULL_SCREEN.store(wide, std::sync::atomic::Ordering::Relaxed);
     let fixtures = [FIXTURES];
     for (name, run) in fixtures {
-        rstui_core::probe::reset(SLOTS);
-        run();
-        rstui_core::probe::reset(SLOTS);
-        for _ in 0..REPEATS { run(); }
-        rstui_core::probe::report(name);
+        let measure = || {
+            rstui_core::probe::reset(SLOTS);
+            run();
+            rstui_core::probe::reset(SLOTS);
+            for _ in 0..REPEATS { run(); }
+            rstui_core::probe::report(name);
+        };
+        PROFILE
     }
+    rstui_core::probe::FULL_SCREEN.store(false, std::sync::atomic::Ordering::Relaxed);
     prepared();
 }
 """
+    profile = "measure();"
+    if (crates / "rstui-widgets/src/render_cache.rs").exists():
+        modules.append((HERE / "steady.rs").read_text())
+        body = body.replace("    prepared();", "    prepared();\n    steady();")
+        profile = """
+        if std::env::args().any(|s| s == "--cold") {
+            measure();
+        } else {
+            rstui_widgets::RenderCache::new().scope(measure);
+        }
+        """
+    if (crates / "rstui-ai/src/transcript.rs").exists():
+        modules.append((HERE / "indexed.rs").read_text())
+        body = body.replace("    prepared();", "    prepared();\n    indexed();")
+    body = body.replace("PROFILE", profile)
     body = body.replace("FIXTURES", "\n".join(runs)).replace("SLOTS", str(len(names))).replace("REPEATS", str(repeats))
     (runner / "examples").mkdir(exist_ok=True)
     (runner / "examples" / "component_probe.rs").write_text(
@@ -101,9 +132,9 @@ fn main() {
     return names
 
 
-def check_budgets(path):
+def check_budgets(path, cold):
     """Keep every previously allocation-free widget at zero, including growth."""
-    with (HERE / "budgets.csv").open() as f:
+    with (HERE / ("cold-budgets.csv" if cold else "budgets.csv")).open() as f:
         budgets = {(r["crate"], r["component"]): int(r["max_calls"])
                    for r in csv.DictReader(f)}
     failures = []
@@ -125,11 +156,14 @@ def main():
     parser.add_argument("--repeats", type=int, default=20)
     parser.add_argument("--check", action="store_true",
                         help="check worst observed allocation calls against budgets.csv")
-    parser.add_argument("--out", type=Path, default=ROOT / "target" / "components.csv")
+    parser.add_argument("--cold", action="store_true", help="run without the shared RenderCache")
+    parser.add_argument("--full-screen", action="store_true",
+                        help="use a 400x120 test terminal and check actual surface coverage")
+    parser.add_argument("--out", type=Path, help="CSV path (default target/components[-cold].csv)")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
-    target = ROOT / "target" / "components"
+    target = TARGET / "components"
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as tmp:
         names = prepare(args.source.resolve(), Path(tmp), args.repeats)
@@ -138,9 +172,33 @@ def main():
         subprocess.run(["cargo", "build", "--release", "--offline", "-p", "rstui-kitchen-sink",
                         "--example", "component_probe"], cwd=tmp, env=env, check=True)
         binary = target / "build" / "release" / "examples" / "component_probe"
-        result = subprocess.check_output([binary], cwd=tmp, text=True)
+        cold = args.cold or not (args.source / "crates/rstui-widgets/src/render_cache.rs").exists()
+        profiles = [(cold, args.full_screen)]
+        if args.check and not cold and not args.full_screen:
+            profiles.extend([(True, False), (False, True)])
+        for position, (uncached, wide) in enumerate(profiles):
+            flags = ["--cold"] if uncached else []
+            if wide:
+                flags.append("--full-screen")
+            # Large terminal snapshots can total hundreds of megabytes. Keep
+            # the profiler stream on stderr and discard demonstration output.
+            run = subprocess.run([binary, *flags], cwd=tmp, text=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if run.returncode:
+                print(run.stderr[-1800:], file=sys.stderr)
+                run.check_returncode()
+            suffix = ("-400x120" if wide else "") + ("-cold" if uncached else "")
+            path = args.out if args.out and position == 0 else TARGET / f"components{suffix}.csv"
+            save_samples(run.stderr, names, path, args.check, uncached, wide)
+    print("Verified cached diagram replay and Markdown / Diff / Conversation scrolling")
+
+
+def save_samples(result, names, path, check, cold, wide):
+    print("Cold (no shared cache)" if cold else "Warmed RenderCache",
+          "400x120" if wide else "demo dimensions")
     seen = set()
-    with args.out.open("w", newline="") as f:
+    full = set()
+    with path.open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(FIELDS)
         for row in result.splitlines():
@@ -150,13 +208,19 @@ def main():
             item = names[int(idx)]
             writer.writerow((fixture, *item, *values))
             seen.add(item)
-    print(f"Covered {len(seen)-1}/{len(names)-1} widgets. Results in {args.out}")
-    print("Verified allocation-free cached diagram replay and Markdown / Diff / Conversation scrolling")
+            if int(values[-1]):
+                full.add(item)
+    print(f"Covered {len(seen)-1}/{len(names)-1} widgets. Results in {path}")
     if set(names) != seen:
         print("Missing", sorted(set(names)-seen))
         sys.exit(1)
-    if args.check:
-        check_budgets(args.out)
+    if wide:
+        print(f"Covered {len(full)-1}/{len(names)-1} widgets on 400x120 buffers")
+        if set(names) != full:
+            print("Missing on full screen", sorted(set(names) - full))
+            sys.exit(1)
+    if check:
+        check_budgets(path, cold)
 
 
 if __name__ == "__main__":

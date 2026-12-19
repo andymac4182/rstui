@@ -195,6 +195,19 @@ impl<'a> Diagram<'a> {
             style: Style::new(),
         })
     }
+
+    /// Borrows the first diagram in a chat turn, leaving its source in the
+    /// message. Use [`extract`](Self::extract) for an independent owned copy.
+    #[must_use]
+    pub fn extract_ref(text: &'a str) -> Option<Self> {
+        let (body, lang) = first_fenced_diagram(text)?;
+        Some(Self {
+            source: Cow::Borrowed(body),
+            forced: Some(lang),
+            block: None,
+            style: Style::new(),
+        })
+    }
 }
 
 impl Widget for Diagram<'_> {
@@ -246,11 +259,16 @@ fn resolve(src: &str, forced: Option<DiagramLanguage>) -> (&str, DiagramLanguage
 
 /// Maps a fenced-code info string to a diagram language, if it names one.
 fn lang_from_info(info: &str) -> Option<DiagramLanguage> {
-    match info.trim().to_ascii_lowercase().as_str() {
-        "mermaid" | "mmd" => Some(DiagramLanguage::Mermaid),
-        "structurizr" | "c4" | "dsl" | "workspace" => Some(DiagramLanguage::Structurizr),
-        "canvas" | "jsoncanvas" => Some(DiagramLanguage::JsonCanvas),
-        _ => None,
+    let info = info.trim();
+    let matches = |names: &[&str]| names.iter().any(|name| info.eq_ignore_ascii_case(name));
+    if matches(&["mermaid", "mmd"]) {
+        Some(DiagramLanguage::Mermaid)
+    } else if matches(&["structurizr", "c4", "dsl", "workspace"]) {
+        Some(DiagramLanguage::Structurizr)
+    } else if matches(&["canvas", "jsoncanvas"]) {
+        Some(DiagramLanguage::JsonCanvas)
+    } else {
+        None
     }
 }
 
@@ -275,10 +293,10 @@ fn sniff(body: &str) -> DiagramLanguage {
         if t.is_empty() || t.starts_with("//") || t.starts_with('#') || t.starts_with("%%") {
             continue;
         }
-        let first: String = t
-            .chars()
-            .take_while(|c| !c.is_whitespace() && *c != '{')
-            .collect();
+        let first = t
+            .split(|c: char| c.is_whitespace() || c == '{')
+            .next()
+            .unwrap_or_default();
         return if first == "workspace" {
             DiagramLanguage::Structurizr
         } else {
@@ -378,10 +396,10 @@ fn looks_like_diagram(body: &str) -> bool {
     else {
         return false;
     };
-    let first: String = line
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != '{')
-        .collect();
+    let first = line
+        .split(|c: char| c.is_whitespace() || c == '{')
+        .next()
+        .unwrap_or_default();
     const HEADS: &[&str] = &[
         "workspace",
         "graph",
@@ -408,7 +426,7 @@ fn looks_like_diagram(body: &str) -> bool {
         "radar-beta",
         "zenuml",
     ];
-    HEADS.contains(&first.as_str()) || first.starts_with("C4")
+    HEADS.contains(&first) || first.starts_with("C4")
 }
 
 #[cfg(test)]

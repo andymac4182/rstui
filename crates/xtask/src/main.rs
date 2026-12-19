@@ -4,6 +4,7 @@
 //!
 //! Tasks:
 //!
+//! - `new` creates a standalone app from a tested example.
 //! - `ci` — run the whole project gate sequence (fmt, naming, clippy,
 //!   rustdoc, test) with one command, fail-fast, exactly as CI runs it.
 //!   This is the fast loop every contributor and agent stream runs before a
@@ -31,6 +32,7 @@ mod naming;
 mod perf;
 mod publish_check;
 mod record;
+mod starter;
 // Release-readiness drift guards: `#[test]`s only, so compiled solely under
 // test (no runtime task, no dead code in the shipped binary).
 #[cfg(test)]
@@ -43,6 +45,9 @@ const USAGE: &str = "\
 Usage: cargo xtask <TASK>
 
 Tasks:
+  new DIR [tally|inbox|history|traffic]
+               Create a standalone app from a tested example in a new
+               directory. Defaults to tally. See docs/building-apps.md.
   ci [--full]  Run every project gate (fmt, lint-names, clippy, doc, test)
                fail-fast, exactly as CI's check job. `--full` also runs
                the separate legs (publish-check; cargo-deny/-machete if
@@ -55,6 +60,8 @@ Tasks:
                the fast loop stays fast. See docs/benchmarking.md.
                --alloc adds counts, --check-frames checks 1 ms and zero
                warmed-up allocations including the kitchen sink and chat.
+               --check-allocations tests app and widget allocation budgets
+               without timing gates (requires Python 3).
   perf [F] [--save|--check]
                Repeatable perf review (ADR 0018): run the benches in
                release and diff vs docs/perf-baseline.json. --save
@@ -77,6 +84,10 @@ Tasks:
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
+        Some("new") => starter::run(
+            &workspace_root(),
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("ci") => {
             let full = std::env::args().any(|a| a == "--full");
             ci::run(&workspace_root(), full)

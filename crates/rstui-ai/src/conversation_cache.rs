@@ -43,8 +43,8 @@ use std::hash::{Hash, Hasher};
 
 use rstui_widgets::Markdown;
 
-use crate::message::body_source;
-use crate::model::{Role, UiMessage, UiPart};
+use crate::message::with_body;
+use crate::model::{UiMessage, UiPart};
 
 /// One memoized measurement: the message identity it was computed for and
 /// the row height at a width. Co-located by `id` so a front-drain
@@ -78,49 +78,27 @@ impl Slot {
     }
 }
 
-/// A coarse, allocation-free fingerprint of a message: its role, part
-/// count, and per-part `(kind tag, text length)`. O(`parts`), no `String`
-/// build — cheap enough to evaluate on every cache *read* without
-/// reintroducing the per-frame cost the cache exists to remove.
-///
-/// In the append-only transcript a non-last message never changes, so this
-/// is mostly defense-in-depth (truncation, an out-of-band edit, an `id`
-/// reused with new content); a missed same-length edit only yields a
-/// slightly stale *height* (never a render mismatch — the visible turns
-/// render from the real parts; the cache only feeds the windowing integer)
-/// and self-corrects on the next [`sync`](ConversationCache::sync).
-#[must_use]
+/// Hash the displayed content, including line breaks, links and tool
+/// labels. Equal byte lengths do not imply equal Markdown heights. Avoid
+/// allocating a concatenated body just to check a height-only cache.
 fn fingerprint(message: &UiMessage) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (match message.role {
-        Role::System => 0u8,
-        Role::User => 1,
-        Role::Assistant => 2,
-    })
-    .hash(&mut h);
-    message.parts.len().hash(&mut h);
-    for part in &message.parts {
-        part_tag(part).hash(&mut h);
-        part.as_text().len().hash(&mut h);
+    #[derive(Default)]
+    struct Sink(std::collections::hash_map::DefaultHasher);
+    impl std::fmt::Write for Sink {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.write(text.as_bytes());
+            Ok(())
+        }
     }
-    h.finish()
-}
-
-/// A stable small tag per [`UiPart`] kind (the discriminant, by hand so it
-/// does not depend on `Discriminant: Hash` across toolchains).
-#[must_use]
-fn part_tag(part: &UiPart) -> u8 {
-    match part {
-        UiPart::Text { .. } => 0,
-        UiPart::Reasoning { .. } => 1,
-        UiPart::Tool(_) => 2,
-        UiPart::SourceUrl { .. } => 3,
-        UiPart::SourceDocument { .. } => 4,
-        UiPart::File { .. } => 5,
-        UiPart::StepStart => 6,
-        UiPart::Data { .. } => 7,
-        UiPart::Unknown(_) => 8,
+    let mut sink = Sink::default();
+    std::mem::discriminant(&message.role).hash(&mut sink.0);
+    for (i, part) in message.parts.iter().enumerate() {
+        if i != 0 {
+            sink.0.write(b"\n\n")
+        }
+        crate::message::write_part(&mut sink, part);
     }
+    sink.0.finish()
 }
 
 /// `Message::height`'s exact formula, factored so a cache miss and
@@ -130,8 +108,7 @@ pub(crate) fn measure_height(message: &UiMessage, width: u16) -> u16 {
     if width == 0 {
         return 1;
     }
-    let body = body_source(message);
-    let body_rows = Markdown::new(body).line_count(width);
+    let body_rows = with_body(message, |body| Markdown::new(body).line_count(width));
     u16::try_from(1 + body_rows).unwrap_or(u16::MAX)
 }
 
@@ -223,7 +200,7 @@ impl ConversationCache {
             let prepared = prepare.then(|| {
                 Box::new(Prepared {
                     parts: message.parts.clone(),
-                    rows: Markdown::new(body_source(message)).lines(width),
+                    rows: with_body(message, |body| Markdown::new(body).lines(width)),
                 })
             });
             let height = prepared.as_ref().map_or_else(
@@ -409,6 +386,18 @@ mod tests {
             cache.height(&msgs[0], 30),
             Some(Message::new(&msgs[0]).height(30))
         );
+    }
+
+    #[test]
+    fn same_length_edits_can_change_the_number_of_lines() {
+        let mut msgs = vec![msg("a", "user", "abcde"), msg("b", "assistant", "tail")];
+        let mut cache = ConversationCache::new();
+        cache.sync(&msgs, 40);
+        let old = cache.height(&msgs[0], 40).unwrap();
+        msgs[0] = msg("a", "user", "a\n\nbc");
+        assert_eq!(cache.height(&msgs[0], 40), None);
+        cache.sync(&msgs, 40);
+        assert!(cache.height(&msgs[0], 40).unwrap() > old);
     }
 
     #[test]

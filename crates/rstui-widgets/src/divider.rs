@@ -71,7 +71,7 @@ pub enum DividerOrientation {
 /// ```
 #[derive(Debug, Default, Clone)]
 pub struct Divider<'a> {
-    label: Option<Line<'a>>,
+    label: Option<crate::widget_data::WidgetData<'a, Line<'a>>>,
     orientation: DividerOrientation,
     label_alignment: Alignment,
     border_type: BorderType,
@@ -94,7 +94,14 @@ impl<'a> Divider<'a> {
     /// [`Vertical`](DividerOrientation::Vertical) divider.
     #[must_use]
     pub fn label(mut self, label: impl Into<Line<'a>>) -> Self {
-        self.label = Some(label.into());
+        self.label = Some(crate::widget_data::WidgetData::Owned(label.into()));
+        self
+    }
+
+    /// Borrows a prepared caption.
+    #[must_use]
+    pub fn label_ref(mut self, label: &'a Line<'a>) -> Self {
+        self.label = Some(crate::widget_data::WidgetData::Borrowed(label));
         self
     }
 

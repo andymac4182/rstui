@@ -1,101 +1,42 @@
-//! `Big Grid` — a **1,000,000 × 100** `DataTable` you can actually scroll.
-//!
-//! The worked reference for the data-table optimisations (see
-//! `docs/datatable-optimization-roadmap.md`): the rows are **never
-//! materialized**. A [`BigGrid`] generator implements [`RowSource`]
-//! (DT-OPT-5b) and fabricates a [`DataRow`] only when one is asked for; the
-//! screen owns just the flattened [`project_source`] index
-//! (`Vec<VisualRow>`, ≈ 16 bytes/row ≈ 16 MB for a million rows — versus the
-//! ≈ 10 GiB a materialized `Vec<DataRow>` of a million × 100 owned cells
-//! would cost). Each frame [`materialize_window`] builds **only the ~visible
-//! window** of rows, so the frame cost is flat in the total row count
-//! (DataTable's vertical virtualization) and `←`/`→` scroll a horizontal
-//! **column window** (DT-OPT-3); a vertical + horizontal [`Scrollbar`]
-//! (DT-OPT-4) projects the true position over a million rows / a hundred
-//! columns. Read-only — this screen is about *scale*, not editing.
+//! A million-row, hundred-column read-only table. Uniform axes keep
+//! just the lengths. Generate the cells intersecting the viewport and
+//! pin the header, even when jumping straight to the last row.
 
 use std::cell::Cell;
 
-use rstui_core::{Constraint, KeyCode, Rect};
+use rstui_core::{Constraint, InlineText, KeyCode, Rect, VirtualAxis};
 use rstui_runtime::Frame;
-use rstui_widgets::data_table::{materialize_window, project_source};
 use rstui_widgets::{
-    Block, BorderType, DataColumn, DataRow, DataTable, DataTableState, RowSource, Scrollbar,
-    ScrollbarOrientation, VisualRow,
+    Block, BorderType, DataTableState, Scrollbar, ScrollbarOrientation, VirtualGrid,
 };
 
 use crate::screens::ScreenOutcome;
 use crate::theme::Theme;
 
-/// How many rows / columns the demo generates. A million rows × a hundred
-/// columns = 100 M cells; materialized that is ≈ 10 GiB — here it is a
-/// generator plus a ≈ 16 MB index, and only the visible window is ever
-/// built.
 const ROWS: usize = 1_000_000;
 const COLS: usize = 100;
-
-/// A [`RowSource`] that **generates** rows on demand and stores none —
-/// DT-OPT-5b. Fabricating a [`DataRow`] for index `i` is deterministic and
-/// `O(cols)`; the table never holds more than the visible window.
-#[derive(Debug)]
-struct BigGrid {
-    rows: usize,
-    cols: usize,
-}
-
-impl RowSource for BigGrid {
-    fn row_count(&self) -> usize {
-        self.rows
-    }
-
-    fn with_row<R>(&self, index: usize, f: impl FnOnce(&DataRow) -> R) -> Option<R> {
-        (index < self.rows).then(|| {
-            // Lightweight (DT-OPT-5a) `Cow<str>` cells, built on the stack
-            // for this one call and dropped when it returns.
-            let row = DataRow::text((0..self.cols).map(|c| format!("r{index}·c{c}")));
-            f(&row)
-        })
-    }
-}
+const STRIDE: usize = 13;
 
 #[derive(Debug)]
 pub(crate) struct State {
-    src: BigGrid,
-    columns: Vec<DataColumn<'static>>,
     grid: DataTableState,
-    /// The flattened projection, computed **once** (no sort/filter here, so
-    /// it is identity) — the only large allocation: ≈ 16 B/row, not the
-    /// ≈ 10 GiB a materialized million-row × 100-col table would be.
-    visual: Vec<VisualRow>,
     body_rows: Cell<usize>,
+    body_cols: Cell<usize>,
+    labels: [InlineText<4>; COLS],
 }
 
 impl State {
     pub(crate) fn new() -> Self {
-        let src = BigGrid {
-            rows: ROWS,
-            cols: COLS,
-        };
-        // Fixed-width columns so the table is far wider than any terminal —
-        // `←`/`→` scroll the DT-OPT-3 column window.
-        let columns: Vec<DataColumn> = (0..src.cols)
-            .map(|c| DataColumn::new(format!("col {c}")).width(Constraint::Length(12)))
-            .collect();
-        let grid = DataTableState::new();
-        // DT-OPT-5b: project the *generator* — visits each row once, never
-        // materializes the table. ≈ 16 MB for a million rows.
-        let visual = project_source(&columns, &src, &grid);
         Self {
-            src,
-            columns,
-            grid,
-            visual,
+            grid: DataTableState::new(),
             body_rows: Cell::new(20),
+            body_cols: Cell::new(1),
+            labels: std::array::from_fn(|i| InlineText::new(format_args!("c{i}"))),
         }
     }
 
     fn metrics(&self) -> (usize, usize) {
-        (self.visual.len(), self.body_rows.get().max(1))
+        (ROWS, self.body_rows.get().max(1))
     }
 
     pub(crate) fn on_key(&mut self, code: KeyCode) -> ScreenOutcome {
@@ -107,8 +48,8 @@ impl State {
             KeyCode::PageDown => self.grid.scroll_by(rows as isize, total, rows),
             KeyCode::Home => self.grid.scroll_to_top(),
             KeyCode::End => self.grid.scroll_to_end(total, rows),
-            KeyCode::Left => self.grid.scroll_columns_by(-1, self.columns.len(), 1),
-            KeyCode::Right => self.grid.scroll_columns_by(1, self.columns.len(), 1),
+            KeyCode::Left => self.grid.scroll_columns_by(-1, COLS, self.body_cols.get()),
+            KeyCode::Right => self.grid.scroll_columns_by(1, COLS, self.body_cols.get()),
             _ => return ScreenOutcome::ignored(),
         }
         ScreenOutcome::consumed()
@@ -131,35 +72,56 @@ impl State {
         let body_h = (grid_area.height.saturating_sub(3)).max(1) as usize;
         self.body_rows.set(body_h);
 
-        let total = self.visual.len();
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .style(theme.body());
+        let inner = block.inner(grid_area);
+        frame.render_widget(block, grid_area);
+        let body_w = (usize::from(inner.width) / STRIDE).clamp(1, COLS);
+        self.body_cols.set(body_w);
+        let total = ROWS;
         let off = self.grid.offset().min(total.saturating_sub(body_h));
-        let end = (off + body_h).min(total);
-
-        // DT-OPT-5b: realize ONLY the visible window from the generator. The
-        // projection indexes the full million-row space; the windowed render
-        // is a fresh table at offset 0 over just these rows, with the source
-        // indices rebased (there are no groups in this demo).
-        let window = materialize_window(&self.src, &self.visual[off..end]);
-        let local_rows: Vec<DataRow> = window.into_iter().map(|(_, r)| r).collect();
-        let local_visual: Vec<VisualRow> = (0..local_rows.len())
-            .map(|i| VisualRow::Data { source: i })
-            .collect();
-
-        // Replay only the horizontal column window onto the render state;
-        // the vertical position is already applied by the windowing above.
-        let mut rstate = DataTableState::new();
-        if self.grid.col_offset() > 0 {
-            rstate.scroll_columns_by(self.grid.col_offset() as isize, self.columns.len(), 1);
+        let col0 = self.grid.col_offset().min(COLS - body_w);
+        let rows = VirtualAxis::uniform(ROWS + 1, 1);
+        let columns = VirtualAxis::uniform(COLS, STRIDE);
+        let mut last = 0;
+        let mut prefix = InlineText::<12>::new(format_args!(""));
+        let grid = VirtualGrid::new(&rows, &columns, |row, col, rect, buf| {
+            if row.index == 0 {
+                let label = InlineText::<12>::new(format_args!("col {}", col.index));
+                for (cell, ch) in buf
+                    .row_slice_mut(rect.y, rect.x..rect.right())
+                    .iter_mut()
+                    .zip(label.chars().skip(col.skipped))
+                {
+                    cell.symbol = ch;
+                }
+                return;
+            }
+            if last != row.index {
+                last = row.index;
+                prefix = InlineText::new(format_args!("r{}·", last - 1));
+            }
+            let text = prefix
+                .chars()
+                .chain(self.labels[col.index].chars())
+                .skip(col.skipped);
+            for (cell, ch) in buf
+                .row_slice_mut(rect.y, rect.x..rect.right())
+                .iter_mut()
+                .zip(text)
+            {
+                cell.symbol = ch;
+            }
+        })
+        .pinned(1, 0, 0, 0)
+        .offsets(off, col0 * STRIDE);
+        if !inner.is_empty() {
+            frame
+                .buffer_mut()
+                .set_style(Rect::new(inner.x, inner.y, inner.width, 1), theme.caption());
         }
-
-        frame.render_widget(
-            DataTable::new(&self.columns, &local_rows, &local_visual, &rstate)
-                .block(Block::bordered().border_type(BorderType::Rounded))
-                .style(theme.body())
-                .header_style(theme.caption())
-                .highlight_style(theme.focus_field()),
-            grid_area,
-        );
+        frame.render_widget(grid, inner);
 
         // DT-OPT-4: scrollbars are pure projections of the true full-size
         // metrics (the widget draws none), overlaid on the rounded border.
@@ -180,9 +142,9 @@ impl State {
             );
             frame.render_widget(
                 Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
-                    .content_length(self.columns.len())
-                    .viewport_length(1)
-                    .position(self.grid.col_offset())
+                    .content_length(COLS)
+                    .viewport_length(body_w)
+                    .position(col0)
                     .style(theme.body())
                     .thumb_style(theme.border_focused()),
                 Rect::new(
@@ -194,16 +156,13 @@ impl State {
             );
         }
 
-        let col0 = self.grid.col_offset();
-        frame.render_widget(
-            rstui_widgets::Paragraph::new(format!(
-                "{ROWS} rows × {COLS} cols — generated on demand (RowSource), \
-                 never materialized · ↑↓/PgUp/PgDn/Home/End rows · ←→ cols \
-                 (col {col0}) · row {off}",
-            ))
-            .style(theme.caption()),
-            help_area,
-        );
+        let help = InlineText::<256>::new(format_args!(
+            "{ROWS} rows × {COLS} cols — generated on demand (VirtualGrid), \
+             never materialized · ↑↓/PgUp/PgDn/Home/End rows · ←→ cols \
+             (col {col0}) · row {off}",
+        ));
+        frame.buffer_mut().set_style(help_area, theme.caption());
+        frame.render_widget(help.as_str(), help_area);
     }
 }
 
@@ -211,25 +170,32 @@ impl State {
 mod tests {
     use super::*;
 
-    /// The screen owns only the ≈16 B/row projection index — no
-    /// `Vec<DataRow>` — and a window deep in the million-row space is
-    /// generated on demand with the right content (DT-OPT-5b).
+    /// Generate the far corner and frozen header without visiting
+    /// intermediate rows or materializing a projection.
     #[test]
     fn windows_a_deep_band_from_the_generator_without_materializing() {
-        let st = State::new();
-        assert_eq!(st.visual.len(), ROWS, "projected, not materialized");
-
-        let off = 987_654;
-        let body = 40;
-        let win = materialize_window(&st.src, &st.visual[off..off + body]);
-        assert_eq!(win.len(), body, "only the visible band is realized");
-        assert_eq!(win[0].0, off, "source index is preserved");
-        // Generated content at depth — no row before `off` was ever built.
-        assert_eq!(win[0].1.cell_text(0).as_deref(), Some("r987654·c0"));
-        assert_eq!(
-            win[body - 1].1.cell_text(COLS - 1).as_deref(),
-            Some(format!("r{}·c{}", off + body - 1, COLS - 1).as_str())
-        );
+        use rstui_core::{Terminal, TestBackend};
+        let mut st = State::new();
+        let mut term = Terminal::new(TestBackend::new(400, 120)).unwrap();
+        let theme = Theme::new(crate::theme::Mode::Dark);
+        let draw = |term: &mut Terminal<TestBackend>, st: &State| {
+            term.draw(|frame| st.view(&theme, frame, frame.area()))
+                .unwrap();
+            term.backend().to_string()
+        };
+        let start = draw(&mut term, &st);
+        assert!(start.contains("col 0"));
+        assert!(start.contains("r0·c0"));
+        st.on_key(KeyCode::End);
+        for _ in 0..COLS {
+            st.on_key(KeyCode::Right);
+        }
+        let end = draw(&mut term, &st);
+        assert!(end.contains("r999999·c99"));
+        assert!(end.contains("col 99"));
+        assert!(!end.contains("r0·c0"));
+        st.on_key(KeyCode::Left);
+        assert!(!draw(&mut term, &st).contains("r999999·c99"));
     }
 
     /// The scroll contract is total and clamped over a million rows / a

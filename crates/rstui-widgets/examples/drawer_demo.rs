@@ -19,12 +19,14 @@ use rstui_widgets::{Block, Drawer, DrawerSide, List, Paragraph};
 fn main() {
     let mut terminal = Terminal::new(TestBackend::new(40, 10)).expect("TestBackend is infallible");
 
+    let items = ["Dashboard", "Projects", "Members", "Settings"].map(rstui_widgets::ListItem::new);
+
     terminal
         .draw(|frame| {
             // The base UI the drawer slides over (and dims).
             frame.render_widget(
-                Paragraph::new("main content\nbehind the drawer")
-                    .block(Block::bordered().title("workspace")),
+                Paragraph::plain("main content\nbehind the drawer")
+                    .block(Block::bordered().title_str("workspace")),
                 frame.area(),
             );
 
@@ -32,7 +34,7 @@ fn main() {
                 .open(true)
                 .side(DrawerSide::Left)
                 .size(Constraint::Length(16))
-                .block(Block::bordered().title("Navigate"))
+                .block(Block::bordered().title_str("Navigate"))
                 .style(Style::new().bg(Color::Blue).fg(Color::White))
                 .backdrop_style(Style::new().fg(Color::DarkGray));
             let inner = drawer.inner(frame.area());
@@ -40,7 +42,7 @@ fn main() {
 
             // Caller-owned content rendered into the drawer's inner rect.
             frame.render_widget(
-                List::new(["Dashboard", "Projects", "Members", "Settings"])
+                List::from_slice(&items)
                     .selected(Some(2))
                     .style(Style::new().bg(Color::Blue).fg(Color::White))
                     .highlight_style(Style::new().bg(Color::White).fg(Color::Blue)),

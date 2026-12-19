@@ -97,7 +97,7 @@ pub struct CalendarHeatmap<'a> {
     max: Option<u64>,
     levels: [Style; 5],
     weekday_labels: bool,
-    months: Vec<(usize, String)>,
+    months: crate::widget_data::Items<'a, (usize, String)>,
     block: Option<Block<'a>>,
     style: Style,
     cell: char,
@@ -126,7 +126,7 @@ impl<'a> CalendarHeatmap<'a> {
             max: None,
             levels: default_levels(),
             weekday_labels: false,
-            months: Vec::new(),
+            months: Default::default(),
             block: None,
             style: Style::default(),
             cell: '■',
@@ -174,7 +174,14 @@ impl<'a> CalendarHeatmap<'a> {
     /// [module docs](self)); a column past the grid is clipped.
     #[must_use]
     pub fn months(mut self, months: Vec<(usize, String)>) -> Self {
-        self.months = months;
+        self.months = crate::widget_data::Items::Owned(months);
+        self
+    }
+
+    /// Borrows month labels for repeated draws.
+    #[must_use]
+    pub fn month_labels(mut self, months: &'a [(usize, String)]) -> Self {
+        self.months = crate::widget_data::Items::Borrowed(months);
         self
     }
 

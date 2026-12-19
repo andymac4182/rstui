@@ -65,13 +65,13 @@ fn main() {
                     .all_day_style(Style::new().fg(Color::DarkGray))
                     .now_style(Style::new().fg(Color::Red))
                     .selected_style(Style::new().fg(Color::Black).bg(Color::White))
-                    .block(Block::bordered().title("This Week")),
+                    .block(Block::bordered().title_str("This Week")),
                 frame.area(),
             );
         })
         .expect("TestBackend is infallible");
 
-    // Deterministic self-asserting smoke: the inner area is Rect(1,1,58,14);
+    // Deterministic self-asserting smoke: inside a one-cell border,
     // the ruler sits at x = 1, the day columns begin 6 columns right of it,
     // and a "now" line at 13:30 sits inside the 08:00–18:00 window.
     let backend = terminal.backend();
@@ -86,7 +86,9 @@ fn main() {
         .collect();
     assert_eq!(ruler, "08:00");
     // Monday's "Standup" tints its block cyan in column 0 (x = 1 + 6 = 7).
-    assert_eq!(buf.get(Position::new(7, 4)).unwrap().bg, Color::Cyan);
+    // 09:00 is a tenth of the way down the ten-hour grid.
+    let nine = 3 + (buf.area().height - 4) / 10;
+    assert_eq!(buf.get(Position::new(7, nine)).unwrap().bg, Color::Cyan);
     // The 13:30 "now" rule is drawn somewhere across the grid.
     assert!(
         buf.cells()

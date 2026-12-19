@@ -65,7 +65,11 @@ back the control `Rect` per field — you render the actual controls into them.
 Form::new(fields: impl IntoIterator)
 .label_width(Option<Constraint>) .row_spacing(u16)
 .layout(area: Rect) -> Vec<Rect>    // one control rect per field
+Form::from_slice(&[FormField])
+.controls(area: Rect) -> impl Iterator<Item = Rect>
 ```
+
+Use `controls` to place the fields without collecting rectangles. See [FieldFeedback](#fieldfeedback) and [ErrorSummary](#errorsummary) for linked field validation and submission state.
 
 **Demo:** `cargo run -p rstui-widgets --example form_demo`
 
@@ -118,6 +122,7 @@ Labelled value bars (vertical or horizontal) with sub-cell precision.
 ```rust
 BarChart::new(bars: impl IntoIterator)
 .max(Option<u64>) .direction(BarChartDirection) .bar_gap(u16) .bar_width(u16)
+BarChart::from_slice(&[Bar])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example bar_chart_demo`
@@ -173,6 +178,7 @@ An aligned two-column key→value inspector; values wrap via `Paragraph`.
 ```rust
 DescriptionList::new(rows: impl IntoIterator)
 .key_width(Option<Constraint>) .column_spacing(u16)
+DescriptionList::from_slice(&[DescriptionRow])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example description_list_demo`
@@ -211,6 +217,7 @@ body — the non-transient sibling of [`Toast`](core-set.md#toast).
 ```rust
 Alert::new(impl Into<Line>)
 .level(AlertLevel) .body(impl Into<Text>) .block(Block)
+Alert::plain(AlertLevel, &str)
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example alert_demo`
@@ -253,7 +260,7 @@ aligned rows.
 - **State model:** pure projection of caller-owned `[DataColumn]` /
   `[DataRow]` / a flattened `[VisualRow]` (from `data_table::project`, run
   by the reducer once per data/spec change) / `DataTableState` (composes
-  [`ScrollState`](../core-reference.md#scrollstate)) / an optional editing
+  [`ScrollState`](../core-reference.md#scroll)) / an optional editing
   [`TextEdit`](../core-reference.md#textedit) (text cell) /
   `CellSelectState` (open dropdown). A column's `CellField` picks the cell
   control; the widget renders it by **reusing** `Input`/`Checkbox`/`Switch`/
@@ -292,7 +299,10 @@ DataRow::move_cell(from, to)      // cells are POSITIONAL: a reorder must move
                                   // the column slice + EVERY row + reorder_column
                                   // (all the same remove+insert)
 CellSelectState::{open, close, move_highlight, reveal, choose}
+DataTable::virtualized(&dyn CellSource, &TableModel) -> VirtualTable
 ```
+
+Use [VirtualTable](#virtualtable) for a borrowed, typed cell source with stable IDs and two-axis scrolling. `DataTable::virtualized` is a convenience constructor for that widget.
 
 **Demo:** `cargo run -p rstui-widgets --example data_table_demo`
 
@@ -301,3 +311,195 @@ CellSelectState::{open, close, move_highlight, reveal, choose}
 Next: [Navigation & layout](navigation-and-layout.md) ·
 [Overlays & control](overlays-and-control.md) · [Core set](core-set.md) ·
 [Rich rendering](rich-rendering.md)
+
+---
+
+## ColumnMenu
+
+![ColumnMenu demo](media/column_menu_demo.gif)
+
+List columns in display order with visibility, pinning and width controls.
+
+- **Companion types** `Columns`, `Column`, `ColumnSetting`, `Pin` (`Start`, `None`, `End`)
+- **State model** The application owns the column schema, scroll offset and focused index. Use the stable ID returned by `hit` to show, move, pin or resize a column.
+
+```rust
+ColumnMenu::new(&Columns)
+.window(offset: usize, focus: Option<usize>)
+.hit(area: Rect, pos: Position) -> Option<u64>
+Column::new(id: u64, label: impl Into<String>, width: u16)
+.limits(min: u16, max: u16) .pinned(Pin) .visible(bool)
+Columns::restore(&mut self, saved: impl IntoIterator<Item = ColumnSetting>)
+```
+
+See [saved table layouts](../building-apps.md#group-and-save-a-table)
+to restore the display order with either JSON files or SQLite.
+
+**Demo** `cargo run -p rstui-widgets --example column_menu_demo`
+
+---
+
+## Combobox
+
+![Combobox demo](media/combobox_demo.gif)
+
+Search local choices or present remote matches in a single or multiple selection list.
+
+- **Companion types** `Choice`, `ComboState`, `ComboAction` (`Ignored`, `Search`, `Moved`, `Selected`, `Dismiss`), `CheckState`
+- **State model** The reducer owns the query, highlight, viewport and selected IDs in `ComboState`. In remote mode, load results on `Search`, then call `replace` or `fail`. Disabled choices stay out of group selection.
+
+```rust
+Choice::new(id: u64, label: impl Into<Cow<'a, str>>).detail(impl Into<Cow<'a, str>>).disabled(bool)
+ComboState::new(impl IntoIterator<Item = Choice<'a>>).multiple(bool).remote(bool)
+.key(KeyCode, height: usize) -> ComboAction
+.choose(index: usize) -> ComboAction
+.checked() -> CheckState
+Combobox::new(&ComboState)
+.placeholder(&str) .empty(&str) .highlight_style(Style) .focused(bool)
+.hit(area: Rect, pos: Position) -> Option<usize>
+```
+
+**Demo** `cargo run -p rstui-widgets --example combobox_demo`
+
+---
+
+## ErrorSummary
+
+![ErrorSummary demo](media/error_summary_demo.gif)
+
+Display a scrollable list of field errors with a stable target for each row.
+
+- **Companion types** `FormState`, `FieldMeta`, `Submission`, `SubmitBlocked` (`Busy`, `Pending`, `Invalid`)
+- **State model** The caller owns the form and the active field ID. Use the ID from `hit` or `first_error` to move focus in the reducer. Match asynchronous submissions with their returned ticket.
+
+```rust
+FormState::new()
+.begin_submit() -> Result<Submission, SubmitBlocked>
+.finish_submit(&Submission, Result<(), String>) -> bool
+.first_error() -> Option<u64>
+ErrorSummary::new(&FormState)
+.window(offset: usize, active: Option<u64>)
+.hit(area: Rect, pos: Position) -> Option<u64>
+```
+
+**Demo** `cargo run -p rstui-widgets --example error_summary_demo`
+
+---
+
+## FieldFeedback
+
+![FieldFeedback demo](media/field_feedback_demo.gif)
+
+Show a field hint, validation progress or error next to its control.
+
+- **Companion types** `FormState`, `FieldMeta`, `Validation`
+- **State model** The application stores field values and registers stable IDs in `FormState`. Use `append` for repeatable groups and `link` for dependencies. Call `changed` on edits. Finishing an obsolete validation leaves the field untouched.
+
+```rust
+FormState::new()
+.register(id: u64, label: impl Into<String>) -> bool
+.append(group: u64, id: u64, label: impl Into<String>) -> bool
+.link(input: u64, dependent: u64) -> bool
+.changed(id: u64, dirty: bool) -> bool
+.start_validation(id: u64) -> Option<Validation>
+.finish_validation(&Validation, Result<(), String>) -> bool
+FieldFeedback::new(&FieldMeta).hint(&str)
+```
+
+**Demo** `cargo run -p rstui-widgets --example field_feedback_demo`
+
+---
+
+## NumberInput
+
+![NumberInput demo](media/number_input_demo.gif)
+
+Edit a bounded signed integer while keeping incomplete text visible.
+
+- **Companion types** `NumberField`, `NumberError` (`Invalid`, `Outside`)
+- **State model** The caller owns the committed value, bounds and [`TextEdit`](../core-reference.md#textedit) draft inside `NumberField`. Validate on commit or revert the draft.
+
+```rust
+NumberField::new(value: i64, min: i64, max: i64)
+.edit() -> &mut TextEdit
+.parse() -> Result<i64, NumberError>
+.commit() -> Result<i64, NumberError>
+.step(delta: i64) -> Result<i64, NumberError>
+.revert()
+NumberInput::new(&NumberField).focused(bool).invalid_style(Style)
+```
+
+**Demo** `cargo run -p rstui-widgets --example number_input_demo`
+
+---
+
+## RangeSlider
+
+![RangeSlider demo](media/range_slider_demo.gif)
+
+Select one or more ordered integer endpoints on a horizontal track.
+
+- **Companion types** `RangeState<N>` with two handles by default
+- **State model** The reducer owns the handles, step and active index. Use `press` to pick a handle and `value_at` to map a drag back to the same scale.
+
+```rust
+RangeState::new(min: i64, max: i64, values: [i64; N]).step(u64)
+.key(KeyCode) -> bool
+.press(area: Rect, pos: Position) -> bool
+.value_at(area: Rect, x: u16) -> i64
+.set(value: i64) -> bool
+RangeSlider::new(&RangeState<N>).styles(track: Style, fill: Style, active: Style)
+```
+
+**Demo** `cargo run -p rstui-widgets --example range_slider_demo`
+
+---
+
+## ResourceStatus
+
+![ResourceStatus demo](media/resource_status_demo.gif)
+
+Show the state of a background request and an optional recovery hint on one line.
+
+- **Companion types** `ResourcePhase` (`Idle`, `Loading`, `Ready`, `Refreshing`, `Stale`, `Saving`, `Failed`, `CachedError`)
+- **State model** The application supplies the phase, detail and retry text. Use `rstui::phase` with a [resource cache](../building-apps.md#load-and-refresh-resources) or map your own state.
+
+```rust
+ResourceStatus::new(ResourcePhase)
+.detail(&str) .retry(&str) .style(Style)
+```
+
+**Demo** `cargo run -p rstui-widgets --example resource_status_demo`
+
+---
+
+## VirtualTable
+
+![VirtualTable demo](media/virtual_table_demo.gif)
+
+Paint the visible cells of a borrowed source with pinned columns, pinned rows and range selection.
+
+- **Companion types** `CellSource`, `CellValue`, `TableModel`, `Columns`, `TableQuery`, `SortKey`, `Facets`, `TableGroups`, `GroupView`, `GroupHeader`, `Aggregate`, `PageState`, `CellKey`, `CellRange`, `TableStyle`, `TableHit` (`Header`, `Resize`, `Cell`)
+- **State model** Implement `CellSource` with stable row IDs, typed cells and a revision. The model owns column order, row projection and selection by ID. Call `project` when queries or data change. The default ordering needs no row index vector. Keep `top` and `left` in the reducer and call `reveal` after keyboard movement.
+
+```rust
+TableModel::new(&dyn CellSource, impl IntoIterator<Item = Column>) -> Result<TableModel, DuplicateColumn>
+.project(&dyn CellSource, TableQuery<'_>)
+.select(&dyn CellSource, row: usize, column: usize, extend: bool) -> bool
+.step(&dyn CellSource, rows: isize, cols: isize, extend: bool) -> bool
+.write_tsv(&dyn CellSource, &mut impl fmt::Write) -> Result<usize, fmt::Error>
+VirtualTable::new(&dyn CellSource, &TableModel)
+.offsets(top: usize, left: usize) .pinned_rows(top: usize, bottom: usize)
+.page(PageState) .sort_indicators(&[SortKey]) .style(TableStyle)
+.hit(area: Rect, pos: Position) -> Option<TableHit>
+.reveal(area: Rect) -> Option<(usize, usize)>
+```
+
+For nested summaries, pass the filtered model to
+[`TableGroups::project`](../../crates/rstui-widgets/src/virtual_table/groups.rs).
+It groups by stable keys and computes `Count`, `Sum`, `Mean`, `Min` or
+`Max` for each requested column. Use the group's `view(source)` as the
+display source. `sort_indicators` shows the upstream ordering without
+moving records out of their groups.
+
+**Demo** `cargo run -p rstui-widgets --example virtual_table_demo`

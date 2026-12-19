@@ -30,16 +30,18 @@ fn main() {
         ]
     };
 
+    let spans = trace();
+
     terminal
         .draw(|frame| {
             frame.render_widget(
-                TraceWaterfall::new(&trace()[..])
+                TraceWaterfall::new(&spans[..])
                     .total(Some(120))
                     .name_width(24)
                     .selected(Some(2))
                     .selected_style(Style::new().bg(Color::DarkGray))
                     .bar_style(Style::new().fg(Color::Blue))
-                    .block(Block::bordered().title("trace 4f2a · 120ms")),
+                    .block(Block::bordered().title_str("trace 4f2a · 120ms")),
                 frame.area(),
             );
         })

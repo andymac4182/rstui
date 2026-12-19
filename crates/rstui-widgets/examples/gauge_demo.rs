@@ -35,7 +35,7 @@ fn main() {
             frame.render_widget(
                 Gauge::default()
                     .ratio(progress)
-                    .block(Block::bordered().title("Download"))
+                    .block(Block::bordered().title_str("Download"))
                     .gauge_style(Style::new().fg(Color::Green).bg(Color::Black)),
                 whole,
             );
@@ -47,7 +47,7 @@ fn main() {
                 Gauge::default()
                     .ratio(progress)
                     .label("")
-                    .block(Block::bordered().title("Precise")),
+                    .block(Block::bordered().title_str("Precise")),
                 fine,
             );
 
@@ -56,7 +56,7 @@ fn main() {
                 Gauge::default()
                     .ratio(0.0)
                     .label("idle")
-                    .block(Block::bordered().title("Upload")),
+                    .block(Block::bordered().title_str("Upload")),
                 bare,
             );
         })

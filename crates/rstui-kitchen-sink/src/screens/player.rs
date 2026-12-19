@@ -117,8 +117,21 @@ impl State {
         ScreenOutcome::ignored()
     }
 
-    /// Draw the player. `tick` drives the visualiser + spinner.
-    pub(crate) fn view(&self, theme: &Theme, tick: u64, frame: &mut Frame<'_>, area: Rect) {
+    fn panels(nin: Rect) -> [Rect; 7] {
+        Layout::vertical([
+            Constraint::Length(5),
+            Constraint::Length(2),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(2),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ])
+        .areas(nin)
+    }
+
+    /// Draw the playlist and controls.
+    pub(crate) fn view(&self, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         let [list, right] =
             Layout::horizontal([Constraint::Percentage(46), Constraint::Fill(1)]).areas(area);
 
@@ -162,17 +175,7 @@ impl State {
         let nblock = panel(theme, "Now playing");
         let nin = nblock.inner(right);
         frame.render_widget(nblock, right);
-        let [art, title, seek, times, transport, vol, viz] = Layout::vertical([
-            Constraint::Length(5),
-            Constraint::Length(2),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(2),
-            Constraint::Length(1),
-            Constraint::Fill(1),
-        ])
-        .areas(nin);
-
+        let [art, title, seek, times, transport, vol, _] = Self::panels(nin);
         // Album art: a 24-bit colour banner that shifts hue with the track.
         for y in 0..art.height {
             for x in 0..art.width {
@@ -253,23 +256,31 @@ impl State {
                 .focus_style(Style::new().fg(theme.base).bg(theme.accent)),
             vol,
         );
+    }
 
-        // Visualiser: animates only while playing.
-        let bars: Vec<u64> = (0..viz.width.max(1))
-            .map(|x| {
+    /// Refresh the visualiser and the playing indicator.
+    pub(crate) fn animate(&self, theme: &Theme, tick: u64, frame: &mut Frame<'_>, area: Rect) {
+        let [_, right] =
+            Layout::horizontal([Constraint::Percentage(46), Constraint::Fill(1)]).areas(area);
+        let nin = super::block_inner(right);
+        let viz = Self::panels(nin)[6];
+
+        rstui_widgets::RenderCache::with_scratch(|bars: &mut Vec<u64>| {
+            bars.clear();
+            bars.extend((0..viz.width.max(1)).map(|x| {
                 if !self.playing {
                     2
                 } else {
                     let p = f64::from(x) * 0.6 + f64::from((tick % 40) as u32) * 0.5;
                     (p.sin().abs() * f64::from(viz.height.max(1)) * 2.0) as u64 + 1
                 }
-            })
-            .collect();
-        frame.render_widget(
-            Sparkline::new(&bars).style(Style::new().fg(theme.accent_alt)),
-            viz,
-        );
-        if self.playing {
+            }));
+            frame.render_widget(
+                Sparkline::new(bars).style(Style::new().fg(theme.accent_alt)),
+                viz,
+            );
+        });
+        if self.playing && !nin.is_empty() {
             frame.render_widget(
                 Spinner::new()
                     .tick(tick as usize)
@@ -281,10 +292,11 @@ impl State {
 }
 
 /// A rounded display panel.
-fn panel(theme: &Theme, title: &str) -> Block<'static> {
+fn panel<'a>(theme: &Theme, title: &'a str) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(Line::from(format!(" {title} ")).style(theme.caption()))
+        .title_padded(title)
+        .title_style(theme.caption())
         .border_style(theme.border())
         .style(theme.body())
 }

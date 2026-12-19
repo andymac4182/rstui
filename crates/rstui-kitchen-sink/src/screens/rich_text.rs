@@ -552,6 +552,7 @@ impl State {
             ),
             1 => frame.render_widget(
                 doc_md(&self.diagrams, &self.md)
+                    .opaque(true)
                     .scroll(sc)
                     .style(theme.body())
                     .block(self.framed(theme)),

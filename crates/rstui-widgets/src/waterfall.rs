@@ -42,6 +42,7 @@
 //! follows the container-widget convention; per-step value annotations are a
 //! deliberately deferred additive follow-up, not smuggled into this slice.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -159,7 +160,7 @@ pub enum WaterfallDirection {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Waterfall<'a> {
-    steps: Vec<WaterfallStep<'a>>,
+    steps: Items<'a, WaterfallStep<'a>>,
     direction: WaterfallDirection,
     max: Option<u64>,
     bar_gap: u16,
@@ -175,7 +176,7 @@ pub struct Waterfall<'a> {
 impl Default for Waterfall<'_> {
     fn default() -> Self {
         Self {
-            steps: Vec::new(),
+            steps: Items::default(),
             direction: WaterfallDirection::Vertical,
             max: None,
             // A one-cell gap never visually merges adjacent steps (the
@@ -200,7 +201,16 @@ impl<'a> Waterfall<'a> {
         I: IntoIterator<Item = WaterfallStep<'a>>,
     {
         Self {
-            steps: steps.into_iter().collect(),
+            steps: Items::Owned(steps.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared steps without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(steps: &'a [WaterfallStep<'a>]) -> Self {
+        Self {
+            steps: Items::Borrowed(steps),
             ..Self::default()
         }
     }

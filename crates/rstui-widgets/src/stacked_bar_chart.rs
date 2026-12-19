@@ -38,6 +38,7 @@
 //! ceiling never drops below `1` so there is no division by zero. An optional
 //! framing [`Block`] follows the container-widget convention.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Color, Line, Position, Rect, Style, Widget};
 
 use crate::bar_chart::BarChartDirection;
@@ -73,10 +74,10 @@ pub enum StackMode {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct StackedBar<'a> {
     /// The category's label.
-    label: Line<'a>,
+    pub label: Line<'a>,
     /// The ordered segments: `(value, colour)`, the first at the bar's
     /// baseline (bottom for vertical, left for horizontal).
-    segments: Vec<(u64, Color)>,
+    pub segments: Vec<(u64, Color)>,
 }
 
 impl<'a> StackedBar<'a> {
@@ -125,7 +126,7 @@ impl<'a> StackedBar<'a> {
 /// ```
 #[derive(Debug, Clone)]
 pub struct StackedBarChart<'a> {
-    bars: Vec<StackedBar<'a>>,
+    bars: Items<'a, StackedBar<'a>>,
     mode: StackMode,
     direction: BarChartDirection,
     max: Option<u64>,
@@ -139,7 +140,7 @@ pub struct StackedBarChart<'a> {
 impl Default for StackedBarChart<'_> {
     fn default() -> Self {
         Self {
-            bars: Vec::new(),
+            bars: Items::default(),
             mode: StackMode::Stacked,
             direction: BarChartDirection::Vertical,
             max: None,
@@ -162,7 +163,16 @@ impl<'a> StackedBarChart<'a> {
         I: IntoIterator<Item = StackedBar<'a>>,
     {
         Self {
-            bars: bars.into_iter().collect(),
+            bars: Items::Owned(bars.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared bars without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(bars: &'a [StackedBar<'a>]) -> Self {
+        Self {
+            bars: Items::Borrowed(bars),
             ..Self::default()
         }
     }

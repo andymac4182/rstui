@@ -32,6 +32,7 @@
 //! per-row selection/highlight is a deliberately deferred additive (this is a
 //! read-only inspector, not a menu — that is [`List`](crate::List)'s job).
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Constraint, Line, Rect, Style, Text, Widget};
 
 use crate::block::Block;
@@ -55,6 +56,12 @@ pub struct DescriptionRow<'a> {
 }
 
 impl<'a> DescriptionRow<'a> {
+    /// Edit the value in place. Reuse a single-line value with
+    /// [`Line::set_plain`] instead of rebuilding both columns each tick.
+    pub fn value_mut(&mut self) -> &mut Text<'a> {
+        &mut self.value
+    }
+
     /// A row pairing `key` with `value`.
     pub fn new(key: impl Into<Line<'a>>, value: impl Into<Text<'a>>) -> Self {
         Self {
@@ -96,7 +103,7 @@ impl<'a> DescriptionRow<'a> {
 /// ```
 #[derive(Debug, Clone)]
 pub struct DescriptionList<'a> {
-    rows: Vec<DescriptionRow<'a>>,
+    rows: Items<'a, DescriptionRow<'a>>,
     key_width: Option<Constraint>,
     column_spacing: u16,
     block: Option<Block<'a>>,
@@ -108,7 +115,7 @@ pub struct DescriptionList<'a> {
 impl Default for DescriptionList<'_> {
     fn default() -> Self {
         Self {
-            rows: Vec::new(),
+            rows: Items::default(),
             key_width: None,
             // Two blank columns read as a clear "key:  value" gutter without a
             // separator glyph (the conventional definition-list spacing).
@@ -129,7 +136,16 @@ impl<'a> DescriptionList<'a> {
         I: IntoIterator<Item = DescriptionRow<'a>>,
     {
         Self {
-            rows: rows.into_iter().collect(),
+            rows: Items::Owned(rows.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared rows without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(rows: &'a [DescriptionRow<'a>]) -> Self {
+        Self {
+            rows: Items::Borrowed(rows),
             ..Self::default()
         }
     }
@@ -238,13 +254,15 @@ impl Widget for DescriptionList<'_> {
 
         let mut y = inner.top();
         let bottom = inner.bottom();
-        for row in rows {
+        for row in &rows {
             if y >= bottom {
                 break;
             }
             // Value height = its wrapped line count (reusing Paragraph's wrap,
             // never a second algorithm), at least one row for the key.
-            let value_para = Paragraph::new(row.value).wrap(VALUE_WRAP).style(value_base);
+            let value_para = Paragraph::from_text(&row.value)
+                .wrap(VALUE_WRAP)
+                .style(value_base);
             let want = u16::try_from(value_para.line_count(value_w)).unwrap_or(u16::MAX);
             let row_h = want.max(1).min(bottom - y);
 

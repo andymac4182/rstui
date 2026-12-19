@@ -43,10 +43,9 @@
 //! assert_eq!(cache.len(), 1); // parsed+laid-out once, reused 120×
 //! ```
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
-use rstui_core::Line;
+use rstui_core::{Line, RowCache};
 
 use crate::MarkdownTheme;
 use crate::line_cache::LineCache;
@@ -61,7 +60,6 @@ use crate::line_cache::LineCache;
 /// to the result.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct MdKey {
-    source: Rc<str>,
     width: u16,
     focused_link: Option<usize>,
     diagrams: bool,
@@ -73,9 +71,7 @@ struct MdKey {
 #[derive(Debug, Default)]
 pub struct MarkdownCache {
     inner: LineCache<MdKey>,
-    // Reuse the last key's exact string across redraws and width changes.
-    // A borrowed source can change in place, so pointer identity is unsafe.
-    last_source: RefCell<Option<Rc<str>>>,
+    pub(crate) window: RowCache,
 }
 
 impl MarkdownCache {
@@ -102,7 +98,7 @@ impl MarkdownCache {
     /// The next frame re-warms lazily.
     pub fn clear(&self) {
         self.inner.clear();
-        self.last_source.take();
+        self.window.clear();
     }
 
     /// The laid-out lines for this exact `(source, width, focused_link,
@@ -122,20 +118,9 @@ impl MarkdownCache {
         theme: &MarkdownTheme,
         compute: impl FnOnce() -> Vec<Line<'static>>,
     ) -> Rc<[Line<'static>]> {
-        let source = {
-            let mut last = self.last_source.borrow_mut();
-            match last.as_ref() {
-                Some(existing) if existing.as_ref() == source => Rc::clone(existing),
-                _ => {
-                    let owned: Rc<str> = Rc::from(source);
-                    *last = Some(Rc::clone(&owned));
-                    owned
-                }
-            }
-        };
         self.inner.resolve(
+            source,
             MdKey {
-                source,
                 width,
                 focused_link,
                 diagrams,
@@ -149,6 +134,47 @@ impl MarkdownCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_scrolling_matches_fresh_composition_over_blank_cells() {
+        use crate::{Block, Markdown};
+        use rstui_core::{Buffer, Cell, Color, Modifier, Rect, Style, Widget};
+        let cache = MarkdownCache::new();
+        let src = "# Title\n\n- **bold** word\n- [read](x)\n\ntext\n\n---\n\n".repeat(15);
+        let mut seed = Cell::new('@');
+        seed.modifier = Modifier::REVERSED;
+        seed.bg = Color::LightGreen;
+        for text in [src.as_str(), "different", "", src.as_str()] {
+            for color in [Color::Red, Color::Yellow] {
+                for area in [
+                    Rect::new(5, 2, 23, 9),
+                    Rect::new(0, 0, 16, 7),
+                    Rect::new(1, 1, 16, 7),
+                    Rect::new(0, 5, 2, 2),
+                ] {
+                    for n in [0, 1, 2, 3, 9, 8, 7, 7, 12, 18, 200, usize::MAX, 0] {
+                        let screen = Rect::new(4, 2, 18, 10);
+                        let mut expected = Buffer::filled(screen, seed);
+                        let mut actual = expected.clone();
+                        let block = Block::bordered().style(Style::new().bg(Color::Blue));
+                        expected.clear_region(block.inner(area));
+                        let mut md = Markdown::new(text)
+                            .scroll_rows(n)
+                            .style(Style::new().fg(color))
+                            .block(block);
+                        if n == 9 {
+                            md = md.focused_link(0);
+                        }
+                        md.clone().render(area, &mut expected);
+                        md.cache(&cache).opaque(true).render(area, &mut actual);
+                        assert_eq!(actual.cells(), expected.cells(), "offset {n}, {area:?}");
+                    }
+                }
+            }
+        }
+        cache.clear();
+        assert!(cache.is_empty());
+    }
 
     #[test]
     fn the_full_input_tuple_is_the_key() {

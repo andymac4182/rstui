@@ -28,19 +28,28 @@
 //!   projection of the [`PerfMeter`] (Performance / Memory / Events /
 //!   Inspect tabs), built only from existing `rstui-widgets` primitives.
 //!
-//! # Allocation tracking — one line
+//! # Allocation tracking
 //!
-//! ```ignore
-//! // in your binary's main.rs
+//! Install the [counting allocator](alloc#install-in-your-binary) in the
+//! application, then take snapshots around the work to measure. Keep setup
+//! and reporting outside the interval. Snapshots only read atomics.
+//!
+//! ```standalone_crate
+//! use rstui_core::{Terminal, TestBackend};
+//! use rstui_devtools::alloc::{CountingAllocator, snapshot};
+//!
 //! #[global_allocator]
-//! static GLOBAL: rstui_devtools::alloc::CountingAllocator =
-//!     rstui_devtools::alloc::CountingAllocator::system();
-//! ```
+//! static GLOBAL: CountingAllocator = CountingAllocator::system();
 //!
-//! Then anywhere: `let snap = rstui_devtools::alloc::snapshot();` and
-//! `snap.delta(&earlier)` for the bytes/allocs a span of work cost.
-//! Snapshotting never allocates (it only reads atomics), so it is safe to
-//! call inside a frame observer.
+//! fn main() {
+//!     let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
+//!     terminal.draw(|f| f.render_widget("Loading", f.area())).unwrap();
+//!     let before = snapshot();
+//!     terminal.draw(|f| f.render_widget("Ready", f.area())).unwrap();
+//!     let work = snapshot().delta(&before);
+//!     assert_eq!((work.allocs, work.bytes), (0, 0));
+//! }
+//! ```
 //!
 //! # Why a separate crate (ADR 0018 §2)
 //!

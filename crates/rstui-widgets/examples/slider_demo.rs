@@ -33,11 +33,11 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("Display");
+            let outer = Block::bordered().title_str("Display");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
-            let rows = Layout::vertical([Constraint::Length(1); 4]).split(inner);
+            let rows = Layout::vertical([Constraint::Length(1); 4]).areas::<4>(inner);
             for (i, ((label, value, min, max, readout), row)) in
                 settings.iter().zip(rows.iter()).enumerate()
             {
@@ -45,8 +45,8 @@ fn main() {
                     Slider::new()
                         .range(*min, *max)
                         .value(*value)
-                        .label(*label)
-                        .value_label(*readout)
+                        .label_str(label)
+                        .value_label_str(readout)
                         .focused(i == focused_index)
                         .thumb_style(Style::new().fg(Color::Cyan))
                         .focus_style(Style::new().fg(Color::Black).bg(Color::Cyan)),

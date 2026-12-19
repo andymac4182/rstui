@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Measure headless CPU counters on macOS using proc_pid_rusage."""
+"""Measure headless or full-screen terminal CPU counters on macOS using proc_pid_rusage."""
 
 import argparse
+import csv
 import ctypes
+import json
+import re
 import os
 from pathlib import Path
+import runpy
 import statistics
 import subprocess
 import sys
@@ -21,9 +25,9 @@ def counters(pid):
     return info[31], info[32]
 
 
-def trial(binary, mode):
-    env = dict(os.environ, RSTUI_BENCH_CPU="1")
-    with subprocess.Popen([binary, mode], env=env, stdin=subprocess.PIPE,
+def trial(binary, mode, grid):
+    env = dict(os.environ, RSTUI_BENCH_CPU="1", RSTUI_BENCH_SIZE=grid)
+    with subprocess.Popen([binary, *mode], env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as process:
         readings = []
         for marker in (b"cpu start", b"cpu finish"):
@@ -45,19 +49,59 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--bin-dir", type=Path, help="use already built release examples")
+    parser.add_argument("--size", action="append", help="COLSxROWS. Repeat for multiple grids.")
+    parser.add_argument("--basic", action="store_true", help="skip --hot and --split for older comparison builds")
+    parser.add_argument("--terminal", action="store_true",
+                        help="include input polling, ANSI encoding and pseudo-terminal writes")
+    parser.add_argument("--csv", type=Path, help="write each sample to this CSV file")
     args = parser.parse_args()
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
-    root = Path(__file__).resolve().parent.parent
-    if not args.bin_dir:
-        subprocess.run(["cargo", "build", "--release", "-p", "rstui-kitchen-sink",
-                        "--examples"], cwd=root, check=True)
-        target = Path(os.getenv("CARGO_TARGET_DIR", "target"))
-        args.bin_dir = root / target / "release" / "examples"
-    for name, mode in [("chat", "--bench"), ("frame_rate", "--headless")]:
-        results = [trial(args.bin_dir / name, mode) for _ in range(args.runs)]
-        instructions, cycles = map(statistics.median, zip(*results))
-        print(f"{name}  {instructions:,.0f} instructions/frame  {cycles:,.0f} cycles/frame")
+    grids = args.size or [os.getenv("RSTUI_BENCH_SIZE", "284x92")]
+    for grid in grids:
+        if not re.fullmatch(r"[0-9]{1,5}x[0-9]{1,5}", grid):
+            parser.error("supply a COLSxROWS grid")
+        cols, rows = map(int, grid.split("x"))
+        if not (80 <= cols < 65535 and 24 <= rows < 65535 and cols * rows <= 1000000):
+            parser.error("select a terminal grid of at least 80x24 and at most one million cells")
+    if args.bin_dir:
+        binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate")}
+    else:
+        build = subprocess.check_output(
+            ["cargo", "build", "--release", "-p", "rstui-kitchen-sink",
+             "--examples", "--message-format=json-render-diagnostics"],
+            cwd=Path(__file__).resolve().parent.parent, text=True,
+        )
+        binaries = {obj["target"]["name"]: Path(obj["executable"])
+                    for obj in map(json.loads, build.splitlines()) if obj.get("executable")}
+    if args.terminal:
+        pty_trial = runpy.run_path(str(Path(__file__).with_name("bench-pty.py")))["trial"]
+
+        def measure(binary, flags, grid):
+            cols, rows = map(int, grid.split("x"))
+            return pty_trial(binary, ["--unpaced", *flags[1:]], cols, rows, counters=counters)
+    else:
+        measure = trial
+    records = []
+    for grid in grids:
+        print(f"Grid {grid}", flush=True)
+        workloads = [("chat", ["--bench"]), ("frame_rate", ["--headless"])]
+        if not args.basic:
+            workloads.append(("chat", ["--bench", "--hot"]))
+        if not args.basic and int(grid.split("x")[0]) >= 180:
+            workloads.append(("chat", ["--bench", "--split"]))
+        for name, flags in workloads:
+            label = " ".join([name, *flags[1:]])
+            results = [measure(binaries[name], flags, grid) for _ in range(args.runs)]
+            for index, result in enumerate(results, 1):
+                records.append([grid, label, index, 1000, *result])
+            instructions, cycles = map(statistics.median, zip(*results))
+            print(f"{label}  {instructions:,.0f} instructions/frame  {cycles:,.0f} cycles/frame", flush=True)
+    if args.csv:
+        with args.csv.open("w", newline="") as output:
+            writer = csv.writer(output)
+            writer.writerow(["grid", "workload", "trial", "frames", "instructions_per_frame", "cycles_per_frame"])
+            writer.writerows(records)
 
 
 if __name__ == "__main__":

@@ -30,21 +30,27 @@ fn main() {
     let volume = 65.0_f64;
     let focused_field = 0usize; // the reducer owns "which field is focused"
 
+    let fields = [
+        FormField::new("Name", 1).help("shown on your public profile"),
+        FormField::new("Notify", 1),
+        FormField::new("Volume", 1),
+    ];
+
     terminal
         .draw(|frame| {
-            let form = Form::new()
-                .block(Block::bordered().title("Profile"))
+            let form = Form::from_slice(&fields)
+                .block(Block::bordered().title_str("Profile"))
                 .label_width(8)
                 .row_spacing(1)
                 .label_style(Style::new().fg(Color::Cyan))
-                .help_style(Style::new().fg(Color::DarkGray))
-                .field(FormField::new("Name", 1).help("shown on your public profile"))
-                .field(FormField::new("Notify", 1))
-                .field(FormField::new("Volume", 1));
+                .help_style(Style::new().fg(Color::DarkGray));
 
-            // `layout` is a pure geometry function — no state, like
+            // `controls` is a pure geometry function — no state, like
             // `Block::inner`. The caller renders its own controls into it.
-            let rects = form.layout(frame.area());
+            let rects: [_; 3] = {
+                let mut controls = form.controls(frame.area());
+                std::array::from_fn(|_| controls.next().unwrap())
+            };
             frame.render_widget(form, frame.area());
 
             let focus_style = Style::new().fg(Color::Black).bg(Color::Cyan);
@@ -58,8 +64,8 @@ fn main() {
             frame.render_widget(
                 Switch::new()
                     .on(notifications)
-                    .on_label("on")
-                    .off_label("off")
+                    .on_label_str("on")
+                    .off_label_str("off")
                     .focused(focused_field == 1)
                     .focus_style(focus_style),
                 rects[1],
@@ -68,7 +74,7 @@ fn main() {
                 Slider::new()
                     .range(0.0, 100.0)
                     .value(volume)
-                    .value_label("65")
+                    .value_label_str("65")
                     .focused(focused_field == 2)
                     .thumb_style(Style::new().fg(Color::Cyan))
                     .focus_style(focus_style),

@@ -25,14 +25,14 @@ fn main() {
 
     // The form's state an app's model would own: the theme options, which one
     // is committed, whether the dropdown is open, and the keyboard row in it.
-    let themes = ["Solarized", "Dracula", "Gruvbox", "Nord", "Monokai"];
+    let themes = ["Solarized", "Dracula", "Gruvbox", "Nord", "Monokai"].map(rstui_core::Line::from);
     let selected = Some(0usize); // committed choice shown in the closed field
     let open = true; // the reducer toggled it open on Enter
     let highlight = 2usize; // the arrows moved the keyboard to "Gruvbox"
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("Preferences");
+            let outer = Block::bordered().title_str("Preferences");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 
@@ -44,10 +44,10 @@ fn main() {
                 Constraint::Length(1),
                 Constraint::Min(0),
             ])
-            .split(inner);
+            .areas::<3>(inner);
             frame.render_widget("Theme:", rows[0]);
             frame.render_widget(
-                Select::new(themes)
+                Select::from_slice(&themes)
                     .selected(selected)
                     .open(open)
                     .highlight(highlight)

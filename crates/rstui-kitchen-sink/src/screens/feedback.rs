@@ -4,7 +4,7 @@
 //! `Enter`/`Space`) to fire a real [`Toast`](rstui_widgets::Toast) into the
 //! global queue, cycling severity.
 
-use rstui_core::{Constraint, KeyCode, Layout, Line, Modifier, Position, Rect, Style};
+use rstui_core::{Constraint, KeyCode, Layout, Line, Modifier, Position, Rect, Span, Style};
 use rstui_runtime::Frame;
 use rstui_widgets::{
     Alert, AlertLevel, Badge, BadgeLevel, Block, BorderType, Paragraph, Popover, PopoverSide,
@@ -26,12 +26,16 @@ const LEVELS: [(ToastLevel, &str); 4] = [
 #[derive(Debug)]
 pub(crate) struct State {
     next: usize,
+    hint: rstui_core::Text<'static>,
 }
 
 impl State {
     /// Start on the info toast.
     pub(crate) fn new() -> Self {
-        Self { next: 0 }
+        Self {
+            next: 0,
+            hint: "Anchored & auto-flipped\nto stay on screen".into(),
+        }
     }
 
     /// `t` / `Enter` / `Space` fire a toast (cycling level); `←` falls back
@@ -68,7 +72,7 @@ impl State {
         .areas(area);
 
         // Every alert level.
-        let alert_rows = Layout::vertical([Constraint::Length(2); 4]).split(alerts);
+        let alert_rows = Layout::vertical([Constraint::Length(2); 4]).areas::<4>(alerts);
         let specs = [
             (
                 AlertLevel::Info,
@@ -93,8 +97,8 @@ impl State {
         ];
         for (row, (level, title, body)) in alert_rows.iter().zip(specs) {
             frame.render_widget(
-                Alert::new(level, title)
-                    .body(body)
+                Alert::plain(level, title)
+                    .body_str(body)
                     .style(theme.body())
                     .info_style(Style::new().fg(theme.info).add_modifier(Modifier::BOLD))
                     .success_style(Style::new().fg(theme.ok).add_modifier(Modifier::BOLD))
@@ -105,9 +109,14 @@ impl State {
         }
 
         // Every badge level.
-        frame.render_widget(Line::from("Badges:").style(theme.caption()), badges);
+        Line::render_spans(
+            &[Span::raw("Badges:")],
+            badges,
+            frame.buffer_mut(),
+            theme.caption(),
+        );
         let badge_row = Rect::new(badges.x, badges.y + 1, badges.width, 1);
-        let cells = Layout::horizontal([Constraint::Length(12); 5]).split(badge_row);
+        let cells = Layout::horizontal([Constraint::Length(12); 5]).areas::<5>(badge_row);
         let blevels = [
             (BadgeLevel::Neutral, "neutral"),
             (BadgeLevel::Info, "info"),
@@ -116,7 +125,7 @@ impl State {
             (BadgeLevel::Error, "error"),
         ];
         for (cell, (level, label)) in cells.iter().zip(blevels) {
-            frame.render_widget(Badge::new(label).level(level), *cell);
+            frame.render_widget(Badge::plain(label).level(level), *cell);
         }
 
         // Animated spinner + skeleton.
@@ -131,14 +140,16 @@ impl State {
                 .style(Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
             Rect::new(spin_in.x + 1, spin_in.y + 1, 2, 1),
         );
-        frame.render_widget(
-            Line::from("loading…").style(theme.caption()),
+        Line::render_spans(
+            &[Span::raw("loading…")],
             Rect::new(
                 spin_in.x + 4,
                 spin_in.y + 1,
                 spin_in.width.saturating_sub(4),
                 1,
             ),
+            frame.buffer_mut(),
+            theme.caption(),
         );
         let skel_block = framed(theme, "Skeleton (shimmer)");
         let skel_in = skel_block.inner(skel);
@@ -156,11 +167,13 @@ impl State {
         let [tip_area, pop_area] =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Fill(1)]).areas(anchored);
         let tip_anchor = Rect::new(tip_area.x + 4, tip_area.y + 4, 18, 1);
-        frame.render_widget(
-            Line::from("● tooltip anchor").style(theme.accent_text()),
+        Line::render_spans(
+            &[Span::raw("● tooltip anchor")],
             tip_anchor,
+            frame.buffer_mut(),
+            theme.accent_text(),
         );
-        let tooltip = Tooltip::new("Anchored & auto-flipped\nto stay on screen")
+        let tooltip = Tooltip::from_text(&self.hint)
             .block(
                 Block::bordered()
                     .border_type(BorderType::Rounded)
@@ -170,9 +183,11 @@ impl State {
         tooltip.render_anchored(tip_anchor, frame.buffer_mut());
 
         let pop_anchor = Rect::new(pop_area.x + 4, pop_area.y + 4, 18, 1);
-        frame.render_widget(
-            Line::from("● popover anchor").style(theme.accent_text()),
+        Line::render_spans(
+            &[Span::raw("● popover anchor")],
             pop_anchor,
+            frame.buffer_mut(),
+            theme.accent_text(),
         );
         let popover = Popover::new()
             .side(PopoverSide::Bottom)
@@ -185,32 +200,36 @@ impl State {
         let pop_inner = popover.inner(pop_anchor, area);
         popover.render_anchored(pop_anchor, frame.buffer_mut());
         frame.render_widget(
-            Paragraph::new("Popover body — a generic\nanchored panel primitive.")
+            Paragraph::plain("Popover body — a generic\nanchored panel primitive.")
                 .style(theme.body())
                 .wrap(Wrap { trim: true }),
             pop_inner,
         );
 
-        // Inline status bar.
-        frame.render_widget(
-            StatusBar::new()
-                .left(Line::from(" t: fire a toast ").style(theme.caption()))
-                .center(
-                    Line::from(format!("next: {}", LEVELS[self.next].1))
-                        .style(Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
-                )
-                .right(Line::from(format!(" tick {tick} ")).style(theme.caption()))
-                .style(Style::new().fg(theme.dim).bg(theme.raised)),
+        let next = rstui_core::format_inline!("next: {}", LEVELS[self.next].1);
+        let clock = rstui_core::format_inline!(" tick {tick} ");
+        StatusBar::render_spans(
             foot,
+            frame.buffer_mut(),
+            Style::new().fg(theme.dim).bg(theme.raised),
+            [
+                &[Span::styled(" t: fire a toast ", theme.caption())],
+                &[Span::styled(
+                    next.as_str(),
+                    Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
+                )],
+                &[Span::styled(clock.as_str(), theme.caption())],
+            ],
         );
     }
 }
 
 /// A plain rounded framing block.
-fn framed(theme: &Theme, title: &str) -> Block<'static> {
+fn framed<'a>(theme: &Theme, title: &'a str) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(Line::from(format!(" {title} ")).style(theme.caption()))
+        .title_padded(title)
+        .title_style(theme.caption())
         .border_style(theme.border())
         .style(theme.body())
 }

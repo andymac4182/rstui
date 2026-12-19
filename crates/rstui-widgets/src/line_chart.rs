@@ -60,6 +60,7 @@
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
+use crate::widget_data::{Caption, WidgetData};
 
 /// An inclusive numeric range `[min, max]` for one axis of a [`LineChart`].
 ///
@@ -256,28 +257,16 @@ fn is_finite(v: f64) -> bool {
     v.is_finite()
 }
 
-/// The `[min, max]` span of every finite point coordinate selected by `pick`
-/// across `series`, or `None` when there is no finite point.
-fn data_span(series: &[Series], pick: impl Fn(&(f64, f64)) -> f64) -> Option<(f64, f64)> {
-    let mut span: Option<(f64, f64)> = None;
-    for s in series {
-        for p in s.points {
-            let v = pick(p);
-            if !is_finite(v) {
-                continue;
-            }
-            span = Some(match span {
-                Some((lo, hi)) => (lo.min(v), hi.max(v)),
-                None => (v, v),
-            });
-        }
+// Axis limits are independent. A finite x still counts if y is invalid.
+fn extend(span: &mut Option<(f64, f64)>, value: f64) {
+    if is_finite(value) {
+        *span = Some(match *span {
+            None => (value, value),
+            Some((lo, hi)) => (lo.min(value), hi.max(value)),
+        });
     }
-    span
 }
 
-/// Normalises `bounds` into an ordered, non-degenerate `(min, max)`: an
-/// out-of-order pair is swapped and a zero-width range is padded by `1.0` so
-/// the scale never divides by zero.
 fn resolve_bounds(bounds: Option<AxisBounds>, span: Option<(f64, f64)>) -> (f64, f64) {
     let (mut lo, mut hi) = match bounds {
         Some(b) => (b.min, b.max),
@@ -352,30 +341,73 @@ fn fmt_bound(v: f64) -> rstui_core::InlineText {
     }
 }
 
-/// Stamps `line` left-to-right from `x0` on row `y`, clipped at `right`, with
-/// `base` beneath the line→span cascade.
-fn stamp_line(buf: &mut Buffer, line: &Line, base: Style, x0: u16, y: u16, right: u16) {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    'line: for span in &line.spans {
-        let style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                break 'line;
-            }
-            buf.set_cell(Position::new(x, y), ch, style);
-            x = x.saturating_add(1);
-        }
-    }
+struct PlotLine<'a> {
+    name: Caption<'a>,
+    points: &'a [(f64, f64)],
+    style: Style,
+    marker: char,
 }
 
 impl Widget for LineChart<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        let rows = self.series.iter().map(|s| PlotLine {
+            name: Caption::Rich(WidgetData::Borrowed(&s.name)),
+            points: s.points,
+            style: s.style,
+            marker: s.marker,
+        });
+        self.plot(area, buf, rows);
+    }
+}
+
+impl LineChart<'_> {
+    /// Draws a borrowed model projection with plain names and default
+    /// markers. The iterator is replayed for axis limits, plot and legend.
+    /// It takes the place of any series stored on this chart.
+    pub fn render_series<'a>(
+        self,
+        area: Rect,
+        buf: &mut Buffer,
+        series: impl Iterator<Item = (&'a str, &'a [(f64, f64)], Style)> + Clone,
+    ) {
+        self.render_marked_series(
+            area,
+            buf,
+            series.map(|(name, points, style)| (name, points, style, '•')),
+        );
+    }
+
+    /// Like [`Self::render_series`], with a marker glyph per series.
+    /// The iterator must return the same points on every pass.
+    pub fn render_marked_series<'a>(
+        self,
+        area: Rect,
+        buf: &mut Buffer,
+        series: impl Iterator<Item = (&'a str, &'a [(f64, f64)], Style, char)> + Clone,
+    ) {
+        self.plot(
+            area,
+            buf,
+            series.map(|(name, points, style, marker)| PlotLine {
+                name: Caption::Text(name),
+                points,
+                style,
+                marker,
+            }),
+        );
+    }
+
+    fn plot<'a>(
+        self,
+        area: Rect,
+        buf: &mut Buffer,
+        series: impl Iterator<Item = PlotLine<'a>> + Clone,
+    ) {
         if area.is_empty() {
             return;
         }
         let LineChart {
-            series,
+            series: _,
             x_bounds,
             y_bounds,
             block,
@@ -400,8 +432,21 @@ impl Widget for LineChart<'_> {
         buf.set_style(inner, style);
 
         // Resolved, ordered, non-degenerate axis ranges.
-        let (x_lo, x_hi) = resolve_bounds(x_bounds, data_span(series, |p| p.0));
-        let (y_lo, y_hi) = resolve_bounds(y_bounds, data_span(series, |p| p.1));
+        let (mut xs, mut ys) = (None, None);
+        if x_bounds.is_none() || y_bounds.is_none() {
+            for row in series.clone() {
+                for &(x, y) in row.points {
+                    if x_bounds.is_none() {
+                        extend(&mut xs, x);
+                    }
+                    if y_bounds.is_none() {
+                        extend(&mut ys, y);
+                    }
+                }
+            }
+        }
+        let (x_lo, x_hi) = resolve_bounds(x_bounds, xs);
+        let (y_lo, y_hi) = resolve_bounds(y_bounds, ys);
 
         // The gutter is the widest bound label (at least 1) plus one column
         // for the Y axis line itself, never wider than the area; the bottom
@@ -465,7 +510,7 @@ impl Widget for LineChart<'_> {
         }
 
         // One marker per plot column per series, by linear interpolation.
-        for s in series {
+        for s in series.clone() {
             let glyph_style = style.patch(s.style);
             match s.points.len() {
                 0 => {}
@@ -521,8 +566,15 @@ impl Widget for LineChart<'_> {
 
         // Legend: `marker name` per series on the top-right rows, never over
         // the gutter or the axis row.
-        if legend && !series.is_empty() {
-            let legend_w = series.iter().map(|s| s.name.width() + 2).max().unwrap_or(0) as u16;
+        if legend {
+            let legend_w = u16::try_from(
+                series
+                    .clone()
+                    .map(|s| s.name.width() + 2)
+                    .max()
+                    .unwrap_or(0),
+            )
+            .unwrap_or(u16::MAX);
             let legend_w = legend_w.min(plot_w);
             if legend_w > 0 {
                 let lx = inner.right().saturating_sub(legend_w);
@@ -533,13 +585,12 @@ impl Widget for LineChart<'_> {
                     }
                     let glyph_style = style.patch(s.style);
                     buf.set_cell(Position::new(lx, ly), s.marker, glyph_style);
-                    stamp_line(
+                    let x = lx.saturating_add(2);
+                    s.name.paint(
                         buf,
-                        &s.name,
+                        Rect::new(x, ly, inner.right().saturating_sub(x), 1),
                         axis_glyph,
-                        lx.saturating_add(2),
-                        ly,
-                        inner.right(),
+                        None,
                     );
                     ly = ly.saturating_add(1);
                 }

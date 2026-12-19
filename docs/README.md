@@ -4,6 +4,12 @@ An idiomatic Rust TUI framework for building powerful terminal applications
 quickly. This is the documentation home — start here and follow the path that
 fits what you are doing.
 
+**[Build a full-screen app with data](building-apps.md)** starts with one
+dependency and a runnable inbox. It covers background loading, JSON,
+SQLite, HTTP, offline recovery and bounded streams. See the
+[component audit](component-performance.md) and [TanStack coverage](tanstack-coverage.md)
+for performance and capability details.
+
 ## Read in this order
 
 | # | Doc | What it gives you |
@@ -38,19 +44,21 @@ fits what you are doing.
 
 | Crate | Responsibility |
 |-------|----------------|
+| [`rstui`](building-apps.md) | Application entry point, prelude, workers and render scope |
+| [`rstui-data`](building-apps.md#load-and-refresh-resources) | Loading, persistence, live state, routing and scheduling |
 | [`rstui-core`](core-reference.md) | Dependency-free substrate: geometry, style, layout, buffer, backend, terminal, event, focus, the `Widget` trait, text, text-edit, text-area, scroll, selection |
-| [`rstui-widgets`](widgets/README.md) | The concrete general widget set (~54), one module per widget. The worked reference for third-party widget crates; tree-sitter-free |
+| [`rstui-widgets`](widgets/README.md) | The concrete general widget set and virtual controls. The worked reference for third-party widget crates; tree-sitter-free |
 | [`rstui-code`](widgets/code.md) | The code-editing widget crate — `Editor`, `Diff`, `LineNumberGutter` + the syntax/outline/changeset models + the tree-sitter engine (ADR 0024). The only crate that pulls `tree-sitter`; `rstui-core`/`rstui-widgets` stay tree-sitter-free |
 | [`rstui-runtime`](runtime.md) | Elm-style `App`/`Cmd`, the deterministic `Harness`, and the live `run` loop they share |
 | [`rstui-keymap`](keymaps.md) | Customisable keybinding engine: semantic actions, multi-keymap, per-OS layers, leader sequences, runtime remap (ADR 0015) |
-| [`rstui-crossterm`](runtime.md#crossterm-the-live-terminal) | The crossterm-backed terminal driver — the only external dependency, isolated here |
+| [`rstui-crossterm`](runtime.md#crossterm-the-live-terminal) | The crossterm-backed terminal driver |
 | [`rstui-plugin-host`](plugins.md) | Dependency-free permissioned plugin host: plugins run as separate OS processes, deny-by-default |
 | [`rstui-acp-client`](acp-client.md) | A full-screen Agent Client Protocol chat client built on the framework |
 | [`rstui-ai`](agent-ui.md) | The AI-app widget set: the AI-SDK message model, a streaming-markdown view, the ai-elements vocabulary (ADR 0017) |
 | [`rstui-jsonui`](agent-ui.md) | The declarative agent-UI engine: parses A2UI + json-render, projects them through the widget set (ADR 0017) |
 | [`rstui-git-review`](git-review.md) | A full-screen git history review + code editing app — git reached only as a `Cmd`-seam subprocess; the worked proof of [code-review-and-editing.md](code-review-and-editing.md) |
 | [`rstui-theme`](theming.md) | Optional: every gpui-component theme as a terminal-ready palette + `Style` constructors |
-| `rstui-kitchen-sink` | The interactive full-screen showcase exercising every widget — see [Kitchen sink](kitchen-sink.md) |
+| `rstui-kitchen-sink` | The interactive full-screen showcase exercising the widget families — see [Kitchen sink](kitchen-sink.md) |
 | `rstui-bench` / `xtask` | The non-gating benchmark harness and workspace automation (`cargo xtask ci`, `record`) |
 
 ## One model, stated once

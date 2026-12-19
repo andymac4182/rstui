@@ -10,14 +10,14 @@ and the ACP client tells the agent it can render them. This is the *what*;
 
 | Crate | Responsibility |
 |-------|----------------|
-| [`rstui-ai`](#rstui-ai-the-ai-app-widget-set) | The AI-app widget vocabulary: the AI-SDK message model, a streaming-markdown view, and the ai-elements widget set (tool cards, reasoning, conversation, prompt composer, …) |
-| [`rstui-jsonui`](#rstui-jsonui-the-declarative-engine) | The declarative engine: parses **A2UI** and **json-render** documents and projects them to one `UiNode` tree rendered through `rstui-widgets`/`rstui-ai` |
+| [`rstui-ai`](#the-ai-app-widgets-in-rstui-ai) | The AI-app widget vocabulary: the AI-SDK message model, a streaming-markdown view, and the ai-elements widget set (tool cards, reasoning, conversation, prompt composer, …) |
+| [`rstui-jsonui`](#the-declarative-engine-in-rstui-jsonui) | The declarative engine: parses **A2UI** and **json-render** documents and projects them to one `UiNode` tree rendered through `rstui-widgets`/`rstui-ai` |
 
 Both are pure additive crates (`publish = false` while the API settles)
 and obey every framework invariant — immediate-mode, no retained tree,
 total on hostile/truncated input (ADR 0012/0017).
 
-## `rstui-jsonui` — the declarative engine
+## The declarative engine in `rstui-jsonui`
 
 One projection target, no retained tree. Each format parses to its own
 document, then **projects** to a single `tree::UiNode` re-walked every
@@ -49,7 +49,7 @@ name:
   + `json_render_prompt()`); a CI drift-guard test locks the macro table
   to the renderer's actual coverage so they cannot diverge.
 
-## `rstui-ai` — the AI-app widget set
+## The AI app widgets in `rstui-ai`
 
 To AI apps what `rstui-widgets` is to general TUIs:
 
@@ -62,6 +62,16 @@ To AI apps what `rstui-widgets` is to general TUIs:
   keystone (the seven-state call card), `Reasoning`, `Conversation`,
   `Message`, `PromptInput`, plus the supporting cards/chips — all pure
   projections with hit-test accessors and reducer-consumed intents.
+
+### Indexed message history
+
+Use [`Transcript`](../crates/rstui-ai/src/transcript.rs) for long conversations.
+It owns the messages and prepared rows together. Construct it once at the
+content width, draw `history.view(&scroll)` and use `content_len()` for a
+`usize` row count. Pass the same scroll state and viewport extent to
+`push`, `prepend`, `replace`, `trim_front` and `resize`. This preserves a
+reading position or follows the tail. Preparation and changing data may
+allocate. Scrolling a warmed transcript visits only the visible rows.
 
 ## In the ACP client
 

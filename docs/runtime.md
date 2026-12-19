@@ -5,6 +5,11 @@ side-effect `Cmd` returned from `update`, a deterministic `Harness` for
 tests, and the live `run` loop they **share**. The headless harness is not a
 copy of the loop — it is the loop with a `TestBackend` swapped in.
 
+The [application facade](building-apps.md) provides `rstui::run(app)`,
+which installs a synchronous render cache and the pooled full-screen
+driver. This entry point is distinct from the low-level, inline
+`rstui_runtime::run(app, backend, events)`.
+
 ## The `App` contract
 
 ```rust
@@ -111,9 +116,22 @@ fn tick_rate(&self) -> Option<std::time::Duration> {
 
 The synchronous loop checks the clock between events and stops draining a
 burst after 500 µs or 1,024 additional events. This leaves time for rendering
-and output. Threaded and pooled loops wait at most 1 ms between idle checks
-for command results. An empty check adds no tick or repaint. The inline loop
-can still block indefinitely on input with no timer.
+and output. Result bursts also yield after 500 µs or 1,024 replies in the
+synchronous loop. While results may be ready, command checks run at most
+1 ms apart subject to the cost of rendering and handling each message.
+
+`rstui::run` and `rstui::run_with` start up to four workers on demand.
+Choose a different limit with `rstui::run_pooled(app, options, workers)`
+or `rstui_crossterm::run_app_pooled`. The event loop holds delayed jobs in
+one deadline queue. With no results pending, it waits for input or the
+next scheduled deadline. Delayed jobs are dropped on exit. Jobs already
+submitted drain in the background. Wait for critical saves before quitting.
+A panic from a worker is propagated when the owning loop reads the result.
+
+The worker limit bounds concurrency. Use a [bounded feed](building-apps.md#stream-large-collections)
+for high-rate producers so the command queue stays small. Commands must be
+able to finish without waiting for a job later in the same queue. The
+thread-per-command `run_threaded` entry point continues polling at 1 ms.
 
 Small timer overruns shorten the next wait. A stall that misses a full
 period coalesces missed ticks. Changing the requested period resets the

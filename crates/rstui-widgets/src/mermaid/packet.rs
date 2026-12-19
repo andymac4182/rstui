@@ -27,7 +27,8 @@
 //! width is split across rows; everything is integer arithmetic so the image
 //! is a stable snapshot.
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
@@ -167,7 +168,13 @@ const BIT_W: i32 = 2;
 const ROW_H: i32 = 3;
 
 /// Renders a `packet-beta` Mermaid diagram from `src` into `area`.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     if area.is_empty() {
         return;
     }
@@ -282,7 +289,7 @@ mod tests {
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row.
     fn lines<W: Widget>(widget: W, width: u16, height: u16) -> String {
-        let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
+        let mut buf = rstui_core::Buffer::empty(Rect::new(0, 0, width, height));
         widget.render(buf.area(), &mut buf);
         let mut out = String::new();
         for y in 0..height {

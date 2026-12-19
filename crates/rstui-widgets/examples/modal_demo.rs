@@ -151,26 +151,32 @@ impl App for Confirm {
 
     fn view(&self, frame: &mut Frame<'_>) {
         // The background is always drawn; the modal floats over it.
-        let list = List::new(self.items.iter().map(String::as_str))
-            .block(Block::bordered().title("Items  (o: delete · j/k: move · q: quit)"))
+        let list = List::default()
+            .block(Block::bordered().title_str("Items  (o: delete · j/k: move · q: quit)"))
             .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan))
             .highlight_symbol("> ")
             .selected(Some(self.selected));
-        frame.render_widget(list, frame.area());
+        list.render_span_rows(
+            frame.area(),
+            frame.buffer_mut(),
+            self.items
+                .iter()
+                .map(|s| [rstui_core::Span::raw(s.as_str())]),
+        );
 
         // ADR 0004 §6: the widget never reads focus — the *app* decides a
         // modal is open (its scope stack is non-empty) and renders it.
         if self.focus.in_scope() {
-            let prompt = self
-                .items
-                .get(self.selected)
-                .map_or_else(|| "Delete?".to_string(), |it| format!("Delete \"{it}\"?"));
+            let prompt = self.items.get(self.selected).map_or_else(
+                || rstui_core::format_inline!("Delete?"),
+                |it| rstui_core::format_inline!("Delete \"{it}\"?"),
+            );
 
             let modal = Modal::new()
                 .width(Constraint::Length(34))
                 .height(Constraint::Length(7))
                 .backdrop_style(Style::new().fg(Color::DarkGray))
-                .block(Block::bordered().title("Confirm"));
+                .block(Block::bordered().title_str("Confirm"));
             let inner = modal.inner(frame.area());
             frame.render_widget(modal, frame.area());
 
@@ -186,13 +192,13 @@ impl App for Confirm {
                 Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(button_row);
             let focus_style = Style::new().fg(Color::Black).bg(Color::Cyan);
             frame.render_widget(
-                Button::new("OK")
+                Button::plain("OK")
                     .focused(self.focus.is_focused(OK))
                     .focus_style(focus_style),
                 ok_col,
             );
             frame.render_widget(
-                Button::new("Cancel")
+                Button::plain("Cancel")
                     .focused(self.focus.is_focused(CANCEL))
                     .focus_style(focus_style),
                 cancel_col,

@@ -118,7 +118,7 @@ impl App for SignIn {
     }
 
     fn view(&self, frame: &mut Frame<'_>) {
-        let outer = Block::bordered().title("Sign in");
+        let outer = Block::bordered().title_str("Sign in");
         let inner = outer.inner(frame.area());
         frame.render_widget(outer, frame.area());
 

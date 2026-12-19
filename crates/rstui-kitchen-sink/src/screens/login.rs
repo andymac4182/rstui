@@ -237,7 +237,7 @@ impl State {
             fr,
         );
         frame.render_widget(
-            Button::new("  Sign in  ")
+            Button::plain("  Sign in  ")
                 .focused(self.focus == 3)
                 .style(Style::new().fg(theme.text).bg(theme.surface))
                 .focus_style(Style::new().fg(theme.base).bg(theme.accent)),

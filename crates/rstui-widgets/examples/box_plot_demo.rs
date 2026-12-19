@@ -30,23 +30,23 @@ fn main() {
 
             // Horizontal, auto-scaled over every value (outliers included).
             frame.render_widget(
-                BoxPlot::new(latency.clone())
+                BoxPlot::from_slice(&latency)
                     .box_style(Style::new().fg(Color::Cyan))
                     .median_style(Style::new().fg(Color::Yellow))
                     .outlier_style(Style::new().fg(Color::Red))
-                    .block(Block::bordered().title("latency ms (auto)")),
+                    .block(Block::bordered().title_str("latency ms (auto)")),
                 horiz,
             );
 
             // The same data, vertical, against a fixed value window: anything
             // outside 0..150 clamps to the edge (no panic — the totality rule).
             frame.render_widget(
-                BoxPlot::new(latency.clone())
+                BoxPlot::from_slice(&latency)
                     .orientation(BoxPlotOrientation::Vertical)
                     .bounds(Some([0.0, 150.0]))
                     .box_style(Style::new().fg(Color::Green))
                     .median_style(Style::new().fg(Color::Yellow))
-                    .block(Block::bordered().title("window 0..150")),
+                    .block(Block::bordered().title_str("window 0..150")),
                 vert,
             );
         })

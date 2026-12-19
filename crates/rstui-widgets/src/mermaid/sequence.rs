@@ -40,7 +40,8 @@
 //! rectangles with a text tag, not shaded SVG containers. This is an honest
 //! legible subset, not a pixel-faithful Mermaid engine.
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
@@ -462,7 +463,13 @@ fn columns(seq: &Seq) -> Cols {
 /// Parses the supported subset, lays it out deterministically and blits a
 /// single content-sized [`Surface`]. When nothing parses (no participants and
 /// no statements) it draws the shared honest placeholder and returns.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let seq = parse(src);
     if seq.ids.is_empty() {
         super::diagram_placeholder("sequence", "no participants", area, buf, base, theme);

@@ -1,0 +1,144 @@
+"""Replay the single-column fixtures and control sequences used by rstui's PTY tests."""
+
+import re
+
+
+DEFAULT = (None, None, 0)
+BLANK = (" ", DEFAULT)
+
+
+def style_after(style, params):
+    """Decode the SGR subset the backend emits for these truecolour workloads."""
+    fg, bg, flags = style
+    args = iter(params or [0])
+    for op in args:
+        if op == 0:
+            fg, bg, flags = DEFAULT
+        elif 1 <= op <= 9:
+            flags |= 1 << op
+        elif op == 22:
+            flags &= ~((1 << 1) | (1 << 2))
+        elif op == 25:
+            flags &= ~((1 << 5) | (1 << 6))
+        elif op in (23, 24, 27, 28, 29):
+            flags &= ~(1 << (op - 20))
+        elif op in (38, 48):
+            count = {2: 3, 5: 1}[next(args)]
+            color = tuple(next(args) for _ in range(count))
+            if op == 38:
+                fg = color
+            else:
+                bg = color
+        elif op == 39:
+            fg = None
+        elif op == 49:
+            bg = None
+        else:
+            raise ValueError(f"Unsupported SGR {op}")
+    return fg, bg, flags
+
+
+class Screen:
+    """Keep one grid across updates. A read may end in the middle of a control."""
+
+    start = b"\x1b[?2026h"
+    finish = b"\x1b[?2026l"
+    csi = re.compile(r"\x1b\[([0-9;]*)([a-zA-Z])")
+
+    def __init__(self, width, height):
+        self.width = width
+        self.height = height
+        self.offset = 0
+        self.rows = [[BLANK] * width for _ in range(height)]
+        self.scrolls = 0
+
+    def line(self, index):
+        return "".join(char for char, _ in self.rows[index])
+
+    def contains(self, marker):
+        return any(marker in self.line(i) for i in range(self.height))
+
+    def frames(self, data):
+        while (start := data.find(self.start, self.offset)) >= 0:
+            end = data.find(self.finish, start)
+            if end < 0:
+                break
+            self.draw(data[start + len(self.start):end].decode())
+            self.offset = end + len(self.finish)
+            yield self
+
+    def draw(self, body):
+        # Each batch starts with an absolute address or scroll and restores
+        # both SGR and the scrolling margins before ending the update.
+        x = y = -1
+        top = prev = 0
+        bottom = self.height
+        style = DEFAULT
+        for match in self.csi.finditer(body):
+            text = body[prev:match.start()]
+            prev = match.end()
+            if text:
+                if ("\x1b" in text or not 0 <= x <= self.width - len(text)
+                        or not 0 <= y < self.height):
+                    raise ValueError(f"Invalid text at {x}, {y}: {text!r}")
+                self.rows[y][x:x + len(text)] = [(char, style) for char in text]
+                x += len(text)
+            params, command = match.groups()
+            args = list(map(int, params.split(";"))) if params else []
+            if command == "H":
+                y, x = args[0] - 1, args[1] - 1
+            elif command == "G":
+                x = args[0] - 1
+            elif command == "r":
+                top, bottom = (args[0] - 1, args[1]) if args else (0, self.height)
+                if not 0 <= top < bottom - 1 < self.height:
+                    raise ValueError(f"Invalid scroll margins {args}")
+                x = y = 0
+            elif command in ("S", "T"):
+                if style != DEFAULT:
+                    raise ValueError("Scroll with non-default background")
+                for _ in range(args[0] if args else 1):
+                    self.scrolls += 1
+                    self.rows.pop(top if command == "S" else bottom - 1)
+                    self.rows.insert(bottom - 1 if command == "S" else top, [BLANK] * self.width)
+            elif command == "m":
+                style = style_after(style, args)
+            else:
+                raise ValueError(f"Unsupported control {match[0]!r}")
+        if body[prev:] or (top, bottom) != (0, self.height) or style != DEFAULT:
+            raise ValueError("Incomplete terminal update")
+
+
+def fixed_header(screen):
+    """Validate the live Markdown meter, then replace its digits with a fixed reading."""
+    row = screen.rows[0].copy()
+    match = re.search(r"([0-9]{1,8}|---) fps · ", screen.line(0))
+    if not match:
+        raise ValueError("Missing live FPS field")
+    end = match.end(1)
+    start = end - max(3, len(match.group(1)))
+    label = row[end][1]
+    if (start < 1 or any(style != label for _, style in row[start:end])
+            or any(char != " " for char, _ in row[start:match.start(1)])):
+        raise ValueError("Malformed live FPS field")
+    # The right-aligned field expands left into the plain header background.
+    row[start:end - 3] = [row[-1]] * (end - 3 - start)
+    row[end - 3:end] = [("-", label)] * 3
+    return row
+
+
+def compare_frames(width, height, regular, optimized, markdown):
+    reference = Screen(width, height)
+    current = Screen(width, height)
+    frames = zip(reference.frames(regular), current.frames(optimized))
+    count = 0
+    for count, (a, b) in enumerate(frames, start=1):
+        for y, (left, right) in enumerate(zip(a.rows, b.rows)):
+            if markdown and y == 0:
+                left, right = fixed_header(a), fixed_header(b)
+            if left != right:
+                x = next(x for x, pair in enumerate(zip(left, right)) if pair[0] != pair[1])
+                raise RuntimeError(f"Frame {count}, cell ({x}, {y}) expected {left[x]!r}, got {right[x]!r}")
+    if count != 1101 or reference.scrolls:
+        raise RuntimeError(f"Incomplete comparison or unexpected scrolling ({count=}, {reference.scrolls=})")
+    print(f"  PASS {count:,} frames, {count * width * height:,} cells, {current.scrolls:,} scrolls", flush=True)

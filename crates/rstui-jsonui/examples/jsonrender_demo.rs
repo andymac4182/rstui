@@ -26,7 +26,7 @@ use rstui_core::{
     Rect,
 };
 use rstui_jsonui::jsonrender::JsonRenderDoc;
-use rstui_jsonui::tree::HitMap;
+use rstui_jsonui::tree::{HitMap, UiNode};
 use rstui_runtime::{App, Cmd, Harness};
 
 /// The agent's reply: a `{ "type":"spec" }` JSONL patch stream that
@@ -52,6 +52,7 @@ const SIZE: (u16, u16) = (48, 12);
 /// bookkeeping, not app state the reducer owns).
 struct DemoApp {
     doc: JsonRenderDoc,
+    preview: UiNode,
     hits: RefCell<HitMap>,
 }
 
@@ -64,9 +65,13 @@ impl Default for DemoApp {
         doc.ingest(head);
         doc.ingest(tail);
         doc.finish_stream();
+        let preview = doc.view();
+        let mut hits = HitMap::new();
+        hits.prepare(&preview);
         Self {
             doc,
-            hits: RefCell::new(HitMap::new()),
+            preview,
+            hits: RefCell::new(hits),
         }
     }
 }
@@ -114,6 +119,8 @@ impl App for DemoApp {
                 // callback (ADR 0012 §P1). `dispatch` mutates the model.
                 if let Some(node_id) = self.node_at(position) {
                     self.doc.dispatch(&node_id, "press");
+                    self.preview = self.doc.view();
+                    self.hits.get_mut().prepare(&self.preview);
                 }
                 Cmd::none()
             }
@@ -121,14 +128,10 @@ impl App for DemoApp {
     }
 
     fn view(&self, frame: &mut Frame<'_>) {
-        // Pure projection: re-derive a fresh UiNode every frame and walk
-        // it, recording interactive rects into the cell so the *next*
-        // click resolves against exactly what is on screen.
-        let node = self.doc.view();
         let area = frame.area();
-        let mut hits = HitMap::new();
-        node.render(area, frame.buffer_mut(), &mut hits);
-        *self.hits.borrow_mut() = hits;
+        let mut hits = self.hits.borrow_mut();
+        hits.clear();
+        self.preview.render(area, frame.buffer_mut(), &mut hits);
     }
 }
 

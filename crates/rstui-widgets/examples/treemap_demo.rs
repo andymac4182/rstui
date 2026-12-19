@@ -31,10 +31,10 @@ fn main() {
     terminal
         .draw(|frame| {
             frame.render_widget(
-                Treemap::new(usage)
+                Treemap::from_slice(&usage)
                     .padding(1)
                     .label_style(Style::new().fg(Color::Black))
-                    .block(Block::bordered().title("disk by directory")),
+                    .block(Block::bordered().title_str("disk by directory")),
                 frame.area(),
             );
         })

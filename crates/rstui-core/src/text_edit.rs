@@ -30,9 +30,9 @@
 //!   must be total" rule, the same guarantee [`FocusRing`](crate::focus::FocusRing)
 //!   gives focus).
 //!
-//! It is single-line on purpose: a newline is just another inserted
-//! character here, and multi-line editing (a future `TextArea`) is a
-//! separate model, not a flag on this one.
+//! Use [`TextEdit::paste_line`] for bounded single-line input. Raw insertion
+//! preserves arbitrary text. Multi-line editing is available separately
+//! through [`crate::TextArea`].
 //!
 //! This is **app/widget** state and is unrelated to terminal-window focus
 //! (`Event::FocusGained` / `Event::FocusLost`); the reducer decides when an
@@ -92,6 +92,9 @@ pub struct TextEdit {
     value: String,
     /// Character index in `0..=value.chars().count()`.
     cursor: usize,
+    /// The same position in bytes. Relative movement and edits need at
+    /// most a single UTF-8 step to locate a character, even on long lines.
+    byte_cursor: usize,
     /// Cached `value.chars().count()`, kept exact by every mutator so
     /// [`len`](Self::len) is O(1) instead of an O(n) UTF-8 re-scan on the
     /// per-frame projection path *and* inside per-keystroke bounds checks
@@ -119,6 +122,7 @@ impl TextEdit {
         let value = value.into();
         let cursor = value.chars().count();
         Self {
+            byte_cursor: value.len(),
             value,
             cursor,
             char_len: cursor,
@@ -157,13 +161,13 @@ impl TextEdit {
     pub fn set_value(&mut self, value: impl Into<String>) {
         self.value = value.into();
         self.char_len = self.value.chars().count();
-        self.cursor = self.char_len;
+        self.move_end();
     }
 
     /// Empties the text and returns the cursor to the start.
     pub fn clear(&mut self) {
         self.value.clear();
-        self.cursor = 0;
+        self.move_home();
         self.char_len = 0;
     }
 
@@ -175,6 +179,7 @@ impl TextEdit {
     /// click column to an index can pass any value safely.
     pub fn set_cursor(&mut self, char_index: usize) {
         self.cursor = char_index.min(self.len());
+        self.byte_cursor = self.byte_at(self.cursor);
     }
 
     /// Moves the cursor one character left; returns whether it moved
@@ -184,6 +189,11 @@ impl TextEdit {
             return false;
         }
         self.cursor -= 1;
+        self.byte_cursor = self.value[..self.byte_cursor]
+            .char_indices()
+            .next_back()
+            .unwrap()
+            .0;
         true
     }
 
@@ -194,23 +204,30 @@ impl TextEdit {
             return false;
         }
         self.cursor += 1;
+        self.byte_cursor += self.value[self.byte_cursor..]
+            .chars()
+            .next()
+            .unwrap()
+            .len_utf8();
         true
     }
 
     /// Moves the cursor to the start.
     pub fn move_home(&mut self) {
         self.cursor = 0;
+        self.byte_cursor = 0;
     }
 
     /// Moves the cursor to just past the last character.
     pub fn move_end(&mut self) {
         self.cursor = self.len();
+        self.byte_cursor = self.value.len();
     }
 
     /// Inserts `c` at the cursor and advances the cursor past it.
     pub fn insert_char(&mut self, c: char) {
-        let at = self.byte_at(self.cursor);
-        self.value.insert(at, c);
+        self.value.insert(self.byte_cursor, c);
+        self.byte_cursor += c.len_utf8();
         self.cursor += 1;
         self.char_len += 1;
     }
@@ -222,8 +239,8 @@ impl TextEdit {
     /// convention, not by filtering) and the cursor advances by its
     /// **character** count.
     pub fn insert_str(&mut self, s: &str) {
-        let at = self.byte_at(self.cursor);
-        self.value.insert_str(at, s);
+        self.value.insert_str(self.byte_cursor, s);
+        self.byte_cursor += s.len();
         let added = s.chars().count();
         self.cursor += added;
         self.char_len += added;
@@ -233,20 +250,11 @@ impl TextEdit {
     /// cursor back over it; returns whether anything was deleted (`false` at
     /// the start).
     pub fn delete_backward(&mut self) -> bool {
-        if self.cursor == 0 {
+        let end = self.byte_cursor;
+        if !self.move_left() {
             return false;
         }
-        let end = self.byte_at(self.cursor);
-        // CM-4: the previous character boundary is one O(1) backward UTF-8
-        // step from `end`, not a second full `char_indices` walk from the
-        // start. `end` is a valid boundary and `cursor > 0` here, so the
-        // prefix is non-empty.
-        let start = self.value[..end]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(byte, _)| byte);
-        self.value.replace_range(start..end, "");
-        self.cursor -= 1;
+        self.value.replace_range(self.byte_cursor..end, "");
         self.char_len -= 1;
         true
     }
@@ -257,10 +265,64 @@ impl TextEdit {
         if self.cursor >= self.len() {
             return false;
         }
-        let start = self.byte_at(self.cursor);
-        let end = self.byte_at(self.cursor + 1);
-        self.value.replace_range(start..end, "");
+        self.value.remove(self.byte_cursor);
         self.char_len -= 1;
+        true
+    }
+
+    /// Apply a single-line editing key after the app handles shortcuts.
+    /// Accepts printable characters, Backspace, Delete, Left, Right, Home and
+    /// End. Returns true only when the text changed. Moving the cursor still
+    /// affects the next render. The app owns focus, Enter and Escape.
+    pub fn edit_key(&mut self, key: crate::KeyCode) -> bool {
+        use crate::KeyCode::*;
+        match key {
+            Char(c) if !c.is_control() => {
+                self.insert_char(c);
+                return true;
+            }
+            Backspace => return self.delete_backward(),
+            Delete => return self.delete_forward(),
+            Left => {
+                self.move_left();
+            }
+            Right => {
+                self.move_right();
+            }
+            Home => self.move_home(),
+            End => self.move_end(),
+            _ => {}
+        }
+        false
+    }
+
+    /// Insert up to `max_chars` non-control characters from a paste.
+    /// The limit applies to this paste. To cap a whole field at 240, pass
+    /// `240_usize.saturating_sub(edit.len())`. Reuses the event string
+    /// for filtering and returns true if any text was inserted.
+    pub fn paste_line(&mut self, mut text: String, max_chars: usize) -> bool {
+        if max_chars == 0 {
+            return false;
+        }
+        if let Some((end, _)) = text
+            .char_indices()
+            .filter(|(_, c)| !c.is_control())
+            .nth(max_chars)
+        {
+            text.truncate(end);
+        }
+        text.retain(|c| !c.is_control());
+        if text.is_empty() {
+            return false;
+        }
+        if self.is_empty()
+            && self.value.capacity() < text.len()
+            && text.capacity() <= text.len().saturating_mul(4)
+        {
+            self.set_value(text);
+        } else {
+            self.insert_str(&text);
+        }
         true
     }
 
@@ -272,6 +334,12 @@ impl TextEdit {
     /// `replace_range` above total: no caller-reachable index can land
     /// mid-codepoint.
     fn byte_at(&self, char_idx: usize) -> usize {
+        if char_idx >= self.char_len {
+            return self.value.len();
+        }
+        if self.char_len == self.value.len() {
+            return char_idx;
+        }
         self.value
             .char_indices()
             .nth(char_idx)
@@ -282,6 +350,29 @@ impl TextEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_keys_and_paste_limit_preserve_unicode() {
+        use crate::KeyCode::*;
+        let mut edit = TextEdit::from_value("a🙂");
+        assert!(!edit.edit_key(Left));
+        assert!(edit.paste_line("\n日\t🌐x".into(), 2));
+        assert_eq!(edit.value(), "a日🌐🙂");
+        assert!(!edit.paste_line("x".into(), 0));
+        assert!(!edit.paste_line("\n\r\0".into(), 32));
+        assert!(!edit.edit_key(Char('\r')));
+        assert!(edit.edit_key(Delete));
+        assert!(edit.edit_key(Backspace));
+        assert!(edit.edit_key(Char('b')));
+        assert_eq!(edit.value(), "a日b");
+        assert!(!edit.edit_key(Home));
+        assert_eq!(edit.cursor(), 0);
+        assert!(!edit.edit_key(End));
+        assert_eq!(edit.cursor(), 3);
+        edit.clear();
+        assert!(edit.paste_line("a".repeat(200), usize::MAX));
+        assert_eq!(edit.len(), 200);
+    }
 
     #[test]
     fn new_and_default_are_empty_with_cursor_at_start() {
@@ -467,6 +558,8 @@ mod tests {
                 // Invariant 2: that index maps to a real UTF-8 boundary, so
                 // the next edit cannot split a codepoint.
                 let byte = te.byte_at(te.cursor());
+                assert_eq!(te.byte_cursor, byte);
+                assert_eq!(te.value()[..byte].chars().count(), te.cursor());
                 assert!(
                     te.value().is_char_boundary(byte),
                     "cursor landed mid-codepoint"

@@ -60,6 +60,9 @@ pub(crate) struct State {
     dp_open: bool,
     acc_sel: usize,
     expanded: [bool; 3],
+    bars: std::cell::RefCell<[Bar<'static>; 5]>,
+    details: std::cell::RefCell<[DescriptionRow<'static>; 6]>,
+    sections: std::cell::RefCell<[AccordionSection<'static>; 3]>,
 }
 
 impl State {
@@ -73,6 +76,18 @@ impl State {
             dp_open: false,
             acc_sel: 0,
             expanded: [true, false, false],
+            bars: ["Mon", "Tue", "Wed", "Thu", "Fri"]
+                .map(|label| Bar::new(0, label))
+                .into(),
+            details: ["panel", "progress", "auto", "day", "picker", "tick"]
+                .map(|key| DescriptionRow::new(key, Line::from(String::with_capacity(24))))
+                .into(),
+            sections: SECTIONS
+                .map(|(title, _)| {
+                    AccordionSection::new(Line::from(String::with_capacity(title.len() + 4)))
+                        .body_height(3)
+                })
+                .into(),
         }
     }
 
@@ -216,7 +231,10 @@ impl State {
         frame.render_widget(
             Gauge::default()
                 .ratio(self.progress)
-                .label(format!("manual {}%", (self.progress * 100.0) as i32))
+                .label(
+                    rstui_core::format_inline!("manual {}%", (self.progress * 100.0) as i32)
+                        .as_str(),
+                )
                 .style(theme.body())
                 .gauge_style(Style::new().fg(theme.base).bg(theme.accent)),
             g1,
@@ -225,36 +243,32 @@ impl State {
         frame.render_widget(
             Gauge::default()
                 .ratio(auto)
-                .label(format!("auto {}%", (auto * 100.0) as i32))
+                .label(rstui_core::format_inline!("auto {}%", (auto * 100.0) as i32).as_str())
                 .style(theme.body())
                 .gauge_style(Style::new().fg(theme.base).bg(theme.accent_alt)),
             g2,
         );
-        let series: Vec<u64> = (0..spark.width.max(1))
-            .map(|x| {
+        rstui_widgets::RenderCache::with_scratch(|series: &mut Vec<u64>| {
+            series.clear();
+            series.extend((0..spark.width.max(1)).map(|x| {
                 let t = f64::from(x) * 0.4 + f64::from((tick % 64) as u32) * 0.2;
                 (t.sin() * 20.0 + 24.0) as u64
-            })
-            .collect();
-        frame.render_widget(
-            Sparkline::new(&series).style(Style::new().fg(theme.accent_alt)),
-            spark,
-        );
+            }));
+            frame.render_widget(
+                Sparkline::new(series).style(Style::new().fg(theme.accent_alt)),
+                spark,
+            );
+        });
 
         let bar_block = panel(theme, "Throughput", false);
         let bar_in = bar_block.inner(bars);
         frame.render_widget(bar_block, bars);
-        let labels = ["Mon", "Tue", "Wed", "Thu", "Fri"];
-        let bar_vec: Vec<Bar> = labels
-            .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                let v = 30 + ((tick / 4 + i as u64 * 7) % 50);
-                Bar::new(v, *l)
-            })
-            .collect();
+        let mut bars = self.bars.borrow_mut();
+        for (i, bar) in bars.iter_mut().enumerate() {
+            bar.value = 30 + ((tick / 4 + i as u64 * 7) % 50);
+        }
         frame.render_widget(
-            BarChart::new(bar_vec)
+            BarChart::from_slice(bars.as_slice())
                 .bar_width(4)
                 .bar_gap(2)
                 .bar_style(Style::new().fg(theme.accent))
@@ -301,21 +315,23 @@ impl State {
         let desc_block = panel(theme, "Live model", false);
         let desc_in = desc_block.inner(desc);
         frame.render_widget(desc_block, desc);
+        let values = [
+            rstui_core::format_inline!("{:?}", self.panel),
+            rstui_core::format_inline!("{}%", (self.progress * 100.0) as i32),
+            rstui_core::format_inline!("{}%", (auto * 100.0) as i32),
+            rstui_core::format_inline!("2026-06-{:02}", self.day),
+            rstui_core::format_inline!("{}", if self.dp_open { "open" } else { "closed" }),
+            rstui_core::format_inline!("{tick}"),
+        ];
+        let mut details = self.details.borrow_mut();
+        for (row, value) in details.iter_mut().zip(values.iter()) {
+            row.value_mut().lines[0].set_plain(value);
+        }
         frame.render_widget(
-            DescriptionList::new([
-                DescriptionRow::new("panel", format!("{:?}", self.panel)),
-                DescriptionRow::new("progress", format!("{}%", (self.progress * 100.0) as i32)),
-                DescriptionRow::new("auto", format!("{}%", (auto * 100.0) as i32)),
-                DescriptionRow::new("day", format!("2026-06-{:02}", self.day)),
-                DescriptionRow::new(
-                    "picker",
-                    if self.dp_open { "open" } else { "closed" }.to_string(),
-                ),
-                DescriptionRow::new("tick", tick.to_string()),
-            ])
-            .key_style(theme.caption())
-            .value_style(theme.body())
-            .style(theme.body()),
+            DescriptionList::from_slice(details.as_slice())
+                .key_style(theme.caption())
+                .value_style(theme.body())
+                .style(theme.body()),
             desc_in,
         );
 
@@ -338,25 +354,26 @@ impl State {
         );
         let acc_in = acc_block.inner(acc);
         frame.render_widget(acc_block, acc);
-        let sections: Vec<AccordionSection> = SECTIONS
-            .iter()
-            .enumerate()
-            .map(|(i, (title, _))| {
-                let mark = if i == self.acc_sel { "▶ " } else { "  " };
-                AccordionSection::new(format!("{mark}{title}"))
-                    .expanded(self.expanded[i])
-                    .body_height(3)
-            })
-            .collect();
-        let accordion = Accordion::new(sections)
+        let mut sections = self.sections.borrow_mut();
+        for (i, section) in sections.iter_mut().enumerate() {
+            let mark = if i == self.acc_sel { "▶ " } else { "  " };
+            section
+                .title_mut()
+                .set_plain(&rstui_core::format_inline!("{mark}{}", SECTIONS[i].0));
+            section.set_expanded(self.expanded[i]);
+        }
+        let accordion = Accordion::from_slice(sections.as_slice())
             .style(theme.body())
             .header_style(theme.accent_text());
-        let bodies = accordion.layout(acc_in);
+        let mut bodies = [None; SECTIONS.len()];
+        for (body, slot) in bodies.iter_mut().zip(accordion.bodies(acc_in)) {
+            *body = slot;
+        }
         frame.render_widget(accordion, acc_in);
         for (i, slot) in bodies.into_iter().enumerate() {
             if let Some(rect) = slot {
                 frame.render_widget(
-                    Paragraph::new(SECTIONS[i].1)
+                    Paragraph::plain(SECTIONS[i].1)
                         .style(theme.caption())
                         .wrap(Wrap { trim: true }),
                     rect,
@@ -367,14 +384,15 @@ impl State {
 }
 
 /// A focusable panel block — its border brightens when it owns the keyboard.
-fn panel(theme: &Theme, title: &str, focused: bool) -> Block<'static> {
+fn panel<'a>(theme: &Theme, title: &'a str, focused: bool) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(Line::from(format!(" {title} ")).style(if focused {
+        .title_padded(title)
+        .title_style(if focused {
             theme.accent_text()
         } else {
             theme.caption()
-        }))
+        })
         .border_style(if focused {
             theme.border_focused()
         } else {
@@ -384,6 +402,6 @@ fn panel(theme: &Theme, title: &str, focused: bool) -> Block<'static> {
 }
 
 /// A plain rounded framing block (non-focusable display panels).
-fn framed(theme: &Theme, title: &str) -> Block<'static> {
+fn framed<'a>(theme: &Theme, title: &'a str) -> Block<'a> {
     panel(theme, title, false)
 }

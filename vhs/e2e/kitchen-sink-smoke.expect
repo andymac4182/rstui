@@ -4,7 +4,8 @@
 # real crossterm binary failed to boot, translate input, or render chrome.
 #
 # These literals come from the kitchen-sink test suite (stable, tick-counter
-# independent): the header brand, the navigated screen, the footer hint.
+# independent): the header brand and meter, the screen and the footer.
 rstui
+fps ·
 Forms
 palette

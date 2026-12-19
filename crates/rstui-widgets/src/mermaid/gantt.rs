@@ -29,7 +29,8 @@
 //! [`Surface`] that silently clips out-of-bounds writes, so a tiny area
 //! degrades to a clipped image and nothing ever panics.
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
@@ -344,7 +345,13 @@ const fn milestone_box(f: &Flags) -> BoxStyle {
 }
 
 /// Renders a `gantt` Mermaid diagram from `src` into `area`.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let g = parse(src);
     if g.tasks.is_empty() {
         super::diagram_placeholder("gantt", "no tasks", area, buf, base, theme);

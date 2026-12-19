@@ -38,6 +38,7 @@
 //! reversed/horizontal funnel is a deliberately deferred additive follow-up,
 //! not smuggled into this slice.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -102,7 +103,7 @@ impl<'a> FunnelStage<'a> {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Funnel<'a> {
-    stages: Vec<FunnelStage<'a>>,
+    stages: Items<'a, FunnelStage<'a>>,
     percent: bool,
     block: Option<Block<'a>>,
     style: Style,
@@ -113,7 +114,7 @@ pub struct Funnel<'a> {
 impl Default for Funnel<'_> {
     fn default() -> Self {
         Self {
-            stages: Vec::new(),
+            stages: Items::default(),
             percent: true,
             block: None,
             style: Style::default(),
@@ -131,7 +132,16 @@ impl<'a> Funnel<'a> {
         I: IntoIterator<Item = FunnelStage<'a>>,
     {
         Self {
-            stages: stages.into_iter().collect(),
+            stages: Items::Owned(stages.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared stages without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(stages: &'a [FunnelStage<'a>]) -> Self {
+        Self {
+            stages: Items::Borrowed(stages),
             ..Self::default()
         }
     }

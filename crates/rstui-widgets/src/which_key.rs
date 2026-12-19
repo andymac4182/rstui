@@ -47,7 +47,7 @@ use crate::kbd::Kbd;
 pub struct WhichKey<'a> {
     rows: &'a [(Cow<'a, str>, Line<'a>)],
     block: Option<Block<'a>>,
-    title: Line<'a>,
+    title: Option<Line<'a>>,
     column_gap: u16,
     max_height: u16,
     style: Style,
@@ -64,7 +64,7 @@ impl<'a> WhichKey<'a> {
         Self {
             rows,
             block: Some(Block::bordered()),
-            title: Line::from(" ⟨leader⟩ "),
+            title: None,
             column_gap: 2,
             max_height: u16::MAX,
             style: Style::new(),
@@ -85,7 +85,7 @@ impl<'a> WhichKey<'a> {
     /// Sets the title line shown on the frame (default `" ⟨leader⟩ "`).
     #[must_use]
     pub fn title(mut self, title: impl Into<Line<'a>>) -> Self {
-        self.title = title.into();
+        self.title = Some(title.into());
         self
     }
 
@@ -209,7 +209,11 @@ impl Widget for WhichKey<'_> {
             None => dialog,
         };
         if let Some(b) = self.block.take() {
-            b.title_ref(&self.title).render(dialog, buf);
+            match &self.title {
+                Some(title) => b.title_ref(title),
+                None => b.title_str(" ⟨leader⟩ "),
+            }
+            .render(dialog, buf);
         }
         if inner.is_empty() {
             return;

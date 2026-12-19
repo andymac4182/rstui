@@ -59,7 +59,7 @@ fn main() {
                     .day_header_style(Style::new().fg(Color::Yellow))
                     .time_style(Style::new().fg(Color::DarkGray))
                     .selected_style(Style::new().fg(Color::Black).bg(Color::Cyan))
-                    .block(Block::bordered().title("Agenda")),
+                    .block(Block::bordered().title_str("Agenda")),
                 frame.area(),
             );
         })

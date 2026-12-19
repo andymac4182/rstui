@@ -20,21 +20,23 @@ fn main() {
     // The wizard position an app's model would own: on step 3 of 4.
     let current = 2usize;
 
+    let steps = [
+        Step::new("Account"),
+        Step::new("Profile"),
+        Step::new("Billing"),
+        Step::new("Done"),
+    ];
+
     terminal
         .draw(|frame| {
             frame.render_widget(
-                Stepper::new([
-                    Step::new("Account"),
-                    Step::new("Profile"),
-                    Step::new("Billing"),
-                    Step::new("Done"),
-                ])
-                .current(current)
-                .block(Block::bordered().title("Setup"))
-                .done_style(Style::new().fg(Color::Green))
-                .current_style(Style::new().fg(Color::Black).bg(Color::Cyan))
-                .pending_style(Style::new().fg(Color::DarkGray))
-                .connector_style(Style::new().fg(Color::DarkGray)),
+                Stepper::from_slice(&steps)
+                    .current(current)
+                    .block(Block::bordered().title_str("Setup"))
+                    .done_style(Style::new().fg(Color::Green))
+                    .current_style(Style::new().fg(Color::Black).bg(Color::Cyan))
+                    .pending_style(Style::new().fg(Color::DarkGray))
+                    .connector_style(Style::new().fg(Color::DarkGray)),
                 frame.area(),
             );
         })

@@ -32,6 +32,30 @@ fn boots_on_welcome_with_chrome() {
 }
 
 #[test]
+fn compact_header_keeps_the_title_clear_of_the_rate_meter() {
+    for width in [32, 48, 72, 80, 100, 120, 400] {
+        let mut h = Harness::new(KitchenSink::new(Size::new(width, 24)), width, 24);
+        h.handle(ch('7'));
+        let snapshot = h.snapshot();
+        let header = snapshot.lines().next().unwrap();
+        assert!(header.contains("rstui"), "{header}");
+        if !(48..72).contains(&width) {
+            assert!(header.contains(" Rich Text "), "{header}");
+        }
+        if width >= 48 {
+            assert!(header.contains(" fps · "), "{header}");
+        }
+        if width == 80 {
+            assert!(header.starts_with(" rstui ✦ kitchen-sink "), "{header}");
+            assert!(!header.contains("Mermaid"), "{header}");
+        }
+        if width >= 120 {
+            assert!(header.contains("Canvas · spans "), "{header}");
+        }
+    }
+}
+
+#[test]
 fn number_keys_jump_to_every_screen() {
     // Each screen must render its own content when its hotkey is pressed.
     let probes = [

@@ -63,7 +63,8 @@
 //! an empty area, an area too narrow for the label, a multi-row area, and an
 //! empty label are all safe clips/no-ops — never a panic.
 
-use rstui_core::{Alignment, Buffer, Line, Position, Rect, Style, Widget};
+use crate::widget_data::{Caption, WidgetData};
+use rstui_core::{Alignment, Buffer, Line, Rect, Style, Widget};
 
 /// A single-line focusable *action* label rendered as a pure projection of
 /// caller-owned [`focused`](Self::focused) state.
@@ -95,7 +96,7 @@ use rstui_core::{Alignment, Buffer, Line, Position, Rect, Style, Widget};
 /// ```
 #[derive(Debug, Clone)]
 pub struct Button<'a> {
-    label: Line<'a>,
+    label: Caption<'a>,
     focused: bool,
     style: Style,
     focus_style: Style,
@@ -106,7 +107,16 @@ impl<'a> Button<'a> {
     /// A button showing `label`: unfocused, centred, default styles.
     pub fn new(label: impl Into<Line<'a>>) -> Self {
         Self {
-            label: label.into(),
+            label: Caption::Rich(WidgetData::Owned(label.into())),
+            ..Self::plain("")
+        }
+    }
+
+    /// A button with a borrowed plain label, without constructing a span vector.
+    #[must_use]
+    pub fn plain(label: &'a str) -> Self {
+        Self {
+            label: Caption::Text(label),
             focused: false,
             style: Style::new(),
             focus_style: Style::new(),
@@ -168,58 +178,18 @@ impl Widget for Button<'_> {
             alignment,
         } = self;
 
-        let y = area.top();
-        let left = area.left();
-        let right = area.right();
-
-        // The base, with the focus emphasis patched in when focused. Filling
-        // the whole row makes a focused button read as one contiguous bar —
-        // List's selection-bar idiom, here keyed by `focused`.
-        let base = if focused {
-            style.patch(focus_style)
-        } else {
-            style
-        };
-        buf.set_style(Rect::new(left, y, area.width, 1), base);
-
-        // The label's own alignment wins over the button default (the same
-        // line-wins-over-container rule a Block title uses); place the clipped
-        // label width at the resolved start column. `min` is done in `usize`
-        // space then narrowed, so the cast is lossless (result <= width).
-        let align = label.alignment.unwrap_or(alignment);
-        let avail = area.width as usize;
-        let drawn = label.width().min(avail) as u16;
-        let start = match align {
-            Alignment::Left => left,
-            Alignment::Right => right.saturating_sub(drawn),
-            Alignment::Center => left.saturating_add(area.width.saturating_sub(drawn) / 2),
-        };
-
-        // The label cascades base → line → span; `focus_style` is patched
-        // LAST per glyph when focused so the focus emphasis wins over per-span
-        // colours, exactly as List patches `highlight_style` last.
-        let line_base = style.patch(label.style);
-        let mut x = start;
-        'label: for span in label.spans {
-            let mut span_style = line_base.patch(span.style);
-            if focused {
-                span_style = span_style.patch(focus_style);
-            }
-            for ch in span.content.chars() {
-                if x >= right {
-                    break 'label;
-                }
-                buf.set_cell(Position::new(x, y), ch, span_style);
-                x = x.saturating_add(1);
-            }
-        }
+        let row = Rect::new(area.x, area.y, area.width, 1);
+        // Focus covers the row and wins over individual span colours.
+        let overlay = if focused { focus_style } else { Style::new() };
+        buf.set_style(row, style.patch(overlay));
+        label.paint_with_overlay(buf, row, style, Some(alignment), overlay);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstui_core::{Color, Modifier, Span};
+    use rstui_core::{Color, Modifier, Position, Span};
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row.

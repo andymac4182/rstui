@@ -82,21 +82,27 @@ pub fn role_color(role: Role) -> Color {
 /// without a [`Buffer`] (the pure-measurement seam).
 #[must_use]
 pub fn part_to_markdown(part: &UiPart) -> String {
+    let mut output = String::new();
+    write_part(&mut output, part);
+    output
+}
+
+pub(crate) fn write_part(output: &mut impl std::fmt::Write, part: &UiPart) {
     match part {
-        UiPart::Text { text, .. } => text.clone(),
-        UiPart::Reasoning { text, .. } => format!("> 🧠 {text}"),
+        UiPart::Text { text, .. } => output.write_str(text),
+        UiPart::Reasoning { text, .. } => write!(output, "> 🧠 {text}"),
         UiPart::Tool(tool) => {
-            format!("`🔧 {} [{}]`", tool.tool_name, tool.state.label())
+            write!(output, "`🔧 {} [{}]`", tool.tool_name, tool.state.label())
         }
         UiPart::SourceUrl { url, title, .. } => {
             let label = title.as_deref().unwrap_or(url.as_str());
-            format!("↗ [{label}]({url})")
+            write!(output, "↗ [{label}]({url})")
         }
         UiPart::SourceDocument {
             title, filename, ..
         } => {
             let name = filename.as_deref().unwrap_or(title.as_str());
-            format!("↗ {title} ({name})")
+            write!(output, "↗ {title} ({name})")
         }
         UiPart::File {
             filename,
@@ -104,12 +110,13 @@ pub fn part_to_markdown(part: &UiPart) -> String {
             ..
         } => {
             let name = filename.as_deref().unwrap_or(media_type.as_str());
-            format!("`📎 {name}`")
+            write!(output, "`📎 {name}`")
         }
-        UiPart::StepStart => "---".to_owned(),
-        UiPart::Data { name, .. } => format!("`data-{name}`"),
-        UiPart::Unknown(value) => format!("`?{value}`"),
+        UiPart::StepStart => output.write_str("---"),
+        UiPart::Data { name, .. } => write!(output, "`data-{name}`"),
+        UiPart::Unknown(value) => write!(output, "`?{value}`"),
     }
+    .expect("infallible message sink");
 }
 
 /// The whole body of `message` as one markdown document (the parts joined
@@ -117,18 +124,33 @@ pub fn part_to_markdown(part: &UiPart) -> String {
 /// and measure.
 #[must_use]
 pub fn message_body_markdown(message: &UiMessage) -> String {
-    message
-        .parts
-        .iter()
-        .map(part_to_markdown)
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    let mut body = String::new();
+    write_body(&mut body, message);
+    body
 }
 
-pub(crate) fn body_source(message: &UiMessage) -> std::borrow::Cow<'_, str> {
+fn write_body(output: &mut String, message: &UiMessage) {
+    for (index, part) in message.parts.iter().enumerate() {
+        if index != 0 {
+            output.push_str("\n\n");
+        }
+        write_part(output, part);
+    }
+}
+
+pub(crate) fn with_body<R>(message: &UiMessage, draw: impl FnOnce(&str) -> R) -> R {
     match message.parts.as_slice() {
-        [UiPart::Text { text, .. }] => std::borrow::Cow::Borrowed(text),
-        _ => std::borrow::Cow::Owned(message_body_markdown(message)),
+        [] => draw(""),
+        [UiPart::Text { text, .. }] => draw(text),
+        _ => rstui_widgets::RenderCache::with_scratch(|body: &mut String| {
+            body.clear();
+            write_body(body, message);
+            let result = draw(body);
+            if body.capacity() > 1024 * 1024 {
+                *body = String::new();
+            }
+            result
+        }),
     }
 }
 
@@ -226,14 +248,16 @@ impl<'a> Message<'a> {
                 line.render_with_style(Rect::new(area.x, y, area.width, 1), buf, self.style);
             }
         } else {
-            Markdown::new(body_source(self.message))
-                .style(self.style)
-                .scroll(scroll)
-                .render(area, buf);
+            with_body(self.message, |body| {
+                Markdown::new(body)
+                    .style(self.style)
+                    .scroll(scroll)
+                    .render(area, buf);
+            });
         }
     }
 
-    fn draw_role(&self, base: Style, area: Rect, buf: &mut Buffer) {
+    pub(crate) fn draw_role(&self, base: Style, area: Rect, buf: &mut Buffer) {
         let role = self.message.role;
         let accent = base.fg(role_color(role)).add_modifier(Modifier::BOLD);
         Line::render_spans(

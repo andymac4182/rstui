@@ -25,6 +25,11 @@ impl State {
         Self(Scene::new(Format::JsonRender))
     }
 
+    /// Resolve the document on entry so the first frame can borrow it.
+    pub(crate) fn prepare(&self) {
+        self.0.projected();
+    }
+
     /// Editing keys + `PgUp`/`PgDn` example switch (see [`Scene::on_key`]).
     pub(crate) fn on_key(&mut self, code: KeyCode) -> ScreenOutcome {
         self.0.on_key(code)

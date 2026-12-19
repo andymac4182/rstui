@@ -62,13 +62,29 @@ pub struct Frame<'a> {
     area: Rect,
     count: usize,
     buffer: &'a mut Buffer,
-    previous: Option<&'a Buffer>,
+    previous: Option<&'a mut Buffer>,
     reused: &'a mut Option<Rect>,
 }
 
 impl Frame<'_> {
-    /// The region available to draw into (always anchored at the origin in the
-    /// current fullscreen-only viewport).
+    pub(crate) fn paint_layer(
+        buffer: &mut Buffer,
+        render: impl FnOnce(&mut Frame<'_>),
+    ) -> Option<Position> {
+        let mut frame = Frame {
+            cursor_position: None,
+            area: buffer.area(),
+            count: 0,
+            buffer,
+            previous: None,
+            reused: &mut None,
+        };
+        render(&mut frame);
+        frame.cursor_position.filter(|p| frame.area.contains(*p))
+    }
+
+    /// The region available to draw into. A full-screen frame starts at the
+    /// origin. A cached panel keeps its absolute screen coordinates.
     #[must_use]
     pub fn area(&self) -> Rect {
         self.area
@@ -95,6 +111,32 @@ impl Frame<'_> {
         self.buffer
     }
 
+    /// Copy a rectangle from the previous frame to a new position. Use
+    /// this when scrolling a list of immutable rows. Paint newly exposed
+    /// rows normally. A translated rectangle still participates in the
+    /// diff and can be corrected by later writes.
+    ///
+    /// Returns false without writing on a first frame, clear, resize,
+    /// empty rectangle or out-of-bounds source or destination. Fall back
+    /// to a normal draw in these cases.
+    #[must_use]
+    pub fn copy_previous(&mut self, source: Rect, dest: Position) -> bool {
+        let Some(previous) = self.previous.as_deref_mut() else {
+            return false;
+        };
+        let target = Rect::new(dest.x, dest.y, source.width, source.height);
+        if source.is_empty()
+            || self.buffer.area() != previous.area()
+            || source.intersection(previous.area()) != source
+            || target.intersection(self.buffer.area()) != target
+        {
+            return false;
+        }
+        *self.reused = None;
+        self.buffer.copy_and_mark(previous, source, target);
+        true
+    }
+
     /// Restores a rectangle from the last presented frame. Returns false
     /// on the first draw, after a clear or resize, or if the rectangle
     /// does not fit. Draw the region normally on a miss.
@@ -104,7 +146,7 @@ impl Frame<'_> {
     /// rectangle. Later writes remain safe and restore the full comparison.
     #[must_use]
     pub fn reuse_region(&mut self, area: Rect) -> bool {
-        let Some(previous) = self.previous else {
+        let Some(previous) = self.previous.as_deref() else {
             return false;
         };
         if area.is_empty()
@@ -302,14 +344,19 @@ impl<B: Backend> Terminal<B> {
         // `backend`) can coexist without an intermediate allocation.
         let previous = &self.buffers[1 - self.current];
         let current = &self.buffers[self.current];
-        if let Some(area) = self.reused {
-            self.backend.draw(current.changes_outside(previous, area))
-        } else if current.area() == previous.area() {
-            self.backend.draw(current.changes_since(previous))
+        let reused = self.reused.or_else(|| {
+            current
+                .reused_rows(previous)
+                .and_then(|(old, new)| (old == new).then_some(new))
+        });
+        if let Some(area) = reused {
+            self.backend.draw_partial(crate::backend::PartialDiff {
+                previous,
+                current,
+                unchanged: area,
+            })
         } else {
-            // A caller can explicitly resize just the frame buffer. Normal
-            // terminal resizes keep both slots the same size.
-            self.backend.draw(current.diff(previous))
+            self.backend.draw_diff(previous, current)
         }
     }
 
@@ -414,6 +461,77 @@ mod tests {
         term.draw(|f| assert!(!f.reuse_region(region))).unwrap();
         term.backend_mut().resize(10, 10);
         term.draw(|f| assert!(!f.reuse_region(region))).unwrap();
+    }
+
+    #[test]
+    fn pinned_and_translated_rectangles_leave_the_remaining_cells_in_sync() {
+        for (x, pinned) in [
+            (3, Rect::new(0, 0, 3, 6)),
+            (2, Rect::new(6, 1, 2, 4)),
+            (5, Rect::new(1, 3, 2, 3)),
+            (2, Rect::new(4, 3, 2, 2)), // overlapping reuse invalidates the move
+        ] {
+            let mut term = Terminal::new(TestBackend::new(9, 6)).unwrap();
+            term.draw(|f| {
+                for pos in f.area().positions() {
+                    f.buffer_mut().set_cell(
+                        pos,
+                        char::from(b'A' + (pos.y * 9 + pos.x) as u8),
+                        Style::new().bg(crate::Color::Red),
+                    );
+                }
+            })
+            .unwrap();
+            let before = term.backend().buffer().clone();
+            let src = Rect::new(x, 2, 3, 4);
+            let dest = Position::new(x, 1);
+            let mut expected = Buffer::filled(before.area(), Cell::new('.'));
+            expected.blit(&before, src, dest);
+            expected.blit(&before, pinned, pinned.position());
+            term.draw(|f| {
+                let area = f.area();
+                f.buffer_mut().fill_region(area, Cell::new('.'));
+                assert!(f.copy_previous(src, dest));
+                assert!(f.reuse_region(pinned));
+            })
+            .unwrap();
+            assert_eq!(term.backend().buffer(), &expected);
+        }
+    }
+
+    #[test]
+    fn translated_rows_copy_from_the_last_presentation_and_are_diffed() {
+        let mut term = Terminal::new(TestBackend::new(6, 4)).unwrap();
+        let src = Rect::new(1, 1, 3, 2);
+        let dest = Position::new(2, 0);
+        term.draw(|f| {
+            assert!(!f.copy_previous(src, dest));
+            f.buffer_mut().set_str(
+                Position::new(1, 1),
+                "abc",
+                Style::new().fg(crate::Color::Red),
+            );
+            f.buffer_mut()
+                .set_str(Position::new(1, 2), "def", Style::new());
+        })
+        .unwrap();
+        term.draw(|f| {
+            assert!(f.reuse_region(f.area()));
+            assert!(!f.copy_previous(src, Position::new(5, 0)));
+            assert!(!f.copy_previous(Rect::new(5, 0, 3, 2), dest));
+            assert!(!f.copy_previous(Rect::new(0, 0, 0, 1), dest));
+            assert!(f.copy_previous(src, dest));
+        })
+        .unwrap();
+        assert_eq!(
+            term.backend().to_string(),
+            "  abc \n adef \n def  \n      \n"
+        );
+        assert_eq!(term.backend().buffer().cells()[2].fg, crate::Color::Red);
+        term.clear().unwrap();
+        term.draw(|f| assert!(!f.copy_previous(src, dest))).unwrap();
+        term.backend_mut().resize(10, 6);
+        term.draw(|f| assert!(!f.copy_previous(src, dest))).unwrap();
     }
 
     #[test]

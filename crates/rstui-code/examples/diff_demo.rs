@@ -100,7 +100,7 @@ fn frame(
                 Diff::new(patch)
                     .layout(layout)
                     .syntax(syntax)
-                    .block(Block::bordered().title(title)),
+                    .block(Block::bordered().title_str(title)),
                 f.area(),
             );
         })

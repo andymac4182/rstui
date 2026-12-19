@@ -76,7 +76,9 @@ use std::collections::BTreeMap;
 
 use crate::block::Block;
 use crate::diagram::{BoxStyle, Surface};
-use rstui_core::{Buffer, Color, Position, Rect, Style, Widget};
+#[cfg(test)]
+use rstui_core::Position;
+use rstui_core::{Buffer, Color, Rect, Style, Widget};
 
 // ---------------------------------------------------------------------------
 // AST
@@ -504,7 +506,19 @@ impl Widget for Structurizr<'_> {
             return;
         }
         buf.set_style(inner, self.style);
+        crate::raster_cache::render(
+            &self.source,
+            self.workspace,
+            (self.style, self.theme, self.view),
+            inner,
+            buf,
+            |buf| self.paint(inner, buf),
+        );
+    }
+}
 
+impl Structurizr<'_> {
+    fn paint(&self, inner: Rect, buf: &mut dyn crate::raster_cache::Target) {
         // Parse-free fast path: a caller-held pre-parsed workspace lays out
         // directly (the R3-3 seam), byte-identical to the parse path's Ok
         // arm. Otherwise parse the DSL as before.
@@ -524,7 +538,12 @@ impl Widget for Structurizr<'_> {
                     StructurizrError::EmptyModel => "[structurizr: empty model]",
                 };
                 let style = self.style.patch(self.theme.placeholder);
-                buf.set_str(Position::new(inner.x, inner.y), msg, style);
+                // Keep the ASCII error message inside the panel.
+                buf.set_str(
+                    inner.position(),
+                    &msg[..msg.len().min(usize::from(inner.width))],
+                    style,
+                );
             }
         }
     }

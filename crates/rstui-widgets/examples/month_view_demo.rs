@@ -63,7 +63,7 @@ fn main() {
         .selected_style(Style::new().fg(Color::Black).bg(Color::Cyan))
         .weekday_style(Style::new().fg(Color::DarkGray))
         .grid_style(Style::new().fg(Color::DarkGray))
-        .block(Block::bordered().title("May 2026"));
+        .block(Block::bordered().title_str("May 2026"));
 
     // The accessors are pure functions of the same area + config the render
     // reads, so a click maps back through the identical geometry.
@@ -78,21 +78,28 @@ fn main() {
 
     // The framed border is intact.
     assert_eq!(buf.get(Position::new(0, 0)).unwrap().symbol, '┌');
-    assert_eq!(buf.get(Position::new(42, 0)).unwrap().symbol, '┐');
-    assert_eq!(buf.get(Position::new(42, 19)).unwrap().symbol, '┘');
+    assert_eq!(
+        buf.get(Position::new(area.right() - 1, 0)).unwrap().symbol,
+        '┐'
+    );
+    assert_eq!(
+        buf.get(Position::new(area.right() - 1, area.bottom() - 1))
+            .unwrap()
+            .symbol,
+        '┘'
+    );
 
-    // The header is the month name and year, centred over the grid span. The
-    // inner is Rect(1,1,41,18); cell_w = 41 / 7 = 5 so the 7-column grid span
-    // is 35 and "May 2026" (8 wide) → 1 + (35 - 8) / 2 = 14.
-    assert_eq!(buf.get(Position::new(14, 1)).unwrap().symbol, 'M');
+    // The header is centred over seven equal columns inside the border.
+    let cell_w = (area.width - 2) / 7;
+    let title_x = 1 + (cell_w * 7 - 8) / 2;
+    assert_eq!(buf.get(Position::new(title_x, 1)).unwrap().symbol, 'M');
 
     // The weekday row is inside the frame on inner row 1 (buffer row 2).
     assert_eq!(buf.get(Position::new(1, 2)).unwrap().symbol, 'S');
 
     // Day-of-month 1 (Friday) lands in weekday column 5. The first week row
     // is inner row 2 (buffer row 3); the two-digit number is right-aligned so
-    // '1' is the second glyph of the cell (cell_x = 1 + 5*5 = 26 → x = 27).
-    let cell_w = 41 / 7;
+    // '1' is the second glyph of the cell.
     let day1_cell_x = 1 + 5 * cell_w;
     let day1_num_x = day1_cell_x + 1;
     assert_eq!(buf.get(Position::new(day1_num_x, 3)).unwrap().symbol, '1');

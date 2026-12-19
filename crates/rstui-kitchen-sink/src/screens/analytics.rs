@@ -5,7 +5,7 @@
 //! selectable `2×4` grid. `←/→/↑/↓` move the highlight, `Enter` names the
 //! focused chart.
 
-use rstui_core::{Color, Constraint, KeyCode, Layout, Line, Position, Rect, Style};
+use rstui_core::{Color, Constraint, KeyCode, Layout, Position, Rect, Style};
 use rstui_runtime::Frame;
 use rstui_widgets::canvas::Marker;
 use rstui_widgets::scatter_plot::Series;
@@ -83,34 +83,34 @@ impl State {
         ScreenOutcome::ignored()
     }
 
-    /// Draw the seven analytical charts. `tick` animates the scatter and
-    /// candlestick series; the selected panel takes the focused border.
-    pub(crate) fn view(&self, theme: &Theme, tick: u64, frame: &mut Frame<'_>, area: Rect) {
-        let rows = Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).split(area);
-        let mut cells: Vec<Rect> = Vec::with_capacity(2 * COLS);
-        for row in rows.iter() {
-            for cell in Layout::horizontal([Constraint::Fill(1); COLS]).split(*row) {
-                cells.push(cell);
-            }
+    fn cells(area: Rect) -> [Rect; 2 * COLS] {
+        let rows = Layout::vertical([Constraint::Fill(1); 2]).areas::<2>(area);
+        let mut cells = [Rect::ZERO; 2 * COLS];
+        for (chunk, row) in cells.chunks_exact_mut(COLS).zip(rows) {
+            chunk.copy_from_slice(
+                &Layout::horizontal([Constraint::Fill(1); COLS]).areas::<COLS>(row),
+            );
         }
+        cells
+    }
+
+    /// Update the two time-dependent charts over the prepared panel.
+    pub(crate) fn animate(&self, theme: &Theme, tick: u64, frame: &mut Frame<'_>, area: Rect) {
+        let cells = Self::cells(area);
         let pane = |i: usize| panel(theme, PANELS[i], i == self.sel);
         let t = f64::from((tick % 60) as u32) * 0.1;
 
         // 0 — ScatterPlot: two correlated point clouds.
-        let cloud_a: Vec<(f64, f64)> = (0..60)
-            .map(|k| {
-                let x = f64::from(k);
-                (x, x * 0.8 + 12.0 * ((x * 0.4 + t).sin()))
-            })
-            .collect();
-        let cloud_b: Vec<(f64, f64)> = (0..40)
-            .map(|k| {
-                let x = f64::from(k) * 1.5;
-                (x, 70.0 - x * 0.5 + 8.0 * ((x * 0.3).cos()))
-            })
-            .collect();
+        let cloud_a: [(f64, f64); 60] = std::array::from_fn(|k| {
+            let x = k as f64;
+            (x, x * 0.8 + 12.0 * ((x * 0.4 + t).sin()))
+        });
+        let cloud_b: [(f64, f64); 40] = std::array::from_fn(|k| {
+            let x = (k as f64) * 1.5;
+            (x, 70.0 - x * 0.5 + 8.0 * ((x * 0.3).cos()))
+        });
         frame.render_widget(
-            ScatterPlot::new([
+            ScatterPlot::from_slice(&[
                 Series::new(&cloud_a, theme.accent).marker(Marker::Braille),
                 Series::new(&cloud_b, Color::Magenta).marker(Marker::Braille),
             ])
@@ -119,6 +119,27 @@ impl State {
             cells[0],
         );
 
+        // 3 — Candlestick: an animated OHLC walk.
+        let candles: [Candle; 24] = std::array::from_fn(|k| {
+            let b = 40.0 + 9.0 * ((k as f64) * 0.5 + t).sin();
+            let o = b;
+            let c = b + 3.0 * ((k as f64) * 0.9).cos();
+            Candle::new(o, b.max(c) + 2.5, b.min(c) - 2.5, c)
+        });
+        frame.render_widget(
+            Candlestick::from_slice(&candles)
+                .block(pane(3))
+                .style(theme.body())
+                .bullish_style(Style::new().fg(Color::Green))
+                .bearish_style(Style::new().fg(Color::Red)),
+            cells[3],
+        );
+    }
+
+    /// The other five charts depend only on theme, geometry and focus.
+    pub(crate) fn view(&self, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+        let cells = Self::cells(area);
+        let pane = |i: usize| panel(theme, PANELS[i], i == self.sel);
         // 1 — RadarChart: two profiles over five axes.
         let axes = [
             RadarAxis::new(10.0, "Speed"),
@@ -156,24 +177,6 @@ impl State {
             .median_style(Style::new().fg(Color::Yellow))
             .outlier_style(Style::new().fg(Color::Red)),
             cells[2],
-        );
-
-        // 3 — Candlestick: an animated OHLC walk.
-        let candles: Vec<Candle> = (0..24)
-            .map(|k| {
-                let b = 40.0 + 9.0 * (f64::from(k) * 0.5 + t).sin();
-                let o = b;
-                let c = b + 3.0 * (f64::from(k) * 0.9).cos();
-                Candle::new(o, b.max(c) + 2.5, b.min(c) - 2.5, c)
-            })
-            .collect();
-        frame.render_widget(
-            Candlestick::new(candles)
-                .block(pane(3))
-                .style(theme.body())
-                .bullish_style(Style::new().fg(Color::Green))
-                .bearish_style(Style::new().fg(Color::Red)),
-            cells[3],
         );
 
         // 4 — Treemap: weighted categories.
@@ -241,14 +244,15 @@ impl State {
 }
 
 /// A rounded display panel; the focused one takes the accent border.
-fn panel(theme: &Theme, title: &str, focused: bool) -> Block<'static> {
+fn panel<'a>(theme: &Theme, title: &'a str, focused: bool) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(Line::from(format!(" {title} ")).style(if focused {
+        .title_padded(title)
+        .title_style(if focused {
             theme.accent_text()
         } else {
             theme.caption()
-        }))
+        })
         .border_style(if focused {
             theme.border_focused()
         } else {

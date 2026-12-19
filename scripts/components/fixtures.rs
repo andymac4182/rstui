@@ -5,7 +5,8 @@ fn supplement() {
     use rstui_kitchen_sink::{KitchenSink, Msg};
     use rstui_runtime::{App, Harness};
 
-    let area = Rect::new(0, 0, 80, 16);
+    let (w, h) = rstui_core::probe::grid(80, 16);
+    let area = Rect::new(0, 0, w, h);
     let mut buf = Buffer::empty(area);
     macro_rules! paint {
         ($widget:expr) => {{
@@ -14,7 +15,19 @@ fn supplement() {
             std::hint::black_box(&buf);
         }};
     }
+    let halves = [rstui_core::Constraint::Fill(1); 2];
+    paint!(
+        rstui_widgets::Grid::from_slices(&halves, &halves)
+            .spacing(1)
+            .block(rstui_widgets::Block::bordered().title_str("tiles"))
+    );
     paint!(Some("borrowed text"));
+    paint!(
+        rstui_widgets::StatusBar::new()
+            .left("normal")
+            .center("ok")
+            .right("row 8")
+    );
     paint!(String::from("owned text"));
     paint!(rstui_core::Span::raw("span"));
     paint!(rstui_core::Line::raw("line"));
@@ -96,11 +109,12 @@ fn supplement() {
     );
     paint!(Message::new(&msg));
 
-    let mut app = KitchenSink::new(Size::new(120, 40));
+    let (w, h) = rstui_core::probe::grid(120, 40);
+    let mut app = KitchenSink::new(Size::new(w, h));
     for key in ":a2ui".chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
         let _ = app.update(Msg::Key(key, KeyModifiers::NONE));
     }
-    let mut harness = Harness::new(app, 120, 40);
+    let mut harness = Harness::new(app, w, h);
     harness.tick();
     std::hint::black_box(harness.backend());
 }

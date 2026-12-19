@@ -109,15 +109,18 @@ mod tests {
                 continue;
             };
             let name = name.trim();
-            if !name.starts_with("rstui-") || !value.contains("path") {
+            if !(name == "rstui" || name.starts_with("rstui-")) || !value.contains("path") {
                 continue;
             }
+            // Inline path dependencies can also specify features and
+            // optionality after the version. Read the quoted field only.
             let version = value.split_once("version").and_then(|(_, after)| {
-                after.trim_start().strip_prefix('=').map(|v| {
-                    v.trim()
-                        .trim_matches(|c| c == '"' || c == ' ' || c == '}')
-                        .to_string()
-                })
+                let quoted = after
+                    .trim_start()
+                    .strip_prefix('=')?
+                    .trim_start()
+                    .strip_prefix('"')?;
+                quoted.split_once('"').map(|(pin, _)| pin.to_owned())
             });
             out.push((name.to_string(), version));
         }
@@ -227,6 +230,21 @@ mod tests {
         assert!(msrv_pin("uses: dtolnay/rust-toolchain@stable\n").is_err());
         let two = "dtolnay/rust-toolchain@1.85.0\ndtolnay/rust-toolchain@1.90.0\n";
         assert!(msrv_pin(two).is_err());
+    }
+
+    #[test]
+    fn internal_pins_allow_trailing_cargo_options() {
+        let manifest = r#"[dependencies]
+rstui-data = { path = "../rstui-data", version = "0.0.1", optional = true }
+rstui = { path = "../rstui", version = "0.0.2", features = ["data"] }
+"#;
+        assert_eq!(
+            internal_path_deps(manifest),
+            vec![
+                ("rstui-data".into(), Some("0.0.1".into())),
+                ("rstui".into(), Some("0.0.2".into())),
+            ]
+        );
     }
 
     #[test]

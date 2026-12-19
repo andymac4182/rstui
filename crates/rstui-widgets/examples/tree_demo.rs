@@ -41,8 +41,8 @@ fn main() {
     terminal
         .draw(|frame| {
             frame.render_widget(
-                Tree::new(rows)
-                    .block(Block::bordered().title("project"))
+                Tree::from_slice(&rows)
+                    .block(Block::bordered().title_str("project"))
                     .guides(TreeGuides::Lines)
                     .guide_style(Style::new().fg(Color::DarkGray))
                     .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan))

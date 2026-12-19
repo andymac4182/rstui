@@ -67,6 +67,7 @@
 //! index, type-ahead, and a multi-select variant are deliberately deferred
 //! additives, not smuggled into this slice.
 
+use crate::widget_data::Items;
 use std::borrow::Cow;
 
 use crate::block::Block;
@@ -107,7 +108,7 @@ const DISCLOSURE: char = '▾';
 /// ```
 #[derive(Debug, Clone)]
 pub struct Select<'a> {
-    options: Vec<Line<'a>>,
+    options: Items<'a, Line<'a>>,
     open: bool,
     selected: Option<usize>,
     highlight: usize,
@@ -124,7 +125,7 @@ pub struct Select<'a> {
 impl Default for Select<'_> {
     fn default() -> Self {
         Self {
-            options: Vec::new(),
+            options: Items::default(),
             open: false,
             selected: None,
             highlight: 0,
@@ -150,7 +151,16 @@ impl<'a> Select<'a> {
         T: Into<Line<'a>>,
     {
         Self {
-            options: options.into_iter().map(Into::into).collect(),
+            options: Items::Owned(options.into_iter().map(Into::into).collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared options without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(options: &'a [Line<'a>]) -> Self {
+        Self {
+            options: Items::Borrowed(options),
             ..Self::default()
         }
     }
@@ -414,14 +424,14 @@ impl Widget for Select<'_> {
         // wholesale so its scrolling, highlight bar, and totality are
         // inherited rather than re-implemented.
         buf.clear_region(panel);
-        let mut list = List::new(options)
+        let mut list = List::default()
             .selected(Some(highlight))
             .offset(offset)
             .highlight_style(highlight_style);
         if let Some(block) = block {
             list = list.block(block);
         }
-        list.render(panel, buf);
+        list.render_lines(panel, buf, options.iter());
     }
 }
 

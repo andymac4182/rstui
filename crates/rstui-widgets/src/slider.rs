@@ -56,6 +56,7 @@
 //! multi-row area, and a multi-byte label are all safe clips/no-ops — never a
 //! panic.
 
+use crate::widget_data::Caption;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 /// The eight left-aligned block elements, `1/8` … `8/8` filled — the exact
@@ -131,8 +132,8 @@ pub struct Slider<'a> {
     max: f64,
     orientation: SliderOrientation,
     focused: bool,
-    label: Option<Line<'a>>,
-    value_label: Option<Line<'a>>,
+    label: Option<Caption<'a>>,
+    value_label: Option<Caption<'a>>,
     style: Style,
     track_style: Style,
     thumb_style: Style,
@@ -218,7 +219,14 @@ impl<'a> Slider<'a> {
     /// followed by a one-cell gap (default none).
     #[must_use]
     pub fn label(mut self, label: impl Into<Line<'a>>) -> Self {
-        self.label = Some(label.into());
+        self.label = Some(Caption::rich(label));
+        self
+    }
+
+    /// Borrows the plain label.
+    #[must_use]
+    pub fn label_str(mut self, label: &'a str) -> Self {
+        self.label = Some(Caption::Text(label));
         self
     }
 
@@ -229,7 +237,14 @@ impl<'a> Slider<'a> {
     /// deliberately deferred additive); the caller passes the text it wants.
     #[must_use]
     pub fn value_label(mut self, value_label: impl Into<Line<'a>>) -> Self {
-        self.value_label = Some(value_label.into());
+        self.value_label = Some(Caption::rich(value_label));
+        self
+    }
+
+    /// Borrows the plain value label.
+    #[must_use]
+    pub fn value_label_str(mut self, label: &'a str) -> Self {
+        self.value_label = Some(Caption::Text(label));
         self
     }
 
@@ -399,20 +414,21 @@ impl Default for Slider<'_> {
 
 /// Stamps `line`'s glyphs left to right from `x0`, clipped at `right`,
 /// cascading `base` → line → span. Returns the column just past the text.
-fn stamp_line(buf: &mut Buffer, line: &Line<'_>, x0: u16, y: u16, right: u16, base: Style) -> u16 {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    'line: for span in &line.spans {
-        let span_style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                break 'line;
-            }
-            buf.set_cell(Position::new(x, y), ch, span_style);
-            x = x.saturating_add(1);
-        }
-    }
-    x
+fn stamp_line(
+    buf: &mut Buffer,
+    line: &Caption<'_>,
+    x0: u16,
+    y: u16,
+    right: u16,
+    base: Style,
+) -> u16 {
+    line.paint_with_overlay(
+        buf,
+        Rect::new(x0, y, right.saturating_sub(x0), 1),
+        base,
+        None,
+        Style::new(),
+    )
 }
 
 impl Widget for Slider<'_> {

@@ -364,23 +364,35 @@ impl<'a> LogStream<'a> {
     }
 }
 
-/// Stamps `line` left-to-right from `x0` on row `y`, clipped at `end`, with
-/// `base` beneath the line→span cascade. Returns the column one past the last
-/// glyph that fit (so a caller can pad the rest of a fixed column).
-fn stamp_line(buf: &mut Buffer, line: &Line, base: Style, x0: u16, y: u16, end: u16) -> u16 {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    'line: for span in &line.spans {
-        let style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= end {
-                break 'line;
-            }
-            buf.set_cell(Position::new(x, y), ch, style);
-            x = x.saturating_add(1);
-        }
+trait Field {
+    fn paint(self, buf: &mut Buffer, base: Style, start: u16, y: u16, end: u16) -> u16;
+}
+
+impl Field for &Line<'_> {
+    fn paint(self, buf: &mut Buffer, base: Style, start: u16, y: u16, end: u16) -> u16 {
+        crate::widget_data::Caption::Rich(crate::widget_data::WidgetData::Borrowed(self))
+            .paint_with_overlay(
+                buf,
+                Rect::new(start, y, end - start, 1),
+                base,
+                None,
+                Style::new(),
+            )
     }
-    x
+}
+
+struct Plain<S>(S);
+
+impl<S: AsRef<str>> Field for Plain<S> {
+    fn paint(self, buf: &mut Buffer, base: Style, start: u16, y: u16, end: u16) -> u16 {
+        crate::widget_data::Caption::Text(self.0.as_ref()).paint_with_overlay(
+            buf,
+            Rect::new(start, y, end - start, 1),
+            base,
+            None,
+            Style::new(),
+        )
+    }
 }
 
 /// Fills `[x0, end)` on row `y` with blank cells in `style` (a fixed column's
@@ -395,11 +407,60 @@ fn pad_blank(buf: &mut Buffer, style: Style, x0: u16, y: u16, end: u16) {
 
 impl Widget for LogStream<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        let records = self.records;
+        self.paint(area, buf, records.len(), |i| {
+            let row = &records[i];
+            (
+                row.level,
+                row.timestamp.as_ref(),
+                row.target.as_ref(),
+                &row.message,
+            )
+        });
+    }
+}
+
+impl LogStream<'_> {
+    /// Render a live source in place of the stored slice. Only visible
+    /// records are requested, in ascending order starting at [`Self::offset`].
+    /// Return the severity, timestamp, target and message. Empty strings
+    /// leave the corresponding gutter blank. All three text fields accept
+    /// borrowed strings or stack-formatted [`rstui_core::InlineText`].
+    ///
+    /// ```
+    /// use rstui_core::{Buffer, Rect, format_inline};
+    /// use rstui_widgets::{LogLevel, LogStream};
+    /// let mut buf = Buffer::empty(Rect::new(0, 0, 120, 20));
+    /// LogStream::new(&[]).offset(500_000)
+    ///     .render_rows(buf.area(), &mut buf, 1_000_000, |i| {
+    ///         (LogLevel::Info, "09:30", "jobs", format_inline!("finished #{i}"))
+    ///     });
+    /// ```
+    pub fn render_rows<T: AsRef<str>, U: AsRef<str>, V: AsRef<str>>(
+        self,
+        area: Rect,
+        buf: &mut Buffer,
+        count: usize,
+        mut record: impl FnMut(usize) -> (LogLevel, T, U, V),
+    ) {
+        self.paint(area, buf, count, |i| {
+            let (level, ts, target, message) = record(i);
+            (level, Some(Plain(ts)), Some(Plain(target)), Plain(message))
+        });
+    }
+
+    fn paint<T: Field, U: Field, V: Field>(
+        self,
+        area: Rect,
+        buf: &mut Buffer,
+        count: usize,
+        mut record: impl FnMut(usize) -> (LogLevel, Option<T>, Option<U>, V),
+    ) {
         if area.is_empty() {
             return;
         }
         let LogStream {
-            records,
+            records: _,
             offset,
             palette,
             show_timestamp,
@@ -428,7 +489,7 @@ impl Widget for LogStream<'_> {
         // Base fills the content area so a background covers the whole pane
         // (including rows past the last record); columns layer on top.
         buf.set_style(inner, style);
-        if records.is_empty() {
+        if count == 0 {
             return;
         }
 
@@ -459,12 +520,16 @@ impl Widget for LogStream<'_> {
             }
         }
 
-        for (row, record) in records
-            .iter()
-            .skip(offset)
-            .take(inner.height as usize)
-            .enumerate()
-        {
+        let clip = inner.intersection(buf.area());
+        if clip.is_empty() {
+            return;
+        }
+        let first = usize::from(clip.y - inner.y);
+        let end = count
+            .saturating_sub(offset)
+            .min(first + usize::from(clip.height));
+        for row in first..end {
+            let (level, timestamp, target, message) = record(offset + row);
             let y = top.saturating_add(row as u16);
             let mut x = left;
 
@@ -473,8 +538,8 @@ impl Widget for LogStream<'_> {
             if ts_cols > 0 {
                 let col_end = x.saturating_add(timestamp_width).min(right);
                 let ts_base = style.patch(timestamp_style);
-                let drawn = match &record.timestamp {
-                    Some(line) => stamp_line(buf, line, ts_base, x, y, col_end),
+                let drawn = match timestamp {
+                    Some(line) => line.paint(buf, ts_base, x, y, col_end),
                     None => x,
                 };
                 pad_blank(buf, ts_base, drawn, y, col_end);
@@ -482,9 +547,9 @@ impl Widget for LogStream<'_> {
             }
 
             // The level tag, bold in the palette colour, over the base.
-            let tag = record.level.tag();
+            let tag = level.tag();
             let tag_style = style
-                .patch(Style::new().fg(palette.color(record.level)))
+                .patch(Style::new().fg(palette.color(level)))
                 .patch(Style::new().add_modifier(rstui_core::Modifier::BOLD));
             let mut tx = x;
             for ch in tag.chars() {
@@ -504,8 +569,8 @@ impl Widget for LogStream<'_> {
                 let col_start = sep_end;
                 let col_end = col_start.saturating_add(target_width).min(right);
                 let tg_base = style.patch(target_style);
-                let drawn = match &record.target {
-                    Some(line) => stamp_line(buf, line, tg_base, col_start, y, col_end),
+                let drawn = match target {
+                    Some(line) => line.paint(buf, tg_base, col_start, y, col_end),
                     None => col_start,
                 };
                 pad_blank(buf, tg_base, drawn, y, col_end);
@@ -517,7 +582,7 @@ impl Widget for LogStream<'_> {
             let sep_end = x.saturating_add(1).min(right);
             pad_blank(buf, style, x, y, sep_end);
             let msg_base = style.patch(message_style);
-            stamp_line(buf, &record.message, msg_base, sep_end, y, right);
+            message.paint(buf, msg_base, sep_end, y, right);
         }
     }
 }
@@ -540,6 +605,44 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn generated_rows_are_windowed_and_match_prepared_cells() {
+        let base = 500_000;
+        let area = Rect::new(4, 2, 120, 8);
+        let clip = Rect::new(8, 4, 100, 3);
+        let mut generated = Buffer::empty(clip);
+        let mut prepared = Buffer::empty(clip);
+        let indexes = base + 2..base + 5;
+        let mut calls = Vec::new();
+        LogStream::new(&[])
+            .offset(base)
+            .render_rows(area, &mut generated, 1_000_000, |i| {
+                calls.push(i);
+                (
+                    LogLevel::Warn,
+                    "12:34:56",
+                    "cache",
+                    rstui_core::format_inline!("update {i}"),
+                )
+            });
+        assert_eq!(calls, indexes.collect::<Vec<_>>());
+        let records: Vec<_> = (base..base + 8)
+            .map(|i| {
+                LogRecord::new(LogLevel::Warn, format!("update {i}"))
+                    .timestamp("12:34:56")
+                    .target("cache")
+            })
+            .collect();
+        LogStream::new(&records).render(area, &mut prepared);
+        assert_eq!(generated, prepared);
+        LogStream::new(&[]).offset(usize::MAX).render_rows(
+            area,
+            &mut generated,
+            1_000_000,
+            |_| -> (_, &str, &str, &str) { unreachable!() },
+        );
     }
 
     #[test]

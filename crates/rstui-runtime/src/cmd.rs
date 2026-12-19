@@ -98,13 +98,22 @@ impl<M> Effects<M> {
         }
     }
 
-    /// Normalizes a flat `Vec` of effects to the tightest representation, so
-    /// `len`/`is_empty` and the Debug shape stay identical to the old `Vec`.
-    fn from_vec(mut v: Vec<Effect<M>>) -> Self {
-        match v.len() {
-            0 => Self::Zero,
-            1 => Self::One(v.pop().expect("len == 1")),
-            _ => Self::Many(v),
+    fn append(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Zero, effects) | (effects, Self::Zero) => effects,
+            (Self::One(a), Self::One(b)) => Self::Many(vec![a, b]),
+            (Self::One(effect), Self::Many(mut tail)) => {
+                tail.insert(0, effect);
+                Self::Many(tail)
+            }
+            (Self::Many(mut head), Self::One(effect)) => {
+                head.push(effect);
+                Self::Many(head)
+            }
+            (Self::Many(mut head), Self::Many(mut tail)) => {
+                head.append(&mut tail);
+                Self::Many(head)
+            }
         }
     }
 }
@@ -143,6 +152,15 @@ impl<M> fmt::Debug for Effects<M> {
 /// [`run_threaded`](crate::run_threaded) (off-loop); the headless
 /// [`Harness`](crate::Harness) is always inline so tests stay deterministic.
 pub(crate) trait CommandExecutor<M> {
+    /// Schedule due work and report the next result check. The threaded
+    /// executor polls continuously. A pool can sleep while it is idle.
+    fn poll_delay(&mut self) -> Option<Duration> {
+        Some(crate::FRAME_BUDGET)
+    }
+
+    /// The event loop consumed one off-loop result.
+    fn received(&mut self) {}
+
     /// Realize a [`perform`](Cmd::perform). Return `Some(message)` to fold it
     /// **now** (inline); return `None` to take ownership of the work and
     /// deliver its message to the loop later (off-loop).
@@ -308,17 +326,10 @@ impl<M> Cmd<M> {
     where
         I: IntoIterator<Item = Cmd<M>>,
     {
-        let mut flat: Vec<Effect<M>> = Vec::new();
-        for cmd in commands {
-            match cmd.effects {
-                Effects::Zero => {}
-                Effects::One(e) => flat.push(e),
-                Effects::Many(mut v) => flat.append(&mut v),
-            }
-        }
-        Self {
-            effects: Effects::from_vec(flat),
-        }
+        let effects = commands
+            .into_iter()
+            .fold(Effects::Zero, |effects, cmd| effects.append(cmd.effects));
+        Self { effects }
     }
 
     /// The number of effects this command will perform.

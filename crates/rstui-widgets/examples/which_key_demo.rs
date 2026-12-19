@@ -37,7 +37,7 @@ fn main() {
     terminal
         .draw(|frame| {
             // Busy background the opaque popup must not let bleed through.
-            let bg = Paragraph::new(
+            let bg = Paragraph::plain(
                 "the app keeps rendering underneath; the which-key popup \
                  clears its own region and sits just above the footer.",
             )
@@ -50,7 +50,7 @@ fn main() {
                     .block(
                         Block::bordered()
                             .border_type(BorderType::Rounded)
-                            .title(" ⟨leader⟩ "),
+                            .title_str(" ⟨leader⟩ "),
                     )
                     .max_height(8)
                     .style(Style::new().bg(Color::Rgb(20, 22, 30)))

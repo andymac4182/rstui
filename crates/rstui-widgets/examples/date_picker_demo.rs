@@ -28,13 +28,13 @@ fn main() {
     terminal
         .draw(|frame| {
             // The form the open panel drops over (must not bleed through).
-            let form = Paragraph::new(
+            let form = Paragraph::plain(
                 "Name:  Ada Lovelace\nDate:\nGuests: 2\n\n\
                  // the panel clears its own region before drawing.",
             )
             .wrap(Wrap { trim: true })
             .style(Style::new().fg(Color::DarkGray))
-            .block(Block::bordered().title("Booking"));
+            .block(Block::bordered().title_str("Booking"));
             frame.render_widget(form, frame.area());
 
             // A one-row date field on the "Date:" line; the open calendar
@@ -45,7 +45,7 @@ fn main() {
                 Constraint::Length(1),
                 Constraint::Min(0),
             ])
-            .split(inner);
+            .areas::<3>(inner);
             let [_label, field] =
                 Layout::horizontal([Constraint::Length(7), Constraint::Min(0)]).areas(rows[1]);
 

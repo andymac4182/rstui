@@ -45,7 +45,7 @@ fn main() {
             let gutter = LineNumberGutter::new(41, code.len())
                 .signs(&signs)
                 .row_styles(&row_styles)
-                .block(Block::bordered().title("review"))
+                .block(Block::bordered().title_str("review"))
                 .style(Style::new().fg(Color::DarkGray));
 
             // The Block::inner composition seam: compute, draw, fill content.

@@ -100,7 +100,7 @@
 //! ```
 
 use crate::buffer::Buffer;
-use crate::geometry::Position;
+use crate::geometry::{Position, Rect};
 
 /// A text selection over content-buffer coordinates, caller-owned.
 ///
@@ -272,6 +272,49 @@ pub struct SelectionSpan {
 }
 
 impl SelectionSpan {
+    /// Selected row spans in absolute coordinates clipped to an opaque panel.
+    ///
+    /// Each range is half-open and can be passed to [`Buffer::row_slice_mut`].
+    /// A covered line with no selected columns has an empty range so that
+    /// copying preserves empty lines. An empty panel yields no rows.
+    pub fn rows(self, panel: Rect) -> impl Iterator<Item = (u16, core::ops::Range<u16>)> {
+        let Self { start, end } = self;
+        let first = start.y.max(panel.top());
+        let bottom = if panel.is_empty() {
+            first
+        } else {
+            end.y.saturating_add(1).min(panel.bottom())
+        };
+        (first..bottom).map(move |y| {
+            let left = if y == start.y {
+                start.x.clamp(panel.left(), panel.right())
+            } else {
+                panel.left()
+            };
+            let right = if y == end.y {
+                end.x.saturating_add(1).clamp(left, panel.right())
+            } else {
+                panel.right()
+            };
+            (y, left..right)
+        })
+    }
+
+    /// Overwrite `out` with the [`selected_text`] inside `panel`, reusing its
+    /// allocation. Neither a panel-sized sub-buffer nor a row string is needed.
+    pub fn copy_into(self, content: &Buffer, panel: Rect, out: &mut String) {
+        out.clear();
+        for (i, (y, range)) in self.rows(content.area().intersection(panel)).enumerate() {
+            if i != 0 {
+                out.push('\n');
+            }
+            let cells = content.row_slice(y, range);
+            if let Some(last) = cells.iter().rposition(|cell| cell.symbol != ' ') {
+                out.extend(cells[..=last].iter().map(|cell| cell.symbol));
+            }
+        }
+    }
+
     /// Row-major-terminal-stream membership — identical semantics to
     /// [`Selection::contains`], with the ordered endpoints already resolved.
     #[must_use]
@@ -311,49 +354,9 @@ impl SelectionSpan {
 /// row-joining newlines); no input panics.
 #[must_use]
 pub fn selected_text(content: &Buffer, sel: &Selection) -> String {
-    let area = content.area();
-    let Some((start, end)) = sel.ordered() else {
-        return String::new();
-    };
-    if area.is_empty() {
-        return String::new();
-    }
-
-    // Reconcile the selection against the buffer: only rows/columns that
-    // actually exist in `content` can be copied (last valid index = edge-1,
-    // since `right`/`bottom` are exclusive).
-    let last_col = area.right().saturating_sub(1);
-    let last_row = area.bottom().saturating_sub(1);
-    let first_row = start.y.max(area.top());
-    let final_row = end.y.min(last_row);
-    if first_row > final_row {
-        return String::new();
-    }
-
     let mut out = String::new();
-    let mut row = String::new();
-    for y in first_row..=final_row {
-        // Per-row column span from the stream semantics, then clipped to the
-        // buffer. The bounds are derived from the *true* start/end rows, not
-        // the clamped ones, so a selection beginning above the buffer still
-        // treats the first visible row as a full intermediate row.
-        let row_lo = if y == start.y { start.x } else { area.left() };
-        let row_hi = if y == end.y { end.x } else { last_col };
-        let col_lo = row_lo.max(area.left());
-        let col_hi = row_hi.min(last_col);
-
-        row.clear();
-        if col_lo <= col_hi {
-            for x in col_lo..=col_hi {
-                if let Some(cell) = content.get(Position::new(x, y)) {
-                    row.push(cell.symbol);
-                }
-            }
-        }
-        if y != first_row {
-            out.push('\n');
-        }
-        out.push_str(row.trim_end_matches(' '));
+    if let Some(span) = sel.span() {
+        span.copy_into(content, content.area(), &mut out);
     }
     out
 }
@@ -361,7 +364,6 @@ pub fn selected_text(content: &Buffer, sel: &Selection) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::Rect;
     use crate::style::Style;
 
     fn buf_of(lines: &[&str]) -> Buffer {
@@ -371,6 +373,34 @@ mod tests {
             b.set_str(Position::new(0, y as u16), line, Style::new());
         }
         b
+    }
+
+    #[test]
+    fn panel_copy_and_highlight_match_cell_membership() {
+        let buf = buf_of(&["|甲é   |", "|   xx|", "|     |", "|end  |"]);
+        let panel = Rect::new(1, 0, 5, 4);
+        let mut out = String::with_capacity(64);
+        let mut s = Selection::new();
+        s.start(Position::new(6, 3));
+        s.extend(Position::new(0, 0));
+        let span = s.span().unwrap();
+        span.copy_into(&buf, panel, &mut out);
+        assert_eq!(out, "甲é\n   xx\n\nend");
+        assert_eq!(out.capacity(), 64);
+        span.copy_into(&buf, Rect::ZERO, &mut out);
+        assert!(out.is_empty());
+        for a in buf.area().positions() {
+            for b in buf.area().positions() {
+                s.start(a);
+                s.extend(b);
+                let projected = s
+                    .span()
+                    .unwrap()
+                    .rows(panel)
+                    .flat_map(|(y, xs)| xs.map(move |x| Position::new(x, y)));
+                assert!(projected.eq(panel.positions().filter(|&p| s.contains(p))));
+            }
+        }
     }
 
     #[test]

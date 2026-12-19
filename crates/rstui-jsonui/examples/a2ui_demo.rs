@@ -21,7 +21,7 @@
 
 use rstui_core::{Modifier, MouseButton, MouseEvent, MouseEventKind, Position, Span, Style};
 use rstui_jsonui::a2ui::{A2uiClientAction, A2uiSurface};
-use rstui_jsonui::tree::HitMap;
+use rstui_jsonui::tree::{HitMap, UiNode};
 use rstui_runtime::{App, Cmd, Event, Frame, Harness};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -55,10 +55,18 @@ enum Msg {
 /// immediate-mode accessor pattern).
 struct Demo {
     surface: A2uiSurface,
+    preview: UiNode,
     hits: RefCell<HitMap>,
     /// The last client→server action the reducer produced (so the
     /// snapshot can show the resolved wire message).
     last_action: Option<String>,
+}
+
+impl Demo {
+    fn refresh(&mut self) {
+        self.preview = self.surface.project();
+        self.hits.get_mut().prepare(&self.preview);
+    }
 }
 
 impl App for Demo {
@@ -85,6 +93,7 @@ impl App for Demo {
         match message {
             Msg::StreamReceived => {
                 self.surface.apply_stream(STREAM);
+                self.refresh();
             }
             Msg::ClickAt(position) => {
                 let target = self.hits.borrow().at(position).map(str::to_owned);
@@ -93,6 +102,7 @@ impl App for Demo {
                         Some(A2uiClientAction::SetData { pointer, value }) => {
                             // Two-way input: the reducer writes back.
                             self.surface.model_mut().set(&pointer, value);
+                            self.refresh();
                         }
                         Some(action @ A2uiClientAction::Event { .. }) => {
                             // The reducer would send this to the agent.
@@ -118,10 +128,9 @@ impl App for Demo {
         let area = frame.area();
         let mut hits = self.hits.borrow_mut();
         hits.clear();
-        let node = self.surface.project();
         // Reserve the bottom line for the resolved-action readout.
         let body = rstui_core::Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1));
-        node.render(body, frame.buffer_mut(), &mut hits);
+        self.preview.render(body, frame.buffer_mut(), &mut hits);
 
         let footer = rstui_core::Rect::new(
             area.x,
@@ -131,15 +140,16 @@ impl App for Demo {
         );
         let status = self
             .last_action
-            .clone()
-            .unwrap_or_else(|| "click the primary button or the checkbox".to_owned());
-        rstui_core::Widget::render(
-            rstui_widgets::Paragraph::new(rstui_core::Line::from(Span::styled(
+            .as_deref()
+            .unwrap_or("click the primary button or the checkbox");
+        rstui_core::Line::render_spans(
+            &[Span::styled(
                 status,
                 Style::new().add_modifier(Modifier::DIM),
-            ))),
+            )],
             footer,
             frame.buffer_mut(),
+            Style::new(),
         );
     }
 }
@@ -153,6 +163,7 @@ fn main() {
     let mut harness = Harness::new(
         Demo {
             surface: A2uiSurface::new(),
+            preview: UiNode::default(),
             hits: RefCell::new(HitMap::new()),
             last_action: None,
         },

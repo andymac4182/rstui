@@ -247,6 +247,22 @@ impl<'a> CommandPalette<'a> {
 
 impl Widget for CommandPalette<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        let results = self.results;
+        self.render_lines(area, buf, results.iter());
+    }
+}
+
+impl CommandPalette<'_> {
+    /// Draw borrowed matches instead of the stored results. This lets a
+    /// search return indices into a long-lived catalog without rebuilding or
+    /// cloning any labels. Highlight and offset are relative to the matches.
+    /// Only the prefix up to the end of the visible window is requested.
+    pub fn render_lines<'a>(
+        self,
+        area: Rect,
+        buf: &mut Buffer,
+        lines: impl Iterator<Item = &'a Line<'a>>,
+    ) {
         if area.is_empty() {
             return;
         }
@@ -302,29 +318,12 @@ impl Widget for CommandPalette<'_> {
             inner.width,
             inner.height.saturating_sub(1),
         );
-        // CP-1: feed `List` only the window it will show. It renders
-        // `results[offset, offset + results_rect.height)` as a pure
-        // projection of `(results, selected, offset)` (no `len()`-derived
-        // state and no block here, so its inner is exactly `results_rect`),
-        // so the windowed slice + zero offset + rebased highlight is
-        // byte-identical (the offset/highlight snapshot tests gate-enforce
-        // it) while a huge match set clones only the ~visible rows.
-        let h = results_rect.height as usize;
-        let start = self.offset.min(self.results.len());
-        let end = self.offset.saturating_add(h).min(self.results.len());
-        let rows = self.results[start..end]
-            .iter()
-            .map(|line| crate::list::ListRow {
-                style: line.style,
-                label: Some(line.spans.as_slice()),
-                ..Default::default()
-            });
         List::default()
-            .selected(self.highlight.checked_sub(start))
-            .offset(0)
+            .selected(Some(self.highlight))
+            .offset(self.offset)
             .style(self.style)
             .highlight_style(self.highlight_style)
-            .render_rows(results_rect, buf, rows);
+            .render_lines(results_rect, buf, lines);
     }
 }
 
@@ -447,6 +446,25 @@ mod tests {
             assert_eq!(buf.get(Position::new(x, 2)).unwrap().bg, Color::Blue);
         }
         assert_eq!(buf.get(Position::new(0, 1)).unwrap().bg, Color::Reset);
+    }
+
+    #[test]
+    fn borrowed_matches_are_windowed_and_keep_their_style_and_highlight() {
+        let query = TextEdit::new();
+        let catalog = [Line::raw("one"), Line::raw("two"), Line::raw("three")];
+        let matches = [catalog[2].clone(), catalog[0].clone(), catalog[1].clone()];
+        let area = Rect::new(0, 0, 30, 4);
+        let mut expected = Buffer::empty(area);
+        let mut actual = Buffer::empty(area);
+        let palette = CommandPalette::new(&query, &matches)
+            .offset(1)
+            .highlight(1)
+            .highlight_style(Style::new().bg(rstui_core::Color::Blue));
+        palette.clone().render(area, &mut expected);
+        let mut ids = [2, 0, 1].into_iter();
+        palette.render_lines(area, &mut actual, ids.by_ref().map(|i| &catalog[i]));
+        assert_eq!(actual.cells(), expected.cells());
+        assert_eq!(ids.next(), Some(1));
     }
 
     #[test]

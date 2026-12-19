@@ -18,14 +18,12 @@ fn main() {
     let mut terminal = Terminal::new(TestBackend::new(44, 10)).expect("TestBackend is infallible");
 
     // The per-category values an app's model would own.
-    let by_lang = || {
-        [
-            Bar::new(42, "Rust"),
-            Bar::new(30, "Go"),
-            Bar::new(17, "TS"),
-            Bar::new(9, "Sh"),
-        ]
-    };
+    let by_lang = [
+        Bar::new(42, "Rust"),
+        Bar::new(30, "Go"),
+        Bar::new(17, "TS"),
+        Bar::new(9, "Sh"),
+    ];
 
     terminal
         .draw(|frame| {
@@ -34,23 +32,23 @@ fn main() {
 
             // Vertical bars with labels on the bottom row, auto-scaled.
             frame.render_widget(
-                BarChart::new(by_lang())
+                BarChart::from_slice(&by_lang)
                     .bar_width(3)
                     .bar_gap(1)
                     .bar_style(Style::new().fg(Color::Magenta))
-                    .block(Block::bordered().title("commits")),
+                    .block(Block::bordered().title_str("commits")),
                 vert,
             );
 
             // Horizontal bars with a left label column, capped so the boundary
             // lands mid-cell and renders a partial eighth-block glyph.
             frame.render_widget(
-                BarChart::new(by_lang())
+                BarChart::from_slice(&by_lang)
                     .direction(BarChartDirection::Horizontal)
                     .max(Some(50))
                     .bar_gap(0)
                     .bar_style(Style::new().fg(Color::Blue))
-                    .block(Block::bordered().title("share /50")),
+                    .block(Block::bordered().title_str("share /50")),
                 horiz,
             );
         })

@@ -40,7 +40,7 @@ fn main() {
             let modal = Modal::new()
                 .width(Constraint::Percentage(95))
                 .height(Constraint::Percentage(95))
-                .block(Block::bordered().title("New event"));
+                .block(Block::bordered().title_str("New event"));
             let inner = modal.inner(area);
             let editor = EventEditor::new()
                 .title("New event")

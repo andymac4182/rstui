@@ -176,7 +176,7 @@ pub enum TreeGuides {
 /// ```
 #[derive(Debug, Default, Clone)]
 pub struct Tree<'a> {
-    items: Vec<TreeItem<'a>>,
+    items: crate::widget_data::Items<'a, TreeItem<'a>>,
     block: Option<Block<'a>>,
     style: Style,
     highlight_style: Style,
@@ -198,7 +198,17 @@ impl<'a> Tree<'a> {
         T: Into<TreeItem<'a>>,
     {
         Self {
-            items: items.into_iter().map(Into::into).collect(),
+            items: crate::widget_data::Items::Owned(items.into_iter().map(Into::into).collect()),
+            indent: 2,
+            ..Self::default()
+        }
+    }
+
+    /// Borrows a flattened view of the expanded rows.
+    #[must_use]
+    pub fn from_slice(items: &'a [TreeItem<'a>]) -> Self {
+        Self {
+            items: crate::widget_data::Items::Borrowed(items),
             indent: 2,
             ..Self::default()
         }
@@ -306,12 +316,13 @@ impl<'a> Tree<'a> {
 
 impl Widget for Tree<'_> {
     fn render(mut self, area: Rect, buf: &mut Buffer) {
-        let rows = std::mem::take(&mut self.items).into_iter().map(|item| {
+        let items = std::mem::take(&mut self.items);
+        let rows = items.iter().map(|item| {
             (
                 item.depth,
                 item.has_children.then_some(item.expanded),
                 item.label.style,
-                item.label.spans,
+                item.label.spans.as_slice(),
             )
         });
         self.draw_rows(area, buf, rows);

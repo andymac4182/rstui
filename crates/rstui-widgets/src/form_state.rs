@@ -1,0 +1,514 @@
+//! Validation and submission for caller-owned, typed form data.
+//!
+//! ```
+//! use rstui_widgets::FormState;
+//! let mut fields = FormState::new();
+//! fields.register(1, "Email");
+//! fields.changed(1, true);
+//! let job = fields.start_validation(1).unwrap();
+//! // Carry job in a worker response. A later edit invalidates this response.
+//! fields.finish_validation(&job, Err("Email is already used".into()));
+//! assert!(fields.begin_submit().is_err());
+//! assert_eq!(fields.first_error(), Some(1));
+//! ```
+
+use crate::Paragraph;
+use rstui_core::{Alignment, Buffer, Color, Modifier, Position, Rect, Style, Widget};
+use std::{fmt, sync::Arc};
+
+/// State of a field. Keep the actual typed value in your model.
+#[derive(Debug)]
+pub struct FieldMeta {
+    id: u64,
+    label: String,
+    group: Option<u64>,
+    touched: bool,
+    dirty: bool,
+    error: Option<String>,
+    validating: Option<Arc<()>>,
+    needs_validation: bool,
+    requires_check: bool,
+}
+impl FieldMeta {
+    /// Stable field ID independent of its current position.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    /// Accessible display name used by [`ErrorSummary`].
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+    /// Optional group identifier, for example a repeatable row ID.
+    #[must_use]
+    pub fn group(&self) -> Option<u64> {
+        self.group
+    }
+    /// The field has been blurred or submission attempted.
+    #[must_use]
+    pub fn touched(&self) -> bool {
+        self.touched
+    }
+    /// The caller reports a difference from the last saved value.
+    #[must_use]
+    pub fn dirty(&self) -> bool {
+        self.dirty
+    }
+    /// A validation response is pending.
+    #[must_use]
+    pub fn validating(&self) -> bool {
+        self.validating.is_some()
+    }
+    /// Validation was requested or a previously checked value changed.
+    #[must_use]
+    pub fn needs_validation(&self) -> bool {
+        self.needs_validation
+    }
+    /// Most recent accepted validation failure.
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+    fn invalidate(&mut self) {
+        self.validating = None;
+        self.error = None;
+        self.needs_validation = self.requires_check;
+    }
+    fn checked(&mut self, result: Result<(), String>) {
+        self.requires_check = true;
+        self.validating = None;
+        self.needs_validation = false;
+        self.error = result.err();
+    }
+}
+
+/// Carry the validation ticket across an async request or a worker command.
+#[derive(Debug, Clone)]
+pub struct Validation {
+    field: u64,
+    identity: Arc<()>,
+}
+impl Validation {
+    /// Field being checked.
+    #[must_use]
+    pub fn field(&self) -> u64 {
+        self.field
+    }
+}
+
+/// Corresponds to a single accepted submission.
+#[derive(Debug, Clone)]
+pub struct Submission(Arc<()>);
+
+/// Why an attempted submission did not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitBlocked {
+    /// Save already in progress.
+    Busy,
+    /// The field needs a check or its result has not arrived.
+    Pending(u64),
+    /// An accepted field error is present.
+    Invalid(u64),
+}
+impl fmt::Display for SubmitBlocked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Busy => f.write_str("already submitting"),
+            Self::Pending(id) => write!(f, "field {id} needs validation"),
+            Self::Invalid(id) => write!(f, "field {id} has an error"),
+        }
+    }
+}
+impl std::error::Error for SubmitBlocked {}
+
+/// Ordered fields, linked validation and a single pending submission.
+/// IDs must be unique. Reordering fields preserves focus targets and
+/// validation identities. Removing and recreating a field invalidates old jobs.
+#[derive(Debug, Default)]
+pub struct FormState {
+    fields: Vec<FieldMeta>,
+    links: Vec<(u64, u64)>,
+    submitting: Option<Submission>,
+    edited_during_save: bool,
+    structure_dirty: bool,
+    submit_error: Option<String>,
+}
+
+impl FormState {
+    /// Start with an empty schema.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Register an optional field. Use [`Self::require_validation`] for
+    /// required checks before the first submission.
+    pub fn register(&mut self, id: u64, label: impl Into<String>) -> bool {
+        if self.field(id).is_some() {
+            return false;
+        }
+        self.fields.push(FieldMeta {
+            id,
+            label: label.into(),
+            group: None,
+            touched: false,
+            dirty: false,
+            error: None,
+            validating: None,
+            needs_validation: false,
+            requires_check: false,
+        });
+        self.was_edited();
+        true
+    }
+    /// Add a field to a repeatable group. Unlike initial registration,
+    /// this is a structural edit to the form.
+    pub fn append(&mut self, group: u64, id: u64, label: impl Into<String>) -> bool {
+        if !self.register(id, label) {
+            return false;
+        }
+        self.fields.last_mut().expect("registered").group = Some(group);
+        self.structure_dirty = true;
+        true
+    }
+    /// Current display order.
+    #[must_use]
+    pub fn fields(&self) -> &[FieldMeta] {
+        &self.fields
+    }
+    /// All fields in one repeatable group.
+    pub fn group(&self, id: u64) -> impl Iterator<Item = &FieldMeta> {
+        self.fields.iter().filter(move |f| f.group == Some(id))
+    }
+    /// Look up metadata by stable identity.
+    #[must_use]
+    pub fn field(&self, id: u64) -> Option<&FieldMeta> {
+        self.fields.iter().find(|f| f.id == id)
+    }
+    fn field_mut(&mut self, id: u64) -> Option<&mut FieldMeta> {
+        self.fields.iter_mut().find(|f| f.id == id)
+    }
+    fn was_edited(&mut self) {
+        self.edited_during_save |= self.submitting.is_some();
+        self.submit_error = None;
+    }
+    /// Move one field in display order. Links and tickets are preserved.
+    pub fn move_to(&mut self, id: u64, position: usize) -> bool {
+        let Some(i) = self.fields.iter().position(|f| f.id == id) else {
+            return false;
+        };
+        let pos = position.min(self.fields.len() - 1);
+        if pos == i {
+            return false;
+        }
+        let field = self.fields.remove(i);
+        self.fields.insert(pos, field);
+        self.was_edited();
+        self.structure_dirty = true;
+        true
+    }
+    /// Remove a field, invalidate dependents and drop its links.
+    pub fn remove(&mut self, id: u64) -> bool {
+        let Some(i) = self.fields.iter().position(|f| f.id == id) else {
+            return false;
+        };
+        self.fields.remove(i);
+        self.invalidate_linked(id);
+        self.links.retain(|&(a, b)| a != id && b != id);
+        self.structure_dirty = true;
+        self.was_edited();
+        true
+    }
+    /// Mark a field as requiring validation after any change.
+    pub fn require_validation(&mut self, id: u64) -> bool {
+        let Some(f) = self.field_mut(id) else {
+            return false;
+        };
+        f.requires_check = true;
+        f.invalidate();
+        true
+    }
+    /// When `input` changes, require a fresh check of `dependent`.
+    pub fn link(&mut self, input: u64, dependent: u64) -> bool {
+        if input == dependent
+            || self.field(input).is_none()
+            || self.links.contains(&(input, dependent))
+            || !self.require_validation(dependent)
+        {
+            return false;
+        }
+        self.links.push((input, dependent));
+        true
+    }
+    fn invalidate_linked(&mut self, input: u64) {
+        for &(source, dependent) in &self.links {
+            if source == input {
+                if let Some(f) = self.fields.iter_mut().find(|f| f.id == dependent) {
+                    f.invalidate()
+                }
+            }
+        }
+    }
+    /// Record a value edit. Pass whether it differs from the saved value.
+    /// This invalidates outstanding checks for this field and its direct dependents.
+    pub fn changed(&mut self, id: u64, dirty: bool) -> bool {
+        let Some(f) = self.field_mut(id) else {
+            return false;
+        };
+        f.dirty = dirty;
+        f.invalidate();
+        self.invalidate_linked(id);
+        self.was_edited();
+        true
+    }
+    /// Reveal feedback after leaving a field.
+    pub fn touch(&mut self, id: u64) {
+        if let Some(f) = self.field_mut(id) {
+            f.touched = true
+        }
+    }
+    /// Apply synchronous validation, superseding any earlier job.
+    pub fn validate(&mut self, id: u64, result: Result<(), String>) -> bool {
+        let Some(f) = self.field_mut(id) else {
+            return false;
+        };
+        f.checked(result);
+        true
+    }
+    /// Start a new check for this version of the field.
+    pub fn start_validation(&mut self, id: u64) -> Option<Validation> {
+        let f = self.field_mut(id)?;
+        let identity = Arc::new(());
+        f.requires_check = true;
+        f.needs_validation = true;
+        f.validating = Some(identity.clone());
+        f.error = None;
+        Some(Validation {
+            field: id,
+            identity,
+        })
+    }
+    /// Ignore stale, duplicated and removed-field responses.
+    pub fn finish_validation(&mut self, job: &Validation, result: Result<(), String>) -> bool {
+        let Some(f) = self.field_mut(job.field) else {
+            return false;
+        };
+        if !f
+            .validating
+            .as_ref()
+            .is_some_and(|token| Arc::ptr_eq(token, &job.identity))
+        {
+            return false;
+        }
+        f.checked(result);
+        true
+    }
+    /// First failing ID in the current order, suitable for focus routing.
+    #[must_use]
+    pub fn first_error(&self) -> Option<u64> {
+        self.fields.iter().find(|f| f.error.is_some()).map(|f| f.id)
+    }
+    /// Whether a value or the order of the form differs from its saved state.
+    #[must_use]
+    pub fn dirty(&self) -> bool {
+        self.structure_dirty || self.fields.iter().any(|f| f.dirty)
+    }
+    /// Whether a submission is in flight.
+    #[must_use]
+    pub fn submitting(&self) -> bool {
+        self.submitting.is_some()
+    }
+    /// Last accepted save error.
+    #[must_use]
+    pub fn submit_error(&self) -> Option<&str> {
+        self.submit_error.as_deref()
+    }
+    /// Reveal all feedback. Reject pending or invalid input and concurrent saves.
+    pub fn begin_submit(&mut self) -> Result<Submission, SubmitBlocked> {
+        if self.submitting() {
+            return Err(SubmitBlocked::Busy);
+        }
+        for f in &mut self.fields {
+            f.touched = true
+        }
+        if let Some(id) = self.first_error() {
+            return Err(SubmitBlocked::Invalid(id));
+        }
+        if let Some(f) = self.fields.iter().find(|f| f.needs_validation) {
+            return Err(SubmitBlocked::Pending(f.id));
+        }
+        let ticket = Submission(Arc::new(()));
+        self.submitting = Some(ticket.clone());
+        self.edited_during_save = false;
+        self.submit_error = None;
+        Ok(ticket)
+    }
+    /// Accept a write result once. Edits made during the write stay dirty.
+    pub fn finish_submit(&mut self, job: &Submission, result: Result<(), String>) -> bool {
+        if !self
+            .submitting
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(&s.0, &job.0))
+        {
+            return false;
+        }
+        self.submitting = None;
+        self.submit_error = result.err();
+        if self.submit_error.is_none() && !self.edited_during_save {
+            self.mark_clean();
+        }
+        true
+    }
+    /// Establish the current values and structure as the saved baseline.
+    pub fn mark_clean(&mut self) {
+        self.structure_dirty = false;
+        self.submit_error = None;
+        for f in &mut self.fields {
+            f.dirty = false;
+        }
+    }
+}
+
+/// Inline error, checking state or normal hint on one row.
+#[derive(Debug, Clone, Copy)]
+pub struct FieldFeedback<'a> {
+    field: &'a FieldMeta,
+    hint: &'a str,
+}
+impl<'a> FieldFeedback<'a> {
+    /// Errors become visible after touch or an attempted submission.
+    #[must_use]
+    pub fn new(field: &'a FieldMeta) -> Self {
+        Self { field, hint: "" }
+    }
+    /// Ordinary help text when no validation message is visible.
+    #[must_use]
+    pub fn hint(mut self, text: &'a str) -> Self {
+        self.hint = text;
+        self
+    }
+}
+impl Widget for FieldFeedback<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let text = if self.field.validating() {
+            ("Checking…", Style::new().fg(Color::Yellow))
+        } else if let Some(error) = self.field.error().filter(|_| self.field.touched()) {
+            (error, Style::new().fg(Color::Red))
+        } else {
+            (self.hint, Style::new().add_modifier(Modifier::DIM))
+        };
+        Paragraph::render_runs(std::iter::once(text), Alignment::Left, None, area, buf);
+    }
+}
+
+/// Focusable list of accepted field errors in current form order.
+#[derive(Debug, Clone, Copy)]
+pub struct ErrorSummary<'a> {
+    form: &'a FormState,
+    offset: usize,
+    active: Option<u64>,
+}
+impl<'a> ErrorSummary<'a> {
+    /// List errors including untouched fields, for example after submission.
+    #[must_use]
+    pub fn new(form: &'a FormState) -> Self {
+        Self {
+            form,
+            offset: 0,
+            active: None,
+        }
+    }
+    /// Set the first displayed error index and active field ID.
+    #[must_use]
+    pub fn window(mut self, offset: usize, active: Option<u64>) -> Self {
+        self.offset = offset;
+        self.active = active;
+        self
+    }
+    fn entries(self) -> impl Iterator<Item = (&'a FieldMeta, &'a str)> {
+        self.form
+            .fields
+            .iter()
+            .filter_map(|f| Some((f, f.error()?)))
+            .skip(self.offset)
+    }
+    /// Route the chosen error to its field by stable ID.
+    #[must_use]
+    pub fn hit(self, area: Rect, pos: Position) -> Option<u64> {
+        if !area.contains(pos) {
+            return None;
+        }
+        Some(self.entries().nth(usize::from(pos.y - area.y))?.0.id)
+    }
+}
+impl Widget for ErrorSummary<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        for (y, (field, error)) in (area.y..area.bottom()).zip(self.entries()) {
+            let mut style = Style::new().fg(Color::Red);
+            if self.active == Some(field.id) {
+                style = style.add_modifier(Modifier::REVERSED)
+            }
+            let label = style.add_modifier(Modifier::BOLD);
+            let rect = Rect::new(area.x, y, area.width, 1);
+            Paragraph::render_runs(
+                [(field.label(), label), ("  ", style), (error, style)].into_iter(),
+                Alignment::Left,
+                None,
+                rect,
+                buf,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cross_field_and_repeated_field_validation_follows_id() {
+        let mut f = FormState::new();
+        f.register(4, "Server");
+        f.append(2, 1, "User");
+        f.append(2, 2, "Role");
+        f.mark_clean();
+        assert!(f.link(1, 2));
+        assert!(matches!(f.begin_submit(), Err(SubmitBlocked::Pending(2))));
+        let old = f.start_validation(2).unwrap();
+        f.changed(1, true);
+        assert!(!f.finish_validation(&old, Ok(())));
+        let next = f.start_validation(2).unwrap();
+        f.move_to(2, 0);
+        assert!(f.finish_validation(&next, Err("Unavailable".into())));
+        assert_eq!(f.group(2).next().unwrap().id(), 2);
+        assert!(matches!(f.begin_submit(), Err(SubmitBlocked::Invalid(2))));
+        assert_eq!(
+            ErrorSummary::new(&f).hit(Rect::new(1, 1, 10, 3), Position::new(3, 1)),
+            Some(2)
+        );
+        let late = f.start_validation(2).unwrap();
+        assert!(f.remove(2));
+        f.register(2, "Different field");
+        assert!(!f.finish_validation(&late, Err("stale".into())));
+        assert_eq!(f.first_error(), None);
+    }
+
+    #[test]
+    fn edits_during_save_and_errors_cannot_clear_dirty_fields() {
+        let mut f = FormState::new();
+        f.register(1, "User");
+        f.changed(1, true);
+        let job = f.begin_submit().unwrap();
+        assert!(matches!(f.begin_submit(), Err(SubmitBlocked::Busy)));
+        f.changed(1, true);
+        assert!(f.finish_submit(&job, Ok(())));
+        assert!(f.dirty());
+        let newer = f.begin_submit().unwrap();
+        assert!(!f.finish_submit(&job, Ok(())));
+        assert!(f.finish_submit(&newer, Err("offline".into())));
+        assert_eq!(f.submit_error(), Some("offline"));
+        assert!(f.dirty());
+        let retry = f.begin_submit().unwrap();
+        assert!(f.finish_submit(&retry, Ok(())));
+        assert!(!f.dirty() && !f.submitting());
+    }
+}

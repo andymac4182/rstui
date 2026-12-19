@@ -69,7 +69,7 @@ rstui-acp-plugin-sdk = { path = "../rstui-acp-plugin-sdk", version = "0.0.1" }
 sacp = "11"
 # NOT a new dependency: `sacp` already pulls `agent-client-protocol-schema`
 # in transitively (pinned in Cargo.lock, re-exported as `sacp::schema`). It
-# is named here *only* to enable its `unstable` feature, which Cargo unifies
+# supplies the driver types and its `unstable` feature, which Cargo unifies
 # onto that one shared build — that gate is what makes ACP model selection
 # (`NewSessionResponse.models`), token `usage_update`, and session
 # resume/fork exist at all with sacp 11. Same 0.11 line sacp resolves, so

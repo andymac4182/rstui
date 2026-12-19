@@ -30,40 +30,43 @@ fn density(mu: f64, spread: f64) -> Vec<f64> {
 fn main() {
     let mut terminal = Terminal::new(TestBackend::new(64, 16)).expect("TestBackend is infallible");
 
+    let data1 = [
+        Violin::new("api", density(8.0, 3.0)).median(8.0),
+        Violin::new("db", density(13.0, 5.0)).median(13.0),
+        Violin::new("cache", density(4.0, 2.0)).median(4.0),
+    ];
+    let data2 = [
+        Violin::new("p50", density(9.0, 3.0)),
+        Violin::new("p99", density(15.0, 6.0)),
+    ];
+
     terminal
         .draw(|frame| {
             let [horiz, vert] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(22)])
                 .areas(frame.area());
 
             // Three services' latency densities, shared scale, median ticks.
-            let block = Block::bordered().title("latency density (ms)");
+            let block = Block::bordered().title_str("latency density (ms)");
             let inner = block.inner(horiz);
             frame.render_widget(block, horiz);
             frame.render_widget(
-                ViolinChart::new([
-                    Violin::new("api", density(8.0, 3.0)).median(8.0),
-                    Violin::new("db", density(13.0, 5.0)).median(13.0),
-                    Violin::new("cache", density(4.0, 2.0)).median(4.0),
-                ])
-                .bounds(Some([0.0, 23.0]))
-                .violin_style(Style::new().fg(Color::Cyan))
-                .median_style(Style::new().fg(Color::Yellow))
-                .label_style(Style::new().fg(Color::Gray)),
+                ViolinChart::from_slice(&data1)
+                    .bounds(Some([0.0, 23.0]))
+                    .violin_style(Style::new().fg(Color::Cyan))
+                    .median_style(Style::new().fg(Color::Yellow))
+                    .label_style(Style::new().fg(Color::Gray)),
                 inner,
             );
 
             // The same first profile, stood vertically.
-            let vblock = Block::bordered().title("vertical");
+            let vblock = Block::bordered().title_str("vertical");
             let vin = vblock.inner(vert);
             frame.render_widget(vblock, vert);
             frame.render_widget(
-                ViolinChart::new([
-                    Violin::new("p50", density(9.0, 3.0)),
-                    Violin::new("p99", density(15.0, 6.0)),
-                ])
-                .bounds(Some([0.0, 23.0]))
-                .orientation(ViolinOrientation::Vertical)
-                .violin_style(Style::new().fg(Color::Magenta)),
+                ViolinChart::from_slice(&data2)
+                    .bounds(Some([0.0, 23.0]))
+                    .orientation(ViolinOrientation::Vertical)
+                    .violin_style(Style::new().fg(Color::Magenta)),
                 vin,
             );
         })

@@ -185,9 +185,7 @@ pub(crate) enum Screen {
     /// The comprehensive `DataTable`: sort, filter, group, fast scroll,
     /// mouse hit-testing, and in-cell editing.
     DataGrid,
-    /// A 1,000,000 × 100 `DataTable` you can scroll — rows generated on
-    /// demand via `RowSource`, never materialized (the data-table
-    /// optimisation showcase).
+    /// A 1,000,000 × 100 virtual grid. Generate only visible cells.
     BigGrid,
     /// A chat / messenger client: channels, a bubble thread, a composer.
     Chat,
@@ -277,6 +275,18 @@ impl Screen {
     /// This screen's index into [`ALL`](Self::ALL).
     pub(crate) fn index(self) -> usize {
         Self::ALL.iter().position(|&s| s == self).unwrap_or(0)
+    }
+
+    /// A static screen can reuse its opaque panel on clock ticks. Live
+    /// series, streams and screens with their own fast paths keep painting.
+    pub(crate) fn cache_panel(self) -> bool {
+        use Screen::*;
+        match self {
+            Data | Feedback | Dashboard | Logs | Observability | Metrics | RichText | BigGrid
+            | A2ui | JsonRender => false,
+            Welcome | Forms | Navigation | Containers | Colour | DataGrid | Mail | Files | Ide
+            | Analytics | Player | Chat | Settings | Login | Board | Calendar | Traces => true,
+        }
     }
 
     /// Screens whose primary affordance is a text field, so the shell hands
@@ -390,7 +400,7 @@ impl Screen {
             Screen::Colour => "Colour Lab — ANSI · 256 · truecolor",
             Screen::DataGrid => "Data Grid — sort · filter · group · scroll · edit",
             Screen::BigGrid => {
-                "Big Grid — 1,000,000 × 100 via RowSource (generated, never materialized)"
+                "Big Grid — 1,000,000 × 100 via VirtualGrid (generated, never materialized)"
             }
             Screen::Chat => "Chat — channels, threads, a live composer",
             Screen::Mail => "Mail — a three-pane email client",
@@ -751,6 +761,24 @@ impl ScreenState {
         }
     }
 
+    /// The animated parts of otherwise stable panels are projected on
+    /// every draw, after restoring the base and before selections or modals.
+    pub(crate) fn animate(
+        &self,
+        screen: Screen,
+        theme: &Theme,
+        tick: u64,
+        frame: &mut Frame<'_>,
+        area: Rect,
+    ) {
+        match screen {
+            Screen::Analytics => self.analytics.animate(theme, tick, frame, area),
+            Screen::Chat => self.chat.animate(theme, tick, frame, area),
+            Screen::Player => self.player.animate(theme, tick, frame, area),
+            _ => {}
+        }
+    }
+
     /// Draw the active screen into `area`.
     pub(crate) fn view(
         &self,
@@ -771,11 +799,11 @@ impl ScreenState {
             Screen::Colour => self.colour.view(theme, frame, area),
             Screen::DataGrid => self.data_grid.view(theme, frame, area),
             Screen::BigGrid => self.big_grid.view(theme, frame, area),
-            Screen::Chat => self.chat.view(theme, tick, frame, area),
+            Screen::Chat => self.chat.view(theme, frame, area),
             Screen::Mail => self.mail.view(theme, tick, frame, area),
             Screen::Files => self.files.view(theme, tick, frame, area),
             Screen::Dashboard => self.dashboard.view(theme, tick, frame, area),
-            Screen::Player => self.player.view(theme, tick, frame, area),
+            Screen::Player => self.player.view(theme, frame, area),
             Screen::Ide => self.ide.view(theme, tick, frame, area),
             Screen::Settings => self.settings.view(theme, tick, frame, area),
             Screen::Login => self.login.view(theme, tick, frame, area),
@@ -785,7 +813,7 @@ impl ScreenState {
             Screen::Observability => self.observability.view(theme, tick, frame, area),
             Screen::Metrics => self.metrics.view(theme, tick, frame, area),
             Screen::Traces => self.traces.view(theme, tick, frame, area),
-            Screen::Analytics => self.analytics.view(theme, tick, frame, area),
+            Screen::Analytics => self.analytics.view(theme, frame, area),
             Screen::A2ui => self.a2ui.view(theme, frame, area),
             Screen::JsonRender => self.json_render.view(theme, frame, area),
         }

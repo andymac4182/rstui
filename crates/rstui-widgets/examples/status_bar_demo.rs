@@ -13,7 +13,7 @@
 //! cargo run -p rstui-widgets --example status_bar_demo
 //! ```
 
-use rstui_core::{Color, Constraint, Layout, Line, Span, Style, Terminal, TestBackend};
+use rstui_core::{Color, Constraint, Layout, Span, Style, Terminal, TestBackend};
 use rstui_widgets::{Block, StatusBar};
 
 fn main() {
@@ -30,21 +30,26 @@ fn main() {
         .draw(|frame| {
             // Content pane on top, a one-row status strip pinned to the bottom
             // — the canonical Layout the bar is designed for.
-            let rows =
-                Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(frame.area());
-            frame.render_widget(Block::bordered().title("editor"), rows[0]);
+            let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(1)])
+                .areas::<2>(frame.area());
+            frame.render_widget(Block::bordered().title_str("editor"), rows[0]);
 
             let accent = Style::new().fg(Color::Black).bg(Color::Cyan);
-            frame.render_widget(
-                StatusBar::new()
-                    .style(Style::new().fg(Color::White).bg(Color::Blue))
-                    .left(Line::from(vec![
-                        Span::styled(format!(" {mode} "), accent),
-                        Span::raw(format!(" {file}")),
-                    ]))
-                    .center(message)
-                    .right(format!(" Ln {line_no}, Col {col_no} ")),
+            let mode = rstui_core::format_inline!(" {mode} ");
+            let file = rstui_core::format_inline!(" {file}");
+            let position = rstui_core::format_inline!(" Ln {line_no}, Col {col_no} ");
+            StatusBar::render_spans(
                 rows[1],
+                frame.buffer_mut(),
+                Style::new().fg(Color::White).bg(Color::Blue),
+                [
+                    &[
+                        Span::styled(mode.as_str(), accent),
+                        Span::raw(file.as_str()),
+                    ],
+                    &[Span::raw(message)],
+                    &[Span::raw(position.as_str())],
+                ],
             );
         })
         .expect("TestBackend is infallible");

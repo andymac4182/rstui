@@ -29,6 +29,7 @@
 //! container-widget convention; per-bar value labels and stacked/grouped series
 //! are deliberately deferred additive follow-ups, not smuggled into this slice.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -59,8 +60,10 @@ pub enum BarChartDirection {
 /// [`Line`] it wraps.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Bar<'a> {
-    label: Line<'a>,
-    value: u64,
+    /// The category name.
+    pub label: Line<'a>,
+    /// The bar's height or length.
+    pub value: u64,
 }
 
 impl<'a> Bar<'a> {
@@ -104,7 +107,7 @@ impl<'a> Bar<'a> {
 /// ```
 #[derive(Debug, Clone)]
 pub struct BarChart<'a> {
-    bars: Vec<Bar<'a>>,
+    bars: Items<'a, Bar<'a>>,
     direction: BarChartDirection,
     max: Option<u64>,
     bar_width: u16,
@@ -118,7 +121,7 @@ pub struct BarChart<'a> {
 impl Default for BarChart<'_> {
     fn default() -> Self {
         Self {
-            bars: Vec::new(),
+            bars: Items::default(),
             direction: BarChartDirection::Vertical,
             max: None,
             // One-cell bars with a one-cell gap: the sensible default that
@@ -141,7 +144,16 @@ impl<'a> BarChart<'a> {
         I: IntoIterator<Item = Bar<'a>>,
     {
         Self {
-            bars: bars.into_iter().collect(),
+            bars: Items::Owned(bars.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared bars without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(bars: &'a [Bar<'a>]) -> Self {
+        Self {
+            bars: Items::Borrowed(bars),
             ..Self::default()
         }
     }

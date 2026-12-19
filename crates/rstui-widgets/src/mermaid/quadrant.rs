@@ -30,7 +30,8 @@
 //! quadrant titles degrades to the shared honest placeholder. Point placement
 //! is integer-scaled so a snapshot is deterministic.
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
@@ -197,7 +198,13 @@ fn parse(src: &str) -> Quadrant {
 /// a `●` at its integer-scaled `(x, y)` (origin bottom-left) with its name to
 /// the right, nudged left near the right edge to avoid clipping. Empty input
 /// draws the shared placeholder; a tiny area clips rather than panicking.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let q = parse(src);
     if q.points.is_empty() && q.quads.iter().all(Option::is_none) {
         super::diagram_placeholder("quadrant", "no points", area, buf, base, theme);
@@ -342,7 +349,7 @@ mod tests {
     /// Renders `src` through the [`Mermaid`] widget into a fresh buffer and
     /// returns the glyphs as one newline-terminated line per row.
     fn lines(src: &str, w: u16, h: u16) -> String {
-        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        let mut buf = rstui_core::Buffer::empty(Rect::new(0, 0, w, h));
         Mermaid::new(src).render(buf.area(), &mut buf);
         let mut out = String::new();
         for y in 0..h {

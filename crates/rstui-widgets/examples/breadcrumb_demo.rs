@@ -31,7 +31,7 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("Files");
+            let outer = Block::bordered().title_str("Files");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
 

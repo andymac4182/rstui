@@ -37,6 +37,7 @@
 //! per-tile background plus a clipped label are stamped with the
 //! [`BarChart`](crate::BarChart) clipped-`Line` pattern.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Color, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
@@ -101,7 +102,7 @@ impl<'a> TreemapTile<'a> {
 /// ```
 #[derive(Debug, Default, Clone)]
 pub struct Treemap<'a> {
-    tiles: Vec<TreemapTile<'a>>,
+    tiles: Items<'a, TreemapTile<'a>>,
     padding: u16,
     block: Option<Block<'a>>,
     style: Style,
@@ -115,7 +116,16 @@ impl<'a> Treemap<'a> {
         I: IntoIterator<Item = TreemapTile<'a>>,
     {
         Self {
-            tiles: tiles.into_iter().collect(),
+            tiles: Items::Owned(tiles.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow prepared tiles without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(tiles: &'a [TreemapTile<'a>]) -> Self {
+        Self {
+            tiles: Items::Borrowed(tiles),
             ..Self::default()
         }
     }

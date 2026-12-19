@@ -178,7 +178,7 @@ impl App for Chat {
     fn view(&self, frame: &mut Frame<'_>) {
         let outer = Block::new()
             .borders(Borders::ALL)
-            .title("rstui-ai chat demo");
+            .title_str("rstui-ai chat demo");
         let inner = outer.inner(frame.area());
         frame.render_widget(outer, frame.area());
 

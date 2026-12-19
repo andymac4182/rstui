@@ -124,11 +124,22 @@ impl<'a> StatusBar<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Segment<'a> {
+    spans: &'a [rstui_core::Span<'a>],
+    base: Style,
+}
+
+impl Segment<'_> {
+    fn width(self) -> usize {
+        self.spans.iter().map(rstui_core::Span::width).sum()
+    }
+}
+
 /// Stream styled glyphs so a redraw needs no temporary segment buffers.
-fn cells<'a>(line: &'a Line<'_>, base: Style) -> impl Iterator<Item = (char, Style)> + 'a {
-    let line_base = base.patch(line.style);
-    line.spans.iter().flat_map(move |span| {
-        let style = line_base.patch(span.style);
+fn cells(segment: Segment<'_>) -> impl Iterator<Item = (char, Style)> {
+    segment.spans.iter().flat_map(move |span| {
+        let style = segment.base.patch(span.style);
         span.content.chars().map(move |ch| (ch, style))
     })
 }
@@ -142,10 +153,34 @@ impl Widget for StatusBar<'_> {
 impl StatusBar<'_> {
     /// Draws a prepared status bar by reference, reusing the segment labels.
     pub fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        let parts = [&self.left, &self.center, &self.right].map(|line| Segment {
+            spans: &line.spans,
+            base: self.style.patch(line.style),
+        });
+        Self::paint(area, buf, self.style, parts);
+    }
+
+    /// Draws left, centre and right segments from slices of borrowed spans.
+    /// Format changing values with [`rstui_core::format_inline!`] before drawing.
+    pub fn render_spans(
+        area: Rect,
+        buf: &mut Buffer,
+        style: Style,
+        segments: [&[rstui_core::Span<'_>]; 3],
+    ) {
+        Self::paint(
+            area,
+            buf,
+            style,
+            segments.map(|spans| Segment { spans, base: style }),
+        );
+    }
+
+    fn paint(area: Rect, buf: &mut Buffer, style: Style, [left, center, right]: [Segment<'_>; 3]) {
         if area.is_empty() {
             return;
         }
-        let style = self.style;
+
         let y = area.top();
         let x0 = area.left();
         let width = area.width as usize;
@@ -154,8 +189,8 @@ impl StatusBar<'_> {
         // (List's selection-bar idiom); segment glyphs layer on top.
         buf.set_style(Rect::new(x0, y, area.width, 1), style);
 
-        let right_width = self.right.width();
-        let center_width = self.center.width();
+        let right_width = right.width();
+        let center_width = center.width();
 
         // Right is anchored to the right edge and drawn first. When it is too
         // wide for the bar its **tail** is kept (the rightmost glyphs — the
@@ -164,19 +199,15 @@ impl StatusBar<'_> {
         let right_len = right_width.min(width);
         let right_start = width - right_len; // column index within the area
         let right_skip = right_width.saturating_sub(right_len);
-        for (i, (ch, st)) in cells(&self.right, style)
-            .skip(right_skip)
-            .take(right_len)
-            .enumerate()
-        {
+        for (i, (ch, st)) in cells(right).skip(right_skip).take(right_len).enumerate() {
             let col = x0.saturating_add((right_start + i) as u16);
             buf.set_cell(Position::new(col, y), ch, st);
         }
 
         // Left is clipped *before* the right segment so it never overlaps it.
         let left_limit = right_start; // exclusive column (within the area)
-        let left_len = self.left.width().min(left_limit);
-        for (i, (ch, st)) in cells(&self.left, style).take(left_len).enumerate() {
+        let left_len = left.width().min(left_limit);
+        for (i, (ch, st)) in cells(left).take(left_len).enumerate() {
             let col = x0.saturating_add(i as u16);
             buf.set_cell(Position::new(col, y), ch, st);
         }
@@ -192,7 +223,7 @@ impl StatusBar<'_> {
             // Ideal centred start in the full width, then clamped to the gap.
             let ideal = width.saturating_sub(center_width) / 2;
             let start = ideal.clamp(gap_start, gap_end - c_len);
-            for (i, (ch, st)) in cells(&self.center, style).take(c_len).enumerate() {
+            for (i, (ch, st)) in cells(center).take(c_len).enumerate() {
                 let col = x0.saturating_add((start + i) as u16);
                 buf.set_cell(Position::new(col, y), ch, st);
             }

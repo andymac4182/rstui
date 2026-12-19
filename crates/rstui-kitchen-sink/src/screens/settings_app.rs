@@ -205,7 +205,7 @@ impl State {
                 DescriptionList::new([
                     DescriptionRow::new("App", "rstui kitchen-sink".to_string()),
                     DescriptionRow::new("Version", "0.0.1".to_string()),
-                    DescriptionRow::new("Screens", "18 (8 widgets · 10 experiences)".to_string()),
+                    DescriptionRow::new("Screens", super::Screen::ALL.len().to_string()),
                     DescriptionRow::new(
                         "Renderer",
                         "pure projection, no retained tree".to_string(),

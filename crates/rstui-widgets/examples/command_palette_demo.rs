@@ -34,12 +34,12 @@ fn main() {
     ];
     let highlight = 1usize; // the arrows moved the keyboard to "Open Recent"
 
+    let source = "fn main() {\n    println!(\"hello\");\n}\n".repeat(5);
     terminal
         .draw(|frame| {
             // The working content the palette floats over — opaque, so these
             // glyphs cannot bleed through the centred panel.
-            let document = Paragraph::new("fn main() {\n    println!(\"hello\");\n}\n".repeat(5))
-                .block(Block::bordered().title("main.rs"));
+            let document = Paragraph::plain(&source).block(Block::bordered().title_str("main.rs"));
             frame.render_widget(document, frame.area());
 
             frame.render_widget(
@@ -48,7 +48,7 @@ fn main() {
                     .focused(true)
                     .width(Constraint::Percentage(70))
                     .height(Constraint::Length(7))
-                    .block(Block::bordered().title("Command Palette"))
+                    .block(Block::bordered().title_str("Command Palette"))
                     .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan))
                     .backdrop_style(Style::new().fg(Color::DarkGray)),
                 frame.area(),

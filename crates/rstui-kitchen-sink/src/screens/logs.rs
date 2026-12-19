@@ -4,7 +4,7 @@
 //! tail), `End` re-follows, `Home` jumps to the top.
 
 use rstui_core::{
-    Constraint, KeyCode, Layout, Line, Position, Rect, Style, TextEdit, stylize::Stylize,
+    Constraint, KeyCode, Layout, Line, Position, Rect, Span, Style, TextEdit, stylize::Stylize,
 };
 use rstui_runtime::Frame;
 use rstui_widgets::{Block, BorderType, Input, Scrollbar, ScrollbarOrientation, StatusBar};
@@ -26,10 +26,73 @@ const POOL: [(u8, &str); 10] = [
     (0, "merge-check: all gates green"),
 ];
 
+const HISTORY: u64 = 600;
+
+/// Keep matching sequence numbers in a bounded ring. A tick evaluates
+/// just the new entries, even when the reader has a live filter.
+#[derive(Debug)]
+struct Window {
+    rows: std::collections::VecDeque<u64>,
+    through: u64,
+    filter: String,
+    lower: String,
+}
+
+fn record(i: u64) -> (u8, &'static str) {
+    let n = POOL.len() as u64;
+    POOL[((i % n * 7 + i / 5) % n) as usize]
+}
+
+impl Window {
+    fn new() -> Self {
+        Self {
+            rows: std::collections::VecDeque::with_capacity(HISTORY as usize),
+            through: 0,
+            filter: String::new(),
+            lower: String::new(),
+        }
+    }
+
+    fn refresh(&mut self, tick: u64, query: &str) {
+        let first = tick.saturating_sub(HISTORY);
+        if self.filter != query || self.through > tick || self.through < first {
+            self.rows.clear();
+            self.through = first;
+            if self.filter != query {
+                self.filter.clear();
+                self.filter.push_str(query);
+                self.lower.clear();
+                self.lower
+                    .extend(query.chars().flat_map(char::to_lowercase));
+            }
+        }
+        while self.rows.front().is_some_and(|&i| i < first) {
+            self.rows.pop_front();
+        }
+        for i in self.through..tick {
+            // The generated messages and sequence numbers are ASCII.
+            if !self.lower.is_empty() {
+                let (_, msg) = record(i);
+                let text = rstui_core::format_inline!("{:>5}  {msg}", i + 1);
+                if !text
+                    .as_bytes()
+                    .windows(self.lower.len())
+                    .any(|w| w.eq_ignore_ascii_case(self.lower.as_bytes()))
+                {
+                    continue;
+                }
+            }
+            self.rows.push_back(i);
+        }
+        self.through = tick;
+    }
+}
+
 /// The log viewer's caller-owned state.
 #[derive(Debug)]
 pub(crate) struct State {
     query: TextEdit,
+    window: std::cell::RefCell<Window>,
     /// Lines scrolled back from the tail; `0` + follow = pinned to newest.
     scroll: usize,
     follow: bool,
@@ -40,31 +103,10 @@ impl State {
     pub(crate) fn new() -> Self {
         Self {
             query: TextEdit::new(),
+            window: std::cell::RefCell::new(Window::new()),
             scroll: 0,
             follow: true,
         }
-    }
-
-    /// The whole synthetic stream up to `tick` (deterministic).
-    fn stream(tick: u64) -> Vec<(u8, String)> {
-        let count = (tick as usize).min(600);
-        (0..count)
-            .map(|i| {
-                let (lvl, msg) = POOL[(i * 7 + i / 5) % POOL.len()];
-                (lvl, format!("{:>5}  {msg}", i + 1))
-            })
-            .collect()
-    }
-
-    /// Apply the live substring filter.
-    fn filtered(&self, all: Vec<(u8, String)>) -> Vec<(u8, String)> {
-        let q = self.query.value().to_lowercase();
-        if q.is_empty() {
-            return all;
-        }
-        all.into_iter()
-            .filter(|(_, m)| m.to_lowercase().contains(&q))
-            .collect()
     }
 
     /// Type to filter; arrows / pages scroll (pausing follow); `End`
@@ -146,7 +188,7 @@ impl State {
             Constraint::Length(14),
         ])
         .areas(bar);
-        frame.render_widget(Line::from(" filter: ").style(theme.caption()), flabel);
+        frame.render_widget(Span::styled(" filter: ", theme.caption()), flabel);
         frame.render_widget(
             Input::new(&self.query)
                 .focused(true)
@@ -158,29 +200,32 @@ impl State {
             finput,
         );
         let follow_tag = if self.follow {
-            "● TAIL".to_string()
+            "● TAIL"
         } else {
-            "‖ PAUSED".to_string()
+            "‖ PAUSED"
         };
-        frame.render_widget(
-            Line::from(follow_tag.fg(if self.follow { theme.ok } else { theme.warn }))
-                .style(theme.body()),
+        Line::render_spans(
+            &[follow_tag.fg(if self.follow { theme.ok } else { theme.warn })],
             fstate,
+            frame.buffer_mut(),
+            theme.body(),
         );
 
         // Log body.
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
-            .title(Line::from(" application.log ").style(theme.caption()))
+            .title_str(" application.log ")
+            .title_style(theme.caption())
             .border_style(theme.border())
             .style(theme.body());
         let inner = block.inner(body);
         frame.render_widget(block, body);
 
-        let all = Self::stream(tick);
-        let total = all.len();
-        let lines = self.filtered(all);
-        let shown = lines.len();
+        let mut window = self.window.borrow_mut();
+        let through = if self.follow { tick } else { window.through };
+        window.refresh(through, self.query.value());
+        let total = through.min(HISTORY);
+        let shown = window.rows.len();
         let h = inner.height as usize;
         let max_scroll = shown.saturating_sub(h);
         let scroll = if self.follow {
@@ -191,25 +236,32 @@ impl State {
         let end = shown.saturating_sub(scroll);
         let start = end.saturating_sub(h);
 
-        let q = self.query.value().to_lowercase();
-        for (vi, (lvl, msg)) in lines[start..end].iter().enumerate() {
-            let (tag, col) = match lvl {
-                1 => ("WARN ", theme.warn),
-                2 => ("ERROR", theme.err),
-                _ => ("INFO ", theme.ok),
+        let q = window.lower.as_str();
+        for (vi, &i) in window.rows.range(start..end).enumerate() {
+            let (level, msg) = record(i);
+            let (tag, col) = match level {
+                1 => ("WARN  ", theme.warn),
+                2 => ("ERROR ", theme.err),
+                _ => ("INFO  ", theme.ok),
             };
-            let mut spans = vec![format!("{tag} ").fg(col).bold(), msg.clone().fg(theme.text)];
-            if !q.is_empty() {
-                spans.push(format!("   ⟵ {q}").fg(theme.accent_alt));
-            }
-            frame.render_widget(
-                Line::from(spans),
+            let number = rstui_core::format_inline!("{:>5}  ", i + 1);
+            let arrow = if q.is_empty() { "" } else { "   ⟵ " };
+            Line::render_spans(
+                &[
+                    tag.fg(col).bold(),
+                    number.as_str().fg(theme.text),
+                    msg.fg(theme.text),
+                    arrow.fg(theme.accent_alt),
+                    q.fg(theme.accent_alt),
+                ],
                 Rect::new(
                     inner.x,
                     inner.y + vi as u16,
                     inner.width.saturating_sub(1),
                     1,
                 ),
+                frame.buffer_mut(),
+                Style::new(),
             );
         }
         frame.render_widget(
@@ -222,19 +274,18 @@ impl State {
             Rect::new(inner.right().saturating_sub(1), inner.y, 1, inner.height),
         );
 
-        frame.render_widget(
-            StatusBar::new()
-                .left(Line::from(format!(" {shown}/{total} lines ")).style(theme.caption()))
-                .center(
-                    Line::from("type to filter · ↑↓ PgUp/Dn scroll · End follow")
-                        .style(theme.caption()),
-                )
-                .right(
-                    Line::from(if self.follow { " tailing " } else { " paused " }.to_string())
-                        .style(theme.caption()),
-                )
-                .style(Style::new().fg(theme.dim).bg(theme.raised)),
+        let count = rstui_core::format_inline!(" {shown}/{total} lines ");
+        let hint = "type to filter · ↑↓ PgUp/Dn scroll · End follow";
+        let mode = if self.follow { " tailing " } else { " paused " };
+        StatusBar::render_spans(
             foot,
+            frame.buffer_mut(),
+            Style::new().fg(theme.dim).bg(theme.raised),
+            [
+                &[Span::styled(count.as_str(), theme.caption())],
+                &[Span::styled(hint, theme.caption())],
+                &[Span::styled(mode, theme.caption())],
+            ],
         );
     }
 }
@@ -250,4 +301,40 @@ pub(crate) fn selection_region(pos: Position, content: Rect) -> Option<Rect> {
     .areas(content);
     body.contains(pos)
         .then(|| crate::screens::block_inner(body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::Mode;
+    use rstui_core::{Terminal, TestBackend};
+
+    #[test]
+    fn wraps_filters_and_stays_put_while_paused() {
+        let mut state = State::new();
+        let mut terminal = Terminal::new(TestBackend::new(100, 22)).unwrap();
+        let theme = Theme::new(Mode::Dark);
+        let mut draw = |state: &State, tick| {
+            terminal
+                .draw(|frame| state.view(&theme, tick, frame, frame.area()))
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        let first = draw(&state, 700);
+        assert!(first.contains("  700  "));
+        assert_eq!(state.window.borrow().rows.len(), 600);
+        state.on_key(KeyCode::PageUp);
+        let paused = draw(&state, 701);
+        assert_eq!(paused, draw(&state, 9_000));
+        assert!(paused.contains("PAUSED"));
+        state.on_key(KeyCode::End);
+        assert!(draw(&state, 9_001).contains(" 9001  "));
+        state.on_paste("ErrOr");
+        let filtered = draw(&state, 9_005);
+        assert!(filtered.contains("backend error"));
+        assert!(!filtered.contains("focus moved"));
+        assert!(!state.window.borrow().rows.is_empty());
+        state.on_paste(" absent");
+        assert!(draw(&state, 9_006).contains("0/600 lines"));
+    }
 }

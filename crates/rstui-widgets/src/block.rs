@@ -283,6 +283,14 @@ impl<'a> Block<'a> {
         self
     }
 
+    /// Borrows a title and draws a space on each side, including those
+    /// spaces in alignment and clipping. No intermediate string is built.
+    #[must_use]
+    pub fn title_padded(mut self, text: &'a str) -> Self {
+        self.title = Some(Caption::Padded(text));
+        self
+    }
+
     /// Borrows a prepared top title. The block's title style and alignment
     /// are applied just as for [`title`](Self::title).
     #[must_use]
@@ -343,10 +351,13 @@ impl<'a> Block<'a> {
     /// tiny region degrades to an empty inner rect instead of panicking.
     #[must_use]
     pub fn inner(&self, area: Rect) -> Rect {
-        let left = u16::from(self.borders.contains(Borders::LEFT)) + self.padding.left;
-        let right = u16::from(self.borders.contains(Borders::RIGHT)) + self.padding.right;
-        let top = u16::from(self.borders.contains(Borders::TOP)) + self.padding.top;
-        let bottom = u16::from(self.borders.contains(Borders::BOTTOM)) + self.padding.bottom;
+        let left =
+            u16::from(self.borders.contains(Borders::LEFT)).saturating_add(self.padding.left);
+        let right =
+            u16::from(self.borders.contains(Borders::RIGHT)).saturating_add(self.padding.right);
+        let top = u16::from(self.borders.contains(Borders::TOP)).saturating_add(self.padding.top);
+        let bottom =
+            u16::from(self.borders.contains(Borders::BOTTOM)).saturating_add(self.padding.bottom);
         Rect::new(
             area.x.saturating_add(left),
             area.y.saturating_add(top),
@@ -357,6 +368,10 @@ impl<'a> Block<'a> {
 }
 
 impl Block<'_> {
+    pub(crate) fn fill_style(&self) -> Style {
+        self.style
+    }
+
     /// Draws the block (fill, borders, titles) reading `&self`.
     ///
     /// The clone-free path container widgets render their frame through
@@ -365,13 +380,52 @@ impl Block<'_> {
     /// `Widget::render` was a per-frame deep clone in every framed widget.
     /// `Widget for Block` now just delegates here.
     pub fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        buf.set_style(area, self.style);
+        self.render_edges(area, buf);
+    }
+
+    /// Draw a panel that owns the whole rectangle. This erases any
+    /// underlying glyphs and attributes before applying the block style.
+    /// Use [`Self::render_ref`] to preserve content underneath instead.
+    pub fn render_opaque(&self, area: Rect, buf: &mut Buffer) {
+        let mut cell = rstui_core::Cell::EMPTY;
+        cell.apply_style(self.style);
+        buf.fill_region(area, cell);
+        self.render_edges(area, buf);
+    }
+
+    // The caller replaces the complete interior with opaque content.
+    // Keep padding and border backgrounds without filling it twice.
+    pub(crate) fn render_around(&self, area: Rect, inner: Rect, buf: &mut Buffer) {
+        if inner.is_empty() {
+            self.render_ref(area, buf);
+            return;
+        }
+        for band in [
+            Rect::new(area.x, area.y, area.width, inner.y - area.y),
+            Rect::new(
+                area.x,
+                inner.bottom(),
+                area.width,
+                area.bottom() - inner.bottom(),
+            ),
+            Rect::new(area.x, inner.y, inner.x - area.x, inner.height),
+            Rect::new(
+                inner.right(),
+                inner.y,
+                area.right() - inner.right(),
+                inner.height,
+            ),
+        ] {
+            buf.set_style(band, self.style);
+        }
+        self.render_edges(area, buf);
+    }
+
+    fn render_edges(&self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
-
-        // Fill first so borders and the title layer on top of the background.
-        buf.set_style(area, self.style);
-
         let borders = self.borders;
         let set = self.border_type.set();
         let bs = self.border_style;
@@ -501,6 +555,19 @@ mod tests {
             lines(Block::new().borders(Borders::TOP | Borders::LEFT), 3, 2),
             "┌──\n│  \n"
         );
+    }
+
+    #[test]
+    fn padded_borrowed_title_matches_a_formatted_title() {
+        for width in 1..18 {
+            for alignment in [Alignment::Left, Alignment::Center, Alignment::Right] {
+                let block = Block::bordered().title_alignment(alignment);
+                assert_eq!(
+                    lines(block.clone().title(" Métrics "), width, 3),
+                    lines(block.title_padded("Métrics"), width, 3)
+                );
+            }
+        }
     }
 
     #[test]

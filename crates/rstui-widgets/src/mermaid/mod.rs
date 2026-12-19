@@ -860,7 +860,19 @@ impl Widget for Mermaid<'_> {
             return;
         }
         buf.set_style(inner, self.style);
+        crate::raster_cache::render(
+            &self.source,
+            self.graph,
+            (self.style, self.theme),
+            inner,
+            buf,
+            |buf| self.paint(inner, buf),
+        );
+    }
+}
 
+impl Mermaid<'_> {
+    fn paint(&self, inner: Rect, buf: &mut dyn crate::raster_cache::Target) {
         // MM-1/2: a caller-supplied pre-parsed graph skips the per-frame
         // parse + `diagram_kind` dispatch entirely — byte-identical to the
         // `Flowchart` Ok arm below (the same `lay_out` → `blit_into`,
@@ -913,7 +925,12 @@ impl Widget for Mermaid<'_> {
                         MermaidError::EmptyGraph => "[mermaid: empty graph]",
                     };
                     let style = self.style.patch(self.theme.placeholder);
-                    buf.set_str(Position::new(inner.x, inner.y), msg, style);
+                    // Keep the ASCII error message inside the panel.
+                    buf.set_str(
+                        inner.position(),
+                        &msg[..msg.len().min(usize::from(inner.width))],
+                        style,
+                    );
                 }
             },
         }
@@ -929,7 +946,7 @@ pub(crate) fn diagram_placeholder(
     kind: &str,
     note: &str,
     area: Rect,
-    buf: &mut Buffer,
+    buf: &mut dyn crate::raster_cache::Target,
     base: Style,
     theme: &MermaidTheme,
 ) {
@@ -1888,7 +1905,7 @@ impl Canvas {
     fn blit(
         &self,
         area: Rect,
-        buf: &mut Buffer,
+        buf: &mut dyn crate::raster_cache::Target,
         base: Style,
         theme: &MermaidTheme,
         styles: &[NodeStyle],
@@ -2006,7 +2023,13 @@ struct Layout {
 
 impl Layout {
     /// Renders the canvas into `area` with the per-node skin applied.
-    fn blit_into(&self, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+    fn blit_into(
+        &self,
+        area: Rect,
+        buf: &mut dyn crate::raster_cache::Target,
+        base: Style,
+        theme: &MermaidTheme,
+    ) {
         self.canvas.blit(area, buf, base, theme, &self.styles);
     }
 }

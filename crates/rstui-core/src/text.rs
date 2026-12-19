@@ -174,6 +174,28 @@ impl<'a> Line<'a> {
         Self::from(Span::raw(content))
     }
 
+    /// Replaces a line with one plain span and resets its alignment and styles.
+    /// Reuses the first owned string and the span array when possible.
+    pub fn set_plain(&mut self, content: &str) {
+        self.style = Style::default();
+        self.alignment = None;
+        self.spans.truncate(1);
+        if let Some(span) = self.spans.first_mut() {
+            span.style = Style::default();
+            if span.content != content {
+                match &mut span.content {
+                    Cow::Borrowed(_) => span.content = Cow::Owned(content.to_owned()),
+                    Cow::Owned(text) => {
+                        text.clear();
+                        text.push_str(content);
+                    }
+                }
+            }
+        } else {
+            self.spans.push(Span::raw(content.to_owned()));
+        }
+    }
+
     /// A single-span line of `content` drawn with `style` as the line style.
     pub fn styled(content: impl Into<Cow<'a, str>>, style: Style) -> Self {
         Self::from(Span::raw(content)).style(style)
@@ -296,6 +318,16 @@ impl Line<'_> {
     /// style. Useful for drawing cached lines without cloning their spans
     /// or modifying the cached style.
     pub fn render_with_style(&self, area: Rect, buf: &mut Buffer, base: Style) {
+        self.render_inherited(area, buf, base, None);
+    }
+
+    fn render_inherited(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        base: Style,
+        alignment: Option<Alignment>,
+    ) {
         if area.is_empty() {
             return;
         }
@@ -310,7 +342,7 @@ impl Line<'_> {
         // The drawn width is only needed to offset Right/Center; a Left line
         // starts at the area's left edge, so skip the extra char pre-scan
         // (`width()` walks every span's content) entirely in that case.
-        let start = match self.alignment.unwrap_or_default() {
+        let start = match self.alignment.or(alignment).unwrap_or_default() {
             Alignment::Left => area.left(),
             align => {
                 let avail = area.width as usize;
@@ -325,7 +357,7 @@ impl Line<'_> {
             }
         };
 
-        Self::write_spans(&self.spans, buf, row, start, area.right(), line_style);
+        Self::write_spans(&self.spans, buf, row, start, area.right());
     }
 
     /// Paints a left-aligned row from borrowed spans, including stack arrays.
@@ -335,26 +367,52 @@ impl Line<'_> {
             return;
         }
         buf.set_style(Rect::new(area.x, area.y, area.width, 1), base);
-        Self::write_spans(spans, buf, area.y, area.x, area.right(), base);
+        Self::write_spans(spans, buf, area.y, area.x, area.right());
     }
 
-    fn write_spans(
-        spans: &[Span<'_>],
-        buf: &mut Buffer,
-        row: u16,
-        start: u16,
-        end: u16,
-        line_style: Style,
-    ) {
-        let skip = usize::from(buf.area().left().saturating_sub(start));
-        let cells = buf.row_slice_mut(row, start..end);
-        let glyphs = spans.iter().flat_map(|span| {
-            let style = line_style.patch(span.style);
-            span.content.chars().map(move |ch| (ch, style))
-        });
-        for (cell, (ch, style)) in cells.iter_mut().zip(glyphs.skip(skip)) {
-            cell.symbol = ch;
-            cell.apply_style(style);
+    fn write_spans(spans: &[Span<'_>], buf: &mut Buffer, row: u16, start: u16, end: u16) {
+        // The row already has the base and line styles. Only apply each
+        // span's overrides, keeping plain ASCII runs to one glyph store.
+        let mut skip = usize::from(buf.area().left().saturating_sub(start));
+        let mut cells = buf.row_slice_mut(row, start..end);
+        for span in spans {
+            if cells.is_empty() {
+                break;
+            }
+            let text = span.content.as_ref();
+            let prefix = &text.as_bytes()[..text.len().min(skip + cells.len())];
+            if prefix.is_ascii() {
+                let clipped = skip.min(prefix.len());
+                skip -= clipped;
+                let text = &prefix[clipped..];
+                let (run, rest) = cells.split_at_mut(text.len());
+                cells = rest;
+                if span.style == Style::new() {
+                    for (cell, &ch) in run.iter_mut().zip(text) {
+                        cell.symbol = char::from(ch)
+                    }
+                } else {
+                    for (cell, &ch) in run.iter_mut().zip(text) {
+                        cell.symbol = char::from(ch);
+                        cell.apply_style(span.style);
+                    }
+                }
+            } else {
+                let mut written = 0;
+                for ch in text.chars() {
+                    if skip > 0 {
+                        skip -= 1;
+                        continue;
+                    }
+                    if written == cells.len() {
+                        break;
+                    }
+                    cells[written].symbol = ch;
+                    cells[written].apply_style(span.style);
+                    written += 1;
+                }
+                cells = &mut cells[written..];
+            }
         }
     }
 }
@@ -501,21 +559,20 @@ impl<'a> From<Vec<Line<'a>>> for Text<'a> {
 
 impl Widget for Text<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_ref(area, buf);
+    }
+}
+
+impl Text<'_> {
+    /// Paints prepared lines without consuming the text or cloning its spans.
+    /// Individual lines inherit the text alignment unless they set their own.
+    pub fn render_ref(&self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
-        for (i, mut line) in self.lines.into_iter().enumerate() {
-            if i >= area.height as usize {
-                break;
-            }
-            // The line inherits the block's style and, if it set none of its
-            // own, the block's alignment.
-            line.style = self.style.patch(line.style);
-            if line.alignment.is_none() {
-                line.alignment = self.alignment;
-            }
+        for (i, line) in self.lines.iter().take(usize::from(area.height)).enumerate() {
             let row = Rect::new(area.x, area.y.saturating_add(i as u16), area.width, 1);
-            line.render(row, buf);
+            line.render_inherited(row, buf, self.style, self.alignment);
         }
     }
 }
@@ -525,6 +582,52 @@ mod tests {
     use super::*;
     use crate::geometry::Position;
     use crate::style::{Color, Modifier};
+
+    #[test]
+    fn optimized_runs_match_cell_by_cell_clipping_and_style_cascade() {
+        let spans = vec![
+            Span::raw("12"),
+            Span::styled(
+                "øa文🙂",
+                Style::new()
+                    .fg(Color::Green)
+                    .remove_modifier(Modifier::BOLD),
+            ),
+            Span::styled("", Style::new().bg(Color::Magenta)),
+            Span::raw("123xyz"),
+            Span::styled("π✓", Style::new().add_modifier(Modifier::ITALIC)),
+        ];
+        let base = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
+        let style = Style::new().bg(Color::Blue);
+        for align in [Alignment::Left, Alignment::Center, Alignment::Right] {
+            let line = Line::from(spans.clone()).alignment(align).style(style);
+            for width in 0..23 {
+                let area = Rect::new(4, 5, width, 2);
+                for left in 0..29 {
+                    let mut buf = Buffer::empty(Rect::new(left, 4, 6, 3));
+                    buf.set_style(buf.area(), Style::new().add_modifier(Modifier::DIM));
+                    let mut oracle = buf.clone();
+                    line.render_with_style(area, &mut buf, base);
+                    let skip = width.saturating_sub(line.width() as u16);
+                    let x = area.x
+                        + match align {
+                            Alignment::Left => 0,
+                            Alignment::Center => skip / 2,
+                            Alignment::Right => skip,
+                        };
+                    let under = base.patch(style);
+                    oracle.set_style(Rect::new(area.x, area.y, width, 1), under);
+                    let glyphs = spans
+                        .iter()
+                        .flat_map(|s| s.content.chars().map(move |ch| (ch, s.style)));
+                    for (col, (ch, patch)) in (x..area.right()).zip(glyphs) {
+                        oracle.set_cell(Position::new(col, 5), ch, under.patch(patch));
+                    }
+                    assert_eq!(buf, oracle, "{align:?} width={width} left={left}");
+                }
+            }
+        }
+    }
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row.

@@ -23,7 +23,8 @@
 //! skipped; an empty/garbage body renders the shared honest
 //! [`super::diagram_placeholder`].
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::Surface;
@@ -195,7 +196,13 @@ fn layer_of(g: &Sankey) -> Vec<usize> {
 /// node bars scaled to the area height, then draws each link as a shaded
 /// horizontal band between its columns before a single centred blit. An
 /// empty/garbage body falls back to the shared placeholder.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let g = parse(src);
     if g.links.is_empty() {
         super::diagram_placeholder("sankey", "no flows", area, buf, base, theme);
@@ -358,7 +365,7 @@ mod tests {
     /// Renders `src` as a `sankey-beta` into a fresh `w`×`h` buffer; returns
     /// the glyphs as one newline-terminated line per row.
     fn lines(src: &str, w: u16, h: u16) -> String {
-        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        let mut buf = rstui_core::Buffer::empty(Rect::new(0, 0, w, h));
         render(
             src,
             buf.area(),

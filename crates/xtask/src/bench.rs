@@ -20,6 +20,42 @@ use crate::ci::cargo_bin;
 /// compile chatter so the first thing printed is the benchmark header.
 pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
     let cargo = cargo_bin();
+    if extra == ["--check-allocations"] {
+        // Keep deterministic allocation limits separate from wall-time
+        // thresholds, which depend on the machine running the suite.
+        let apps = execute(Command::new(&cargo).current_dir(root).args([
+            "bench",
+            "--package",
+            "rstui",
+            "--bench",
+            "apps",
+            "--features",
+            "sqlite",
+        ]));
+        if apps != ExitCode::SUCCESS {
+            return apps;
+        }
+        for (package, bench) in [
+            ("rstui-git-review", "review"),
+            ("rstui-kitchen-sink", "gallery"),
+        ] {
+            let result = execute(Command::new(&cargo).current_dir(root).args([
+                "bench",
+                "--package",
+                package,
+                "--bench",
+                bench,
+            ]));
+            if result != ExitCode::SUCCESS {
+                return result;
+            }
+        }
+        return execute(
+            Command::new("python3")
+                .current_dir(root)
+                .args(["scripts/components/run.py", "--check"]),
+        );
+    }
     let mut cmd = Command::new(&cargo);
     cmd.current_dir(root)
         .args(["run", "--quiet", "--release", "--package", "rstui-bench"]);
@@ -36,7 +72,20 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
     if extra != ["--check-frames"] {
         return status;
     }
-    for (example, hot) in [("frame_rate", false), ("chat", false), ("chat", true)] {
+    let wide = std::env::var("RSTUI_BENCH_SIZE")
+        .ok()
+        .and_then(|size| size.split_once('x')?.0.parse::<u16>().ok())
+        .unwrap_or(284)
+        >= 180;
+    for (example, mode) in [
+        ("frame_rate", None),
+        ("chat", None),
+        ("chat", Some("--hot")),
+        ("chat", Some("--split")),
+    ] {
+        if mode == Some("--split") && !wide {
+            continue;
+        }
         let mut check = Command::new(&cargo);
         check.current_dir(root).args([
             "run",
@@ -49,8 +98,8 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
             "--",
             "--check",
         ]);
-        if hot {
-            check.arg("--hot");
+        if let Some(flag) = mode {
+            check.arg(flag);
         }
         let result = execute(&mut check);
         if result != ExitCode::SUCCESS {

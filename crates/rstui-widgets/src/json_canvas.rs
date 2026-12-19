@@ -692,7 +692,19 @@ impl Widget for JsonCanvas<'_> {
             return;
         }
         buf.set_style(inner, self.style);
+        crate::raster_cache::render(
+            &self.source,
+            self.canvas,
+            (self.style, self.theme),
+            inner,
+            buf,
+            |buf| self.paint(inner, buf),
+        );
+    }
+}
 
+impl JsonCanvas<'_> {
+    fn paint(&self, inner: Rect, buf: &mut dyn crate::raster_cache::Target) {
         // Parse-free fast path: a caller-held pre-parsed canvas lays out
         // directly (the R3-3 seam), byte-identical to the parse path.
         // Otherwise scan the JSON as before.

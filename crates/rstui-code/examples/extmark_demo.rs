@@ -42,17 +42,17 @@ fn main() {
     terminal
         .draw(|frame| {
             let rows = Layout::vertical([Constraint::Length(5), Constraint::Length(3)])
-                .split(frame.area());
+                .areas::<2>(frame.area());
 
             let editor = Editor::new(&document)
                 .focused(true)
                 .extmarks(&doc_marks)
-                .block(Block::bordered().title("composer"))
+                .block(Block::bordered().title_str("composer"))
                 .focus_style(Style::new().bg(Color::Black))
                 .cursor_style(Style::new().fg(Color::Black).bg(Color::White));
             frame.render_widget(editor, rows[0]);
 
-            let block = Block::bordered().title("recipients");
+            let block = Block::bordered().title_str("recipients");
             let inner = block.inner(rows[1]);
             frame.render_widget(block, rows[1]);
             frame.render_widget(Input::new(&field).extmarks(&field_marks), inner);

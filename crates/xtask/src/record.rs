@@ -40,13 +40,16 @@ pub fn run(root: &Path, args: &[String]) -> ExitCode {
     let ok = match target {
         "all" => {
             build_artifacts(root)
-                && record_widgets(root)
+                && record_widgets(root, None)
                 && record_gallery(root)
                 && record_kitchen_sink(root)
                 && record_e2e(root, check)
                 && record_themes(root, args, check)
         }
-        "widgets" => build_artifacts(root) && record_widgets(root),
+        "widgets" => {
+            let only = args.iter().find_map(|arg| arg.strip_prefix("--only="));
+            build_widgets(root) && record_widgets(root, only)
+        }
         "gallery" => build_artifacts(root) && record_gallery(root),
         "kitchen-sink" => build_artifacts(root) && record_kitchen_sink(root),
         "e2e" => build_artifacts(root) && record_e2e(root, check),
@@ -78,13 +81,27 @@ fn vhs_available() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+fn build_widgets(root: &Path) -> bool {
+    cargo(
+        root,
+        &[
+            "build",
+            "-p",
+            "rstui-widgets",
+            "-p",
+            "rstui-keymap",
+            "--examples",
+        ],
+    )
+}
+
 /// Build everything the tapes launch: every `rstui-widgets` example, the
 /// `rstui-kitchen-sink` binary, and the `rstui-crossterm` e2e example
 /// fixtures. Pre-building keeps compile noise out of the recordings and the
 /// tapes fast.
 fn build_artifacts(root: &Path) -> bool {
     println!("xtask record: building examples + kitchen-sink…");
-    cargo(root, &["build", "-p", "rstui-widgets", "--examples"])
+    build_widgets(root)
         && cargo(root, &["build", "-p", "rstui-kitchen-sink"])
         && cargo(
             root,
@@ -115,7 +132,7 @@ fn run_tape(root: &Path, tape: &Path) -> bool {
 
 /// Generate one tape per `rstui-widgets` example (the `gallery` is recorded
 /// separately) and render each to `docs/widgets/media/<name>.gif`.
-fn record_widgets(root: &Path) -> bool {
+fn record_widgets(root: &Path, only: Option<&str>) -> bool {
     let examples_dir = root.join("crates/rstui-widgets/examples");
     let media = root.join("docs/widgets/media");
     let gen_dir = root.join("target/vhs/widgets");
@@ -135,6 +152,17 @@ fn record_widgets(root: &Path) -> bool {
             return false;
         }
     };
+    stems.push("shortcut_recorder_demo".into());
+    if let Some(requested) = only {
+        let names: Vec<_> = requested.split(',').collect();
+        for name in &names {
+            if !stems.iter().any(|s| s == name) {
+                eprintln!("Unknown widget demo {name}");
+                return false;
+            }
+        }
+        stems.retain(|stem| names.contains(&stem.as_str()));
+    }
     stems.sort();
 
     let total = stems.len();
@@ -270,8 +298,8 @@ fn record_e2e(root: &Path, check: bool) -> bool {
 ///
 /// For every theme the kitchen-sink reports (`--list-themes`, so xtask stays
 /// std-only and the binary owns theme knowledge), launch the *real*
-/// crossterm binary under `RSTUI_THEME=<name>`, visit all 21 screens (the 9
-/// foundational by hotkey, the rest by command palette), open the settings
+/// crossterm binary under `RSTUI_THEME=<name>`, visit every screen
+/// by its exact label in the command palette, open the settings
 /// drawer (which renders the active theme name), and quit. With `check`,
 /// assert every theme-invariant marker from `vhs/themes/walkthrough.expect`
 /// *and* the theme's own name is present in the capture — proving the chosen
@@ -287,6 +315,19 @@ fn record_themes(root: &Path, args: &[String], check: bool) -> bool {
     }
 
     let bin = root.join("target/debug/rstui-kitchen-sink");
+    let screens = match Command::new(&bin)
+        .arg("--list-screens")
+        .current_dir(root)
+        .output()
+    {
+        Ok(output) if output.status.success() && !output.stdout.is_empty() => {
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+        _ => {
+            eprintln!("xtask record: `rstui-kitchen-sink --list-screens` failed");
+            return false;
+        }
+    };
     let names: Vec<String> = match Command::new(&bin)
         .arg("--list-themes")
         .current_dir(root)
@@ -330,7 +371,7 @@ fn record_themes(root: &Path, args: &[String], check: bool) -> bool {
         let slug = slugify(name);
         println!("xtask record: theme [{}/{total}] {name}", i + 1);
         let tape = gen_dir.join(format!("{slug}.tape"));
-        if fs::write(&tape, theme_tape(name, &slug)).is_err() || !run_tape(root, &tape) {
+        if fs::write(&tape, theme_tape(name, &slug, &screens)).is_err() || !run_tape(root, &tape) {
             eprintln!("xtask record: FAILED theme `{name}`");
             ok = false;
             continue;
@@ -382,35 +423,6 @@ fn slugify(name: &str) -> String {
     s.trim_matches('-').to_owned()
 }
 
-/// Every kitchen-sink screen, in `Screen::ALL` order, paired with a command-
-/// palette query whose first match (palette matches label OR title, lowest
-/// `Screen::ALL` index wins) is exactly that screen. Palette-only navigation
-/// is robust to screens being reordered or added (it is name-based, not
-/// index-based) — which matters since the kitchen sink is actively growing.
-const SCREEN_QUERIES: [&str; 21] = [
-    "welcome",
-    "forms",
-    "navigation",
-    "data display",
-    "feedback",
-    "containers",
-    "rich text",
-    "colour lab",
-    "chat",
-    "mail",
-    "files",
-    "dashboard",
-    "music",
-    "code editor",
-    "settings",
-    "sign in",
-    "kanban",
-    "live logs",
-    "observability",
-    "metrics",
-    "traces",
-];
-
 /// The VHS tape that walks the whole kitchen-sink under one theme.
 ///
 /// Navigation is command-palette only, with a `Tab` back to the sidebar pane
@@ -424,7 +436,7 @@ const SCREEN_QUERIES: [&str; 21] = [
 /// Launch is `Hide`/`Show`-wrapped (boot noise off-capture); the command is a
 /// single-quoted VHS string so the `RSTUI_THEME="<name>"` double quotes type
 /// literally into bash.
-fn theme_tape(name: &str, slug: &str) -> String {
+fn theme_tape(name: &str, slug: &str, screens: &str) -> String {
     use std::fmt::Write as _;
     let mut t = String::new();
     let _ = writeln!(
@@ -435,7 +447,7 @@ fn theme_tape(name: &str, slug: &str) -> String {
     let _ = writeln!(t, "Output target/vhs/themes/{slug}.txt");
     t.push_str("Source vhs/common.tape\n");
     // Override AFTER the source (last `Set` wins): a wide terminal so the
-    // centred header title is never truncated, and fast typing so 21 palette
+    // centred header title is never truncated, and fast typing so palette
     // queries do not dominate the runtime.
     t.push_str("Set FontSize 13\nSet Width 1280\nSet Height 800\nSet TypingSpeed 10ms\n");
     t.push_str("Hide\n");
@@ -449,7 +461,7 @@ fn theme_tape(name: &str, slug: &str) -> String {
          # sidebar pane, and Tab returns there after each jump so ':' is\n\
          # always the global chord (never typed into a text screen).\n",
     );
-    for q in SCREEN_QUERIES {
+    for q in screens.lines() {
         let _ = writeln!(
             t,
             "Type \":\"\nSleep 200ms\nType \"{q}\"\nSleep 250ms\nEnter\nSleep 450ms\nTab\nSleep 120ms"

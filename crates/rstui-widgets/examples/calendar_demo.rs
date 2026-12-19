@@ -33,7 +33,7 @@ fn main() {
                     .today_style(Style::new().fg(Color::Yellow))
                     .selected_style(Style::new().fg(Color::Black).bg(Color::Cyan))
                     .weekday_style(Style::new().fg(Color::DarkGray))
-                    .block(Block::bordered().title("May 2026")),
+                    .block(Block::bordered().title_str("May 2026")),
                 frame.area(),
             );
         })

@@ -34,7 +34,8 @@
 //! source-order and content-sized; the blit centres/clips it like every
 //! other diagram.
 
-use rstui_core::{Buffer, Rect, Style};
+use crate::raster_cache::Target;
+use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
@@ -407,7 +408,13 @@ fn columns(zen: &Zen) -> Cols {
 /// Parses the supported subset, lays it out deterministically and blits a
 /// single content-sized [`Surface`]. With no participants it draws the shared
 /// honest placeholder and returns.
-pub(crate) fn render(src: &str, area: Rect, buf: &mut Buffer, base: Style, theme: &MermaidTheme) {
+pub(crate) fn render(
+    src: &str,
+    area: Rect,
+    buf: &mut dyn Target,
+    base: Style,
+    theme: &MermaidTheme,
+) {
     let zen = parse(src);
     if zen.ids.is_empty() {
         super::diagram_placeholder("zenuml", "no participants", area, buf, base, theme);

@@ -84,6 +84,35 @@ fn prepared() {
         }
         assert_eq!(screen.cells(), reference.cells());
     }
+
+    // A large patch exceeds the shared cache limit. Counting without a
+    // prepared layout, then counting and drawing with one, must be cheap
+    // even when the viewport straddles files or falls past the last row.
+    let patch = format!(
+        "--- a/data\n+++ b/data\n@@ -1,7000 +1,7000 @@\n{}--- a/end\n+++ b/end\n@@ -1 +1 @@\n-x\n+y\n",
+        "-some old entry\n+some new entry\n".repeat(7_000)
+    );
+    for (split, total) in [(false, 14_006), (true, 7_005)] {
+        let build = || {
+            let d = Diff::new(patch.as_str()).min_number_width(3);
+            if split { d.side_by_side() } else { d }
+        };
+        let start = snapshot();
+        assert_eq!(build().row_count(area.width), total);
+        check_allocations(start, "Large Diff row count");
+        build().cache(&diff).render(area, &mut screen);
+        for offset in [5, 2_047, total - 50, total + 1, usize::MAX] {
+            reference.reset();
+            build().scroll(offset).render(area, &mut reference);
+            screen.reset();
+            let start = snapshot();
+            let view = build().scroll(offset).cache(&diff);
+            assert_eq!(view.row_count(area.width), total);
+            view.render(area, &mut screen);
+            check_allocations(start, "Large Diff scroll and row count");
+            assert_eq!(screen.cells(), reference.cells());
+        }
+    }
 }
 
 fn check_allocations(start: rstui_devtools::alloc::AllocSnapshot, label: &str) {

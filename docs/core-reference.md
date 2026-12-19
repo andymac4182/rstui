@@ -121,8 +121,14 @@ Layout::new(dir, constraints) / Layout::vertical(cs) / Layout::horizontal(cs)
 .for_each_rect(area, |rect| { ... }) // visit in order without collecting
 ```
 
-Layouts store up to four constraints inline. Keep larger layouts in the
-model to amortize their construction. `split` returns an owned vector.
+Layouts store up to eight constraints inline. Keep larger layouts in the
+model. `split` returns an owned vector. Use `split_into(area, &mut output)`
+to reuse a vector, or `for_each_rect` to consume rectangles directly.
+
+`LayoutScratch::default()` keeps the first 16 working slots inline during
+a split and grows a reusable buffer beyond that. Call
+`for_each_rect(direction, area, spacing, constraints, emit)` with an exact
+size iterator of constraints. Pass an inset area for margins.
 
 The resolution algorithm (documented and reproducible): reserve spacing →
 resolve fixed constraints and `Min` floors → distribute leftover by weight →
@@ -157,10 +163,13 @@ buf.get(pos) -> Option<&Cell> buf.get_mut(pos) -> Option<&mut Cell>
 buf.set_cell(pos, symbol, style)               // single cell; OOB ignored
 buf.set_str(pos, text, style) -> Position      // clips at right edge
 buf.set_style(area, style)                     // restyle a region
+buf.fill_region(area, cell)                  // replace the glyph and all styling
 buf.clear_region(area)                         // the opaque-overlay primitive
 
 buf.blit(&other, source_rect, dest_position) // row copies clipped at both ends
-buf.reset() / buf.resize(area)
+buf.reset() / buf.reset_area(area) / buf.resize(area)
+buf.diff_iter(&previous) -> impl Iterator<Item = (Position, &Cell)>
+buf.reused_rows(&previous) -> Option<(Rect, Rect)>
 buf.diff(&previous) -> Vec<(Position, &Cell)>  // changed cells only
 ```
 
@@ -169,6 +178,17 @@ rect, then render the overlay into it. `diff` is what makes rendering cheap:
 the terminal only receives the cells that changed since last frame.
 `Terminal::flush` streams equal-sized frame changes directly to the
 backend. Use `Buffer::diff` when you need to collect the changes into a vector.
+
+`reset_area` discards all old cells and reuses the backing capacity.
+`resize` preserves the overlap. The backend may translate rows when
+`reused_rows` returns identical source and target content at different
+coordinates. Mutating the overlap discards that information.
+
+`RowCache::default().paint(&lines, scroll, area, buf, base)` draws from
+`Rc<[Line<'static>]>` over an opaque base. Keep the cache alive across
+draws. An empty viewport or one larger than 262,144 cells returns
+`false` without painting. See [ADR 0028](adr/0028-reusable-render-storage.md)
+for the rendering contract.
 
 ## Backend
 
@@ -197,6 +217,19 @@ TestBackend::new(w, h)   .buffer() -> &Buffer   .cursor_visible() -> bool
 `format!("{backend}")`. The crossterm backend lives in
 [`rstui-crossterm`](runtime.md#crossterm-the-live-terminal).
 
+`Backend::draw_diff(previous, current)` defaults to streaming
+`current.diff_iter(previous)` to `draw`. A specialized backend can issue
+equivalent operations when its surface displays `previous`. The complete
+grids remain available for custom output and frame inspection.
+
+When the frame driver proves that a region stayed in place it calls
+`Backend::draw_partial(PartialDiff<'_>)`. The default streams
+`diff.changes()` to `draw`. Access `diff.previous()`, `diff.current()`
+and `diff.unchanged()` for custom encoding. Only the terminal constructs
+a [`PartialDiff`](../crates/rstui-core/src/backend.rs). The in-memory
+backend can skip a pinned rectangle and a separate rectangular scroll
+in the same update. See [ADR 0028](adr/0028-reusable-render-storage.md).
+
 ## Terminal
 
 `module rstui_core::terminal`. Drives the double-buffered render loop.
@@ -209,6 +242,7 @@ frame.count() -> usize        // zero-based frame number: the animation clock
 frame.buffer_mut() -> &mut Buffer
 frame.render_widget(widget, area)
 frame.reuse_region(area) -> bool
+frame.copy_previous(source: Rect, dest: Position) -> bool
 frame.set_cursor_position(pos)
 
 struct Terminal<B: Backend> { /* two buffers, front/back */ }
@@ -230,6 +264,13 @@ Use it only if the content, styles and any overlays are unchanged. Draw
 normally when it returns `false`, including on first paint, resize or clear.
 Call it last to also skip comparisons in that region. Later writes through
 `buffer_mut` or `render_widget` restore the full comparison.
+
+`Frame::copy_previous` moves a rectangle of cells and styles from the
+last presented frame into the current one. The source remains intact, so
+the two rectangles may overlap. Use this to shift a transcript by a line
+and paint the exposed row. Redraw any changed styles or overlays too.
+Fall back to a complete draw on `false`, including for an empty source
+or either rectangle outside the viewport.
 
 ## Event
 
@@ -319,6 +360,12 @@ cache.render((revision, theme_id), panel, frame.buffer_mut(), || {
 });
 ```
 
+Use `cache.render_frame(key, panel, frame, |layer| { … })` when several
+widgets share a panel. The closure receives a frame with absolute panel
+coordinates and an empty background. A hit replays its cursor too.
+Paint changing overlays after the call. See the [gallery](kitchen-sink.md#it-is-just-an-app)
+for a complete example.
+
 ## Text
 
 `module rstui_core::text`. The styled-text model.
@@ -350,6 +397,11 @@ Use `rstui_core::format_inline!("row {index}")` for short labels. Borrow its
 spills to a string on overflow. `InlineText::<256>::new(format_args!(...))`
 changes the inline capacity.
 
+Use `Text::render_ref(area, buf)` to draw prepared text and
+`Line::set_plain(&str)` to update a reused line. `InlineText<N>` and
+`format_inline!` keep short labels on the stack. The default capacity is
+128 UTF-8 bytes. Longer strings spill to owned storage without truncation.
+
 ## TextEdit
 
 `module rstui_core::text_edit`. The single-line editing model — a `String` +
@@ -364,7 +416,15 @@ TextEdit::new() / ::from_value(s)            // from_value: cursor at end
 .move_left()/right()/home()/end()            // move_*: bool "did it move"
 .insert_char(c) .insert_str(s)               // s = paste path
 .delete_backward() .delete_forward()          // -> bool "changed"
+.edit_key(key: KeyCode) -> bool
+.paste_line(text: String, max_chars: usize) -> bool
 ```
+
+Handle focus, shortcuts, Enter and Escape in the application. Pass
+editing keys to `edit_key`. It reports whether the value changed. A
+cursor move still needs a redraw. `paste_line` drops control characters
+and limits each paste. To cap the entire field, pass
+`limit.saturating_sub(edit.len())` as the second argument.
 
 ## TextArea
 
@@ -408,6 +468,38 @@ ScrollState::default()  // offset 0, INERT (top-anchored pane)
 `new()` follows the tail (a log/chat transcript), `Default` is inert (a
 fixed pane).
 
+## VirtualAxis
+
+[`VirtualAxis`](../crates/rstui-core/src/virtual_axis.rs) indexes logical
+cell offsets as `usize`. A uniform axis needs no per-item storage. A
+measured axis uses a Fenwick tree for logarithmic lookups and point updates.
+
+```rust
+VirtualAxis::uniform(count: usize, size: usize)
+VirtualAxis::measured(impl IntoIterator<Item = usize>)
+.gap(usize) .padding(leading: usize, trailing: usize)
+.total() -> usize
+.start(index: usize) -> Option<usize>
+.item_at(cell: usize) -> Option<usize>
+.measure(index: usize, size: usize) -> bool
+.replace_sizes(sizes: impl IntoIterator<Item = usize>)
+.push(size: usize) -> bool
+.visible(offset: usize, extent: usize) -> Placements<'_>
+.range(offset: usize, extent: usize, overscan: usize) -> Range<usize>
+.offset_for(index: usize, align: Reveal, current: usize, extent: usize) -> Option<usize>
+```
+
+After filtering or reordering, `replace_sizes` rebuilds a measured axis
+in linear time. It keeps padding, gaps and the existing vector capacities.
+Zero sizes occupy one cell. Use `measure` for a single changed item.
+
+`Reveal` supports `Nearest`, `Start`, `Center` and `End`. Each `Placement`
+carries the source index, absolute start, full size, screen offset, skipped
+cells and visible length. Capture `anchor(&scroll, extent, key)` before
+prepending, filtering or resizing. Call `restore(&mut scroll, extent,
+&anchor, locate)` to keep the same item and in-item offset or follow the
+tail. See [VirtualList and VirtualGrid](widgets/overlays-and-control.md#virtuallist).
+
 ## Selection
 
 `module rstui_core::selection`. An anchor/active pair, row-major terminal
@@ -422,6 +514,12 @@ Selection::new() / .is_empty()
 
 selected_text(&buffer, &selection) -> String  // anchor→EOL, mid rows, SOL→active
 ```
+
+For drag highlights, compute `selection.span()` once. For a nonempty span,
+iterate `span.rows(panel)` and style the returned ranges through
+`buffer.row_slice_mut(y, columns)`. To keep a copy preview up to date,
+`span.copy_into(&buffer, panel, &mut text)` overwrites a reusable string
+with the selected text clipped to that panel. Clear it on deselection.
 
 ## Focus
 

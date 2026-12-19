@@ -46,7 +46,7 @@ Crate: `rstui-code` (ADR 0024) — `use rstui_code::…`
 A unified-diff parser with a line-number gutter, a three-colour scheme and
 intra-line word highlighting. Unified or split (side-by-side) layout.
 
-- **Companion types:** `DiffLayout` (`Unified`/`Split`), `DiffTheme`, `DiffCache`
+- **Companion types:** `DiffLayout` (`Unified`/`Split`), `DiffTheme`, `DiffCache`, `DiffSyntaxCache`
 - **State model:** pure projection of caller-owned diff source text.
 
 ```rust
@@ -58,7 +58,16 @@ Diff::new(src: &str)
 Keep a `DiffCache::new()` alongside the patch for repeated draws.
 Vertical scrolling and `row_count` reuse the prepared rows. Changes to
 the source, width or layout options invalidate the single stored entry.
-`lines(width)` still returns an owned copy.
+`lines(width)` still returns an owned copy. With no prepared rows,
+`row_count(width)` scans the borrowed patch without allocating or
+running syntax analysis. Rendering only styles the requested window.
+A visible deletion can still use its offscreen addition for word marks.
+
+For tree-sitter highlighting, keep a separate `DiffSyntaxCache` on
+the model. Attach it with `.tree_sitter(true).syntax_cache(&syntax)`
+to reuse both sides of each file even across resizes or layout changes.
+A new patch compiles one analyzer per language. See [Git review](../git-review.md#large-patches)
+for a full-screen example.
 
 Crate: `rstui-code` (ADR 0024) — `use rstui_code::…`
 

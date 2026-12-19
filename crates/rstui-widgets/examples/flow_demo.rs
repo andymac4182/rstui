@@ -28,14 +28,15 @@ fn main() {
         Span::styled(" pure ", accent),
         Span::styled(" no-deps ", accent),
         Span::styled(" widgets ", accent),
-    ];
+    ]
+    .map(rstui_core::Line::from);
 
     terminal
         .draw(|frame| {
-            let outer = Block::bordered().title("tags");
+            let outer = Block::bordered().title_str("tags");
             let inner = outer.inner(frame.area());
             frame.render_widget(outer, frame.area());
-            frame.render_widget(Flow::new(tags).gap(1, 1), inner);
+            frame.render_widget(Flow::from_slice(&tags).gap(1, 1), inner);
         })
         .expect("TestBackend is infallible");
 

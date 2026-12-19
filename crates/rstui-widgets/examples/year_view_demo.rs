@@ -52,7 +52,7 @@ fn main() {
                     .busy(&busy)
                     .header_style(Style::new().fg(Color::Yellow))
                     .title_style(Style::new().fg(Color::Cyan))
-                    .block(Block::bordered().title("2026")),
+                    .block(Block::bordered().title_str("2026")),
                 frame.area(),
             );
         })
@@ -64,7 +64,7 @@ fn main() {
     // Self-asserting smoke: the bordered frame, the centred "Year 2026"
     // title, a reused Calendar's header, the busy-day dot, and the hit-test.
     assert_eq!(buf.get(Position::new(0, 0)).unwrap().symbol, '\u{250c}');
-    let inner_row1: String = (0..96)
+    let inner_row1: String = (0..buf.area().width)
         .map(|x| buf.get(Position::new(x, 1)).unwrap().symbol)
         .collect();
     assert!(

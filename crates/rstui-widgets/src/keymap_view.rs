@@ -139,8 +139,8 @@ impl<'a> KeymapRow<'a> {
 pub struct KeymapView<'a> {
     rows: &'a [KeymapRow<'a>],
     block: Option<Block<'a>>,
-    header: Option<Line<'a>>,
-    footer: Option<Line<'a>>,
+    header: Option<crate::widget_data::Caption<'a>>,
+    footer: Option<crate::widget_data::Caption<'a>>,
     scroll: usize,
     column_gap: u16,
     separator: Cow<'a, str>,
@@ -194,7 +194,23 @@ impl<'a> KeymapView<'a> {
     /// `"Vim · macOS · leader ⌃X"`).
     #[must_use]
     pub fn header(mut self, header: impl Into<Line<'a>>) -> Self {
-        self.header = Some(header.into());
+        self.header = Some(crate::widget_data::Caption::rich(header));
+        self
+    }
+
+    /// Borrows a preformatted header including span styles.
+    #[must_use]
+    pub fn header_ref(mut self, header: &'a Line<'a>) -> Self {
+        self.header = Some(crate::widget_data::Caption::Rich(
+            crate::widget_data::WidgetData::Borrowed(header),
+        ));
+        self
+    }
+
+    /// Borrows the header as plain text.
+    #[must_use]
+    pub fn header_str(mut self, header: &'a str) -> Self {
+        self.header = Some(crate::widget_data::Caption::Text(header));
         self
     }
 
@@ -202,7 +218,23 @@ impl<'a> KeymapView<'a> {
     /// prompt `"● press a key — Esc cancels"`).
     #[must_use]
     pub fn footer(mut self, footer: impl Into<Line<'a>>) -> Self {
-        self.footer = Some(footer.into());
+        self.footer = Some(crate::widget_data::Caption::rich(footer));
+        self
+    }
+
+    /// Borrows a preformatted footer including span styles.
+    #[must_use]
+    pub fn footer_ref(mut self, footer: &'a Line<'a>) -> Self {
+        self.footer = Some(crate::widget_data::Caption::Rich(
+            crate::widget_data::WidgetData::Borrowed(footer),
+        ));
+        self
+    }
+
+    /// Borrows the footer as plain text.
+    #[must_use]
+    pub fn footer_str(mut self, footer: &'a str) -> Self {
+        self.footer = Some(crate::widget_data::Caption::Text(footer));
         self
     }
 
@@ -426,11 +458,21 @@ impl Widget for KeymapView<'_> {
 
         // 3. Header / footer lines (clipped, total).
         if let Some(h) = &self.header {
-            put_line(buf, inner.left(), inner.top(), right, self.style, h);
+            h.paint(
+                buf,
+                Rect::new(inner.left(), inner.top(), inner.width, 1),
+                self.style,
+                None,
+            );
         }
         if let Some(f) = &self.footer {
             let fy = inner.bottom().saturating_sub(1);
-            put_line(buf, inner.left(), fy, right, self.style, f);
+            f.paint(
+                buf,
+                Rect::new(inner.left(), fy, inner.width, 1),
+                self.style,
+                None,
+            );
         }
 
         // 4. Column geometry: cursor gutter, label column sized to the

@@ -39,7 +39,7 @@ fn main() {
                 RadarChart::new(&axes, &series)
                     .rings(4)
                     .grid_style(Style::new().fg(Color::Indexed(240)))
-                    .block(Block::bordered().title("service scorecard")),
+                    .block(Block::bordered().title_str("service scorecard")),
                 frame.area(),
             );
         })

@@ -26,10 +26,12 @@ fn main() {
     let top_field = Rect::new(2, 1, 12, 1);
     let bottom_field = Rect::new(2, 10, 12, 1);
 
+    let items = ["Owner", "Admin", "Guest"].map(rstui_widgets::ListItem::new);
+
     terminal
         .draw(|frame| {
-            let form = Paragraph::new("Name:  [__________]\n\n\n\n\n\n\n\n\nRole:  [__________]")
-                .block(Block::bordered().title("Edit member"));
+            let form = Paragraph::plain("Name:  [__________]\n\n\n\n\n\n\n\n\nRole:  [__________]")
+                .block(Block::bordered().title_str("Edit member"));
             frame.render_widget(form, frame.area());
 
             // Anchored to the top field: room below, so it drops down. The
@@ -37,12 +39,12 @@ fn main() {
             let help = Popover::new()
                 .width(20)
                 .height(4)
-                .block(Block::bordered().title("Hint"))
+                .block(Block::bordered().title_str("Hint"))
                 .style(Style::new().fg(Color::Black).bg(Color::Cyan));
             let help_inner = help.inner(top_field, frame.area());
             frame.render_widget(help, top_field);
             frame.render_widget(
-                Paragraph::new("Your full legal name").style(Style::new().fg(Color::Black)),
+                Paragraph::plain("Your full legal name").style(Style::new().fg(Color::Black)),
                 help_inner,
             );
 
@@ -56,7 +58,7 @@ fn main() {
             let menu_inner = menu.inner(bottom_field, frame.area());
             frame.render_widget(menu, bottom_field);
             frame.render_widget(
-                List::new(["Owner", "Admin", "Guest"])
+                List::from_slice(&items)
                     .selected(Some(1))
                     .highlight_style(Style::new().bg(Color::Blue).fg(Color::White)),
                 menu_inner,

@@ -19,14 +19,12 @@ fn main() {
     let mut terminal = Terminal::new(TestBackend::new(60, 14)).expect("TestBackend is infallible");
 
     // The per-stage counts an app's model would own (a signup funnel).
-    let signups = || {
-        [
-            FunnelStage::new(12_480, "Visitors"),
-            FunnelStage::new(5_230, "Sign-ups"),
-            FunnelStage::new(2_110, "Trials"),
-            FunnelStage::new(640, "Paid"),
-        ]
-    };
+    let signups = [
+        FunnelStage::new(12_480, "Visitors"),
+        FunnelStage::new(5_230, "Sign-ups"),
+        FunnelStage::new(2_110, "Trials"),
+        FunnelStage::new(640, "Paid"),
+    ];
 
     terminal
         .draw(|frame| {
@@ -35,18 +33,18 @@ fn main() {
 
             // Conversion percentage of the first stage shown (the default).
             frame.render_widget(
-                Funnel::new(signups())
+                Funnel::from_slice(&signups)
                     .bar_style(Style::new().fg(Color::Cyan))
-                    .block(Block::bordered().title("signups (conv %)")),
+                    .block(Block::bordered().title_str("signups (conv %)")),
                 pct,
             );
 
             // The same stages with just the raw counts.
             frame.render_widget(
-                Funnel::new(signups())
+                Funnel::from_slice(&signups)
                     .percent(false)
                     .bar_style(Style::new().fg(Color::Magenta))
-                    .block(Block::bordered().title("signups (count)")),
+                    .block(Block::bordered().title_str("signups (count)")),
                 raw,
             );
         })

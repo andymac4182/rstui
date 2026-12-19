@@ -25,7 +25,7 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let block = Block::bordered().title("Render performance");
+            let block = Block::bordered().title_str("Render performance");
             let inner = block.inner(frame.area());
             block.render(frame.area(), frame.buffer_mut());
 

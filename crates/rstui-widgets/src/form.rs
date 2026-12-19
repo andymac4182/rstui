@@ -58,6 +58,7 @@
 //! to safe (possibly empty) rects — [`layout`](Form::layout) still returns one
 //! rect per field so caller indices stay aligned — never a panic.
 
+use crate::widget_data::Items;
 use rstui_core::{Buffer, Constraint, Layout, Line, Position, Rect, Style, Widget};
 
 use crate::Block;
@@ -141,7 +142,7 @@ struct FieldRects {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Form<'a> {
-    fields: Vec<FormField<'a>>,
+    fields: Items<'a, FormField<'a>>,
     block: Option<Block<'a>>,
     label_width: Option<u16>,
     label_gap: u16,
@@ -157,7 +158,7 @@ impl<'a> Form<'a> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            fields: Vec::new(),
+            fields: Items::default(),
             block: None,
             label_width: None,
             label_gap: 1,
@@ -168,6 +169,14 @@ impl<'a> Form<'a> {
         }
     }
 
+    /// Borrow prepared fields without collecting or cloning them on each draw.
+    #[must_use]
+    pub fn from_slice(fields: &'a [FormField<'a>]) -> Self {
+        Self {
+            fields: Items::Borrowed(fields),
+            ..Self::new()
+        }
+    }
     /// Appends one [`FormField`].
     #[must_use]
     pub fn field(mut self, field: FormField<'a>) -> Self {
@@ -181,7 +190,7 @@ impl<'a> Form<'a> {
     where
         I: IntoIterator<Item = FormField<'a>>,
     {
-        self.fields = fields.into_iter().collect();
+        self.fields = Items::Owned(fields.into_iter().collect());
         self
     }
 
@@ -318,7 +327,12 @@ impl<'a> Form<'a> {
     /// empty, when the area is too small) so caller indexing is total.
     #[must_use]
     pub fn layout(&self, area: Rect) -> Vec<Rect> {
-        self.place(area).map(|r| r.control).collect()
+        self.controls(area).collect()
+    }
+
+    /// Borrow an allocation-free traversal of the control slots.
+    pub fn controls(&self, area: Rect) -> impl Iterator<Item = Rect> + '_ {
+        self.place(area).map(|r| r.control)
     }
 
     /// The number of fields (so a caller can size its own per-field state).

@@ -15,6 +15,12 @@ use rstui_crossterm::run_app_with_observer;
 use rstui_kitchen_sink::KitchenSink;
 
 fn main() -> Result<(), Box<dyn Error>> {
+    if std::env::args().any(|a| a == "--list-screens") {
+        for label in KitchenSink::screen_labels() {
+            println!("{label}");
+        }
+        return Ok(());
+    }
     // `--list-themes`: print every selectable theme name and exit. The VHS
     // per-theme suite (`cargo xtask record themes`) shells out to this so
     // xtask stays dependency-free — the binary owns theme knowledge.
@@ -50,6 +56,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     // only adds the per-iteration timing taps — nothing else changes.
     let perf = app.perf_meter();
     let mut observer = rstui_devtools::DevToolsAdapter::new(&perf);
-    run_app_with_observer(app, &mut observer)?;
+    rstui_widgets::RenderCache::new().scope(|| run_app_with_observer(app, &mut observer))?;
     Ok(())
 }

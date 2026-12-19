@@ -9,29 +9,18 @@
 //!
 //! # The cost this removes
 //!
-//! With [`Diff::tree_sitter`](crate::Diff::tree_sitter) on, every layout pass
-//! calls `build_tier1_map`, which runs a `Changeset::parse` over the whole
-//! patch and then, **for every file in it**, reconstructs the new- and
-//! old-side text and runs a full tree-sitter [`Analyzer`](crate::Analyzer)
-//! parse + highlight on each side. A [`Diff`](crate::Diff) is a pure
-//! projection that owns nothing across frames, so — exactly like re-wrapping
-//! prose, only far heavier — that whole-patch parse runs **on every frame**:
-//! the DIFF-1 `row_cap` windowing only bounds the per-row *layout*, not this
-//! pre-pass. `git-review`'s review pane rebuilds
-//! `Diff::new(self.diff)…tree_sitter(true)…` every frame, so a multi-file
-//! patch was re-parsed with tree-sitter on **every scroll keystroke** — the
-//! "really really slow" review pane (a multi-file commit dropped to single
-//! digit fps while scrolling). The map is *scroll-, width- and
-//! column-independent*, so paying that cost per frame is pure waste.
+//! With [`Diff::tree_sitter`](crate::Diff::tree_sitter) enabled, layout
+//! needs syntax overlays from both sides of every supported file in the
+//! patch. The viewport bounds row styling. Only the source and the theme
+//! influence the overlays, so they can survive any viewport change.
 //!
 //! # The contract
 //!
 //! The Tier-1 map is a pure function of `(patch source, theme)` — nothing
 //! about scroll, width, or the horizontal column feeds it (those only affect
 //! the per-row layout *after* the map exists). The cache memoises exactly
-//! that: the first frame for a patch misses and runs `build_tier1_map` (the
-//! unchanged code path — byte-identical); every later frame is an `O(1)`
-//! keyed lookup plus an [`Rc`] refcount bump. Because the widget owns the
+//! those inputs. The first frame runs `build_tier1_map`. Later frames only
+//! compare borrowed text and styles and clone an [`Rc`]. Because the widget owns the
 //! parse (the caller never sees the per-file overlays), the memo is a
 //! *read-through* one with interior mutability — the render stays a pure
 //! function of its inputs (a hit and a miss produce byte-identical
@@ -39,7 +28,7 @@
 //! tests), the `RefCell` only elides recomputation.
 //!
 //! The key is the **complete** set of inputs `build_tier1_map` depends on:
-//! the patch `source` *and* a cheap fingerprint of the [`DiffTheme`]'s twelve
+//! the patch `source` *and* the exact values of the [`DiffTheme`]'s twelve
 //! `syntax_*` [`Style`](rstui_core::Style)s — the exact `Style`s
 //! `syntax_styles(theme)` feeds the analyzer — so a theme switch (e.g.
 //! git-review's `Ctrl+T`) invalidates the slot and a hit never needs any
@@ -60,7 +49,7 @@
 //! // Owned by the model; lives across frames.
 //! let cache = DiffSyntaxCache::new();
 //!
-//! // Every frame: the first misses and parses, the rest are O(1).
+//! // The first frame parses. Later frames compare borrowed keys.
 //! for _ in 0..60 {
 //!     let mut buf = Buffer::empty(Rect::new(0, 0, 32, 6));
 //!     Diff::new(patch)
@@ -73,11 +62,12 @@
 //! ```
 
 use std::cell::RefCell;
+#[cfg(test)]
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use crate::diff::{DiffTheme, Tier1Map};
+use crate::diff::{DiffTheme, Tier1Map, syntax_styles};
+use crate::syntax::SyntaxStyles;
 
 /// Upper bound on memoised slots. Real keys are few (a session reviews a
 /// handful of commits, each one patch source × the active theme); clearing
@@ -87,14 +77,14 @@ use crate::diff::{DiffTheme, Tier1Map};
 /// `Tier1Map` is a whole patch's overlays, not a single document's rows.
 const MAX_SLOTS: usize = 64;
 
-/// The complete set of inputs a [`Tier1Map`] is a pure function of: the patch
-/// source, and a cheap fingerprint of the [`DiffTheme`]'s twelve `syntax_*`
-/// [`Style`](rstui_core::Style)s — exactly the `Style`s `syntax_styles(theme)`
-/// reads. Hashing only those (not the whole `DiffTheme`) keeps the key the
-/// *minimal exact* dependency set: row/gutter/word-mark colours never reach
-/// `build_tier1_map`, so changing them must **not** invalidate, while a
-/// theme switch that recolours syntax **must** (git-review's `Ctrl+T`).
-type Key = (String, u64);
+// Retain the exact syntax styles. Changes to row colours do not
+// invalidate the grammar overlays.
+#[derive(Debug)]
+struct Slot {
+    source: Box<str>,
+    styles: SyntaxStyles,
+    map: Rc<Tier1Map>,
+}
 
 /// A bounded, caller-owned `(source, theme) → Rc<Tier1Map>` read-through
 /// memo of [`Diff`](crate::Diff)'s Tier-1 (tree-sitter) overlay.
@@ -112,7 +102,7 @@ type Key = (String, u64);
 /// one read-through memo, bounded, keyed by the complete inputs.
 #[derive(Debug, Default)]
 pub struct DiffSyntaxCache {
-    slots: RefCell<HashMap<Key, Rc<Tier1Map>>>,
+    slots: RefCell<Vec<Slot>>,
 }
 
 impl DiffSyntaxCache {
@@ -143,30 +133,6 @@ impl DiffSyntaxCache {
         self.slots.borrow_mut().clear();
     }
 
-    /// A cheap `u64` fingerprint of exactly the twelve `syntax_*`
-    /// [`Style`](rstui_core::Style)s `syntax_styles(theme)` feeds the
-    /// analyzer — the *only* part of a [`DiffTheme`] `build_tier1_map`
-    /// depends on. `Style` derives [`Hash`], so this is a stable hash of the
-    /// minimal dependency set: a theme switch that recolours syntax changes
-    /// it (a miss → re-parse), changing an unrelated row/gutter colour does
-    /// not (a hit stays valid).
-    fn theme_fingerprint(theme: &DiffTheme) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        theme.syntax_string.hash(&mut h);
-        theme.syntax_number.hash(&mut h);
-        theme.syntax_comment.hash(&mut h);
-        theme.syntax_keyword.hash(&mut h);
-        theme.syntax_function.hash(&mut h);
-        theme.syntax_type.hash(&mut h);
-        theme.syntax_constant.hash(&mut h);
-        theme.syntax_variable.hash(&mut h);
-        theme.syntax_operator.hash(&mut h);
-        theme.syntax_punctuation.hash(&mut h);
-        theme.syntax_attribute.hash(&mut h);
-        theme.syntax_namespace.hash(&mut h);
-        h.finish()
-    }
-
     /// The Tier-1 map for `source` under `theme`: a memoised slot if one
     /// exists, else `compute()` is run **once**, stored, and returned. The
     /// returned [`Rc`] is cloned (a refcount bump) — `Diff` borrows the map
@@ -182,10 +148,17 @@ impl DiffSyntaxCache {
         theme: &DiffTheme,
         compute: impl FnOnce() -> Tier1Map,
     ) -> Rc<Tier1Map> {
-        let key = (source.to_owned(), Self::theme_fingerprint(theme));
-        if let Some(hit) = self.slots.borrow().get(&key) {
-            // Hit cloned under the shared borrow, then it is released.
-            return Rc::clone(hit);
+        // Compare borrowed text. The current patch is usually the last
+        // inserted, and comparing against it needs no temporary String.
+        let styles = syntax_styles(theme);
+        if let Some(hit) = self
+            .slots
+            .borrow()
+            .iter()
+            .rev()
+            .find(|slot| slot.source.as_ref() == source && slot.styles == styles)
+        {
+            return Rc::clone(&hit.map);
         }
         let map = Rc::new(compute());
         let mut slots = self.slots.borrow_mut();
@@ -194,7 +167,11 @@ impl DiffSyntaxCache {
         if slots.len() >= MAX_SLOTS {
             slots.clear();
         }
-        slots.insert(key, Rc::clone(&map));
+        slots.push(Slot {
+            source: source.into(),
+            styles,
+            map: Rc::clone(&map),
+        });
         map
     }
 }
@@ -212,7 +189,7 @@ mod tests {
         let first = cache.resolve("--- a/x\n+++ b/x", &theme, || {
             calls += 1;
             let mut m = Tier1Map::new();
-            m.insert("x".to_owned(), (HashMap::new(), HashMap::new()));
+            m.insert("x".to_owned(), Rc::new((HashMap::new(), HashMap::new())));
             m
         });
         let second = cache.resolve("--- a/x\n+++ b/x", &theme, || {
@@ -264,7 +241,7 @@ mod tests {
 
         let first = cache.resolve("S", &a, || {
             let mut m = Tier1Map::new();
-            m.insert("k".to_owned(), (HashMap::new(), HashMap::new()));
+            m.insert("k".to_owned(), Rc::new((HashMap::new(), HashMap::new())));
             m
         });
         let mut ran = false;
