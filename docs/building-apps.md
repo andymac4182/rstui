@@ -1272,6 +1272,57 @@ strings and serialization can allocate. Rendering borrows existing controls
 and feedback. Render `ErrorSummary::new(model.state())` alongside a compact
 form to include validation messages.
 
+### Edit a list of records
+
+Use [RepeatableForm](widgets/forms-and-data.md#repeatableform) when a
+person can add, move and remove entire groups of fields. Each record has
+a stable ID. Reuse the same local field IDs in each editor. The list can
+also mix schemas. Use `FormArray::from_rows` to load the saved state,
+or `new` for an empty list. Only a window of labels and the current editor
+are rendered.
+
+```rust
+use rstui::prelude::*;
+
+let mut targets = FormArray::new();
+for (id, label, room) in [(17, "Builds", "#ci"), (31, "Reviews", "#review")] {
+    targets.push(id, label, [
+        FieldSpec::new(1, "Channel", FieldKind::Text).required().initial(room).reserve_bytes(64),
+        FieldSpec::new(2, "Notify", FieldKind::Toggle).initial("true"),
+    ]).unwrap();
+}
+targets.move_to(31, 0);
+let ticket = targets.begin_submit().unwrap();
+// Encode items immediately while they still hold the submitted values.
+assert_eq!(targets.items().next().unwrap().2.value(1), Some("#review"));
+targets.set(17, 1, "#builds");
+assert!(targets.finish_submit(&ticket, Ok(())));
+assert!(targets.dirty());
+targets.reset();
+assert_eq!(targets.ids(), &[31, 17]);
+assert_eq!(targets.item(17).unwrap().value(1), Some("#ci"));
+```
+
+Use `FieldSpec::reserve_bytes(64)` for a field that typically holds up to
+64 UTF-8 bytes. This reserves the editor and both save buffers when the
+form is built. The character limits in `length` are independent of the
+storage reservation. Longer edits can grow the buffers.
+
+Send keys to `targets.key(key)`. On `FormAction::Submit`, start a save
+with `begin_submit`. It validates every record, focuses the first blocked
+one and rejects overlapping saves. For a constraint across records, call
+`reject(item, field, message)` before submission. For a remote check, pass
+the item ID alongside the ticket from `take_due` to `finish_validation`.
+Moving a record keeps the ticket valid. Deleting the record or changing
+its input invalidates the ticket.
+
+Write the values from `items()` in display order. A successful reply saves
+the order and values present at submission time. Changes made while waiting
+stay editable. The array retains deleted records from the saved version so
+`reset` can restore them. Their IDs become reusable when the deletion is
+saved. Reset invalidates late replies locally. An application may still
+need to cancel or reconcile a write that already reached its service.
+
 ### Build a form from JSON Schema
 
 `cargo run -p rstui --example questionnaire` opens a notification form.

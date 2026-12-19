@@ -196,7 +196,8 @@ fn main() {
                                 ("../rstui/src/json_form/decode/objects.rs", "json_nested"),
                                 ("src/diagram_view.rs", "diagram_layers"),
                                 ("../rstui-ai/src/tool/document.rs", "prepared_cards"),
-                                ("../rstui-code/src/diff/document.rs", "diff_scrolling")]:
+                                ("../rstui-code/src/diff/document.rs", "diff_scrolling"),
+                                ("src/form_state/schema/array.rs", "array_steady")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

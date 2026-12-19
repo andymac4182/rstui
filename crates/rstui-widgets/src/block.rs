@@ -335,6 +335,36 @@ impl<'a> Block<'a> {
         self
     }
 
+    /// Draws a borrowed plain bottom title without constructing a span vector.
+    #[must_use]
+    pub fn bottom_title_str(mut self, text: &'a str) -> Self {
+        self.bottom_title = Some(Caption::Text(text));
+        self
+    }
+
+    /// Display the borrowed pieces of a title consecutively without joining them into a string.
+    #[must_use]
+    pub fn bottom_title_parts(mut self, parts: &'a [&'a str]) -> Self {
+        self.bottom_title = Some(Caption::Parts(parts));
+        self
+    }
+
+    /// Borrows a title and draws a space on each side, including those
+    /// spaces in alignment and clipping. No intermediate string is built.
+    #[must_use]
+    pub fn bottom_title_padded(mut self, text: &'a str) -> Self {
+        self.bottom_title = Some(Caption::Padded(text));
+        self
+    }
+
+    /// Borrows a prepared bottom title. The block's title style and alignment
+    /// are applied just as for [`bottom_title`](Self::bottom_title).
+    #[must_use]
+    pub fn bottom_title_ref(mut self, title: &'a Line<'a>) -> Self {
+        self.bottom_title = Some(Caption::Rich(WidgetData::Borrowed(title)));
+        self
+    }
+
     /// Sets the default bottom-title alignment, used when the bottom-title
     /// [`Line`] does not set its own.
     #[must_use]
@@ -763,6 +793,43 @@ mod tests {
     }
 
     // ---- ADR 0012 §P2 additive: bottom title ----
+
+    #[test]
+    fn borrowed_bottom_titles_preserve_alignment_and_clipping() {
+        let rich = Line::from(" 支援 · Métrics ").alignment(Alignment::Right);
+        for width in 1..24 {
+            for alignment in [Alignment::Left, Alignment::Center, Alignment::Right] {
+                let block = Block::bordered().bottom_title_alignment(alignment);
+                let expected = lines(block.clone().bottom_title(" 支援 · Métrics "), width, 3);
+                assert_eq!(
+                    lines(block.clone().bottom_title_str(" 支援 · Métrics "), width, 3),
+                    expected
+                );
+                assert_eq!(
+                    lines(
+                        block
+                            .clone()
+                            .bottom_title_parts(&[" 支援", " · ", "Métrics "]),
+                        width,
+                        3
+                    ),
+                    expected
+                );
+                assert_eq!(
+                    lines(
+                        block.clone().bottom_title_padded("支援 · Métrics"),
+                        width,
+                        3
+                    ),
+                    expected
+                );
+                assert_eq!(
+                    lines(block.clone().bottom_title_ref(&rich), width, 3),
+                    lines(block.bottom_title(rich.clone()), width, 3)
+                );
+            }
+        }
+    }
 
     #[test]
     fn bottom_title_is_aligned_and_clipped_on_the_bottom_border() {

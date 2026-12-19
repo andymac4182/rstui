@@ -42,7 +42,7 @@ caller-owned state it projects — this is the part that matters most), the
 | **Core set** | Block, Paragraph, List, Tabs, Gauge, Scrollbar, Spinner, FpsCounter, Table, Checkbox, Button, Radio, Input, Modal, StatusBar, Toast, Tree, Select | [core-set.md](core-set.md) |
 | **Rich rendering** | Markdown, Link, Mermaid, Structurizr, JsonCanvas, Extmark, DocumentView, DocumentOutline, ExampleTabs, DiagramView | [rich-rendering.md](rich-rendering.md) |
 | **Code** | Editor, Diff, LineNumberGutter, CodeBlock, DiffView | [code.md](code.md) |
-| **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable, FacetMenu, FilterBar, GeneratedForm, ResourceView, SyncStatus | [forms-and-data.md](forms-and-data.md) |
+| **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable, FacetMenu, FilterBar, GeneratedForm, ResourceView, SyncStatus, RepeatableForm | [forms-and-data.md](forms-and-data.md) |
 | **Calendar app** | MonthView, WeekView, DayView, AgendaView, YearView, TimePicker, EventCard, EventEditor, DateNavigator | [calendar-app.md](calendar-app.md) |
 | **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination, PageControls, RouteOutlet | [navigation-and-layout.md](navigation-and-layout.md) |
 | **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed, ShortcutPreferences | [overlays-and-control.md](overlays-and-control.md) |
@@ -144,6 +144,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [RadarChart](charts.md#radarchart) | charts | `radar_chart_demo` |
 | [Radio](core-set.md#radio) | core | `radio_demo` |
 | [RangeSlider](forms-and-data.md#rangeslider) | forms/data | `range_slider_demo` |
+| [RepeatableForm](forms-and-data.md#repeatableform) | forms/data | `repeatable_form_demo` |
 | [ResourceStatus](forms-and-data.md#resourcestatus) | forms/data | `resource_status_demo` |
 | [ResourceView](forms-and-data.md#resourceview) | forms/data | `resource_view_demo` |
 | [RouteOutlet](navigation-and-layout.md#routeoutlet) | nav/layout | `route_outlet_demo` |

@@ -19,7 +19,9 @@ takes an optional `Block`.
 ```rust
 Block::new() / Block::bordered()
 .borders(Borders) .border_type(BorderType) .border_style(Style)
-.title_parts(&[&str]) // borrowed fragments
+.title_parts(&[&str]) .title_padded(&str)
+.bottom_title_str(&str) .bottom_title_ref(&line)
+.bottom_title_parts(&[&str]) .bottom_title_padded(&str) .bottom_title_alignment(Alignment)
 .title(impl Into<Line>) .title_ref(&line) .title_str(&str) .style(Style) .padding(Padding)
 .inner(area: Rect) -> Rect          // the content rect inside borders+padding
 .render_ref(area: Rect, &mut Buffer)
@@ -28,6 +30,11 @@ Block::new() / Block::bordered()
 
 `block.inner(area)` is the canonical nesting move: frame with the block, then
 render content into the returned inner `Rect`.
+
+For changing captions and keyboard hints, use `title_str` and `bottom_title_str`
+to borrow both strings. The `_ref` methods borrow a prepared styled line.
+The `_parts` variants draw fragments in order, and `_padded` draws a space
+on each side. All four avoid building a span vector inside the draw loop.
 
 Use `render_opaque` when the panel owns its entire area. It replaces the glyphs and attributes underneath the panel.
 

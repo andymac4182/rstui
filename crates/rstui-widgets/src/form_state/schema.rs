@@ -15,6 +15,8 @@
 //! # Ok::<(),rstui_widgets::SchemaError>(())
 //! ```
 
+mod array;
+pub use array::{ArrayError, ArrayHit, FormArray, RepeatableForm};
 mod conditions;
 mod view;
 pub use view::{FieldPlacement, GeneratedForm};
@@ -76,6 +78,7 @@ pub struct FieldSpec {
     required: bool,
     length: Option<(usize, usize)>,
     initial: String,
+    reserve_bytes: usize,
     hint: String,
     matches: Option<u64>,
     condition: Option<(u64, Condition)>,
@@ -94,6 +97,7 @@ impl FieldSpec {
             required: false,
             length: None,
             initial: String::new(),
+            reserve_bytes: 0,
             hint: String::new(),
             matches: None,
             condition: None,
@@ -145,6 +149,16 @@ impl FieldSpec {
         self.initial = value.into();
         self
     }
+    /// Reserve at least this many UTF-8 bytes at setup for the editor and
+    /// both save buffers. This avoids growth when the first edit is longer
+    /// than the initial value. Larger inputs still work and can grow the
+    /// buffers. Use [Self::length] to set a character limit independently.
+    #[must_use]
+    pub fn reserve_bytes(mut self, bytes: usize) -> Self {
+        self.reserve_bytes = bytes;
+        self
+    }
+
     /// One line of help, replaced by a visible error or loading message.
     #[must_use]
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
@@ -278,7 +292,8 @@ impl FormModel {
                     FieldKind::Choice(values) => values.iter().map(String::len).max().unwrap_or(0),
                     _ => 0,
                 }
-                .max(spec.initial.len());
+                .max(spec.initial.len())
+                .max(spec.reserve_bytes);
                 spec.initial.reserve(capacity - spec.initial.len());
                 let mut value = String::with_capacity(capacity);
                 value.push_str(&spec.initial);
@@ -632,6 +647,10 @@ impl FormModel {
             return Err(SubmitBlocked::Busy);
         }
         self.validate()?;
+        Ok(self.begin_validated())
+    }
+
+    fn begin_validated(&mut self) -> Submission {
         let ticket = self.state.start_submission();
         for (meta, item) in self.state.fields.iter().zip(&mut self.items) {
             // Visibility can change while the write is in progress.
@@ -642,7 +661,7 @@ impl FormModel {
                 item.submitted.push_str(item.edit.value());
             }
         }
-        Ok(ticket)
+        ticket
     }
     /// Accept one response. Reset returns to the last successfully saved
     /// snapshot. Any later edits still differ from that baseline.

@@ -17,7 +17,7 @@ fn main() {
         .block(
             Block::bordered()
                 .title_str(" Pipeline ")
-                .bottom_title(" Selected · Integration "),
+                .bottom_title_str(" Selected · Integration "),
         )
         .prepare(terminal.area().size());
     terminal

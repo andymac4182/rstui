@@ -1,22 +1,22 @@
 # Widget allocation audit
 
-**All 169 widgets used zero Rust allocations and zero growth bytes after
-warmup, at both the demo sizes and 400×120.** This includes 8,320 complete
+**All 170 widgets used zero Rust allocations and zero growth bytes after
+warmup, at both the demo sizes and 400×120.** This includes 8,360 complete
 terminal draws across the two warmed profiles. The previous
 pass at `522a628` reached 118 of 132 widgets. The current pass covers those
-132 and 37 additions. These are fixed-fixture results on an Apple M1 Pro.
+132 and 38 additions. These are fixed-fixture results on an Apple M1 Pro.
 See [full-screen measurements](benchmarking.md#full-screen-on-macos) for
 throughput, output volume and instructions per frame.
 
 | Profile | Widgets at zero | Render samples | Draw samples | Mean calls per draw | Mean bytes per draw |
 |---|---:|---:|---:|---:|---:|
 | Previous profile at `522a628` | 118 / 132 | 18,140 | 3,260 | 37.12 | 11,750 |
-| Current without a shared render cache | 160 / 169 | 26,880 | 4,160 | 15.67 | 7,588 |
-| Warmed render cache, demo sizes | 169 / 169 | 26,840 | 4,160 | 0 | 0 |
-| Warmed render cache, 400×120 | 169 / 169 | 64,940 | 4,160 | 0 | 0 |
+| Current without a shared render cache | 161 / 170 | 27,080 | 4,180 | 15.60 | 7,552 |
+| Warmed render cache, demo sizes | 170 / 170 | 27,040 | 4,180 | 0 | 0 |
+| Warmed render cache, 400×120 | 170 / 170 | 65,140 | 4,180 | 0 | 0 |
 
 Different cache paths call different numbers of child widgets. Each of
-the current profiles runs 149 fixtures, including 148 that call
+the current profiles runs 150 fixtures, including 149 that call
 `Terminal::draw`. The original pass used 103 fixtures. Earlier still,
 the original 103-fixture baseline averaged 426.52 calls and 43,837 bytes
 per draw.
@@ -195,6 +195,7 @@ The [grouped examples check](../scripts/components/examples.rs) selects panels a
 The [document check](../scripts/components/outline.rs) jumps across 10,000 headings, paints annotations and exercises pointer lookup and history.
 
 The [schema check](../scripts/components/schema.rs) exercises invalid inputs, full validation, save snapshots and distant focus changes in a 10,000-field model.
+The [field array check](../scripts/components/array_steady.rs) jumps through 10,000 records, reorders the current item and tests conditional edits, mouse targets and rendering. A separate 64-record loop validates and commits edits made during an earlier save. Reserving 32 bytes per text control at setup eliminated 640 bytes of growth on the first longer edits.
 The [forms check](../scripts/components/form_inputs.rs) repeats delayed validation and submission, page replacement, tag painting and handle crossing after warmup.
 The [tree check](../scripts/components/tree_rows.rs) rebuilds a hierarchy and changes branch and detail visibility.
 The [filter check](../scripts/components/filters.rs) repeats a ranked query, changes group order, recomputes existing facet counts and searches the menu. New distinct labels may allocate during indexing.
@@ -210,9 +211,9 @@ implementation, missing budget or regression fails the command.
 Use `python3 scripts/components/run.py --full-screen --check` for just
 the large profile. It gives every test terminal a 400×120 surface and
 checks the actual buffer seen by every component. Widgets keep their
-own layout within the terminal. Of 64,940 measured renders, 63,780 ran
+own layout within the terminal. Of 65,140 measured renders, 63,980 ran
 on the large surface. The other 1,160 used separate, smaller buffers.
-All 4,160 draws used the large terminal.
+All 4,180 draws used the large terminal.
 
 The driver writes `components.csv`, `components-cold.csv` and
 `components-400x120.csv` under `target` or `CARGO_TARGET_DIR`. These
@@ -361,52 +362,52 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 
 | Component | Samples | 400×120 | Previous peak | No shared cache | Warm peak | Warm bytes | Warm µs |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `AgentCard` | 40 | 40 | 0 | 0 | 0 | 0 | 1.15 |
-| `AgentTree` | 40 | 40 | — | 0 | 0 | 0 | 3.69 |
-| `Artifact` | 120 | 120 | 0 | 0 | 0 | 0 | 0.50 |
-| `ChainOfThought` | 20 | 20 | 0 | 0 | 0 | 0 | 0.11 |
-| `Checkpoint` | 20 | 20 | 0 | 0 | 0 | 0 | 0.33 |
-| `Commit` | 40 | 40 | 0 | 0 | 0 | 0 | 1.10 |
+| `AgentCard` | 40 | 40 | 0 | 0 | 0 | 0 | 1.21 |
+| `AgentTree` | 40 | 40 | — | 0 | 0 | 0 | 3.87 |
+| `Artifact` | 120 | 120 | 0 | 0 | 0 | 0 | 0.51 |
+| `ChainOfThought` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
+| `Checkpoint` | 20 | 20 | 0 | 0 | 0 | 0 | 0.31 |
+| `Commit` | 40 | 40 | 0 | 0 | 0 | 0 | 1.12 |
 | `Confirmation` | 180 | 180 | 0 | 0 | 0 | 0 | 0.15 |
 | `ContextMeter` | 140 | 140 | 0 | 0 | 0 | 0 | 0.26 |
 | `Conversation` | 340 | 340 | 90 | 78 | 0 | 0 | 0.52 |
-| `Diagram` | 80 | 80 | 90 | 90 | 0 | 0 | 0.75 |
+| `Diagram` | 80 | 80 | 90 | 90 | 0 | 0 | 0.83 |
 | `EnvVars` | 20 | 20 | 0 | 0 | 0 | 0 | 0.28 |
-| `FileTree` | 20 | 20 | 0 | 0 | 0 | 0 | 0.28 |
-| `InlineCitation` | 20 | 20 | 0 | 0 | 0 | 0 | 0.15 |
-| `InlineCitationCard` | 20 | 20 | 0 | 0 | 0 | 0 | 0.37 |
-| `MediaCard` | 100 | 100 | — | 0 | 0 | 0 | 0.82 |
+| `FileTree` | 20 | 20 | 0 | 0 | 0 | 0 | 0.33 |
+| `InlineCitation` | 20 | 20 | 0 | 0 | 0 | 0 | 0.16 |
+| `InlineCitationCard` | 20 | 20 | 0 | 0 | 0 | 0 | 0.40 |
+| `MediaCard` | 100 | 100 | — | 0 | 0 | 0 | 0.78 |
 | `Message` | 480 | 480 | 33 | 28 | 0 | 0 | 0.22 |
-| `MessageBranch` | 20 | 20 | 0 | 0 | 0 | 0 | 0.16 |
-| `ModelSelector` | 40 | 40 | 0 | 0 | 0 | 0 | 1.89 |
-| `PackageInfo` | 40 | 40 | 0 | 0 | 0 | 0 | 1.33 |
-| `PendingActions` | 60 | 60 | — | 0 | 0 | 0 | 1.52 |
+| `MessageBranch` | 20 | 20 | 0 | 0 | 0 | 0 | 0.18 |
+| `ModelSelector` | 40 | 40 | 0 | 0 | 0 | 0 | 1.81 |
+| `PackageInfo` | 40 | 40 | 0 | 0 | 0 | 0 | 1.17 |
+| `PendingActions` | 60 | 60 | — | 0 | 0 | 0 | 1.51 |
 | `Plan` | 20 | 20 | 0 | 0 | 0 | 0 | 0.52 |
-| `PromptInput` | 360 | 360 | 0 | 0 | 0 | 0 | 0.36 |
-| `Reasoning` | 20 | 20 | 0 | 0 | 0 | 0 | 0.36 |
+| `PromptInput` | 360 | 360 | 0 | 0 | 0 | 0 | 0.37 |
+| `Reasoning` | 20 | 20 | 0 | 0 | 0 | 0 | 0.39 |
 | `RunStatus` | 140 | 140 | — | 0 | 0 | 0 | 0.28 |
-| `SchemaView` | 40 | 40 | 0 | 0 | 0 | 0 | 0.55 |
+| `SchemaView` | 40 | 40 | 0 | 0 | 0 | 0 | 0.51 |
 | `Shimmer` | 140 | 140 | 0 | 0 | 0 | 0 | 0.11 |
 | `Snippet` | 160 | 160 | 0 | 0 | 0 | 0 | 0.16 |
-| `Sources` | 140 | 140 | 0 | 0 | 0 | 0 | 0.15 |
-| `StackTrace` | 40 | 40 | 0 | 0 | 0 | 0 | 0.60 |
+| `Sources` | 140 | 140 | 0 | 0 | 0 | 0 | 0.14 |
+| `StackTrace` | 40 | 40 | 0 | 0 | 0 | 0 | 0.65 |
 | `StreamMarkdown` | 20 | 20 | 0 | 0 | 0 | 0 | 1.26 |
-| `Suggestions` | 20 | 20 | 0 | 0 | 0 | 0 | 0.15 |
-| `Task` | 20 | 20 | 0 | 0 | 0 | 0 | 0.30 |
-| `TerminalView` | 20 | 20 | 0 | 0 | 0 | 0 | 0.22 |
-| `TestResults` | 40 | 40 | 0 | 0 | 0 | 0 | 1.63 |
-| `Tool` | 60 | 60 | 78 | 72 | 0 | 0 | 0.45 |
-| `WebConsole` | 40 | 40 | 0 | 0 | 0 | 0 | 0.25 |
+| `Suggestions` | 20 | 20 | 0 | 0 | 0 | 0 | 0.14 |
+| `Task` | 20 | 20 | 0 | 0 | 0 | 0 | 0.39 |
+| `TerminalView` | 20 | 20 | 0 | 0 | 0 | 0 | 0.21 |
+| `TestResults` | 40 | 40 | 0 | 0 | 0 | 0 | 1.64 |
+| `Tool` | 60 | 60 | 78 | 72 | 0 | 0 | 0.44 |
+| `WebConsole` | 40 | 40 | 0 | 0 | 0 | 0 | 0.28 |
 
 ### rstui-code
 
 | Component | Samples | 400×120 | Previous peak | No shared cache | Warm peak | Warm bytes | Warm µs |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `CodeBlock` | 40 | 40 | — | 0 | 0 | 0 | 2.40 |
-| `Diff` | 120 | 120 | 250 | 168 | 0 | 0 | 1.62 |
-| `DiffView` | 20 | 20 | — | 0 | 0 | 0 | 1.14 |
-| `Editor` | 480 | 480 | 0 | 0 | 0 | 0 | 0.56 |
-| `LineNumberGutter` | 100 | 100 | 0 | 0 | 0 | 0 | 0.32 |
+| `CodeBlock` | 40 | 40 | — | 0 | 0 | 0 | 2.33 |
+| `Diff` | 120 | 120 | 250 | 168 | 0 | 0 | 1.52 |
+| `DiffView` | 20 | 20 | — | 0 | 0 | 0 | 1.15 |
+| `Editor` | 480 | 480 | 0 | 0 | 0 | 0 | 0.52 |
+| `LineNumberGutter` | 100 | 100 | 0 | 0 | 0 | 0 | 0.31 |
 
 ### rstui-core
 
@@ -414,155 +415,156 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `&str` | 3,920 | 37,040 | 0 | 0 | 0 | 0 | 0.03 |
 | `Line` | 20 | 20 | 0 | 0 | 0 | 0 | 0.06 |
-| `Option` | 20 | 20 | 0 | 0 | 0 | 0 | 0.13 |
-| `Span` | 340 | 3,640 | 0 | 0 | 0 | 0 | 0.03 |
+| `Option` | 20 | 20 | 0 | 0 | 0 | 0 | 0.11 |
+| `Span` | 340 | 3,640 | 0 | 0 | 0 | 0 | 0.05 |
 | `String` | 20 | 20 | 0 | 0 | 0 | 0 | 0.10 |
-| `Terminal::draw` | 4,160 | 4,160 | 987 | 950 | 0 | 0 | 1.88 |
-| `Text` | 20 | 20 | 0 | 0 | 0 | 0 | 0.07 |
+| `Terminal::draw` | 4,180 | 4,180 | 987 | 950 | 0 | 0 | 1.92 |
+| `Text` | 20 | 20 | 0 | 0 | 0 | 0 | 0.08 |
 
 ### rstui-devtools
 
 | Component | Samples | 400×120 | Previous peak | No shared cache | Warm peak | Warm bytes | Warm µs |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `DevTools` | 180 | 180 | 0 | 0 | 0 | 0 | 6.99 |
-| `Inspector` | 120 | 120 | — | 0 | 0 | 0 | 5.45 |
+| `DevTools` | 180 | 180 | 0 | 0 | 0 | 0 | 6.93 |
+| `Inspector` | 120 | 120 | — | 0 | 0 | 0 | 4.83 |
 
 ### rstui-keymap
 
 | Component | Samples | 400×120 | Previous peak | No shared cache | Warm peak | Warm bytes | Warm µs |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `&ShortcutPreferences` | 20 | 20 | — | 0 | 0 | 0 | 0.77 |
-| `&ShortcutRecorder` | 80 | 80 | — | 0 | 0 | 0 | 0.19 |
+| `&ShortcutPreferences` | 20 | 20 | — | 0 | 0 | 0 | 0.91 |
+| `&ShortcutRecorder` | 80 | 80 | — | 0 | 0 | 0 | 0.18 |
 
 ### rstui-kitchen-sink
 
 | Component | Samples | 400×120 | Previous peak | No shared cache | Warm peak | Warm bytes | Warm µs |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `NodeView` | 40 | 40 | 17 | 0 | 0 | 0 | 0.77 |
+| `NodeView` | 40 | 40 | 17 | 0 | 0 | 0 | 0.90 |
 
 ### rstui-theme
 
 | Component | Samples | 400×120 | Previous peak | No shared cache | Warm peak | Warm bytes | Warm µs |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `ThemePicker` | 20 | 20 | 0 | 0 | 0 | 0 | 1.75 |
+| `ThemePicker` | 20 | 20 | 0 | 0 | 0 | 0 | 1.56 |
 
 ### rstui-widgets
 
 | Component | Samples | 400×120 | Previous peak | No shared cache | Warm peak | Warm bytes | Warm µs |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `Accordion` | 20 | 20 | 0 | 0 | 0 | 0 | 0.43 |
-| `AgendaView` | 60 | 60 | 0 | 0 | 0 | 0 | 2.31 |
-| `Alert` | 40 | 40 | 0 | 0 | 0 | 0 | 0.47 |
-| `Align` | 20 | 20 | 0 | 0 | 0 | 0 | 0.16 |
+| `Accordion` | 20 | 20 | 0 | 0 | 0 | 0 | 0.42 |
+| `AgendaView` | 60 | 60 | 0 | 0 | 0 | 0 | 2.21 |
+| `Alert` | 40 | 40 | 0 | 0 | 0 | 0 | 0.49 |
+| `Align` | 20 | 20 | 0 | 0 | 0 | 0 | 0.15 |
 | `Avatar` | 60 | 60 | 0 | 0 | 0 | 0 | 0.03 |
-| `Badge` | 160 | 160 | 0 | 0 | 0 | 0 | 0.19 |
-| `BarChart` | 40 | 40 | 0 | 0 | 0 | 0 | 0.37 |
-| `Block` | 5,540 | 5,520 | 0 | 0 | 0 | 0 | 0.15 |
-| `BoxPlot` | 40 | 40 | 0 | 0 | 0 | 0 | 0.59 |
-| `Breadcrumb` | 80 | 80 | 0 | 0 | 0 | 0 | 0.32 |
-| `BulletChart` | 40 | 40 | 0 | 0 | 0 | 0 | 0.54 |
+| `Badge` | 160 | 160 | 0 | 0 | 0 | 0 | 0.18 |
+| `BarChart` | 40 | 40 | 0 | 0 | 0 | 0 | 0.40 |
+| `Block` | 5,560 | 5,540 | 0 | 0 | 0 | 0 | 0.14 |
+| `BoxPlot` | 40 | 40 | 0 | 0 | 0 | 0 | 0.58 |
+| `Breadcrumb` | 80 | 80 | 0 | 0 | 0 | 0 | 0.28 |
+| `BulletChart` | 40 | 40 | 0 | 0 | 0 | 0 | 0.58 |
 | `Button` | 500 | 460 | 0 | 0 | 0 | 0 | 0.07 |
-| `Calendar` | 280 | 280 | 0 | 0 | 0 | 0 | 0.72 |
-| `CalendarHeatmap` | 40 | 40 | 0 | 0 | 0 | 0 | 0.73 |
-| `Candlestick` | 40 | 40 | 0 | 0 | 0 | 0 | 0.88 |
-| `Canvas` | 200 | 200 | 4 | 0 | 0 | 0 | 2.33 |
-| `Card` | 160 | 160 | 0 | 0 | 0 | 0 | 0.38 |
-| `ChannelList` | 20 | 20 | — | 0 | 0 | 0 | 1.03 |
-| `Checkbox` | 320 | 320 | 0 | 0 | 0 | 0 | 0.09 |
-| `ColumnMenu` | 40 | 40 | — | 0 | 0 | 0 | 0.53 |
-| `Combobox` | 40 | 40 | — | 0 | 0 | 0 | 1.29 |
+| `Calendar` | 280 | 280 | 0 | 0 | 0 | 0 | 0.73 |
+| `CalendarHeatmap` | 40 | 40 | 0 | 0 | 0 | 0 | 0.76 |
+| `Candlestick` | 40 | 40 | 0 | 0 | 0 | 0 | 0.93 |
+| `Canvas` | 200 | 200 | 4 | 0 | 0 | 0 | 2.27 |
+| `Card` | 160 | 160 | 0 | 0 | 0 | 0 | 0.39 |
+| `ChannelList` | 20 | 20 | — | 0 | 0 | 0 | 1.38 |
+| `Checkbox` | 340 | 340 | 0 | 0 | 0 | 0 | 0.08 |
+| `ColumnMenu` | 40 | 40 | — | 0 | 0 | 0 | 0.51 |
+| `Combobox` | 40 | 40 | — | 0 | 0 | 0 | 1.22 |
 | `CommandPalette` | 20 | 20 | 0 | 0 | 0 | 0 | 0.86 |
-| `DataTable` | 100 | 100 | 0 | 0 | 0 | 0 | 2.06 |
-| `DateNavigator` | 20 | 20 | 0 | 0 | 0 | 0 | 0.48 |
-| `DatePicker` | 20 | 20 | 0 | 0 | 0 | 0 | 1.05 |
-| `DayView` | 60 | 60 | 0 | 0 | 0 | 0 | 3.47 |
+| `DataTable` | 100 | 100 | 0 | 0 | 0 | 0 | 2.00 |
+| `DateNavigator` | 20 | 20 | 0 | 0 | 0 | 0 | 0.45 |
+| `DatePicker` | 20 | 20 | 0 | 0 | 0 | 0 | 1.06 |
+| `DayView` | 60 | 60 | 0 | 0 | 0 | 0 | 3.26 |
 | `DescriptionList` | 20 | 20 | 0 | 0 | 0 | 0 | 1.70 |
-| `DiagramView` | 40 | 40 | — | 0 | 0 | 0 | 1.82 |
+| `DiagramView` | 40 | 40 | — | 0 | 0 | 0 | 1.78 |
 | `Divider` | 40 | 40 | 0 | 0 | 0 | 0 | 0.11 |
-| `DocumentOutline` | 20 | 20 | — | 0 | 0 | 0 | 0.60 |
+| `DocumentOutline` | 20 | 20 | — | 0 | 0 | 0 | 0.63 |
 | `DocumentView` | 60 | 60 | — | 0 | 0 | 0 | 0.30 |
 | `Drawer` | 20 | 20 | 0 | 0 | 0 | 0 | 0.32 |
-| `ErrorSummary` | 40 | 40 | — | 0 | 0 | 0 | 0.18 |
-| `EventCard` | 80 | 60 | 0 | 0 | 0 | 0 | 0.78 |
-| `EventEditor` | 40 | 20 | 0 | 0 | 0 | 0 | 0.31 |
-| `ExampleTabs` | 20 | 20 | — | 0 | 0 | 0 | 0.64 |
-| `FacetMenu` | 20 | 20 | — | 0 | 0 | 0 | 0.76 |
-| `FieldFeedback` | 380 | 1,220 | — | 0 | 0 | 0 | 0.04 |
+| `ErrorSummary` | 40 | 40 | — | 0 | 0 | 0 | 0.21 |
+| `EventCard` | 80 | 60 | 0 | 0 | 0 | 0 | 0.71 |
+| `EventEditor` | 40 | 20 | 0 | 0 | 0 | 0 | 0.34 |
+| `ExampleTabs` | 20 | 20 | — | 0 | 0 | 0 | 0.55 |
+| `FacetMenu` | 20 | 20 | — | 0 | 0 | 0 | 0.70 |
+| `FieldFeedback` | 460 | 1,300 | — | 0 | 0 | 0 | 0.04 |
 | `FilterBar` | 80 | 80 | — | 0 | 0 | 0 | 0.28 |
-| `FlameGraph` | 20 | 20 | 0 | 0 | 0 | 0 | 0.91 |
+| `FlameGraph` | 20 | 20 | 0 | 0 | 0 | 0 | 0.94 |
 | `Flow` | 20 | 20 | 0 | 0 | 0 | 0 | 0.29 |
-| `Form` | 20 | 20 | 0 | 0 | 0 | 0 | 0.40 |
-| `FpsCounter` | 20 | 20 | 0 | 0 | 0 | 0 | 0.09 |
-| `Funnel` | 100 | 100 | 0 | 0 | 0 | 0 | 1.25 |
+| `Form` | 20 | 20 | 0 | 0 | 0 | 0 | 0.44 |
+| `FpsCounter` | 20 | 20 | 0 | 0 | 0 | 0 | 0.08 |
+| `Funnel` | 100 | 100 | 0 | 0 | 0 | 0 | 1.16 |
 | `Gantt` | 40 | 40 | 0 | 0 | 0 | 0 | 0.58 |
 | `Gauge` | 300 | 300 | 0 | 0 | 0 | 0 | 0.23 |
-| `GeneratedForm` | 80 | 80 | — | 0 | 0 | 0 | 1.61 |
-| `Grid` | 20 | 20 | 0 | 0 | 0 | 0 | 0.31 |
-| `Heatmap` | 40 | 40 | 0 | 0 | 0 | 0 | 1.47 |
-| `HelpOverlay` | 20 | 20 | 0 | 0 | 0 | 0 | 1.00 |
-| `Histogram` | 40 | 40 | 0 | 0 | 0 | 0 | 0.60 |
-| `Input` | 920 | 1,780 | 0 | 0 | 0 | 0 | 0.07 |
-| `JsonCanvas` | 100 | 60 | 117 | 117 | 0 | 0 | 1.33 |
+| `GeneratedForm` | 100 | 100 | — | 0 | 0 | 0 | 1.43 |
+| `Grid` | 20 | 20 | 0 | 0 | 0 | 0 | 0.30 |
+| `Heatmap` | 40 | 40 | 0 | 0 | 0 | 0 | 1.57 |
+| `HelpOverlay` | 20 | 20 | 0 | 0 | 0 | 0 | 1.10 |
+| `Histogram` | 40 | 40 | 0 | 0 | 0 | 0 | 0.63 |
+| `Input` | 960 | 1,820 | 0 | 0 | 0 | 0 | 0.07 |
+| `JsonCanvas` | 100 | 60 | 117 | 117 | 0 | 0 | 1.34 |
 | `Kbd` | 340 | 340 | 0 | 0 | 0 | 0 | 0.04 |
-| `KeymapView` | 20 | 20 | 0 | 0 | 0 | 0 | 1.74 |
-| `LineChart` | 20 | 20 | 0 | 0 | 0 | 0 | 2.20 |
-| `List` | 140 | 140 | 0 | 0 | 0 | 0 | 0.27 |
-| `LogStream` | 20 | 20 | 0 | 0 | 0 | 0 | 1.43 |
-| `Markdown` | 500 | 500 | 986 | 950 | 0 | 0 | 0.47 |
+| `KeymapView` | 20 | 20 | 0 | 0 | 0 | 0 | 1.81 |
+| `LineChart` | 20 | 20 | 0 | 0 | 0 | 0 | 2.21 |
+| `List` | 140 | 140 | 0 | 0 | 0 | 0 | 0.26 |
+| `LogStream` | 20 | 20 | 0 | 0 | 0 | 0 | 1.41 |
+| `Markdown` | 500 | 500 | 986 | 950 | 0 | 0 | 0.51 |
 | `MaskedInput` | 20 | 20 | 0 | 0 | 0 | 0 | 0.11 |
-| `Menu` | 20 | 20 | 0 | 0 | 0 | 0 | 0.50 |
-| `Mermaid` | 1,040 | 140 | 99 | 99 | 0 | 0 | 0.89 |
-| `MessageFeed` | 20 | 20 | — | 0 | 0 | 0 | 1.44 |
-| `Modal` | 140 | 140 | 0 | 0 | 0 | 0 | 0.32 |
-| `MonthView` | 60 | 60 | 0 | 0 | 0 | 0 | 4.53 |
-| `NumberInput` | 40 | 40 | — | 0 | 0 | 0 | 0.17 |
-| `PageControls` | 40 | 40 | — | 0 | 0 | 0 | 0.28 |
+| `Menu` | 20 | 20 | 0 | 0 | 0 | 0 | 0.51 |
+| `Mermaid` | 1,040 | 140 | 99 | 99 | 0 | 0 | 0.93 |
+| `MessageFeed` | 20 | 20 | — | 0 | 0 | 0 | 1.45 |
+| `Modal` | 140 | 140 | 0 | 0 | 0 | 0 | 0.33 |
+| `MonthView` | 60 | 60 | 0 | 0 | 0 | 0 | 2.66 |
+| `NumberInput` | 40 | 40 | — | 0 | 0 | 0 | 0.23 |
+| `PageControls` | 40 | 40 | — | 0 | 0 | 0 | 0.29 |
 | `Pagination` | 20 | 20 | 0 | 0 | 0 | 0 | 0.07 |
-| `Paragraph` | 1,440 | 1,420 | 0 | 0 | 0 | 0 | 0.34 |
-| `PieChart` | 40 | 40 | 0 | 0 | 0 | 0 | 2.39 |
-| `Plot` | 220 | 220 | — | 0 | 0 | 0 | 9.78 |
-| `PlotLegend` | 40 | 40 | — | 0 | 0 | 0 | 1.55 |
-| `PolarPlot` | 60 | 60 | — | 0 | 0 | 0 | 2.61 |
+| `Paragraph` | 1,440 | 1,420 | 0 | 0 | 0 | 0 | 0.35 |
+| `PieChart` | 40 | 40 | 0 | 0 | 0 | 0 | 2.41 |
+| `Plot` | 220 | 220 | — | 0 | 0 | 0 | 9.43 |
+| `PlotLegend` | 40 | 40 | — | 0 | 0 | 0 | 1.54 |
+| `PolarPlot` | 60 | 60 | — | 0 | 0 | 0 | 2.55 |
 | `Popover` | 40 | 40 | 0 | 0 | 0 | 0 | 0.10 |
-| `RadarChart` | 20 | 20 | 4 | 0 | 0 | 0 | 6.26 |
+| `RadarChart` | 20 | 20 | 4 | 0 | 0 | 0 | 6.31 |
 | `Radio` | 80 | 80 | 0 | 0 | 0 | 0 | 0.06 |
-| `RangeSlider` | 40 | 40 | — | 0 | 0 | 0 | 0.52 |
+| `RangeSlider` | 40 | 40 | — | 0 | 0 | 0 | 0.44 |
+| `RepeatableForm` | 20 | 20 | — | 0 | 0 | 0 | 1.39 |
 | `ResourceStatus` | 160 | 160 | — | 0 | 0 | 0 | 0.13 |
-| `ResourceView` | 40 | 40 | — | 0 | 0 | 0 | 0.65 |
-| `RouteOutlet` | 40 | 40 | — | 0 | 0 | 0 | 2.73 |
-| `Sankey` | 20 | 20 | 1 | 0 | 0 | 0 | 1.82 |
-| `ScatterPlot` | 40 | 40 | 5 | 0 | 0 | 0 | 3.35 |
-| `ScrollView` | 20 | 20 | 0 | 0 | 0 | 0 | 0.70 |
+| `ResourceView` | 40 | 40 | — | 0 | 0 | 0 | 0.64 |
+| `RouteOutlet` | 40 | 40 | — | 0 | 0 | 0 | 2.54 |
+| `Sankey` | 20 | 20 | 1 | 0 | 0 | 0 | 2.87 |
+| `ScatterPlot` | 40 | 40 | 5 | 0 | 0 | 0 | 2.74 |
+| `ScrollView` | 20 | 20 | 0 | 0 | 0 | 0 | 0.69 |
 | `Scrollbar` | 60 | 20 | 0 | 0 | 0 | 0 | 0.09 |
-| `Select` | 20 | 20 | 0 | 0 | 0 | 0 | 0.41 |
-| `Sidebar` | 80 | 80 | 0 | 0 | 0 | 0 | 2.32 |
+| `Select` | 20 | 20 | 0 | 0 | 0 | 0 | 0.42 |
+| `Sidebar` | 80 | 80 | 0 | 0 | 0 | 0 | 2.59 |
 | `Skeleton` | 60 | 60 | 0 | 0 | 0 | 0 | 0.36 |
 | `Slider` | 100 | 100 | 0 | 0 | 0 | 0 | 0.18 |
-| `Sparkline` | 40 | 40 | 0 | 0 | 0 | 0 | 0.09 |
+| `Sparkline` | 40 | 40 | 0 | 0 | 0 | 0 | 0.10 |
 | `Spinner` | 180 | 180 | 0 | 0 | 0 | 0 | 0.02 |
-| `SplitPane` | 140 | 140 | 0 | 0 | 0 | 0 | 0.19 |
-| `StackedBarChart` | 60 | 60 | 0 | 0 | 0 | 0 | 0.65 |
-| `StatPanel` | 640 | 640 | 0 | 0 | 0 | 0 | 0.29 |
-| `StatusBar` | 20 | 20 | 0 | 0 | 0 | 0 | 0.22 |
-| `Stepper` | 20 | 20 | 0 | 0 | 0 | 0 | 0.31 |
-| `Structurizr` | 120 | 40 | 345 | 345 | 0 | 0 | 2.13 |
-| `Switch` | 180 | 180 | 0 | 0 | 0 | 0 | 0.10 |
+| `SplitPane` | 140 | 140 | 0 | 0 | 0 | 0 | 0.17 |
+| `StackedBarChart` | 60 | 60 | 0 | 0 | 0 | 0 | 0.62 |
+| `StatPanel` | 640 | 640 | 0 | 0 | 0 | 0 | 0.31 |
+| `StatusBar` | 20 | 20 | 0 | 0 | 0 | 0 | 0.26 |
+| `Stepper` | 20 | 20 | 0 | 0 | 0 | 0 | 0.30 |
+| `Structurizr` | 120 | 40 | 345 | 345 | 0 | 0 | 2.19 |
+| `Switch` | 180 | 180 | 0 | 0 | 0 | 0 | 0.08 |
 | `SyncStatus` | 120 | 120 | — | 0 | 0 | 0 | 0.79 |
-| `Table` | 40 | 40 | 0 | 0 | 0 | 0 | 0.42 |
-| `Tabs` | 420 | 420 | 0 | 0 | 0 | 0 | 0.27 |
-| `TimePicker` | 20 | 20 | 0 | 0 | 0 | 0 | 0.44 |
-| `Toast` | 20 | 20 | 0 | 0 | 0 | 0 | 1.45 |
-| `Tooltip` | 40 | 40 | 0 | 0 | 0 | 0 | 0.28 |
-| `TraceWaterfall` | 20 | 20 | 0 | 0 | 0 | 0 | 1.32 |
+| `Table` | 40 | 40 | 0 | 0 | 0 | 0 | 0.44 |
+| `Tabs` | 420 | 420 | 0 | 0 | 0 | 0 | 0.26 |
+| `TimePicker` | 20 | 20 | 0 | 0 | 0 | 0 | 0.40 |
+| `Toast` | 20 | 20 | 0 | 0 | 0 | 0 | 1.49 |
+| `Tooltip` | 40 | 40 | 0 | 0 | 0 | 0 | 0.27 |
+| `TraceWaterfall` | 20 | 20 | 0 | 0 | 0 | 0 | 1.30 |
 | `Tree` | 20 | 20 | 0 | 0 | 0 | 0 | 0.61 |
-| `Treemap` | 20 | 20 | 0 | 0 | 0 | 0 | 0.78 |
-| `ViolinChart` | 40 | 40 | 0 | 0 | 0 | 0 | 0.89 |
-| `VirtualGrid` | 40 | 40 | — | 0 | 0 | 0 | 3.47 |
+| `Treemap` | 20 | 20 | 0 | 0 | 0 | 0 | 0.70 |
+| `ViolinChart` | 40 | 40 | 0 | 0 | 0 | 0 | 0.88 |
+| `VirtualGrid` | 40 | 40 | — | 0 | 0 | 0 | 3.40 |
 | `VirtualList` | 40 | 40 | — | 0 | 0 | 0 | 1.35 |
-| `VirtualMasonry` | 20 | 20 | — | 0 | 0 | 0 | 2.03 |
-| `VirtualTable` | 120 | 120 | — | 0 | 0 | 0 | 4.03 |
-| `WaffleChart` | 20 | 20 | — | 0 | 0 | 0 | 1.51 |
-| `Waterfall` | 40 | 40 | 0 | 0 | 0 | 0 | 0.54 |
-| `WeekView` | 60 | 60 | 0 | 0 | 0 | 0 | 6.63 |
-| `WhichKey` | 20 | 20 | 0 | 0 | 0 | 0 | 0.88 |
-| `YearView` | 20 | 20 | 0 | 0 | 0 | 0 | 9.51 |
+| `VirtualMasonry` | 20 | 20 | — | 0 | 0 | 0 | 2.05 |
+| `VirtualTable` | 120 | 120 | — | 0 | 0 | 0 | 4.07 |
+| `WaffleChart` | 20 | 20 | — | 0 | 0 | 0 | 1.46 |
+| `Waterfall` | 40 | 40 | 0 | 0 | 0 | 0 | 0.56 |
+| `WeekView` | 60 | 60 | 0 | 0 | 0 | 0 | 6.36 |
+| `WhichKey` | 20 | 20 | 0 | 0 | 0 | 0 | 0.89 |
+| `YearView` | 20 | 20 | 0 | 0 | 0 | 0 | 9.59 |

@@ -716,3 +716,26 @@ SyncStatus::new(phase: SyncPhase, pending: usize)
 ```
 
 **Demo** `cargo run -p rstui-widgets --example sync_status_demo`
+
+---
+
+## RepeatableForm
+
+![RepeatableForm demo](media/repeatable_form_demo.gif)
+
+Edit a list of records with independent field IDs, validation and focus. The sidebar follows the selected item. Below 44 columns it becomes a single heading. Only the selected editor and visible labels are drawn.
+
+- **Companion types** `FormArray`, `ArrayError`, `ArrayHit`, `FieldSpec`, `FormModel`, `FormAction`
+- **State model** The caller keeps a `FormArray`. Move items by stable ID. Page Up and Page Down select items. Tab navigates inside one item. For a click, pass both parts of `hit_test` to `focus`. See [saving a field array](../building-apps.md#edit-a-list-of-records).
+
+```rust
+use rstui_widgets::{FieldKind, FieldSpec, FormArray, RepeatableForm};
+
+let mut recipients = FormArray::from_rows(["Iris", "Kai"].into_iter()
+    .enumerate().map(|(i, name)| (i as u64, name,
+        [FieldSpec::new(1, "Name", FieldKind::Text).initial(name)]))).unwrap();
+recipients.move_to(1, 0);
+let view = RepeatableForm::new(&recipients).sidebar(20).label_width(12);
+```
+
+**Demo** `cargo run -p rstui-widgets --example repeatable_form_demo`

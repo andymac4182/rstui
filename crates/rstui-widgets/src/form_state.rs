@@ -797,5 +797,6 @@ mod interactions;
 
 mod schema;
 pub use schema::{
-    FieldKind, FieldPlacement, FieldSpec, FormAction, FormModel, GeneratedForm, SchemaError,
+    ArrayError, ArrayHit, FieldKind, FieldPlacement, FieldSpec, FormAction, FormArray, FormModel,
+    GeneratedForm, RepeatableForm, SchemaError,
 };

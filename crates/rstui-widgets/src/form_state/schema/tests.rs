@@ -432,3 +432,32 @@ fn an_in_flight_save_keeps_its_original_membership_and_values() {
     assert_eq!(form.value(2), Some("submitted"));
     assert!(!form.state().dirty());
 }
+
+#[test]
+fn reservation_survives_saves_and_is_independent_of_character_limits() {
+    let mut form = FormModel::new([
+        FieldSpec::new(1, "Status", FieldKind::Text)
+            .reserve_bytes(32)
+            .length(1, 5)
+            .initial("ok"),
+        FieldSpec::new(2, "Team", FieldKind::Text)
+            .initial("team")
+            .reserve_bytes(16),
+    ])
+    .unwrap();
+    for message in ["晴天", "short", "☀️"] {
+        assert!(form.set(1, message));
+        let saved = form.begin_submit().unwrap();
+        assert!(form.finish_submit(&saved, Ok(())));
+        for (field, capacity) in form.items.iter().zip([32, 16]) {
+            assert!(field.submitted.capacity() >= capacity);
+            assert!(field.spec.initial.capacity() >= capacity);
+        }
+    }
+    assert!(form.set(1, "longer"));
+    assert!(form.validate().is_err());
+    assert!(form.set(2, "longer than the initial reservation"));
+    assert_eq!(form.value(2), Some("longer than the initial reservation"));
+    form.reset();
+    assert_eq!(form.value(1), Some("☀️"));
+}
