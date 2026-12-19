@@ -458,7 +458,7 @@ beside the data. Make a separate decision about what an empty result means.
 | Retry | Use `request` and `Request::retrying` for idempotent work. Supply a retry cap, delays and a transient error predicate. |
 | Cancel | `cancel` drops interest in the reply. Check the cancellation flag between chunks. Set real timeouts on blocking I/O. |
 | Edit optimistically | `optimistic` shows a tentative value while a write runs. Apply its reply to confirm the server value or restore the last committed one. |
-| Persist a query | Write `snapshot()` or filter `committed()` to keep only safe fields. `restore` adds stale entries without displacing live work. |
+| Persist a query | Use [borrowed snapshots](#reopen-a-query-cache) to save selected results. Keep the account and query version in the scope. |
 
 With `http`, create one [`HttpClient`](../crates/rstui-data/src/http.rs)
 and reuse it on workers. `get_json` and `put_json` handle bounded JSON.
@@ -488,6 +488,68 @@ outbox queue was reserved by the first enqueue before measurement.
 ```sh
 cargo bench -p rstui --bench apps -- --identities
 ```
+
+### Reopen a query cache
+
+Run the routed chat demo twice with the same cache file. Use 1, 2 and 3
+to open different rooms, `e` to start a draft, Esc to return to navigation
+and `q` to leave. The next launch reuses recent channel results. The draft
+and navigation state stay in memory. The demo saves on a normal exit.
+
+```sh
+cargo run -p rstui --release --example routes -- --cache rooms.json
+```
+
+A simple cache can store pairs. `snapshot_ref(|key, value| ...)` filters
+committed results and borrows the keys and values for serialization.
+Load them as `Vec<(K, V)>` and pass them to `restore` for an offline
+preview that starts stale. `snapshot()` still provides an owned copy.
+
+To preserve freshness, call `dehydrate` and `hydrate`. The age of each
+entry includes time away. Entries that were stale when saved remain
+stale. The cache applies the current freshness and inactivity limits,
+keeps the most recently used results if capacity shrinks, and never
+replaces local values or pending requests. `QueryGraph::hydrate` keeps
+only registered keys and rechecks dependencies before trusting results.
+Use `CacheSnapshot::retain` before hydration to validate app-specific
+key or value restrictions.
+
+```rust
+use rstui::prelude::*;
+use std::time::Duration;
+
+fn reopen(document: &Document, results: &mut ResourceCache<u64, String>)
+    -> Result<DocumentRevision, Box<dyn std::error::Error>>
+{
+    let (saved, revision) = document.load::<CacheSnapshot<u64, String>>()?;
+    if let Some(snapshot) = saved {
+        let outcome = results.hydrate(
+            snapshot, "demo:v1", CacheTime::now(), Duration::from_secs(300),
+        );
+        if outcome == Hydration::WrongScope {
+            return Err("Select this account's cache file".into());
+        }
+    }
+    Ok(revision)
+}
+```
+
+Use a separate document per account and select only data suitable for
+local storage. The scope is a plain label, visible in the file. A scope
+mismatch, a reversed wall clock or an expired snapshot leaves the live
+cache untouched. Neither form saves unconfirmed writes or error details.
+For JSON or SQLite storage outside the event loop, write the view with
+`revision.save(&results.dehydrate("demo:v1", CacheTime::now(), include))`.
+For a live app, encode into a reusable `Vec<u8>` with
+`rstui::data::json::to_writer`. Send it to a worker and call
+`revision.save_json(&bytes)`. Return the buffer with the result and
+clear it before the next encode. Use the new revision on success and
+reload on conflict.
+
+The application benchmark checks 100 key-value encodes of 2,000 string
+values and 100 scoped encodes of 1,000 filtered results. Both loops
+allocate zero bytes with a reserved output buffer. Decoding, installing
+new values, file I/O and SQLite work have separate costs.
 
 ### Follow a resource while its screen is active
 

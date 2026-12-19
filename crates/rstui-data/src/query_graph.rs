@@ -301,6 +301,27 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
             now,
         )
     }
+    /// Load only registered queries from a scoped snapshot. Show these
+    /// values as stale while dependencies are checked again. Never satisfy
+    /// a dependent request from an unverified combination of saved inputs.
+    /// Existing jobs, values and failures are preserved.
+    pub fn hydrate(
+        &mut self,
+        snapshot: crate::CacheSnapshot<K, V>,
+        scope: &str,
+        at: crate::CacheTime,
+        max_age: std::time::Duration,
+    ) -> crate::Hydration {
+        self.cache.hydrate_where(
+            snapshot,
+            scope,
+            at,
+            max_age,
+            |k| self.index.contains_key(k),
+            true,
+        )
+    }
+
     /// Recheck watched keys, retrying failed queries. This is the place
     /// for an app's timer or focus event. Finishing a dependency does not
     /// start a new freshness check, even for a zero TTL.

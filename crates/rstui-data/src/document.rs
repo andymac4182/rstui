@@ -192,6 +192,15 @@ impl DocumentRevision {
         crate::delta::transaction(document, operations, |next| self.save(next))
     }
 
+    /// Conditionally save one encoded JSON value without constructing a
+    /// second object tree. This method checks the entire input before
+    /// replacing the document. The usual schema version and conflict checks
+    /// still apply. Send the byte buffer back from a worker to reuse it.
+    pub fn save_json(&self, encoded: &[u8]) -> Result<Self, DataError> {
+        let value: &serde_json::value::RawValue = serde_json::from_slice(encoded)?;
+        self.save(value)
+    }
+
     /// Write only if the stored state still matches this observation.
     /// Keep the returned token on success. On [`DataError::Conflict`],
     /// load again and let the app resolve the conflicting edits.

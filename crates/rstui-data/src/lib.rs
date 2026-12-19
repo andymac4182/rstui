@@ -58,8 +58,8 @@ pub use prefetch::PrefetchQueue;
 pub use query_graph::{QueryGraph, QueryGraphError, QueryStep};
 pub use reachability::{ConnectionState, Contact, ContactTicket, Reachability};
 pub use resource::{
-    Busy, CachePolicy, CacheStats, Cancellation, Fetch, QueryInfo, Reply, Request, Resource,
-    ResourceCache, Retry,
+    Busy, CachePolicy, CacheSnapshot, CacheStats, CacheTime, Cancellation, Fetch, Hydration,
+    QueryInfo, Reply, Request, Resource, ResourceCache, Retry,
 };
 pub use route::{Location, RouteStack};
 pub use router::{Guard, Navigation, RouteAction, RouteTicket, Router};

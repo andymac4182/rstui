@@ -12,6 +12,9 @@
 //! assert_eq!(users.read(&7, now).value.map(String::as_str), Some("Ada"));
 //! ```
 
+mod snapshot;
+pub use snapshot::{CacheSnapshot, CacheTime, Hydration};
+
 use rstui_runtime::Cmd;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -247,14 +250,56 @@ impl<K: Send + 'static> Request<K> {
     }
 }
 
+// A saved result may be older than the new machine's entire uptime.
+// Retain the duration before this run separately from its monotonic clock.
+// Ordinary cache activity uses a zero offset.
+#[derive(Clone, Copy, Debug)]
+struct Stamp {
+    at: Instant,
+    prior_ns: u64,
+}
+
+impl Stamp {
+    fn new(at: Instant) -> Self {
+        Self { at, prior_ns: 0 }
+    }
+
+    fn restored(now: Instant, age: Duration) -> Self {
+        match now.checked_sub(age) {
+            Some(at) => Self::new(at),
+            None => Self {
+                at: now,
+                prior_ns: snapshot::nanos(age),
+            },
+        }
+    }
+
+    fn compare(self, other: Self) -> std::cmp::Ordering {
+        if self.prior_ns == 0 && other.prior_ns == 0 {
+            return self.at.cmp(&other.at);
+        }
+        let now = self.at.max(other.at);
+        other.age(now).cmp(&self.age(now))
+    }
+
+    fn age(self, now: Instant) -> Duration {
+        let elapsed = now.saturating_duration_since(self.at);
+        if self.prior_ns == 0 {
+            elapsed
+        } else {
+            Duration::from_nanos(self.prior_ns).saturating_add(elapsed)
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Entry<V, E> {
     value: Option<V>,
     error: Option<E>,
     pending: Option<Pending<V>>,
     retired: Option<Cancellation>,
-    updated: Option<Instant>,
-    used: Instant,
+    updated: Option<Stamp>,
+    used: Stamp,
 }
 
 impl<V, E> Entry<V, E> {
@@ -265,7 +310,7 @@ impl<V, E> Entry<V, E> {
             pending: None,
             retired: None,
             updated: None,
-            used: now,
+            used: Stamp::new(now),
         }
     }
     // A completed reply is consumed, so no second reply exists. Reuse its
@@ -281,8 +326,7 @@ impl<V, E> Entry<V, E> {
         Cancellation(Arc::default())
     }
     fn stale(&self, now: Instant, ttl: Duration) -> bool {
-        self.updated
-            .is_none_or(|then| now.saturating_duration_since(then) >= ttl)
+        self.updated.is_none_or(|then| then.age(now) >= ttl)
     }
     fn resource(&self, now: Instant, ttl: Duration) -> Resource<'_, V, E> {
         Resource {
@@ -302,6 +346,14 @@ impl<V, E> Entry<V, E> {
         }
         true
     }
+    fn committed(&self) -> Option<&V> {
+        self.pending
+            .as_ref()
+            .and_then(|p| p.rollback.as_ref())
+            .unwrap_or(&self.value)
+            .as_ref()
+    }
+
     fn saving(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.rollback.is_some())
     }
@@ -418,10 +470,8 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
         QueryInfo {
             key,
             resource: entry.resource(now, self.policy.fresh_for),
-            age: entry
-                .updated
-                .map(|then| now.saturating_duration_since(then)),
-            idle: now.saturating_duration_since(entry.used),
+            age: entry.updated.map(|then| then.age(now)),
+            idle: entry.used.age(now),
         }
     }
 
@@ -436,7 +486,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
     /// Mark a key as recently used for capacity and idle eviction.
     pub fn touch(&mut self, key: &K, now: Instant) {
         if let Some(slot) = self.entries.get_mut(key) {
-            slot.used = now
+            slot.used = Stamp::new(now)
         }
     }
 
@@ -448,7 +498,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
                     .entries
                     .iter()
                     .filter(|(_, e)| e.pending.is_none())
-                    .min_by_key(|(_, e)| e.used)
+                    .min_by(|(_, a), (_, b)| a.used.compare(b.used))
                     .map(|(k, _)| k.clone())
                     .ok_or(Busy)?;
                 self.entries.remove(&old);
@@ -460,7 +510,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
                 .or_insert_with(|| Entry::empty(now)));
         }
         let entry = self.entries.get_mut(key.as_ref()).expect("reserved above");
-        entry.used = now;
+        entry.used = Stamp::new(now);
         Ok(entry)
     }
 
@@ -569,12 +619,12 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
             self.stats.discarded += 1;
             return false;
         };
-        entry.used = now;
+        entry.used = Stamp::new(now);
         match outcome {
             Some(Ok(value)) => {
                 entry.pending = None;
                 entry.value = Some(value);
-                entry.updated = Some(now);
+                entry.updated = Some(Stamp::new(now));
                 entry.error = None;
             }
             Some(Err(error)) => {
@@ -599,7 +649,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
         }
         *slot = Entry {
             value: Some(value),
-            updated: Some(now),
+            updated: Some(Stamp::new(now)),
             ..Entry::empty(now)
         };
         Ok(())
@@ -656,9 +706,8 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
     /// Evict idle entries, excluding in-flight work. Returns the eviction count.
     pub fn prune(&mut self, now: Instant) -> usize {
         let n = self.len();
-        self.entries.retain(|_, e| {
-            e.pending.is_some() || now.saturating_duration_since(e.used) < self.policy.retain_for
-        });
+        self.entries
+            .retain(|_, e| e.pending.is_some() || e.used.age(now) < self.policy.retain_for);
         let removed = n - self.len();
         self.stats.evictions += removed as u64;
         removed
@@ -667,14 +716,9 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
     /// Iterate committed values for persistence. Tentative edits, errors
     /// and cancellation state are excluded.
     pub fn committed(&self) -> impl Iterator<Item = (&K, &V)> {
-        self.entries.iter().filter_map(|(key, e)| {
-            let value = e
-                .pending
-                .as_ref()
-                .and_then(|p| p.rollback.as_ref())
-                .unwrap_or(&e.value);
-            value.as_ref().map(|v| (key, v))
-        })
+        self.entries
+            .iter()
+            .filter_map(|(key, e)| e.committed().map(|v| (key, v)))
     }
 
     /// Clone confirmed entries for a background persistence command. Store

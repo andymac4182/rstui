@@ -1,11 +1,17 @@
 //! Open a local channel link, warm a second screen and navigate without
 //! losing per-entry focus or scroll. Try `/rooms/2?unread=true`.
+//! Pass `--cache PATH` to restore committed history and save it on exit.
+//! Drafts and navigation state stay in memory.
 
 use rstui::{core::format_inline, prelude::*, widgets::Modal};
-use std::{error::Error, time::Instant};
+use serde::{Deserialize, Serialize};
+use std::{
+    error::Error,
+    time::{Duration, Instant},
+};
 
 const ROOMS: [&str; 3] = ["#general", "#builds", "#design"];
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 struct Room {
     id: usize,
     unread: bool,
@@ -275,12 +281,93 @@ impl App for Rooms {
     }
 }
 
+// This demo has one workspace. Real clients should give each account
+// its own document and include its ID and data version in the scope.
+const SCOPE: &str = "demo/rooms/v1";
+
+impl Rooms {
+    fn restore(&mut self, document: &Document) -> Result<DocumentRevision, Box<dyn Error>> {
+        let (snapshot, revision) = document.load::<CacheSnapshot<Room, Rows>>()?;
+        if let Some(mut snapshot) = snapshot {
+            snapshot.retain(|key, rows| {
+                key.id < ROOMS.len()
+                    && rows.len() <= 2048
+                    && rows.iter().all(|line| !line.chars().any(char::is_control))
+            });
+            match self
+                .cache
+                .hydrate(snapshot, SCOPE, CacheTime::now(), Duration::from_secs(300))
+            {
+                Hydration::WrongScope => {
+                    return Err("Choose a cache file for this workspace".into());
+                }
+                Hydration::Restored(_) | Hydration::ClockReversed | Hydration::Expired => {}
+            }
+        }
+        Ok(revision)
+    }
+
+    fn save(&self, revision: &DocumentRevision) -> Result<(), DataError> {
+        let history = self
+            .cache
+            .dehydrate(SCOPE, CacheTime::now(), |room, _| room.id < ROOMS.len());
+        revision.save(&history)?;
+        Ok(())
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
-    let link = std::env::args().nth(1);
-    let room = Room::from_link(link.as_deref().unwrap_or("/rooms/1"))
-        .ok_or("Expected /rooms/1 through /rooms/3 with optional ?unread=true or false")?;
-    rstui::run(Rooms::new(room))?;
+    const USAGE: &str = "routes [/rooms/1?unread=true] [--cache PATH]";
+    let mut link = None;
+    let mut cache = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--cache" && cache.is_none() {
+            cache = Some(Document::json(JsonFile::new(args.next().ok_or(USAGE)?, 1)));
+        } else if link.is_none() {
+            link = Some(arg.into_string().map_err(|_| USAGE)?);
+        } else {
+            return Err(USAGE.into());
+        }
+    }
+    let room = Room::from_link(link.as_deref().unwrap_or("/rooms/1")).ok_or(USAGE)?;
+    let mut app = Rooms::new(room);
+    let revision = cache.as_ref().map(|doc| app.restore(doc)).transpose()?;
+    let app = rstui::run(app)?;
+    if let Some(revision) = revision {
+        app.save(&revision)?;
+    }
     Ok(())
+}
+
+#[test]
+fn cache_reopens_fresh_routes_without_leaking_the_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rooms.json");
+    let doc = Document::json(JsonFile::new(&path, 1));
+    let first = Room::from_link("/rooms/2?unread=true").unwrap();
+    let mut app = Rooms::new(first);
+    let revision = app.restore(&doc).unwrap();
+    let mut h = Harness::new(app, 400, 120);
+    h.handle(KeyEvent::char('e').into());
+    for c in "never-store-this".chars() {
+        h.handle(KeyEvent::char(c).into());
+    }
+    assert_eq!(h.app().draft.value(), "never-store-this");
+    h.app().save(&revision).unwrap();
+    assert!(
+        !std::fs::read_to_string(path)
+            .unwrap()
+            .contains("never-store-this")
+    );
+    let mut restored = Rooms::new(first);
+    restored.restore(&doc).unwrap();
+    assert_eq!(restored.cache.len(), 2);
+    let fresh = Harness::new(restored, 400, 120);
+    assert_eq!(fresh.app().cache.stats().hits, 2);
+    assert!(fresh.app().draft.value().is_empty());
+    assert!(fresh.snapshot().contains("0012   #builds"));
+    assert!(matches!(h.app().save(&revision), Err(DataError::Conflict)));
 }
 
 #[test]

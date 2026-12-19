@@ -37,6 +37,48 @@ fn measure(label: &str, run: &mut dyn FnMut()) {
     println!("{label} passed with 0 allocations and 0 bytes");
 }
 
+fn archive_queries() {
+    use rstui::data::json;
+    let policy = CachePolicy {
+        capacity: 2_000,
+        ..CachePolicy::default()
+    };
+    let mut queries = ResourceCache::<u32, String>::new(policy);
+    let at = CacheTime::now();
+    for key in 0..2_000 {
+        queries
+            .insert(key, format!("query-{key:04}"), at.instant)
+            .unwrap();
+    }
+    let mut bytes = Vec::with_capacity(512 * 1024);
+    measure(
+        "100 committed key-value snapshots with 2,000 entries",
+        &mut || {
+            for _ in 0..100 {
+                bytes.clear();
+                json::to_writer(&mut bytes, &queries.snapshot_ref(|_, _| true)).unwrap();
+                std::hint::black_box(bytes.as_slice());
+            }
+        },
+    );
+    measure(
+        "100 filtered query snapshots with 1,000 committed values each",
+        &mut || {
+            for i in 0..100 {
+                bytes.clear();
+                json::to_writer(
+                    &mut bytes,
+                    &queries.dehydrate("inbox", at, |key, _| *key % 2 == i % 2),
+                )
+                .unwrap();
+                std::hint::black_box(bytes.as_slice());
+            }
+        },
+    );
+    let parsed: CacheSnapshot<u32, String> = json::from_slice(&bytes).unwrap();
+    assert_eq!(parsed.len(), 1000);
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(stage) = std::env::args().find_map(|a| a.strip_prefix("--cpu-").map(str::to_owned))
     {
@@ -47,6 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         network_checks();
         return Ok(());
     }
+    archive_queries();
     let mut queue = Outbox::new(2);
     queue.enqueue(1, 42).unwrap();
     measure(
