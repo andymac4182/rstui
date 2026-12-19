@@ -61,6 +61,7 @@ mod ansi;
 mod runs;
 
 use crate::scroll::Scroll;
+use crate::scroll_pane::{Motion, Pane};
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::queue;
 use crossterm::style::{
@@ -106,6 +107,7 @@ pub struct CrosstermBackend<W: Write> {
     /// retained) each frame, so steady state allocates nothing.
     frame: Vec<u8>,
     scroll_regions: bool,
+    column_margins: bool,
 }
 
 impl<W: Write> CrosstermBackend<W> {
@@ -120,6 +122,7 @@ impl<W: Write> CrosstermBackend<W> {
             color: ColorLevel::TrueColor,
             frame: Vec::new(),
             scroll_regions: false,
+            column_margins: false,
         }
     }
 
@@ -133,6 +136,23 @@ impl<W: Write> CrosstermBackend<W> {
     pub fn with_scroll_regions(mut self, enabled: bool) -> Self {
         self.scroll_regions = enabled;
         self
+    }
+
+    /// Allow DEC left/right margins for a copied pane when scroll regions
+    /// are enabled. Opt in only on terminals and multiplexers implementing
+    /// DECLRMM and DECSLRM. The shell accepts `RSTUI_COLUMN_SCROLL=1`.
+    #[must_use]
+    pub fn with_column_margins(mut self, enabled: bool) -> Self {
+        self.column_margins = enabled;
+        self
+    }
+
+    fn pane(&self, previous: &Buffer, current: &Buffer) -> Option<Pane> {
+        if self.column_margins && self.scroll_regions {
+            Pane::detect(previous, current)
+        } else {
+            None
+        }
     }
 
     /// Render at `level`, degrading every colour to fit it.
@@ -183,7 +203,7 @@ impl<W: Write> CrosstermBackend<W> {
     fn write_frame<'a, I>(
         &mut self,
         cells: I,
-        scroll: Option<Scroll>,
+        scroll: Option<Motion>,
         surface: Option<&Buffer>,
     ) -> io::Result<()>
     where
@@ -331,15 +351,33 @@ impl<W: Write> Backend for CrosstermBackend<W> {
     }
 
     fn draw_diff(&mut self, previous: &Buffer, current: &Buffer) -> io::Result<()> {
+        if let Some(pane) = self.pane(previous, current) {
+            return self.write_frame(
+                pane.changes(previous, current, rstui_core::Rect::ZERO),
+                Some(Motion::Pane(pane)),
+                None,
+            );
+        }
         if self.scroll_regions {
             if let Some(scroll) = Scroll::detect(previous, current) {
-                return self.write_frame(scroll.changes(previous, current), Some(scroll), None);
+                return self.write_frame(
+                    scroll.changes(previous, current),
+                    Some(Motion::Rows(scroll)),
+                    None,
+                );
             }
         }
         self.write_frame(current.diff_iter(previous), None, Some(current))
     }
 
     fn draw_partial(&mut self, diff: rstui_core::backend::PartialDiff<'_>) -> io::Result<()> {
+        if let Some(pane) = self.pane(diff.previous(), diff.current()) {
+            return self.write_frame(
+                pane.changes(diff.previous(), diff.current(), diff.unchanged()),
+                Some(Motion::Pane(pane)),
+                None,
+            );
+        }
         self.write_frame(diff.changes(), None, Some(diff.current()))
     }
 

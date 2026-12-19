@@ -123,9 +123,14 @@ def main():
     parser.add_argument("--paced", action="store_true", help="also measure the 1 ms timer")
     parser.add_argument("--verify-screen", action="store_true",
                         help="compare each frame and style with scroll regions disabled in a separate run")
+    parser.add_argument("--column-scroll", action="store_true",
+                        help="model explicit DEC left/right margin support in the PTY")
     parser.add_argument("--only", choices=("chat", "frame_rate"), help="restrict to one example")
     parser.add_argument("--min-fps", type=float, help="fail if any unpaced median is below the threshold")
     args = parser.parse_args()
+    if args.column_scroll:
+        os.environ["RSTUI_COLUMN_SCROLL"] = "1"
+        os.environ.pop("RSTUI_NO_SCROLL", None)
     if args.min_fps is not None and (not math.isfinite(args.min_fps) or args.min_fps <= 0):
         parser.error("--min-fps must be positive and finite")
     if args.runs < 1:
@@ -168,6 +173,8 @@ def main():
                 options = (binaries[name], ["--unpaced", *extra], cols, rows)
                 reference = trial(*options, verify_scroll=False)
                 optimized = trial(*options, verify_scroll=True)
+                if args.column_scroll and "--split" in extra and b"\x1b[?69h" not in optimized:
+                    raise RuntimeError("No rectangular pane scrolls in the split replay")
                 compare_frames(cols, rows, reference, optimized, name == "frame_rate")
                 del reference, optimized
     if failures:

@@ -175,6 +175,7 @@ pub mod event_source;
 pub mod event_source_async;
 pub mod lifecycle;
 mod scroll;
+mod scroll_pane;
 pub mod shell;
 pub mod signal;
 

@@ -43,7 +43,7 @@ class Screen:
 
     start = b"\x1b[?2026h"
     finish = b"\x1b[?2026l"
-    csi = re.compile(r"\x1b\[([0-9;]*)([a-zA-Z])")
+    csi = re.compile(r"\x1b\[([?0-9;]*)([a-zA-Z])")
 
     def __init__(self, width, height):
         self.width = width
@@ -73,6 +73,8 @@ class Screen:
         x = y = -1
         top = prev = 0
         bottom = self.height
+        columns = False
+        left, right = 0, self.width
         style = DEFAULT
         for match in self.csi.finditer(body):
             text = body[prev:match.start()]
@@ -84,11 +86,21 @@ class Screen:
                 self.rows[y][x:x + len(text)] = [(char, style) for char in text]
                 x += len(text)
             params, command = match.groups()
+            if params == "?69" and command in ("h", "l"):
+                if columns == (command == "h") or (left, right) != (0, self.width):
+                    raise ValueError("Unbalanced column margins")
+                columns = command == "h"
+                continue
             args = list(map(int, params.split(";"))) if params else []
             if command == "H":
                 y, x = args[0] - 1, args[1] - 1
             elif command == "G":
                 x = args[0] - 1
+            elif command == "s" and columns:
+                left, right = max(1, args[0]) - 1, args[1] or self.width
+                if not 0 <= left < right - 1 < self.width:
+                    raise ValueError(f"Invalid column margins {args}")
+                x = y = 0
             elif command == "r":
                 top, bottom = (args[0] - 1, args[1]) if args else (0, self.height)
                 if not 0 <= top < bottom - 1 < self.height:
@@ -99,13 +111,21 @@ class Screen:
                     raise ValueError("Scroll with non-default background")
                 for _ in range(args[0] if args else 1):
                     self.scrolls += 1
-                    self.rows.pop(top if command == "S" else bottom - 1)
-                    self.rows.insert(bottom - 1 if command == "S" else top, [BLANK] * self.width)
+                    if columns:
+                        step = 1 if command == "S" else -1
+                        order = range(top, bottom-1) if step == 1 else range(bottom-1, top, -1)
+                        for row in order:
+                            self.rows[row][left:right] = self.rows[row+step][left:right]
+                        edge = bottom-1 if step == 1 else top
+                        self.rows[edge][left:right] = [BLANK] * (right-left)
+                    else:
+                        self.rows.pop(top if command == "S" else bottom - 1)
+                        self.rows.insert(bottom - 1 if command == "S" else top, [BLANK] * self.width)
             elif command == "m":
                 style = style_after(style, args)
             else:
                 raise ValueError(f"Unsupported control {match[0]!r}")
-        if body[prev:] or (top, bottom) != (0, self.height) or style != DEFAULT:
+        if columns or body[prev:] or (top, bottom) != (0, self.height) or style != DEFAULT:
             raise ValueError("Incomplete terminal update")
 
 

@@ -38,6 +38,10 @@ struct Record {
 #[derive(Default)]
 struct State {
     records: Vec<Record>,
+    // Taken only for 400×120 samples. Allocate storage between warmup and
+    // measurement, never inside a parent widget or draw.
+    times: Vec<Vec<u64>>,
+    measuring: bool,
     // Inclusive children are subtracted from their immediate parent.
     nested: (u64, u64),
 }
@@ -48,9 +52,26 @@ thread_local! {
 
 pub fn reset(n: usize) {
     STATE.with_borrow_mut(|state| {
+        state.measuring = false;
         state.records.resize(n, Record::default());
         state.records.fill(Record::default());
         state.nested = (0, 0);
+    });
+}
+
+pub fn measure(repeats: usize) {
+    STATE.with_borrow_mut(|state| {
+        state.times.resize_with(state.records.len(), Vec::new);
+        for (record, times) in state.records.iter().zip(&mut state.times) {
+            times.clear();
+            // Some first renders prime caches that skip children on repeats.
+            // Allow a little slack for changes in child composition.
+            if record.full_screen != 0 || FULL_SCREEN.load(Ordering::Relaxed) {
+                times.reserve((record.full_screen as usize + 1) * repeats);
+            }
+        }
+        state.records.fill(Record::default());
+        state.measuring = true;
     });
 }
 
@@ -97,16 +118,31 @@ impl Drop for Sample {
             rec.ns += ns;
             rec.max_ns = rec.max_ns.max(ns);
             rec.over_budget += u64::from(ns > 1_000_000);
+            if self.full_screen && state.measuring {
+                let times = &mut state.times[self.id];
+                assert!(times.len() < times.capacity(), "unplanned sample growth");
+                times.push(ns);
+            }
             state.nested = (self.siblings.0 + calls, self.siblings.1 + bytes);
         });
     }
 }
 
 pub fn report(label: &str) {
-    STATE.with_borrow(|s| {
+    STATE.with_borrow_mut(|s| {
+        s.measuring = false;
         for (id, r) in s.records.iter().enumerate().filter(|(_, r)| r.n != 0) {
+            let times = &mut s.times[id];
+            let n = times.len();
+            assert_eq!(n as u64, r.full_screen);
+            let total: u64 = times.iter().sum();
+            let p99 = if n == 0 {
+                0
+            } else {
+                *times.select_nth_unstable(n - 1 - n / 100).1
+            };
             eprintln!(
-                "RSTUI_SAMPLE,{label},{id},{},{},{},{},{},{},{},{},{},{},{}",
+                "RSTUI_SAMPLE,{label},{id},{},{},{},{},{},{},{},{},{},{},{},{total},{p99}",
                 r.n,
                 r.allocs,
                 r.max_allocs,

@@ -1,0 +1,188 @@
+//! Rectangular scrolling is opt-in. DEC left/right margins must work on
+//! the entire path to the terminal. A TERM value alone cannot prove that.
+
+use crate::scroll::Scroll;
+use rstui_core::{Buffer, Cell, Position, Rect};
+use std::io::{self, Write};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Motion {
+    Rows(Scroll),
+    Pane(Pane),
+}
+
+impl Motion {
+    pub(crate) fn write(self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Rows(rows) => rows.write(out),
+            Self::Pane(pane) => pane.write(out),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pane {
+    source: Rect,
+    target: Rect,
+    exposed: Rect,
+}
+
+impl Pane {
+    pub(crate) fn detect(previous: &Buffer, current: &Buffer) -> Option<Self> {
+        let (source, target) = current.reused_rows(previous)?;
+        let area = current.area();
+        let distance = source.y.abs_diff(target.y);
+        // Only scroll an exact, substantial overlap. For tiny or large jumps
+        // the cost of setting margins and refilling the gap can exceed a diff.
+        if area.position() != Position::ORIGIN
+            || source.width < 8
+            || source.width == area.width
+            || distance == 0
+            || source.height < 3.max(distance.saturating_mul(2))
+        {
+            return None;
+        }
+        let y = if target.y < source.y {
+            target.bottom()
+        } else {
+            source.y
+        };
+        Some(Self {
+            source,
+            target,
+            exposed: Rect::new(source.x, y, source.width, distance),
+        })
+    }
+
+    fn write(self, out: &mut Vec<u8>) -> io::Result<()> {
+        let top = self.source.y.min(self.target.y);
+        let bottom = self.source.bottom().max(self.target.bottom());
+        let direction = if self.target.y < self.source.y {
+            'S'
+        } else {
+            'T'
+        };
+        // DECLRMM, DECSLRM, DECSTBM, SU/SD, reset margins and leave
+        // DECLRMM. The first correction is always absolutely positioned.
+        write!(
+            out,
+            "\x1b[?69h\x1b[{};{}s\x1b[{};{}r\x1b[{}{direction}\x1b[r\x1b[0;0s\x1b[?69l",
+            self.target.x + 1,
+            self.target.right(),
+            top + 1,
+            bottom,
+            self.exposed.height,
+        )
+    }
+
+    pub(crate) fn changes<'a>(
+        self,
+        previous: &'a Buffer,
+        current: &'a Buffer,
+        unchanged: Rect,
+    ) -> impl Iterator<Item = (Position, &'a Cell)> {
+        let width = usize::from(current.area().width);
+        current
+            .cells()
+            .chunks_exact(width)
+            .enumerate()
+            .flat_map(move |(i, row)| {
+                let old = &previous.cells()[i * width..(i + 1) * width];
+                let y = i as u16;
+                let edge = (self.exposed.y..self.exposed.bottom()).contains(&y);
+                let skip = |r: Rect| {
+                    if (r.y..r.bottom()).contains(&y) {
+                        (usize::from(r.x), usize::from(r.right()))
+                    } else {
+                        (width, width)
+                    }
+                };
+                let moved = skip(self.target);
+                // A pane restored separately may intersect the exposed edge.
+                // Always repaint that whole edge, including spaces and attributes.
+                let fixed = if edge && unchanged.intersects(self.exposed) {
+                    (width, width)
+                } else {
+                    skip(unchanged)
+                };
+                let (a, b) = if moved.0 <= fixed.0 {
+                    (moved, fixed)
+                } else {
+                    (fixed, moved)
+                };
+                (0..a.0)
+                    .chain(a.1..b.0)
+                    .chain(a.1.max(b.1)..width)
+                    .filter_map(move |x| {
+                        let pos = Position::new(x as u16, y);
+                        ((edge && self.exposed.contains(pos)) || row[x] != old[x])
+                            .then_some((pos, &row[x]))
+                    })
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CrosstermBackend;
+    use rstui_core::{Backend, Color, Line, RowCache, Style};
+    use std::rc::Rc;
+
+    #[test]
+    fn rectangular_moves_restore_both_margins_and_only_touch_the_moved_pane() {
+        let rows: Rc<[Line<'static>]> = (0..80)
+            .map(|i| Line::from(format!("line {i}")).style(Style::new().bg(Color::Indexed(i))))
+            .collect();
+        let cache = RowCache::default();
+        let draw = |offset| {
+            let mut frame = Buffer::filled(Rect::new(0, 0, 100, 32), Cell::new('.'));
+            assert!(cache.paint(
+                &rows,
+                offset,
+                Rect::new(12, 2, 40, 24),
+                &mut frame,
+                Cell::EMPTY
+            ));
+            frame
+        };
+        let before = draw(12);
+        for delta in [-4i32, -1, 1, 4] {
+            let mut after = draw((12 + delta) as usize);
+            after.set_cell((80, 3).into(), '#', Style::new());
+            let pane = Pane::detect(&before, &after).unwrap();
+            for pinned in [
+                Rect::ZERO,
+                Rect::new(0, 2, 12, 28),
+                Rect::new(52, 0, 20, 32),
+            ] {
+                let mut screen = before.clone();
+                screen.blit(&before, pane.source, pane.target.position());
+                for p in pane.exposed.positions() {
+                    screen.set_cell(p, '?', Style::new());
+                }
+                for (p, c) in pane.changes(&before, &after, pinned) {
+                    *screen.get_mut(p).unwrap() = *c;
+                }
+                assert_eq!(screen, after);
+            }
+            let mut backend = CrosstermBackend::new(Vec::new())
+                .with_scroll_regions(true)
+                .with_column_margins(true);
+            backend.draw_diff(&before, &after).unwrap();
+            let dir = if delta > 0 { 'S' } else { 'T' };
+            let expected = format!(
+                "\x1b[?2026h\x1b[?69h\x1b[13;52s\x1b[3;26r\x1b[{}{dir}\x1b[r\x1b[0;0s\x1b[?69l\x1b[",
+                delta.abs()
+            );
+            assert!(backend.writer().starts_with(expected.as_bytes()));
+            let mut plain = CrosstermBackend::new(Vec::new()).with_scroll_regions(true);
+            plain.draw_diff(&before, &after).unwrap();
+            assert!(!plain.writer().windows(6).any(|s| s == b"\x1b[?69h"));
+            after.set_cell((12, 9).into(), '!', Style::new());
+            assert!(Pane::detect(&before, &after).is_none());
+        }
+        assert!(Pane::detect(&before, &draw(12)).is_none());
+        assert!(Pane::detect(&before, &draw(21)).is_none());
+    }
+}

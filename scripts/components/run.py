@@ -19,7 +19,8 @@ IMPL = re.compile(r"^impl[^\n]*?\bWidget for (&?\w+)[^\n]*\n(?:where\n[^{}]*\{\n
 DRAW = "        self.autoresize()?;"
 FIELDS = ["fixture", "crate", "component", "samples", "allocations", "max_calls",
           "allocated_bytes", "total_ns", "min_ns", "own_allocations", "own_bytes",
-          "max_ns", "over_1ms", "samples_400x120"]
+          "max_ns", "over_1ms", "samples_400x120", "total_ns_400x120",
+          "p99_ns_400x120"]
 
 
 def prepare(source, folder, repeats):
@@ -100,7 +101,7 @@ fn main() {
         let measure = || {
             rstui_core::probe::reset(SLOTS);
             run();
-            rstui_core::probe::reset(SLOTS);
+            rstui_core::probe::measure(REPEATS);
             for _ in 0..REPEATS { run(); }
             rstui_core::probe::report(name);
         };
@@ -150,10 +151,39 @@ def check_budgets(path, cold):
     print("Component allocation budgets passed")
 
 
+def check_frame_times(path):
+    """Check each full-screen fixture independently, including complete draws."""
+    results = []
+    failures = []
+    with path.open() as f:
+        for row in csv.DictReader(f):
+            n = int(row["samples_400x120"])
+            if not n:
+                continue
+            mean = int(row["total_ns_400x120"]) / n
+            p99 = int(row["p99_ns_400x120"])
+            label = f"{row['fixture']} / {row['component']}"
+            results.append((mean, p99, label))
+            if n < 100 or mean >= 1_000_000 or p99 > 1_000_000:
+                failures.append(f"{label}: {n} samples, mean {mean/1000:.1f} µs, "
+                                f"p99 {p99/1000:.1f} µs")
+    if not results:
+        sys.exit("No 400x120 frame times recorded")
+    if failures:
+        sys.exit("400x120 frame budget missed\n" + "\n".join(failures))
+    worst = max(results)
+    tail = max(results, key=lambda row: row[1])
+    print(f"All {len(results)} 400x120 fixture/component pairs passed. "
+          f"Slowest mean {worst[0]/1000:.1f} µs ({worst[2]}), "
+          f"highest p99 {tail[1]/1000:.1f} µs ({tail[2]})")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT)
-    parser.add_argument("--repeats", type=int, default=20)
+    parser.add_argument("--repeats", type=int, help="default 20, or 100 with --check-frames")
+    parser.add_argument("--check-frames", action="store_true",
+                        help="require zero allocations, mean <1 ms and p99 ≤1 ms on 400x120")
     parser.add_argument("--check", action="store_true",
                         help="check worst observed allocation calls against budgets.csv")
     parser.add_argument("--cold", action="store_true", help="run without the shared RenderCache")
@@ -161,6 +191,12 @@ def main():
                         help="use a 400x120 test terminal and check actual surface coverage")
     parser.add_argument("--out", type=Path, help="CSV path (default target/components[-cold].csv)")
     args = parser.parse_args()
+    if args.repeats is None:
+        args.repeats = 100 if args.check_frames else 20
+    if args.check_frames:
+        if args.repeats < 100 or args.cold:
+            parser.error("--check-frames requires a warmed cache and at least 100 repeats")
+        args.full_screen = args.check = True
     if args.repeats < 1:
         parser.error("--repeats must be positive")
     target = TARGET / "components"
@@ -190,6 +226,8 @@ def main():
             suffix = ("-400x120" if wide else "") + ("-cold" if uncached else "")
             path = args.out if args.out and position == 0 else TARGET / f"components{suffix}.csv"
             save_samples(run.stderr, names, path, args.check, uncached, wide)
+            if args.check_frames:
+                check_frame_times(path)
     print("Verified cached diagram replay and Markdown / Diff / Conversation scrolling")
 
 
@@ -206,9 +244,12 @@ def save_samples(result, names, path, check, cold, wide):
                 continue
             _, fixture, idx, *values = row.split(",")
             item = names[int(idx)]
-            writer.writerow((fixture, *item, *values))
+            sample = (fixture, *item, *values)
+            if len(sample) != len(FIELDS):
+                sys.exit(f"Unexpected probe fields for {fixture} / {item}")
+            writer.writerow(sample)
             seen.add(item)
-            if int(values[-1]):
+            if int(sample[FIELDS.index("samples_400x120")]):
                 full.add(item)
     print(f"Covered {len(seen)-1}/{len(names)-1} widgets. Results in {path}")
     if set(names) != seen:

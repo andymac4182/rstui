@@ -159,6 +159,12 @@ explicitly, so animation is deterministic. This is the backbone of
 
 ## crossterm: the live terminal
 
+The full-screen shell enables single-line scroll regions for recognized
+Unix terminals. To also move a single pane independently on compatible
+terminals, see [column margins](benchmarking.md#scrolling-inside-one-pane).
+The builder requires both settings for pane moves. Custom writers default
+to plain diffs.
+
 `rstui-crossterm` is the only crate with an external dependency
 ([ADR 0001](adr/0001-terminal-backend-strategy.md)). It provides the four
 seams the live loop needs and one call that composes them.
@@ -166,6 +172,7 @@ seams the live loop needs and one call that composes them.
 ```rust
 struct CrosstermBackend<W: Write>;             // Backend over any io::Write
 CrosstermBackend::new(stdout) / .writer() / .writer_mut()
+    .with_scroll_regions(bool) / .with_column_margins(bool)
 
 struct CrosstermEventSource;                   // EventSource over poll/read
 CrosstermEventSource::new()

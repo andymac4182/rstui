@@ -61,7 +61,23 @@ work subtracted and the observed `samples_400x120` count.
 A parent includes child calls, so adding widget totals double counts work.
 The complete draw includes constructors inside the view. Any allocation
 before either scope is outside these counters. The Apple Silicon timings
-include probe overhead and have no threshold.
+include probe overhead. Allocation checks are independent of the clock.
+
+### Frame limits for each widget
+
+Run `python3 scripts/components/run.py --check-frames` on an idle host.
+This warms the cache, checks allocation budgets and measures 100 repetitions
+of every fixture on 400×120 terminals. Each fixture and widget pair, plus
+each complete draw, must have a mean **below** 1 ms and a nearest-rank p99
+**at most** 1 ms. A pair with fewer than 100 large-surface samples fails.
+The command still requires coverage for every implementation. It excludes
+samples on smaller intermediate buffers from the timing calculation.
+
+The separate `total_ns_400x120` and `p99_ns_400x120` columns record inclusive
+time. Timing storage is reserved after warmup and cannot grow under the
+allocator probe. Input parsing, initial allocation and an emulator presenting
+frames are outside these timings. See the [PTY checks](benchmarking.md#full-screen-on-macos)
+for output and pacing.
 
 ## Composed screens
 

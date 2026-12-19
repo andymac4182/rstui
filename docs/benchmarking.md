@@ -15,6 +15,7 @@ Run the release checks on an idle machine from the repository root.
 ```sh
 cargo xtask bench --check-frames
 cargo xtask bench --check-allocations
+python3 scripts/components/run.py --check-frames
 cargo xtask bench --alloc runtime/
 cargo xtask bench --alloc --json runtime/
 ```
@@ -102,6 +103,25 @@ A real terminal also has to parse, rasterize and present those bytes.
 The refresh rate of the display limits visible frames. Pacing targets
 one redraw per millisecond to give the CPU time to sleep and to limit
 output. Ordinary apps can wait for input, data or timers when idle.
+
+### Scrolling inside one pane
+
+```sh
+python3 scripts/bench-pty.py --size 400x120 --column-scroll --verify-screen --min-fps 1000
+RSTUI_COLUMN_SCROLL=1 cargo run --release -p rstui-kitchen-sink --example chat
+```
+
+The first command models a terminal with left and right scroll margins.
+The second opts a live terminal into that behavior. Only enable it if the
+terminal and any multiplexer support DEC mode 69, DECSLRM and SU/SD.
+`TERM=xterm-256color` alone does not establish this. Leave the variable
+unset for the default full-width path. `RSTUI_NO_SCROLL=1` disables both.
+
+In a three-run M1 Pro test, rectangular scrolls cut split chat output from
+11.01 MB to 0.75 MB and Markdown from 2.08 MB to 0.65 MB per 1,101 frames.
+The split chat median was 8,368 fps and Markdown reached 6,442 fps with
+the PTY reader. A separate replay checked all 4,404 frames against plain
+diffs at 400×120. These are host and capability specific throughput figures.
 
 ### Headless checks
 

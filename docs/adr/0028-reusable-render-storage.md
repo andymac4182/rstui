@@ -85,6 +85,14 @@ changing content from projecting existing content into a viewport.
     focus and theme changes. `SelectionSpan` clips by row so copying a
     panel selection requires no intermediate cell grid.
 
+13. [Pane scrolling](../../crates/rstui-crossterm/src/scroll_pane.rs)
+    uses exact copied rectangles to set top, bottom, left and right
+    margins. The writer repaints every exposed cell and resets margins
+    within the synchronized update. This requires explicit opt-in because
+    an emulator ignoring [DEC mode 69 and DECSLRM](https://ghostty.org/docs/vt/csi/decslrm)
+    might scroll the whole row instead. See also the
+    [xterm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html).
+
 ## Consequences
 
 The [facade](../building-apps.md) scopes reusable storage to a run.

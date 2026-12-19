@@ -203,6 +203,7 @@ fn stdout_backend(options: LifecycleOptions) -> CrosstermBackend<io::Stdout> {
     CrosstermBackend::new(io::stdout())
         .with_color_level(CrosstermBackend::<io::Stdout>::detect_color_level())
         .with_scroll_regions(scroll)
+        .with_column_margins(scroll && std::env::var("RSTUI_COLUMN_SCROLL").is_ok_and(|v| v == "1"))
 }
 
 /// Like [`run_app`] but with a caller-chosen [`LifecycleOptions`] preset.
