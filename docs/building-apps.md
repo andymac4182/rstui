@@ -157,6 +157,43 @@ version envelope. `with_limit` changes the limit on the adapters.
 converted value after validation. The stores contain plaintext. Keep secrets
 out of preferences and filter private fields before persisting a cache.
 
+### Apply a batch of JSON changes
+
+\`rstui::data::delta::apply\` processes the six
+[JSON Patch operations](https://www.rfc-editor.org/rfc/rfc6902)
+against a decoded value. A failed test, invalid path or missing target
+undoes the entire batch. Use \`transaction\` to validate the candidate
+before accepting it. The journal records the changed fields and keeps
+eight operations inline. Moving a group between array positions transfers
+ownership of the group, including its nested strings.
+
+\`\`\`rust
+use rstui::data::{delta, json::json};
+
+let mut state = json!({"rev": 3, "tasks": ["Review", "Build"]});
+let changes = [
+    json!({"op": "test", "path": "/rev", "value": 3}),
+    json!({"op": "move", "from": "/tasks/1", "path": "/tasks/0"}),
+    json!({"op": "replace", "path": "/rev", "value": 4}),
+];
+delta::apply(&mut state, &changes).unwrap();
+assert_eq!(state["tasks"][0], "Build");
+\`\`\`
+
+To persist this change, load a \`json::Value\` and its \`DocumentRevision\`
+on a worker. Call \`revision.save_patch(&mut state, &changes)\` in place of
+\`apply\`. Keep the new revision on success. A failed save restores the
+in-memory value. Reload on conflict and on a directory sync error, since
+a file replacement can already be visible. JSON and SQLite use the same
+API.
+
+The [pointer rules](https://www.rfc-editor.org/rfc/rfc6901) distinguish
+the root (\`""\`) from an empty key (\`"/"\`). Removing the root leaves null.
+Depth is capped at 128 and a batch has a growth budget of 262,144 values
+and 16 MiB of strings. Decoding, copying owned data, growing storage and
+saving can allocate. The allocation suite checks a commit and a rollback
+over 100,000 numbers and a movable group of 1,000 strings.
+
 ### Upgrade existing data
 
 Both file and SQLite documents support `Persisted::load_with`. This example

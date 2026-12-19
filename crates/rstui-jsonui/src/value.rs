@@ -19,37 +19,7 @@ fn tokens(pointer: &str) -> impl DoubleEndedIterator<Item = &str> {
         .flat_map(|path| path.split('/'))
 }
 
-// Keep the common, unescaped token borrowed. Decode an escaped field on
-// the stack unless it actually needs more than 128 bytes. Consume each
-// escape exactly once, so "~01" decodes to "~1", never "/".
-#[inline]
-fn key<R>(token: &str, use_key: impl FnOnce(&str) -> R) -> R {
-    if !token.as_bytes().contains(&b'~') {
-        return use_key(token);
-    }
-    use std::fmt::Write;
-    let mut text = rstui_core::format_inline!("");
-    let mut chars = token.chars().peekable();
-    while let Some(c) = chars.next() {
-        let c = if c == '~' {
-            match chars.peek() {
-                Some('0') => {
-                    chars.next();
-                    '~'
-                }
-                Some('1') => {
-                    chars.next();
-                    '/'
-                }
-                _ => '~',
-            }
-        } else {
-            c
-        };
-        text.write_char(c).expect("formatting a field name");
-    }
-    use_key(text.as_str())
-}
+use rstui_data::delta::with_token as key;
 
 pub(crate) fn lookup<'a>(mut value: &'a Value, pointer: &str) -> Option<&'a Value> {
     for token in tokens(pointer) {

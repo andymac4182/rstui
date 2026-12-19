@@ -171,7 +171,8 @@ fn main() {
                                 ("tests/canvas_labels.rs", "canvas_labels"),
                                 ("../rstui-jsonui/tests/layout.rs", "surface"),
                                 ("../rstui-jsonui/tests/state_paths.rs", "state_paths"),
-                                ("../rstui-jsonui/tests/wire.rs", "wire")]:
+                                ("../rstui-jsonui/tests/wire.rs", "wire"),
+                                ("../rstui-data/tests/delta.rs", "delta")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

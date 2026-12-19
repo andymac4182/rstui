@@ -43,6 +43,8 @@
 pub mod capability;
 pub mod chart;
 pub mod color;
+/// Atomic application-state changes shared with the data library.
+pub use rstui_data::delta;
 pub mod tree;
 pub mod value;
 

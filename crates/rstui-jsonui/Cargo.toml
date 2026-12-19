@@ -20,6 +20,7 @@ name = "rstui_jsonui"
 path = "src/lib.rs"
 
 [dependencies]
+rstui-data = { path = "../rstui-data", version = "0.0.1" }
 # The primitives and the widget set an agent UI projects through (ADR
 # 0017). `version` + `path` per the publishability convention.
 rstui-core = { path = "../rstui-core", version = "0.0.1" }

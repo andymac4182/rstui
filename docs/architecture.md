@@ -64,7 +64,7 @@ accept borrowed data, independent of its origin.
 | Crate | Owns | Depends on | Doc |
 |-------|------|-----------|-----|
 | `rstui` | Full-screen launch, scoped render cache and prelude | core, widgets, runtime, terminal and selected services | [Build an app](building-apps.md) |
-| `rstui-data` | Query lifecycle, storage, streams, pagination and navigation | runtime, serde, serde_json, tempfile, optional reqwest and rusqlite | [Data](building-apps.md#load-and-refresh-resources) |
+| `rstui-data` | Query lifecycle, storage, streams, pagination and navigation | core, runtime, serde, serde_json, tempfile, optional reqwest and rusqlite | [Data](building-apps.md#load-and-refresh-resources) |
 | `rstui-core` | Geometry, style, layout, buffer, terminal, event, focus, the `Widget` trait, text, the editing/scroll/selection models | *nothing* | [Core reference](core-reference.md) |
 | `rstui-widgets` | General widgets, charts, forms, virtual views and render caches | `rstui-core` | [Component library](widgets/README.md) |
 | `rstui-code` | The code-editing widgets (`Editor`, `Diff`, `LineNumberGutter`) + the syntax/outline/changeset models + the first-class tree-sitter engine; the only crate that pulls tree-sitter (ADR 0024) | `rstui-core`, `rstui-widgets`, `tree-sitter` | [Code widgets](widgets/code.md) |
@@ -73,7 +73,7 @@ accept borrowed data, independent of its origin.
 | `rstui-plugin-host` | Capability model, manifest, policy, frame protocol, host mediation, plugin SDK | *nothing*, no `unsafe` | [Plugin system](plugins.md) |
 | `rstui-acp-client` | A full-screen ACP chat client with a TUI plugin layer | the above | [ACP client](acp-client.md) |
 | `rstui-ai` | The AI-app widget set: the AI-SDK message model, a streaming-markdown view, the ai-elements vocabulary | `rstui-core`, `rstui-widgets` | [Agent UI](agent-ui.md) |
-| `rstui-jsonui` | The declarative agent-UI engine: parses A2UI + json-render, projects them to one `UiNode` tree | core, widgets, `rstui-ai` | [Agent UI](agent-ui.md) |
+| `rstui-jsonui` | The declarative agent-UI engine: parses A2UI + json-render, projects them to one `UiNode` tree | core, widgets, data, serde_json | [Agent UI](agent-ui.md) |
 | `rstui-git-review` | A full-screen git history review + code editing app (git is a `Cmd`-seam subprocess) | core, runtime, crossterm, widgets | [git review](git-review.md) |
 | `rstui-kitchen-sink` | The interactive showcase of the widget families | the above | [Kitchen sink](kitchen-sink.md) |
 | `rstui-bench` / `xtask` | Non-gating benchmarks; workspace automation | — | [development.md](development.md) / [benchmarking.md](benchmarking.md) |

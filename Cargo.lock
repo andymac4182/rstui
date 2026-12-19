@@ -1629,6 +1629,7 @@ name = "rstui-data"
 version = "0.0.1"
 dependencies = [
  "reqwest",
+ "rstui-core",
  "rstui-runtime",
  "rusqlite",
  "serde",
@@ -1664,6 +1665,7 @@ name = "rstui-jsonui"
 version = "0.0.1"
 dependencies = [
  "rstui-core",
+ "rstui-data",
  "rstui-runtime",
  "rstui-widgets",
  "serde_json",

@@ -180,6 +180,18 @@ impl fmt::Debug for DocumentRevision {
 }
 
 impl DocumentRevision {
+    /// Apply a JSON Patch to the matching in-memory document and conditionally
+    /// save the result once. Call on a worker. On any error the in-memory
+    /// value is restored. Reload on a conflict or [`DataError::DirectorySync`],
+    /// which can occur after a file replacement became visible.
+    pub fn save_patch(
+        &self,
+        document: &mut serde_json::Value,
+        operations: &[serde_json::Value],
+    ) -> Result<Self, crate::delta::TransactionError<DataError>> {
+        crate::delta::transaction(document, operations, |next| self.save(next))
+    }
+
     /// Write only if the stored state still matches this observation.
     /// Keep the returned token on success. On [`DataError::Conflict`],
     /// load again and let the app resolve the conflicting edits.

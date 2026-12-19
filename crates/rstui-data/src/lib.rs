@@ -9,6 +9,7 @@
 //! and `http` for a reusable, bounded blocking client for worker commands.
 
 pub mod collection;
+pub mod delta;
 pub mod document;
 pub mod feed;
 #[cfg(feature = "http")]
