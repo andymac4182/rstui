@@ -30,7 +30,9 @@ pub use facets::{FacetIndex, FacetMenu, FacetSelection, FacetValue, FilterStyle}
 mod model;
 mod source;
 mod spans;
+mod tree;
 pub use spans::{SpanError, TableLayout, TableTarget};
+pub use tree::{RowLink, RowOutline, TableTree, TreeError, TreeMarker, TreeRows, TreeSource};
 
 pub use columns::{Column, ColumnSetting, Columns, DuplicateColumn, Pin};
 pub use groups::{Aggregate, GroupError, GroupHeader, GroupView, TableGroups};
@@ -95,6 +97,7 @@ pub struct VirtualTable<'a> {
     style: TableStyle,
     layout: Option<&'a TableLayout<'a>>,
     gutter: Option<CheckState>,
+    tree_column: Option<u64>,
     editor: Option<(CellKey, &'a rstui_core::TextEdit)>,
 }
 
@@ -119,9 +122,18 @@ impl<'a> VirtualTable<'a> {
             style: TableStyle::default(),
             layout: None,
             gutter: None,
+            tree_column: None,
             editor: None,
         }
     }
+    /// Indent records and draw the source's disclosure marker in this
+    /// column. Merged cells and the active text editor retain their full width.
+    #[must_use]
+    pub fn tree_column(mut self, id: u64) -> Self {
+        self.tree_column = Some(id);
+        self
+    }
+
     /// Show a pinned checkbox gutter. Compute the header marker once
     /// in update with [`TableModel::row_check`] for the desired scope.
     #[must_use]
@@ -376,9 +388,19 @@ impl Widget for VirtualTable<'_> {
                     crate::Input::new(edit).focused(true).render(rect, buf);
                     continue;
                 }
+                let mut rect = rect;
+                let mut skip = col.skipped;
+                if self.tree_column == Some(column) {
+                    if let Some(outline) = self.source.outline(src) {
+                        outline.draw(buf, &mut rect, &mut skip);
+                        if rect.is_empty() {
+                            continue;
+                        }
+                    }
+                }
                 self.source
                     .cell(src, column)
-                    .with_text(|s| label(buf, rect, s, col.skipped, Style::new()));
+                    .with_text(|s| label(buf, rect, s, skip, Style::new()));
             }
         }
     }

@@ -504,6 +504,32 @@ moving records out of their groups.
 
 **Demo** `cargo run -p rstui-widgets --example virtual_table_demo`
 
+### Child rows and details
+
+![Expandable records](media/tree_table_demo.gif)
+
+Implement `TreeSource` for the same source you use for a flat table.
+`RowLink` identifies each parent and optional detail by stable ID. All
+IDs, including detail IDs, must be unique. Return detail values from
+`detail` on demand. Child order follows the input model's sort.
+
+```rust
+tree.project(&source, &input, false)?;
+let rows = tree.view(&source);
+display.project(&rows, TableQuery::default());
+let table = VirtualTable::new(&rows, &display).tree_column(name_column);
+```
+
+Call `tree.toggle(record_id)` to expand or collapse children and
+`tree.toggle_detail(record_id)` to reveal extra information independently.
+Reproject the display model with the new view. The third argument to
+`project` promotes missing parents' children to roots when true. Enable
+this for a filtered search. A cycle or duplicate ID always returns an error
+and exposes an empty view. Save and restore `collapsed()` and `details()`
+in your app's settings. The same `tree_column` option works with `GroupView`.
+
+**Demo** `cargo run -p rstui-widgets --example tree_table_demo`
+
 ### Merged cells and editing
 
 ![Staffing sheet](media/sheet_demo.gif)

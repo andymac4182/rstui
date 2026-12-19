@@ -83,6 +83,10 @@ pub trait CellSource {
     /// Resolve one source index and stable column ID. Return
     /// [`CellValue::Empty`] for absent data or an unknown column.
     fn cell(&self, row: usize, column: u64) -> CellValue<'_>;
+    /// Optional disclosure marker, read once per visible tree row.
+    fn outline(&self, _row: usize) -> Option<super::RowOutline> {
+        None
+    }
     /// Optional cell-specific formatting for conditional highlighting.
     fn style(&self, _row: usize, _column: u64) -> rstui_core::Style {
         rstui_core::Style::new()

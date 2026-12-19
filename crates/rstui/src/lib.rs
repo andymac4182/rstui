@@ -75,10 +75,12 @@ pub mod prelude {
         FacetSelection, FacetValue, Facets, FeedEntry, FeedHistory, FeedHit, FeedStyle,
         FieldFeedback, FilterBar, FilterHit, FilterStyle, Form, FormState, Input, LaneLayout, List,
         ListItem, Markdown, MarkdownDocument, MessageFeed, MessageRow, NumberField, NumberInput,
-        Paragraph, PasteError, Pin, Predicate, RangeSlider, RangeState, RenderCache, ResourcePhase,
-        ResourceStatus, Row, RowScope, SearchMode, SortDirection, SortKey, Table, TableControls,
-        TableEditor, TableLayout, TableModel, TablePaste, TableQuery, TableTarget, Tabs,
-        VirtualGrid, VirtualList, VirtualMasonry, VirtualTable, Wrap, fuzzy_rank,
+        PageAction, PageControls, PageState, Paragraph, PasteError, Pin, Predicate, RangeSlider,
+        RangeState, RenderCache, ResourcePhase, ResourceStatus, Row, RowLink, RowOutline, RowScope,
+        SearchMode, SortDirection, SortKey, Table, TableControls, TableEditor, TableLayout,
+        TableModel, TablePaste, TableQuery, TableTarget, TableTree, Tabs, TreeError, TreeMarker,
+        TreeRows, TreeSource, VirtualGrid, VirtualList, VirtualMasonry, VirtualTable, Wrap,
+        fuzzy_rank,
     };
 }
 

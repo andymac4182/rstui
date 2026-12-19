@@ -592,6 +592,23 @@ The group index uses space proportional to records, groups and summaries.
 Filtering, sorting and regrouping run in the reducer. Collapsing uses the
 existing totals. Drawing requests only the visible cells.
 
+### Page local and remote results
+
+For local data pass `PageState` to `VirtualTable::page` after projecting
+all records. Sort and filter the full input before building a
+[tree](widgets/forms-and-data.md#child-rows-and-details) or grouped result
+so children stay with their parents.
+
+For a remote result, give the table the loaded server window directly.
+A second `.page()` on that slice would drop records. Send sort and search
+keys with each request so they apply across pages. Start with
+`PageState::new(size, None)` when the total is unknown. Feed
+`page.received(total, has_more)` from each accepted response and render
+[PageControls](widgets/navigation-and-layout.md#pagecontrols). Keep a
+history of server cursors for back navigation. A change of page size
+preserves the old page's first record in the new local range. For
+cursor-only APIs, restart the query if their cursors depend on page size.
+
 ### Filter and rank results
 
 Use [FilterBar](widgets/forms-and-data.md#filterbar) to display the columns

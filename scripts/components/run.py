@@ -119,7 +119,8 @@ fn main() {
         modules.append((HERE / "steady.rs").read_text())
         for required, probe in [("src/message_feed.rs", "timeline"),
                                 ("examples/sheet_demo.rs", "sheet"),
-                                ("examples/filter_bar_demo.rs", "filters")]:
+                                ("examples/filter_bar_demo.rs", "filters"),
+                                ("examples/tree_table_demo.rs", "tree_rows")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

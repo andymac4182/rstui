@@ -107,6 +107,7 @@ rstui-widgets,MessageFeed,0
 rstui-widgets,Modal,0
 rstui-widgets,MonthView,0
 rstui-widgets,NumberInput,0
+rstui-widgets,PageControls,0
 rstui-widgets,Pagination,0
 rstui-widgets,Paragraph,0
 rstui-widgets,PieChart,0

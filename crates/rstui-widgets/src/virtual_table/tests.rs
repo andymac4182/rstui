@@ -390,3 +390,48 @@ fn group_statistics_use_typed_values_and_skip_missing_cells() {
 mod editing;
 mod filters;
 mod spanning;
+mod tree;
+
+#[test]
+fn sparse_remote_windows_are_not_paged_twice() {
+    struct Window;
+    impl CellSource for Window {
+        fn row_count(&self) -> usize {
+            3
+        }
+        fn row_id(&self, row: usize) -> u64 {
+            [3_000, 9_301, 22_902][row]
+        }
+        fn cell(&self, row: usize, _: u64) -> CellValue<'_> {
+            if row == 1 {
+                CellValue::Empty
+            } else {
+                CellValue::Integer(self.row_id(row) as i64)
+            }
+        }
+    }
+    let mut cursor = PageState::new(NonZeroUsize::new(20).unwrap(), None);
+    cursor.received(None, true);
+    assert!(cursor.advance());
+    assert!(!cursor.has_next());
+    assert_eq!(cursor.pages(), None);
+    let model = TableModel::new(&Window, [Column::new(1, "Event", 12)]).unwrap();
+    let table = VirtualTable::new(&Window, &model);
+    let area = Rect::new(1, 1, 15, 6);
+    let mut buf = Buffer::empty(area);
+    table.render(area, &mut buf);
+    for y in 2..=4 {
+        assert_eq!(
+            table.hit(area, Position::new(3, y)),
+            Some(TableHit::Cell(CellKey::new(
+                Window.row_id(usize::from(y - 2)),
+                1
+            )))
+        );
+    }
+    assert_eq!(buf.get(Position::new(1, 3)).unwrap().symbol, ' ');
+    cursor.received(None, false);
+    assert!(cursor.has_previous());
+    assert!(cursor.previous());
+    assert!(cursor.has_next());
+}

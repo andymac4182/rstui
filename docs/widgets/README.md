@@ -44,7 +44,7 @@ caller-owned state it projects — this is the part that matters most), the
 | **Code** | Editor, Diff, LineNumberGutter | [code.md](code.md) |
 | **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable, FacetMenu, FilterBar | [forms-and-data.md](forms-and-data.md) |
 | **Calendar app** | MonthView, WeekView, DayView, AgendaView, YearView, TimePicker, EventCard, EventEditor, DateNavigator | [calendar-app.md](calendar-app.md) |
-| **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination | [navigation-and-layout.md](navigation-and-layout.md) |
+| **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination, PageControls | [navigation-and-layout.md](navigation-and-layout.md) |
 | **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed | [overlays-and-control.md](overlays-and-control.md) |
 | **Observability** | LineChart, Heatmap, Histogram, StatPanel, FlameGraph, TraceWaterfall, LogStream | [observability.md](observability.md) |
 | **Charts & visualization** | Canvas, ScatterPlot, PieChart, RadarChart, BoxPlot, ViolinChart, Candlestick, Waterfall, Funnel, BulletChart, Treemap, Sankey, Gantt, CalendarHeatmap, StackedBarChart | [charts.md](charts.md) |
@@ -121,6 +121,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [Modal](core-set.md#modal) | core | `modal_demo` |
 | [MonthView](calendar-app.md#monthview) | calendar | `month_view_demo` |
 | [NumberInput](forms-and-data.md#numberinput) | forms/data | `number_input_demo` |
+| [PageControls](navigation-and-layout.md#pagecontrols) | nav/layout | `page_controls_demo` |
 | [Pagination](navigation-and-layout.md#pagination) | nav/layout | `pagination_demo` |
 | [Paragraph](core-set.md#paragraph) | core | `paragraph_demo` |
 | [PieChart](charts.md#piechart) | charts | `pie_chart_demo` |

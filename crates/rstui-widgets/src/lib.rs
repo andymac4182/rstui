@@ -60,7 +60,8 @@
 //!   [`AxisWindow`], with measurements in [`rstui_core::VirtualAxis`].
 //! - [`VirtualTable`] and [`ColumnMenu`] display a borrowed [`CellSource`]
 //!   with stable IDs, [`TableModel`] selection, [`TableGroups`] summaries and
-//!   [`PageState`]. [`FilterBar`] and [`FacetMenu`] display active rules
+//!   [`PageState`] with [`PageControls`]. [`TableTree`] displays child and detail rows.
+//!   [`FilterBar`] and [`FacetMenu`] display active rules
 //!   and matching values for a [`TableQuery`].
 //! - [`Combobox`] supports search and multiple selection in [`ComboState`].
 //! - [`FormState`] links fields and validates async replies by ticket.
@@ -415,6 +416,7 @@ pub mod message_feed;
 pub mod modal;
 pub mod month_view;
 pub mod number_input;
+pub mod page_controls;
 pub mod page_state;
 pub mod pagination;
 pub mod paragraph;
@@ -522,6 +524,7 @@ pub use log_stream::{LogLevel, LogPalette, LogRecord, LogStream};
 pub use masked_input::MaskedInput;
 pub use mermaid::{Mermaid, MermaidError, MermaidTheme};
 pub use modal::Modal;
+pub use page_controls::{PageAction, PageControls};
 pub use page_state::PageState;
 pub use pagination::Pagination;
 pub use paragraph::{Paragraph, Wrap};
@@ -573,9 +576,10 @@ pub use virtual_table::{
     Aggregate, CellEdit, CellEdits, CellKey, CellRange, CellSource, CellValue, Column, ColumnMenu,
     ColumnSetting, Columns, DuplicateColumn, EditError, EditableCells, FacetIndex, FacetMenu,
     FacetSelection, FacetValue, Facets, FilterBar, FilterHit, FilterStyle, GroupError, GroupHeader,
-    GroupView, PasteError, Pin, Predicate, RowScope, SearchMode, SortKey, SpanError, TableControls,
-    TableEditor, TableGroups, TableHit, TableLayout, TableModel, TablePaste, TableQuery,
-    TableStyle, TableTarget, VirtualTable, fuzzy_rank,
+    GroupView, PasteError, Pin, Predicate, RowLink, RowOutline, RowScope, SearchMode, SortKey,
+    SpanError, TableControls, TableEditor, TableGroups, TableHit, TableLayout, TableModel,
+    TablePaste, TableQuery, TableStyle, TableTarget, TableTree, TreeError, TreeMarker, TreeRows,
+    TreeSource, VirtualTable, fuzzy_rank,
 };
 pub use virtual_view::{AxisWindow, LaneLayout, VirtualGrid, VirtualList, VirtualMasonry};
 pub use waterfall::{Waterfall, WaterfallDirection, WaterfallKind, WaterfallStep};

@@ -221,3 +221,21 @@ With unknown totals, keep a `PageState` in the model, update it with `received(t
 
 Next: [Overlays & control](overlays-and-control.md) · [Core set](core-set.md) ·
 [Rich rendering](rich-rendering.md) · [Forms & data](forms-and-data.md)
+
+---
+
+## PageControls
+
+![PageControls demo](media/page_controls_demo.gif)
+
+Show the current page, available navigation and rows per page in a single line. For unknown totals the server controls whether the next page is available.
+
+- **Companion types** `PageAction`, `PageState`.
+- **State model** Use `hit_test` or keyboard input to choose an action. A true return from `page.apply(action)` means you should update the data window. Keep opaque cursors in the page loader.
+
+```rust
+let view = PageControls::new(page).sizes(&[10, 25, 50]).focus(Some(PageAction::Next));
+let action = view.hit_test(area, pointer);
+```
+
+**Demo** `cargo run -p rstui-widgets --example page_controls_demo`

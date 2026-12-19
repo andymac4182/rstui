@@ -190,6 +190,7 @@ impl Group {
 pub struct TableGroups {
     source: Option<(usize, u64)>,
     revision: u64,
+    levels: usize,
     groups: Vec<Group>,
     keys: HashMap<u64, usize>,
     summaries: Vec<(u64, Aggregate)>,
@@ -226,6 +227,7 @@ impl TableGroups {
         if !input.current(source) {
             return Err(GroupError::Stale);
         }
+        self.levels = levels.len();
         self.summaries.clear();
         self.summaries.extend_from_slice(summaries);
         for index in 0..input.len() {
@@ -453,6 +455,27 @@ impl CellSource for GroupView<'_> {
                     }
                 }
                 CellValue::Empty
+            }
+        }
+    }
+    fn outline(&self, row: usize) -> Option<super::RowOutline> {
+        use super::{RowOutline, TreeMarker};
+        if !self.current() {
+            return None;
+        }
+        match *self.groups.visible.get(row)? {
+            Row::Item { .. } => Some(RowOutline {
+                depth: self.groups.levels,
+                marker: TreeMarker::Leaf,
+            }),
+            Row::Group(i) => {
+                let h = self.groups.groups[i].header;
+                Some(RowOutline {
+                    depth: h.depth,
+                    marker: TreeMarker::Branch {
+                        expanded: !h.collapsed,
+                    },
+                })
             }
         }
     }
