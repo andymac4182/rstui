@@ -264,6 +264,58 @@ resets and Q exits. Nothing is sent to an agent or browser.
    displays labels and leaves tool payloads and link destinations out
    of the list.
 
+### Consume AG-UI events
+
+Enable `rstui-ai/ag-ui` in the workspace. Run the offline replay with
+`cargo run -p rstui-ai --features ag-ui --example ag_ui` to see a
+streamed tool call, a pending decision and a simulated denial.
+
+Create an `ag_ui::Session` per thread. `start` takes a fresh run id and
+`Framing::Sse` or `Framing::Ndjson`. Tag every worker response with
+the returned `RequestId`. Pass raw byte slices to `feed` and call
+`finish` at EOF. A connection can split an escape, a UTF-8 character
+or a CRLF. An SSE event needs a blank terminator. The final NDJSON
+record can omit the last newline.
+
+The adapter handles [AG-UI lifecycle and message events](https://docs.ag-ui.com/concepts/events),
+text and reasoning chunks, parallel tools, results, message snapshots,
+state and activity changes. `Session::run`, `messages` and `approvals`
+borrow the models used by `RunStatus`, `Conversation` and `PendingActions`.
+Use `state` for shared data, and `activity` or `activities` to read
+complete patched content. Compare `generation` before projecting again.
+The last custom or unhandled event is available through `extension`.
+
+* On an I/O failure call `disconnect` then `reconnect`. Keep the run id,
+  use the new worker id, and use `last_event_id` when the producer supports
+  replay. Explicit SSE ids and the optional string `eventId` extension
+  are deduplicated within the configured window. Equal id-less deltas
+  remain valid tokens. The default window is 2,048 records. The host
+  must reconcile older or unnumbered replays from a fresh snapshot.
+* `stop` returns the worker to cancel. Old chunks and pending approvals
+  cannot be applied to a replacement run. Limits bound one event,
+  text, arguments and the number of messages, activities and tools.
+  Use shorter histories or a new session for longer conversations.
+* At an [interrupt](https://docs.ag-ui.com/concepts/interrupts), collect
+  one `Reply` per local ticket. Use `decide` for a tool approval,
+  `resolve` for a structured value and `cancel` to abandon a request.
+  [Denial](https://tanstack.com/ai/latest/docs/tools/tool-approval) sends a
+  resolved payload containing `approved: false`. Cancellation omits
+  the payload. A resume requires a fresh run id, all open tickets,
+  unexpired requests and a host validation function. A failed check
+  leaves the entire batch pending.
+* The resulting `Continuation` contains a new worker id and a
+  `RunAgentInput` with state, history and replies. Add your tools,
+  context and transport properties before sending. Activity and reasoning
+  messages stay local. The host owns schema checking, authentication,
+  transmission, retry policy and tool execution. No provider is contacted
+  by the adapter itself.
+
+For high token rates, call `reserve_message` after the start event.
+The allocation probe decodes escaped string fragments into a reserved
+message and reuses the replay window. New turns, variable-size ids,
+parsed JSON, model growth, snapshots and continuation requests can
+allocate.
+
 ### Show attachments and audio
 
 [`MediaCard`](widgets/agent-controls.md#mediacard) displays transfer progress

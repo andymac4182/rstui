@@ -50,6 +50,8 @@
 //!
 //! [`rstui-jsonui`]: https://github.com/andymac4182/rstui/tree/main/crates/rstui-jsonui
 
+#[cfg(feature = "ag-ui")]
+pub mod ag_ui;
 pub mod model;
 pub mod stream_markdown;
 

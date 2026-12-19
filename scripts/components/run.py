@@ -62,6 +62,8 @@ def prepare(source, folder, repeats):
     runner = crates / "rstui-kitchen-sink"
     with (runner / "Cargo.toml").open("a") as f:
         f.write('\n[dev-dependencies.rstui-ai]\npath = "../rstui-ai"\n')
+        if (crates / "rstui-ai/src/ag_ui").is_dir():
+            f.write('features = ["ag-ui"]\n')
     modules, runs = [], []
     for path in sorted(crates.glob("*/examples/*_demo.rs")):
         package = path.relative_to(crates).parts[0]
@@ -173,7 +175,8 @@ fn main() {
                                 ("../rstui-jsonui/tests/state_paths.rs", "state_paths"),
                                 ("../rstui-jsonui/tests/wire.rs", "wire"),
                                 ("../rstui-data/tests/delta.rs", "delta"),
-                                ("../rstui-jsonui/tests/standard.rs", "standard")]:
+                                ("../rstui-jsonui/tests/standard.rs", "standard"),
+                                ("../rstui-ai/tests/ag_ui.rs", "ag_ui")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")
