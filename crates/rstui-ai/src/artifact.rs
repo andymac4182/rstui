@@ -36,11 +36,6 @@ impl ArtifactAction {
             label: label.into(),
         }
     }
-
-    /// The rendered chip width (`[ label ]`).
-    fn width(&self) -> u16 {
-        (self.label.chars().count() as u16).saturating_add(4)
-    }
 }
 
 /// The reducer-consumed intent an [`Artifact`] surfaces — the host maps a
@@ -173,20 +168,34 @@ impl<'a> Artifact<'a> {
     /// [`ArtifactIntent::Action`] with that index.
     #[must_use]
     pub fn action_rects(&self, area: Rect) -> Vec<Rect> {
-        let Some(row) = self.actions_row(area) else {
-            return Vec::new();
-        };
-        let mut rects = Vec::new();
+        self.action_targets(area).map(|(r, _)| r).collect()
+    }
+
+    /// Visible button rectangles and their actions, without an owned list.
+    pub fn action_targets(&self, area: Rect) -> impl Iterator<Item = (Rect, ArtifactIntent)> + '_ {
+        let row = self.actions_row(area).unwrap_or(Rect::ZERO);
         let mut x = row.left();
-        for action in self.actions {
-            let w = action.width();
-            if x.saturating_add(w) > row.right() {
-                break;
-            }
-            rects.push(Rect::new(x, row.top(), w, 1));
-            x = x.saturating_add(w).saturating_add(1);
-        }
-        rects
+        self.actions
+            .iter()
+            .enumerate()
+            .map_while(move |(i, action)| {
+                let available = row.right().saturating_sub(x);
+                let w = action.label.chars().take(usize::from(available)).count() + 4;
+                if w > usize::from(available) {
+                    return None;
+                }
+                let rect = Rect::new(x, row.top(), w as u16, 1);
+                x = rect.right().saturating_add(1);
+                Some((rect, ArtifactIntent::Action(i)))
+            })
+            .fuse()
+    }
+
+    /// Resolve a click without constructing a list of rectangles.
+    #[must_use]
+    pub fn intent_at(&self, position: Position, area: Rect) -> Option<ArtifactIntent> {
+        self.action_targets(area)
+            .find_map(|(rect, intent)| rect.contains(position).then_some(intent))
     }
 }
 
@@ -229,23 +238,14 @@ impl Widget for Artifact<'_> {
                 self.style.add_modifier(Modifier::DIM),
             );
         }
-        // The action chips.
-        if let Some(row) = self.actions_row(area) {
-            for (rect, action) in self.action_rects(area).iter().zip(self.actions) {
-                let chip = format!("[ {} ]", action.label);
-                let mut x = rect.left();
-                for ch in chip.chars() {
-                    if x >= row.right() {
-                        break;
-                    }
-                    buf.set_cell(
-                        Position::new(x, rect.top()),
-                        ch,
-                        self.style.add_modifier(Modifier::REVERSED),
-                    );
-                    x = x.saturating_add(1);
-                }
-            }
+        let style = self.style.add_modifier(Modifier::REVERSED);
+        for (rect, ArtifactIntent::Action(i)) in self.action_targets(area) {
+            buf.set_fmt(
+                rect.position(),
+                rect.width,
+                format_args!("[ {} ]", self.actions[i].label),
+                style,
+            );
         }
     }
 }

@@ -266,13 +266,72 @@ impl Buffer {
         start..end
     }
 
+    /// Write a formatted label directly into a clipped row. Like
+    /// [`Self::set_str`], each character occupies one cell. The label
+    /// uses at most `width` columns and never wraps. Returns the next
+    /// column. No intermediate string is stored. Custom formatting
+    /// implementations may perform their own allocations.
+    ///
+    /// ```
+    /// use rstui_core::{Buffer, Position, Rect, Style};
+    /// let mut buf=Buffer::empty(Rect::new(0,0,16,1));
+    /// let p=buf.set_fmt(Position::new(0,0), 8, format_args!("{} / {}", 4, 25), Style::new());
+    /// assert_eq!(p,Position::new(6,0));
+    /// ```
+    pub fn set_fmt(
+        &mut self,
+        position: Position,
+        width: u16,
+        text: core::fmt::Arguments<'_>,
+        style: Style,
+    ) -> Position {
+        struct Writer<'a> {
+            buf: &'a mut Buffer,
+            pos: Position,
+            right: u16,
+            style: Style,
+        }
+        impl core::fmt::Write for Writer<'_> {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                if self.pos.x < self.right {
+                    self.pos = self.buf.set_str_until(self.pos, s, self.style, self.right);
+                }
+                Ok(())
+            }
+        }
+        let right = self.area.right().min(position.x.saturating_add(width));
+        if position.x >= right {
+            return position;
+        }
+        if let Some(s) = text.as_str() {
+            return self.set_str_until(position, s, style, right);
+        }
+        let mut writer = Writer {
+            buf: self,
+            pos: position,
+            right,
+            style,
+        };
+        core::fmt::write(&mut writer, text).expect("formatting a buffer label failed");
+        writer.pos
+    }
+
     /// Writes `text` starting at `position`, clipped to the buffer.
     ///
     /// Writing stops at the right edge of the buffer's area (no wrapping in
     /// this slice). Returns the position one cell past the last glyph written,
     /// which is convenient for laying out runs of text.
     pub fn set_str(&mut self, position: Position, text: &str, style: Style) -> Position {
-        let right = self.area.right();
+        self.set_str_until(position, text, style, self.area.right())
+    }
+
+    fn set_str_until(
+        &mut self,
+        position: Position,
+        text: &str,
+        style: Style,
+        right: u16,
+    ) -> Position {
         let left = self.area.left();
         // One flat index for the whole row instead of one `index_of` per
         // glyph. The slice is empty when the row is off-screen or the span
@@ -726,6 +785,27 @@ mod tests {
         let cell = buf.get(Position::new(0, 0)).unwrap();
         assert_eq!(cell.fg, Color::Red);
         assert!(cell.modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn format_rows_match_the_clipped_text_even_across_multibyte_fragments() {
+        for x in 0..13 {
+            for width in 0..18 {
+                let area = Rect::new(5, 4, 10, 3);
+                let mut actual = Buffer::empty(area);
+                let mut reference = actual.clone();
+                let pos = Position::new(x, 5);
+                let style = Style::new().add_modifier(Modifier::BOLD);
+                let (a, b) = ("ééé", 42);
+                let text = format!("[{a}]  λ{b} + more")
+                    .chars()
+                    .take(width as usize)
+                    .collect::<String>();
+                let end = actual.set_fmt(pos, width, format_args!("[{a}]  λ{b} + more"), style);
+                assert_eq!(end, reference.set_str(pos, &text, style));
+                assert_eq!(actual, reference);
+            }
+        }
     }
 
     #[test]

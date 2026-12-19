@@ -52,9 +52,49 @@ impl Model {
         }
     }
 
-    /// The text a filter matches and a row shows (`provider / name`).
-    fn label(&self) -> rstui_core::InlineText {
-        rstui_core::format_inline!("{} / {}", self.provider, self.name)
+    // Search the displayed text across provider, separator and name.
+    // Lowercase one scalar at a time as in rstui_core::search; treat
+    // both lowercase sigmas as equivalent without a temporary String.
+    fn contains(&self, filter: &str) -> bool {
+        fn contains<T: Eq>(
+            mut source: impl Iterator<Item = T> + Clone,
+            mut needle: impl Iterator<Item = T> + Clone,
+        ) -> bool {
+            let Some(first) = needle.next() else {
+                return true;
+            };
+            while let Some(c) = source.next() {
+                if c == first {
+                    let mut rest = source.clone();
+                    if needle.clone().all(|expected| rest.next() == Some(expected)) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        if filter.is_empty() {
+            return true;
+        }
+        let parts = [self.provider.as_str(), " / ", self.name.as_str()];
+        if filter.is_ascii() && parts.iter().all(|s| s.is_ascii()) {
+            return contains(
+                parts
+                    .into_iter()
+                    .flat_map(str::bytes)
+                    .map(|b| b.to_ascii_lowercase()),
+                filter.bytes().map(|b| b.to_ascii_lowercase()),
+            );
+        }
+        let sigma = |ch| if ch == 'ς' { 'σ' } else { ch };
+        contains(
+            parts
+                .into_iter()
+                .flat_map(str::chars)
+                .flat_map(char::to_lowercase)
+                .map(sigma),
+            filter.chars().flat_map(char::to_lowercase).map(sigma),
+        )
     }
 }
 
@@ -171,26 +211,31 @@ impl<'a> ModelSelector<'a> {
         self.matched_indices().collect()
     }
 
-    fn matched_indices(&self) -> impl Iterator<Item = usize> + '_ {
-        let filter = self.filter;
-        // Preserve full Unicode lowercasing for non-ASCII text.
-        let mut lowercase = None;
-        self.models.iter().enumerate().filter_map(move |(i, m)| {
-            if filter.is_empty() {
-                return Some(i);
-            }
-            let label = m.label();
-            let matches = if label.is_ascii() && filter.is_ascii() {
-                label
-                    .as_bytes()
-                    .windows(filter.len())
-                    .any(|s| s.eq_ignore_ascii_case(filter.as_bytes()))
-            } else {
-                let needle = lowercase.get_or_insert_with(|| filter.to_lowercase());
-                label.to_lowercase().contains(needle.as_str())
-            };
-            matches.then_some(i)
-        })
+    /// Matching indices in the input slice, without materializing a list.
+    pub fn matched_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.models
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| m.contains(self.filter).then_some(i))
+    }
+
+    /// Pick a filtered row and return its original model index.
+    #[must_use]
+    pub fn intent_at(
+        &self,
+        position: rstui_core::Position,
+        area: Rect,
+    ) -> Option<ModelSelectorIntent> {
+        if !self.open {
+            return None;
+        }
+        let inner = Self::block().inner(area);
+        if !inner.contains(position) {
+            return None;
+        }
+        self.matched_indices()
+            .nth(usize::from(position.y - inner.y))
+            .map(ModelSelectorIntent::Pick)
     }
 
     fn block() -> Block<'a> {

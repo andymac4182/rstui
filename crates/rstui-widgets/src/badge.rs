@@ -123,6 +123,15 @@ impl<'a> Badge<'a> {
         }
     }
 
+    /// Display the borrowed pieces of a label consecutively without joining them into a string.
+    #[must_use]
+    pub fn parts(parts: &'a [&'a str]) -> Self {
+        Self {
+            label: Caption::Parts(parts),
+            ..Self::default()
+        }
+    }
+
     /// Sets the accent [`BadgeLevel`].
     #[must_use]
     pub fn level(mut self, level: BadgeLevel) -> Self {
@@ -205,7 +214,7 @@ impl Widget for Badge<'_> {
         let right = area.right();
         // The pill is padding + label + padding, clipped to the area width;
         // only those cells are painted (inline, not a bar).
-        let label_w = label.width().min(usize::from(area.width)) as u16;
+        let label_w = label.clipped_width(area.width);
         let pill_w = label_w
             .saturating_add(padding.saturating_mul(2))
             .min(area.width);

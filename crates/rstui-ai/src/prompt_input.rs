@@ -47,7 +47,7 @@
 //! [`Gauge`](rstui_widgets::Gauge) totality rule).
 
 use rstui_code::Editor; // ADR 0024: Editor moved to rstui-code
-use rstui_core::{Buffer, Color, Line, Position, Rect, Span, Style, TextArea, Widget};
+use rstui_core::{Buffer, Color, Position, Rect, Style, TextArea, Widget};
 use rstui_widgets::{Block, Borders};
 
 use crate::model::ChatStatus;
@@ -258,26 +258,31 @@ impl<'a> PromptInput<'a> {
     /// callback (ADR 0012 §P1).
     #[must_use]
     pub fn attachment_rects(&self, area: Rect) -> Vec<Rect> {
-        let Some(strip) = self.attachments_rect(area) else {
-            return Vec::new();
-        };
-        let mut rects = Vec::new();
-        let mut x = strip.left();
-        for chip in self.attachments {
-            // "📎 name ✕ " — the ✕ sits just before the trailing space.
-            let chip_w = chip_width(&chip.name);
-            if x.saturating_add(chip_w) > strip.right() {
-                break;
-            }
-            // The ✕ is the second-to-last glyph of the chip run.
-            let cross_x = x
-                .saturating_add(chip_w)
-                .saturating_sub(2)
-                .min(strip.right().saturating_sub(1));
-            rects.push(Rect::new(cross_x, strip.top(), 1, 1));
-            x = x.saturating_add(chip_w);
-        }
-        rects
+        self.removal_targets(area).collect()
+    }
+
+    /// Visible remove buttons in attachment order, with no owned list.
+    pub fn removal_targets(&self, area: Rect) -> impl Iterator<Item = Rect> + '_ {
+        self.chips(area)
+            .map(|(r, _)| Rect::new(r.right() - 2, r.y, 1, 1))
+    }
+
+    fn chips(&self, area: Rect) -> impl Iterator<Item = (Rect, &str)> + '_ {
+        let strip = self.attachments_rect(area).unwrap_or(Rect::ZERO);
+        let mut x = strip.x;
+        self.attachments
+            .iter()
+            .map_while(move |chip| {
+                let available = strip.right().saturating_sub(x);
+                let w = chip.name.chars().take(usize::from(available)).count() + 5;
+                if w > usize::from(available) {
+                    return None;
+                }
+                let r = Rect::new(x, strip.y, w as u16, 1);
+                x = r.right();
+                Some((r, chip.name.as_str()))
+            })
+            .fuse()
     }
 
     /// Hit-tests `position` against the action glyph and the attachment
@@ -296,20 +301,13 @@ impl<'a> PromptInput<'a> {
                 });
             }
         }
-        for (i, rect) in self.attachment_rects(area).into_iter().enumerate() {
+        for (i, rect) in self.removal_targets(area).enumerate() {
             if rect.contains(position) {
                 return Some(PromptInputIntent::RemoveAttachment(i));
             }
         }
         None
     }
-}
-
-/// The display width of one attachment chip: `📎 name ✕ ` — the leaf
-/// glyph + a space, the name, a space, the `✕`, and a trailing space.
-fn chip_width(name: &str) -> u16 {
-    let chars = 2 + name.chars().count() + 3; // "📎 " + name + " ✕ "
-    u16::try_from(chars).unwrap_or(u16::MAX)
 }
 
 impl Widget for PromptInput<'_> {
@@ -330,16 +328,13 @@ impl Widget for PromptInput<'_> {
         if let Some(strip) = self.attachments_rect(area) {
             buf.set_style(strip, base);
             let chip_style = base.fg(Color::Cyan);
-            let mut x = strip.left();
-            for chip in self.attachments {
-                let chip_w = chip_width(&chip.name);
-                if x.saturating_add(chip_w) > strip.right() {
-                    break;
-                }
-                let run = format!("📎 {} ✕ ", chip.name);
-                Line::from(Span::styled(run, chip_style))
-                    .render(Rect::new(x, strip.top(), chip_w, 1), buf);
-                x = x.saturating_add(chip_w);
+            for (rect, name) in self.chips(area) {
+                buf.set_fmt(
+                    rect.position(),
+                    rect.width,
+                    format_args!("📎 {name} ✕ "),
+                    chip_style,
+                );
             }
         }
 

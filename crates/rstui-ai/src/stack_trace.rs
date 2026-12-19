@@ -275,14 +275,6 @@ impl<'a> StackTrace<'a> {
         self
     }
 
-    /// The error-head line shown on row 0.
-    fn head_line(&self) -> rstui_core::InlineText {
-        match &self.parsed.error_type {
-            Some(ty) => rstui_core::format_inline!("{}: {}", ty, self.parsed.error_message),
-            None => rstui_core::format_inline!("{}", self.parsed.error_message),
-        }
-    }
-
     /// `(full_index, frame)` for every frame that passes the
     /// [`hide_internal`](Self::hide_internal) filter, in order.
     fn visible_frames(&self) -> impl Iterator<Item = (usize, &StackFrame)> {
@@ -293,20 +285,16 @@ impl<'a> StackTrace<'a> {
             .filter(|(_, f)| !(self.hide_internal && f.is_internal))
     }
 
-    /// One presentable line for `frame`.
-    fn frame_line(frame: &StackFrame) -> rstui_core::InlineText {
-        match (&frame.function, &frame.file) {
-            (_, Some(file)) => {
-                let func = frame.function.as_deref().unwrap_or("<anon>");
-                match (frame.line, frame.column) {
-                    (Some(l), Some(c)) => rstui_core::format_inline!("{func}  {file}:{l}:{c}"),
-                    (Some(l), None) => rstui_core::format_inline!("{func}  {file}:{l}"),
-                    _ => rstui_core::format_inline!("{func}  {file}"),
-                }
-            }
-            (Some(func), None) => rstui_core::format_inline!("{func}"),
-            (None, None) => rstui_core::format_inline!("{}", frame.raw),
+    /// Resolve a displayed row back to the unfiltered source frame.
+    #[must_use]
+    pub fn intent_at(&self, position: Position, area: Rect) -> Option<StackTraceIntent> {
+        if !self.open || !area.contains(position) || position.y == area.y {
+            return None;
         }
+        let (index, _) = self
+            .visible_frames()
+            .nth(usize::from(position.y - area.y - 1))?;
+        Some(StackTraceIntent::OpenFrame(index))
     }
 
     /// The hit [`Rect`] of every visible frame row when [`open`](Self::open),
@@ -363,14 +351,13 @@ impl Widget for StackTrace<'_> {
         let y = area.top();
         buf.set_cell(Position::new(x, y), chevron, head_base);
         x = x.saturating_add(2);
-        for ch in self.head_line().chars() {
-            if x >= area.right() {
-                break;
-            }
-            buf.set_cell(Position::new(x, y), ch, head_base);
-            x = x.saturating_add(1);
-        }
-
+        let pos = Position::new(x, y);
+        let width = area.right().saturating_sub(x);
+        let message = &self.parsed.error_message;
+        match &self.parsed.error_type {
+            Some(ty) => buf.set_fmt(pos, width, format_args!("{ty}: {message}"), head_base),
+            None => buf.set_fmt(pos, width, format_args!("{message}"), head_base),
+        };
         // The frames.
         if !self.open || area.height <= 1 {
             return;
@@ -378,13 +365,21 @@ impl Widget for StackTrace<'_> {
         let rows = area.height as usize - 1;
         for (row, (_, frame)) in self.visible_frames().take(rows).enumerate() {
             let fy = area.top().saturating_add(1).saturating_add(row as u16);
-            let mut fx = area.left().saturating_add(2);
-            for ch in Self::frame_line(frame).chars() {
-                if fx >= area.right() {
-                    break;
+            let pos = Position::new(x, fy);
+            let write = |buf: &mut Buffer, args: std::fmt::Arguments<'_>| {
+                buf.set_fmt(pos, width, args, self.style);
+            };
+            match (&frame.function, &frame.file) {
+                (_, Some(file)) => {
+                    let func = frame.function.as_deref().unwrap_or("<anon>");
+                    match (frame.line, frame.column) {
+                        (Some(l), Some(c)) => write(buf, format_args!("{func}  {file}:{l}:{c}")),
+                        (Some(l), None) => write(buf, format_args!("{func}  {file}:{l}")),
+                        _ => write(buf, format_args!("{func}  {file}")),
+                    }
                 }
-                buf.set_cell(Position::new(fx, fy), ch, self.style);
-                fx = fx.saturating_add(1);
+                (Some(func), None) => write(buf, format_args!("{func}")),
+                (None, None) => write(buf, format_args!("{}", frame.raw)),
             }
         }
     }

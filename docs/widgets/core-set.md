@@ -19,6 +19,7 @@ takes an optional `Block`.
 ```rust
 Block::new() / Block::bordered()
 .borders(Borders) .border_type(BorderType) .border_style(Style)
+.title_parts(&[&str]) // borrowed fragments
 .title(impl Into<Line>) .title_ref(&line) .title_str(&str) .style(Style) .padding(Padding)
 .inner(area: Rect) -> Rect          // the content rect inside borders+padding
 .render_ref(area: Rect, &mut Buffer)

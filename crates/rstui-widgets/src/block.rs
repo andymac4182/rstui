@@ -283,6 +283,13 @@ impl<'a> Block<'a> {
         self
     }
 
+    /// Display the borrowed pieces of a title consecutively without joining them into a string.
+    #[must_use]
+    pub fn title_parts(mut self, parts: &'a [&'a str]) -> Self {
+        self.title = Some(Caption::Parts(parts));
+        self
+    }
+
     /// Borrows a title and draws a space on each side, including those
     /// spaces in alignment and clipping. No intermediate string is built.
     #[must_use]

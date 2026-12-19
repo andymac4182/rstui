@@ -152,32 +152,35 @@ impl Widget for AgentCard<'_> {
         }
 
         // Row 0: the model badge.
-        Badge::plain(rstui_core::format_inline!("model: {}", self.agent.model).as_str())
+        Badge::parts(&["model: ", &self.agent.model])
             .level(BadgeLevel::Info)
             .info_style(Style::new().fg(Color::Black).bg(Color::Cyan))
             .render(Rect::new(body.left(), body.top(), body.width, 1), buf);
 
         // Rows 1..: the body lines.
         let mut rows = body.top().saturating_add(1)..body.bottom();
-        let mut draw = |text: &str, style| {
+        let mut draw = |text: std::fmt::Arguments<'_>, style| {
             let Some(y) = rows.next() else {
                 return false;
             };
-            for (x, ch) in (body.left()..body.right()).zip(text.chars()) {
-                buf.set_cell(Position::new(x, y), ch, style);
-            }
+            buf.set_fmt(Position::new(body.x, y), body.width, text, style);
             true
         };
-        if !draw(&self.agent.instructions, self.style) {
+        if !draw(format_args!("{}", self.agent.instructions), self.style) {
             return;
         }
         if !self.agent.tools.is_empty() {
-            if !draw("Tools:", self.style.add_modifier(Modifier::BOLD)) {
+            if !draw(
+                format_args!("Tools:"),
+                self.style.add_modifier(Modifier::BOLD),
+            ) {
                 return;
             }
             for tool in &self.agent.tools {
-                let label = rstui_core::format_inline!("· {} — {}", tool.name, tool.description);
-                if !draw(&label, self.style) {
+                if !draw(
+                    format_args!("· {} — {}", tool.name, tool.description),
+                    self.style,
+                ) {
                     return;
                 }
             }
@@ -185,7 +188,7 @@ impl Widget for AgentCard<'_> {
         if let Some(schema) = &self.agent.output_schema {
             let dim = self.style.add_modifier(Modifier::DIM);
             for line in std::iter::once("```").chain(schema.lines()).chain(["```"]) {
-                if !draw(line, dim) {
+                if !draw(format_args!("{line}"), dim) {
                     return;
                 }
             }

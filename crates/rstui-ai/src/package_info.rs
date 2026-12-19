@@ -149,8 +149,8 @@ impl Widget for PackageInfo<'_> {
         if area.is_empty() {
             return;
         }
-        let title = rstui_core::format_inline!("{}@{}", self.package.name, self.package.version);
-        let card = Card::new().block(Block::bordered().style(self.style).title_str(&title));
+        let title = [self.package.name.as_str(), "@", &self.package.version];
+        let card = Card::new().block(Block::bordered().style(self.style).title_parts(&title));
         let body = card.inner(area);
         card.render(area, buf);
         if body.is_empty() {
@@ -182,15 +182,12 @@ impl Widget for PackageInfo<'_> {
                 break;
             }
             let y = body.top().saturating_add(row);
-            let line = rstui_core::format_inline!("· {dep}");
-            let mut x = body.left();
-            for ch in line.chars() {
-                if x >= body.right() {
-                    break;
-                }
-                buf.set_cell(Position::new(x, y), ch, self.style);
-                x = x.saturating_add(1);
-            }
+            buf.set_fmt(
+                Position::new(body.x, y),
+                body.width,
+                format_args!("· {dep}"),
+                self.style,
+            );
         }
     }
 }

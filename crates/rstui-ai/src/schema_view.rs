@@ -199,7 +199,8 @@ impl Widget for SchemaView<'_> {
 
         // The optional method/path header row.
         let first_node_row = if let Some(method) = self.method {
-            let badge_w = (method.chars().count() as u16).saturating_add(2);
+            let badge_w =
+                (method.chars().take(usize::from(area.width)).count() as u16).saturating_add(2);
             Badge::plain(method)
                 .level(Self::method_level(method))
                 .info_style(Style::new().fg(Color::Black).bg(Color::Blue))
@@ -227,22 +228,20 @@ impl Widget for SchemaView<'_> {
                 return false;
             };
             let star = if node.required { "*" } else { "" };
-            let text = rstui_core::format_inline!("{}: {}{}", node.name, node.type_name, star);
             let name_style = if node.required {
                 self.style.add_modifier(Modifier::BOLD)
             } else {
                 self.style
             };
-            let mut x = area
+            let x = area
                 .left()
                 .saturating_add(depth.saturating_mul(self.indent));
-            for ch in text.chars() {
-                if x >= area.right() {
-                    break;
-                }
-                buf.set_cell(Position::new(x, y), ch, name_style);
-                x = x.saturating_add(1);
-            }
+            buf.set_fmt(
+                Position::new(x, y),
+                area.right().saturating_sub(x),
+                format_args!("{}: {}{}", node.name, node.type_name, star),
+                name_style,
+            );
             !rows.is_empty()
         });
     }

@@ -1998,20 +1998,28 @@ impl Widget for DataTable<'_> {
                     } else {
                         " "
                     };
-                    let hdr: String = col
-                        .header
-                        .spans
-                        .iter()
-                        .map(|sp| sp.content.as_ref())
-                        .collect();
-                    stamp_str(buf, panel.x, ry, right, &format!(" {g} {hdr}"), cbase);
+                    let mut pos = buf.set_fmt(
+                        Position::new(panel.x, ry),
+                        panel.width,
+                        format_args!(" {g} "),
+                        cbase,
+                    );
+                    for sp in &col.header.spans {
+                        if pos.x >= right {
+                            break;
+                        }
+                        pos =
+                            buf.set_fmt(pos, right - pos.x, format_args!("{}", sp.content), cbase);
+                    }
                     let mark = match self.sort_rank(i) {
-                        Some((r, SortDirection::Ascending)) => format!("▲{r}"),
-                        Some((r, SortDirection::Descending)) => format!("▼{r}"),
-                        None => "·".to_string(),
+                        Some((r, SortDirection::Ascending)) => rstui_core::format_inline!("▲{r}"),
+                        Some((r, SortDirection::Descending)) => rstui_core::format_inline!("▼{r}"),
+                        None => rstui_core::format_inline!("·"),
                     };
-                    let sx = right.saturating_sub(mark.chars().count() as u16 + 1);
-                    stamp_str(buf, sx, ry, right, &mark, cbase);
+                    let sx = right
+                        .saturating_sub(mark.chars().count() as u16 + 1)
+                        .max(panel.x);
+                    stamp_str(buf, sx, ry, right, mark.as_str(), cbase);
                 }
                 let arrow = if self.state.group_direction() == SortDirection::Ascending {
                     '▲'
@@ -2023,7 +2031,7 @@ impl Widget for DataTable<'_> {
                     panel.x,
                     last,
                     right,
-                    &format!(" group order {arrow}  ·  outside: close"),
+                    rstui_core::format_inline!(" group order {arrow}  ·  outside: close").as_str(),
                     tbase,
                 );
             }

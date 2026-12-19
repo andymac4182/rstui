@@ -272,15 +272,12 @@ impl Widget for TestResults<'_> {
                     break 'outer;
                 }
                 let ty = body.top().saturating_add(row);
-                let line = rstui_core::format_inline!("  {} {}", test.status.glyph(), test.name);
-                let mut tx = body.left();
-                for ch in line.chars() {
-                    if tx >= body.right() {
-                        break;
-                    }
-                    buf.set_cell(Position::new(tx, ty), ch, self.style);
-                    tx = tx.saturating_add(1);
-                }
+                buf.set_fmt(
+                    Position::new(body.x, ty),
+                    body.width,
+                    format_args!("  {} {}", test.status.glyph(), test.name),
+                    self.style,
+                );
                 row = row.saturating_add(1);
             }
         }

@@ -130,17 +130,39 @@ impl<'a> Suggestions<'a> {
         self.pills(area).map(|(rect, _)| rect).collect()
     }
 
+    /// Pick a visible suggestion without constructing a rectangle list.
+    #[must_use]
+    pub fn intent_at(&self, position: Position, area: Rect) -> Option<SuggestionIntent> {
+        if !area.contains(position) || position.y != area.y {
+            return None;
+        }
+        self.pills(area)
+            .position(|(r, _)| r.contains(position))
+            .map(|i| SuggestionIntent::Pick(self.offset + i))
+    }
+
     fn pills(&self, area: Rect) -> impl Iterator<Item = (Rect, &str)> {
         let mut x = area.left();
-        self.items.iter().skip(self.offset).map_while(move |label| {
-            let width = u16::try_from(label.chars().count().saturating_add(2)).ok()?;
-            if area.is_empty() || width > area.right().saturating_sub(x) {
-                return None;
-            }
-            let rect = Rect::new(x, area.top(), width, 1);
-            x = rect.right().saturating_add(self.gap);
-            Some((rect, label.as_str()))
-        })
+        self.items
+            .iter()
+            .skip(self.offset)
+            .map_while(move |label| {
+                let width = u16::try_from(
+                    label
+                        .chars()
+                        .take(usize::from(area.right().saturating_sub(x)))
+                        .count()
+                        + 2,
+                )
+                .ok()?;
+                if area.is_empty() || width > area.right().saturating_sub(x) {
+                    return None;
+                }
+                let rect = Rect::new(x, area.top(), width, 1);
+                x = rect.right().saturating_add(self.gap);
+                Some((rect, label.as_str()))
+            })
+            .fuse()
     }
 }
 

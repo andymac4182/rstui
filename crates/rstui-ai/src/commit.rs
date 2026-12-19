@@ -186,12 +186,12 @@ impl Widget for Commit<'_> {
         if area.is_empty() {
             return;
         }
-        let header = rstui_core::format_inline!("{} {}", self.info.hash, self.info.message);
-        let footer = rstui_core::format_inline!("{} · {}", self.info.author, self.info.when);
+        let header = [self.info.hash.as_str(), " ", &self.info.message];
+        let footer = [self.info.author.as_str(), " · ", &self.info.when];
         let card = Card::new()
             .block(Block::bordered().style(self.style))
-            .header_str(&header)
-            .footer_str(&footer);
+            .header_parts(&header)
+            .footer_parts(&footer);
         let body = card.inner(area);
         card.render(area, buf);
         if !self.open || body.is_empty() {
@@ -199,21 +199,18 @@ impl Widget for Commit<'_> {
         }
         for (row, file) in self.files.iter().take(body.height as usize).enumerate() {
             let y = body.top().saturating_add(row as u16);
-            let line = rstui_core::format_inline!(
-                "{} {}  +{} -{}",
-                file.status.glyph(),
-                file.path,
-                file.additions,
-                file.deletions
+            buf.set_fmt(
+                Position::new(body.x, y),
+                body.width,
+                format_args!(
+                    "{} {}  +{} -{}",
+                    file.status.glyph(),
+                    file.path,
+                    file.additions,
+                    file.deletions
+                ),
+                self.style.fg(Color::Reset),
             );
-            let mut x = body.left();
-            for ch in line.chars() {
-                if x >= body.right() {
-                    break;
-                }
-                buf.set_cell(Position::new(x, y), ch, self.style.fg(Color::Reset));
-                x = x.saturating_add(1);
-            }
         }
     }
 }

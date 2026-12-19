@@ -170,26 +170,18 @@ impl<'a> Confirmation<'a> {
         Some(Rect::new(x, approve.top(), w, 1))
     }
 
-    /// The single line a resolved/responded/errored gate shows.
-    fn resolved_line(&self) -> rstui_core::InlineText {
-        let verb = match self.approval {
-            Some(true) => "Approved",
-            Some(false) => "Denied",
-            None => self.tool.state.label(),
-        };
-        rstui_core::format_inline!("{} · {}", self.tool.tool_name, verb)
-    }
-}
-
-/// Draws `text` at `(x0, y)`, clipped at `right`, in `style`.
-fn draw(buf: &mut Buffer, x0: u16, y: u16, right: u16, text: &str, style: Style) {
-    let mut x = x0;
-    for ch in text.chars() {
-        if x >= right {
-            break;
+    /// Resolve a click on a visible action.
+    #[must_use]
+    pub fn intent_at(&self, position: Position, area: Rect) -> Option<ConfirmationIntent> {
+        if self
+            .approve_rect(area)
+            .is_some_and(|r| r.contains(position))
+        {
+            return Some(ConfirmationIntent::Approve);
         }
-        buf.set_cell(Position::new(x, y), ch, style);
-        x = x.saturating_add(1);
+        self.deny_rect(area)
+            .filter(|r| r.contains(position))
+            .map(|_| ConfirmationIntent::Deny)
     }
 }
 
@@ -198,39 +190,42 @@ impl Widget for Confirmation<'_> {
         if area.is_empty() || self.is_hidden() {
             return;
         }
-        let right = area.right();
-        let top = area.top();
-
+        let name = &self.tool.tool_name;
         if self.is_asking() {
-            let prompt = rstui_core::format_inline!("Approve {}?", self.tool.tool_name);
-            draw(buf, area.left(), top, right, &prompt, self.style);
-            if let Some(ar) = self.approve_rect(area) {
-                draw(
-                    buf,
-                    ar.left(),
-                    ar.top(),
-                    right,
-                    APPROVE,
+            buf.set_fmt(
+                area.position(),
+                area.width,
+                format_args!("Approve {name}?"),
+                self.style,
+            );
+            if let Some(r) = self.approve_rect(area) {
+                buf.set_fmt(
+                    r.position(),
+                    r.width,
+                    format_args!("{APPROVE}"),
                     self.style.patch(self.approve_style),
                 );
             }
-            if let Some(dr) = self.deny_rect(area) {
-                draw(
-                    buf,
-                    dr.left(),
-                    dr.top(),
-                    right,
-                    DENY,
+            if let Some(r) = self.deny_rect(area) {
+                buf.set_fmt(
+                    r.position(),
+                    r.width,
+                    format_args!("{DENY}"),
                     self.style.patch(self.deny_style),
                 );
             }
         } else {
-            let tint = match self.approval {
-                Some(true) => self.style.patch(self.approve_style),
-                Some(false) => self.style.patch(self.deny_style),
-                None => self.style,
+            let (verb, tint) = match self.approval {
+                Some(true) => ("Approved", self.style.patch(self.approve_style)),
+                Some(false) => ("Denied", self.style.patch(self.deny_style)),
+                None => (self.tool.state.label(), self.style),
             };
-            draw(buf, area.left(), top, right, &self.resolved_line(), tint);
+            buf.set_fmt(
+                area.position(),
+                area.width,
+                format_args!("{name} · {verb}"),
+                tint,
+            );
         }
     }
 }

@@ -956,6 +956,20 @@ where
     Ok(app)
 }
 
+// Hitting the coalescing limit is only a hint that work remains. A pool
+// can have consumed its very last result when the budget runs out.
+fn poll_timeout(
+    tick: Option<Duration>,
+    commands: Option<Duration>,
+    batch_full: bool,
+) -> Option<Duration> {
+    match (tick, commands) {
+        (_, Some(_)) if batch_full => Some(Duration::ZERO),
+        (Some(tick), Some(cmd)) => Some(tick.min(cmd)),
+        _ => tick.or(commands),
+    }
+}
+
 /// The one loop body both [`run`] (inline, no `results`) and [`run_threaded`]
 /// (off-loop, draining `results`) share, so their ordering, tick handling, and
 /// quit/EOF rules cannot drift — only the command executor and whether a
@@ -1041,14 +1055,7 @@ where
         let tick_wait =
             ticker.map(|(_, deadline)| deadline.saturating_duration_since(Instant::now()));
         let commands = results.and_then(|_| exec.poll_delay());
-        let timeout = if more_results {
-            Some(Duration::ZERO)
-        } else {
-            match (tick_wait, commands) {
-                (Some(tick), Some(cmd)) => Some(tick.min(cmd)),
-                _ => tick_wait.or(commands),
-            }
-        };
+        let timeout = poll_timeout(tick_wait, commands, more_results);
 
         match events.poll_event(timeout).map_err(RunError::Input)? {
             Some(event) => {
@@ -1343,6 +1350,20 @@ mod tests {
             }
         }
         fn view(&self, _: &mut rstui_core::Frame<'_>) {}
+    }
+
+    #[test]
+    fn a_full_batch_only_expedites_pending_work() {
+        let tick = Some(Duration::from_millis(20));
+        let commands = Some(COMMAND_POLL_INTERVAL);
+        assert_eq!(poll_timeout(None, None, true), None);
+        assert_eq!(poll_timeout(tick, None, true), tick);
+        assert_eq!(poll_timeout(tick, commands, true), Some(Duration::ZERO));
+        assert_eq!(poll_timeout(tick, commands, false), commands);
+        assert_eq!(
+            poll_timeout(Some(Duration::ZERO), commands, false),
+            Some(Duration::ZERO)
+        );
     }
 
     #[test]

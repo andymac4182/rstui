@@ -196,6 +196,7 @@ An inline padded level-accented pill. No `Block`; it fills only the pill cells.
 
 ```rust
 Badge::plain(label) // borrowed string
+Badge::parts(&[&str]) // borrowed fragments
 Badge::new(impl Into<Line>)
 .level(BadgeLevel) .padding(u16)
 ```

@@ -108,6 +108,19 @@ impl<'a> EnvVars<'a> {
         Some(Rect::new(area.left(), area.top(), area.width, 1))
     }
 
+    /// Hit the header or a visible copy glyph in constant time.
+    #[must_use]
+    pub fn intent_at(&self, position: Position, area: Rect) -> Option<EnvVarsIntent> {
+        if !area.contains(position) {
+            return None;
+        }
+        if position.y == area.y {
+            return Some(EnvVarsIntent::ToggleReveal);
+        }
+        let i = usize::from(position.y - area.y - 1);
+        (position.x == area.right() - 1 && i < self.vars.len()).then_some(EnvVarsIntent::CopyRow(i))
+    }
+
     /// The 1×1 copy-glyph [`Rect`] of every visible var row, in order
     /// (parallel to the slice, clipped to the area). The host maps a click
     /// to [`EnvVarsIntent::CopyRow`] with that index.

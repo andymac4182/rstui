@@ -136,10 +136,24 @@ impl<'a> Card<'a> {
         self
     }
 
+    /// Display the borrowed pieces of a header consecutively without joining them into a string.
+    #[must_use]
+    pub fn header_parts(mut self, parts: &'a [&'a str]) -> Self {
+        self.header = Some(Caption::Parts(parts));
+        self
+    }
+
     /// Reserves a footer row with a borrowed plain label.
     #[must_use]
     pub fn footer_str(mut self, text: &'a str) -> Self {
         self.footer = Some(Caption::Text(text));
+        self
+    }
+
+    /// Display the borrowed pieces of a footer consecutively without joining them into a string.
+    #[must_use]
+    pub fn footer_parts(mut self, parts: &'a [&'a str]) -> Self {
+        self.footer = Some(Caption::Parts(parts));
         self
     }
 

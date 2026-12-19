@@ -68,13 +68,14 @@ impl<T: Clone> Items<'_, T> {
     }
 }
 
-use rstui_core::{Alignment, Buffer, Line, Position, Rect, Span, Style};
+use rstui_core::{Alignment, Buffer, Line, Position, Rect, Style};
 
 /// A title or card row. Plain borrowed labels need no span vector.
 #[derive(Debug, Clone)]
 pub(crate) enum Caption<'a> {
     Text(&'a str),
     Padded(&'a str),
+    Parts(&'a [&'a str]),
     Rich(WidgetData<'a, Line<'a>>),
 }
 
@@ -88,6 +89,16 @@ impl<'a> Caption<'a> {
             Self::Text(text) => text.chars().count(),
             Self::Padded(text) => text.chars().count() + 2,
             Self::Rich(line) => line.width(),
+            Self::Parts(parts) => parts.iter().map(|text| text.chars().count()).sum(),
+        }
+    }
+
+    pub(crate) fn clipped_width(&self, limit: u16) -> u16 {
+        let limit = usize::from(limit);
+        match self {
+            Self::Text(text) => text.chars().take(limit).count() as u16,
+            Self::Parts(parts) => parts.iter().flat_map(|p| p.chars()).take(limit).count() as u16,
+            _ => self.width().min(limit) as u16,
         }
     }
 
@@ -104,41 +115,54 @@ impl<'a> Caption<'a> {
         align: Option<Alignment>,
         overlay: Style,
     ) -> u16 {
-        let plain;
-        let padded;
-        let (spans, style, alignment) = match self {
-            Self::Text(text) => {
-                plain = [Span::raw(*text)];
-                (plain.as_slice(), base, align)
-            }
-            Self::Padded(text) => {
-                padded = [Span::raw(" "), Span::raw(*text), Span::raw(" ")];
-                (padded.as_slice(), base, align)
-            }
-            Self::Rich(line) => (
-                line.spans.as_slice(),
-                base.patch(line.style),
-                align.map(|fallback| line.alignment.unwrap_or(fallback)),
-            ),
+        let alignment = match self {
+            Self::Rich(line) => align.map(|fallback| line.alignment.unwrap_or(fallback)),
+            _ => align,
         };
         let mut x = row.x;
         if let Some(a @ (Alignment::Right | Alignment::Center)) = alignment {
-            let width: usize = spans.iter().map(Span::width).sum();
-            let slack = row.width - width.min(usize::from(row.width)) as u16;
+            let slack = row.width - self.clipped_width(row.width);
             x = x.saturating_add(if a == Alignment::Right {
                 slack
             } else {
                 slack / 2
             });
         }
-        for span in spans {
-            let fg = style.patch(span.style).patch(overlay);
-            for ch in span.content.chars() {
+        let mut draw = |text: &str, style: Style| {
+            for ch in text.chars() {
                 if x >= row.right() {
-                    return x;
+                    return false;
                 }
-                buf.set_cell(Position::new(x, row.y), ch, fg);
+                buf.set_cell(Position::new(x, row.y), ch, style);
                 x += 1;
+            }
+            x < row.right()
+        };
+        match self {
+            Self::Text(text) => {
+                draw(text, base.patch(overlay));
+            }
+            Self::Padded(text) => {
+                let style = base.patch(overlay);
+                if draw(" ", style) && draw(text, style) {
+                    draw(" ", style);
+                }
+            }
+            Self::Parts(parts) => {
+                let style = base.patch(overlay);
+                for text in *parts {
+                    if !draw(text, style) {
+                        break;
+                    }
+                }
+            }
+            Self::Rich(line) => {
+                let style = base.patch(line.style);
+                for span in &line.spans {
+                    if !draw(&span.content, style.patch(span.style).patch(overlay)) {
+                        break;
+                    }
+                }
             }
         }
         x

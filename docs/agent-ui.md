@@ -63,6 +63,22 @@ To AI apps what `rstui-widgets` is to general TUIs:
   `Message`, `PromptInput`, plus the supporting cards/chips — all pure
   projections with hit-test accessors and reducer-consumed intents.
 
+### Render long labels and pick actions
+
+Use `Buffer::set_fmt(position, width, format_args!("{name} · {status}"), style)`
+for a clipped row of arbitrary length. The buffer writes each fragment in place.
+`Block::title_parts`, `Badge::parts`, `Card::header_parts` and
+`Card::footer_parts` take a borrowed slice of strings. Keep the slice alive
+until the widget is rendered.
+
+On a pointer event, `intent_at(position, area)` on `Artifact`, `Confirmation`,
+`EnvVars`, `ModelSelector`, `PromptInput`, `StackTrace` and `Suggestions`
+returns the visible action, including the original index after filtering or
+scrolling. Use `action_targets`, `removal_targets` or `matched_indices` to walk
+several results. The convenience methods returning `Vec` still allocate.
+Model filtering includes the displayed ` / ` separator, lowercases Unicode
+characters and matches both lowercase Greek sigmas.
+
 ### Indexed message history
 
 Use [`Transcript`](../crates/rstui-ai/src/transcript.rs) for long conversations.

@@ -140,7 +140,8 @@ fn main() {
                                 ("tests/calendar_layout.rs", "calendar"),
                                 ("examples/field_demo.rs", "field"),
                                 ("examples/mesh_demo.rs", "mesh"),
-                                ("examples/network_demo.rs", "force")]:
+                                ("examples/network_demo.rs", "force"),
+                                ("../rstui-ai/tests/targets.rs", "ai_actions")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")
