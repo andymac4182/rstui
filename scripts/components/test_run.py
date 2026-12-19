@@ -8,6 +8,22 @@ import unittest
 import run
 
 
+class ProfileTests(unittest.TestCase):
+    def test_combined_check_adds_a_separate_timing_pass(self):
+        sizes = [(False, False, False), (True, False, False), (False, True, False)]
+        timing = [(False, True, True)]
+        self.assertEqual(run.profile_order(check=True), sizes)
+        self.assertEqual(run.profile_order(timed=True), timing)
+        self.assertEqual(run.profile_order(check=True, timed=True), sizes + timing)
+
+    def test_one_size_and_uncached_sources_remain_independent(self):
+        for cold, wide in [(True, False), (True, True), (False, True)]:
+            self.assertEqual(run.profile_order(cold=cold, wide=wide, check=True),
+                             [(cold, wide, False)])
+        self.assertEqual(run.profile_order(),
+                         [(False, False, False)])
+
+
 class TimingTests(unittest.TestCase):
     def check(self, *samples):
         with tempfile.TemporaryDirectory() as folder:

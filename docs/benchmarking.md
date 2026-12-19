@@ -39,6 +39,19 @@ at demo dimensions with and without a shared cache and on a warmed
 also checks [37 gallery scenarios](component-performance.md#composed-screens),
 Git review, data-backed navigation, keyed lookups and incremental sorting.
 
+To check every widget for both allocations and frame times with a
+single release build, run
+
+```sh
+python3 scripts/components/run.py --check --check-frames --repeats 500
+```
+
+This starts four separate processes. The usual three allocation profiles
+use 20 repeats apiece. The final process runs the warmed 400×120 timing
+gate with the requested repeat count (default 100). Its report goes to
+`target/components-400x120-frames.csv` or the path given to `--out`.
+The other CSV files keep their usual names.
+
 ### Full screen on macOS
 
 The live apps follow the terminal on entry and resize. Launch in full

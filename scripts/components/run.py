@@ -103,13 +103,18 @@ fn main() {
     }).unwrap();
     let wide = std::env::args().any(|arg| arg == "--full-screen");
     rstui_core::probe::FULL_SCREEN.store(wide, std::sync::atomic::Ordering::Relaxed);
+    let repeats = if std::env::args().any(|arg| arg == "--allocation-profile") {
+        20
+    } else {
+        REPEATS
+    };
     let fixtures = [FIXTURES];
     for (name, run) in fixtures {
         let measure = || {
             rstui_core::probe::reset(SLOTS);
             run();
-            rstui_core::probe::measure(REPEATS);
-            for _ in 0..REPEATS { run(); }
+            rstui_core::probe::measure(repeats);
+            for _ in 0..repeats { run(); }
             rstui_core::probe::report(name);
         };
         PROFILE
@@ -200,6 +205,16 @@ def check_frame_times(path):
           f"highest p99 {tail[1]/1000:.1f} µs ({tail[2]})")
 
 
+def profile_order(*, cold=False, wide=False, check=False, timed=False):
+    """Return (no shared cache, full size, enforce timing) per process."""
+    sizes = [(False, False, False), (True, False, False), (False, True, False)]
+    if timed:
+        return (sizes if check else []) + [(False, True, True)]
+    if check and not cold and not wide:
+        return sizes
+    return [(cold, wide, False)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT)
@@ -207,18 +222,19 @@ def main():
     parser.add_argument("--check-frames", action="store_true",
                         help="require zero allocations, mean <1 ms and p99 ≤1 ms on 400x120")
     parser.add_argument("--check", action="store_true",
-                        help="check worst observed allocation calls against budgets.csv")
+                        help="check allocation budgets, also run all three allocation "
+                             "profiles when paired with --check-frames")
     parser.add_argument("--cold", action="store_true", help="run without the shared RenderCache")
     parser.add_argument("--full-screen", action="store_true",
                         help="use a 400x120 test terminal and check actual surface coverage")
     parser.add_argument("--out", type=Path, help="CSV path (default target/components[-cold].csv)")
     args = parser.parse_args()
+    combined = args.check and args.check_frames
+    cached = (args.source / "crates/rstui-widgets/src/render_cache.rs").exists()
     if args.repeats is None:
         args.repeats = 100 if args.check_frames else 20
-    if args.check_frames:
-        if args.repeats < 100 or args.cold:
-            parser.error("--check-frames requires a warmed cache and at least 100 repeats")
-        args.full_screen = args.check = True
+    if args.check_frames and (args.repeats < 100 or args.cold or not cached):
+        parser.error("--check-frames requires a warmed cache and at least 100 repeats")
     if args.repeats < 1:
         parser.error("--repeats must be positive")
     target = TARGET / "components"
@@ -230,12 +246,16 @@ def main():
         subprocess.run(["cargo", "build", "--release", "--offline", "-p", "rstui-kitchen-sink",
                         "--example", "component_probe"], cwd=tmp, env=env, check=True)
         binary = target / "build" / "release" / "examples" / "component_probe"
-        cold = args.cold or not (args.source / "crates/rstui-widgets/src/render_cache.rs").exists()
-        profiles = [(cold, args.full_screen)]
-        if args.check and not cold and not args.full_screen:
-            profiles.extend([(True, False), (False, True)])
-        for position, (uncached, wide) in enumerate(profiles):
+        cold = args.cold or not cached
+        # A combined check uses the same release executable for all four
+        # passes. Run the timing gate last so earlier profiles also report
+        # allocation results on a busy host. Each pass gets a fresh process.
+        profiles = profile_order(cold=cold, wide=args.full_screen, check=args.check,
+                                 timed=args.check_frames)
+        for position, (uncached, wide, timed) in enumerate(profiles):
             flags = ["--cold"] if uncached else []
+            if combined and not timed:
+                flags.append("--allocation-profile")
             if wide:
                 flags.append("--full-screen")
             # Large terminal snapshots can total hundreds of megabytes. Keep
@@ -246,9 +266,12 @@ def main():
                 print(run.stderr[-1800:], file=sys.stderr)
                 run.check_returncode()
             suffix = ("-400x120" if wide else "") + ("-cold" if uncached else "")
-            path = args.out if args.out and position == 0 else TARGET / f"components{suffix}.csv"
-            save_samples(run.stderr, names, path, args.check, uncached, wide)
-            if args.check_frames:
+            if combined and timed:
+                suffix += "-frames"
+            use_out = timed if combined else position == 0
+            path = args.out if args.out and use_out else TARGET / f"components{suffix}.csv"
+            save_samples(run.stderr, names, path, args.check or timed, uncached, wide)
+            if timed:
                 check_frame_times(path)
     print("Verified cached diagram replay and Markdown / Diff / Conversation scrolling")
 
