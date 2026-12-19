@@ -142,7 +142,9 @@ It never consumes a key event. Call `InspectorState::follow()` on profile
 switches because registrations can move. For a custom view, use
 `Keymaps::bindings()` to traverse entries or `Keymaps::binding(index)`
 to jump to a visible one. Format each borrowed `BindingInfo` directly.
-The first use after an override can rebuild the profile.
+The first use after an override can rebuild the profile. See the
+[input benchmark](benchmarking.md#input-and-request-handling) for the
+cost of dispatch and matching asynchronous replies.
 
 Enable `rstui-devtools/ai` for three worker views. To correlate an
 interruption with an active run, match the **Worker** number across

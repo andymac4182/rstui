@@ -171,6 +171,23 @@ lists the choices for a UI or config doc:
 `Keymaps::active_name()` and `status()` (name + whether a leader is armed)
 feed the footer.
 
+### Large profiles
+
+`Keymaps::from_maps` prepares large profiles during setup. It counts
+alternatives, with a minimum of one per binding including disabled
+entries. Up to 32 it scans the applicable entries. Above that it builds
+a table of distinct (context, key prefix) pairs. Appending actions
+extends an existing index. Overrides are compiled on first use after a
+change. Call `effective_ref()` after editing or switching profiles to
+move this setup out of the next input or draw.
+
+For a layered focus stack, dispatch checks active contexts in the index.
+The first registered exact match among them wins. A global exact match
+still wins over an unfinished scoped sequence. Text capture uses only
+the top context. Changing focus clears an unfinished prefix and keeps
+the same index. Keep the number of active layers small. See the
+[CPU and allocation checks](benchmarking.md#input-and-request-handling).
+
 ### Which-key: discoverable leaders
 
 A leader is only good if you can *find* what follows it.

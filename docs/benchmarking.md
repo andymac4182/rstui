@@ -198,6 +198,39 @@ The opaque cache cut that by about 77% in the table above. The [later frame cove
 the previous buffer and draws the exposed edge. A write invalidates any
 overlapping reuse hint. See [ADR 0028](adr/0028-reusable-render-storage.md).
 
+### Input and request handling
+
+```sh
+python3 scripts/bench-cpu.py --input --runs 5 --csv target/input.csv
+cargo run --release -p rstui-devtools --features keymap,ai --example input_cpu -- sequence
+```
+
+The macOS command counts instructions per **batch**. The portable command
+runs one workload and checks allocation calls and bytes. Each trial warms
+32 batches and times 1,000 more. The [input driver](../crates/rstui-devtools/examples/input_cpu.rs)
+checks the result of every operation. Building a profile, queuing work,
+polling a terminal and rendering are outside this measurement.
+
+Here are medians from five trials on an Apple M1 Pro. Both builds ran the
+same driver. The baseline at `49f380f` predates scope filtering, indexed
+dispatch and indexed pending request lookup.
+
+| Mode and work per batch | Before | After | Reduction |
+|---|---:|---:|---:|
+| `quit` • default profile, first binding | 509 | 310 | 39.1% |
+| `arrow` • default profile, unbound Up | 1,315 | 801 | 39.1% |
+| `unbound` • Up among 10,000 shortcuts | 531,586 | 542 | 99.9% |
+| `sequence` • five keys selecting a varying command | 3,464,687 | 5,343 | 99.8% |
+| `inactive` • two editor keys while 10,000 global commands are inactive | 121,143 | 2,139 | 98.2% |
+| `reply` • complete the last of 10,000+ pending sign-ins | 94,890 | 373 | 99.6% |
+
+All six measured loops allocated zero bytes. Completing a request from
+the middle of the queue still moves entries to preserve display order.
+The [input allocation test](../scripts/components/key_dispatch.rs)
+also sends 100,000 events, including nested focus, missing keys and
+recovery from unfinished commands. See [large profiles](keymaps.md#large-profiles)
+for index construction and lookup costs.
+
 ### Sparse updates on a full screen
 
 ```sh

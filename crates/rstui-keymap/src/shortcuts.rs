@@ -55,7 +55,9 @@ impl Keymaps {
     /// automatically omitted by that profile.
     #[must_use]
     pub fn supports_override(&self, keys: &str) -> bool {
-        self.sets.iter().any(|map| map.valid_override(keys))
+        self.sets
+            .iter()
+            .any(|profile| profile.map.valid_override(keys))
     }
 
     /// Change an existing binding for one named context. The action may have
@@ -70,7 +72,7 @@ impl Keymaps {
         let Some(scope) = self
             .sets
             .iter()
-            .flat_map(|m| &m.binds)
+            .flat_map(|m| &m.map.binds)
             .find(|b| b.action == action && b.context == Some(context))
             .and_then(|b| b.context)
         else {

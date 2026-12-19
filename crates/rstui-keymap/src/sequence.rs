@@ -14,6 +14,13 @@ pub struct KeySequence {
     len: u8,
 }
 
+// Hash only the normalized prefix, without the unused chord slots.
+impl std::hash::Hash for KeySequence {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.chords().hash(state);
+    }
+}
+
 const EMPTY: Chord = Chord {
     code: KeyCode::Esc,
     mods: KeyModifiers::NONE,

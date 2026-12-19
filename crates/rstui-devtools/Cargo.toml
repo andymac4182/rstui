@@ -55,3 +55,7 @@ rstui-runtime = { path = "../rstui-runtime" }
 rstui-crossterm = { path = "../rstui-crossterm" }
 rstui-data = { path = "../rstui-data" }
 tempfile = "3.27"
+
+[[example]]
+name = "input_cpu"
+required-features = ["keymap", "ai"]

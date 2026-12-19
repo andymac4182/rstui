@@ -111,6 +111,8 @@
 //! maps with [`Keymap::new`]/[`Keymap::bound`] and [`Keymaps::from_maps`].
 
 mod bindings;
+mod dispatch_index;
+use dispatch_index::Prepared;
 mod held;
 mod preferences;
 mod recorder;
@@ -238,7 +240,7 @@ impl Action {
 
 /// One key chord: a [`KeyCode`] plus the modifier set, normalised so
 /// `Ctrl+C` and `Ctrl+c` (and `Shift`-implied uppercase) compare equal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Chord {
     code: KeyCode,
     mods: KeyModifiers,
@@ -723,9 +725,9 @@ pub enum Dispatch {
 /// the pending-sequence state. Owned by the app model; the reducer drives it.
 #[derive(Debug, Clone)]
 pub struct Keymaps {
-    sets: Vec<Keymap>,
+    sets: Vec<Prepared>,
     /// Recompile user overrides only when the active map or its binds change.
-    customized: std::sync::OnceLock<Keymap>,
+    customized: std::sync::OnceLock<Prepared>,
     active: usize,
     /// `(action, keys)` user customisations, applied over the active map.
     overrides: Vec<(Action, String)>,
@@ -752,16 +754,7 @@ impl Default for Keymaps {
 impl Keymaps {
     /// The three shipped keymaps, built with per-OS chords.
     pub fn new() -> Self {
-        Self {
-            sets: vec![default_map(), vim_map(), leader_map()],
-            active: 0,
-            customized: std::sync::OnceLock::new(),
-            overrides: Vec::new(),
-            scoped: Vec::new(),
-            pending: None,
-            ctx: Vec::new(),
-            ctx_kinds: Vec::new(),
-        }
+        Self::from_maps(Vec::new())
     }
 
     /// A registry over the app's **own** keymaps (built with [`Keymap::new`]
@@ -776,7 +769,7 @@ impl Keymaps {
             maps
         };
         Self {
-            sets,
+            sets: sets.into_iter().map(Prepared::new).collect(),
             active: 0,
             customized: std::sync::OnceLock::new(),
             overrides: Vec::new(),
@@ -808,18 +801,21 @@ impl Keymaps {
     /// active map, bindings or overrides change.
     #[must_use]
     pub fn effective_ref(&self) -> &Keymap {
+        &self.prepared().map
+    }
+    fn prepared(&self) -> &Prepared {
         if self.overrides.is_empty() && self.scoped.is_empty() {
             return &self.sets[self.active];
         }
         self.customized.get_or_init(|| {
-            let mut km = self.sets[self.active].clone();
+            let mut km = self.sets[self.active].map.clone();
             for (action, keys) in &self.overrides {
                 km.override_action(*action, keys);
             }
             for (context, action, keys) in &self.scoped {
                 km.override_binding(Some(context), *action, keys);
             }
-            km
+            Prepared::new(km)
         })
     }
 
@@ -828,7 +824,7 @@ impl Keymaps {
         self.customized.take();
         self.active = (self.active + 1) % self.sets.len();
         self.pending = None;
-        self.sets[self.active].name
+        self.sets[self.active].map.name
     }
 
     /// Customise (or disable with `"none"`) one action's keys, live.
@@ -862,7 +858,7 @@ impl Keymaps {
         self.customized.take();
         self.pending = None;
         for km in &mut self.sets {
-            km.bind(action, &specs);
+            km.append(None, action, &specs);
         }
     }
 
@@ -879,7 +875,7 @@ impl Keymaps {
         self.customized.take();
         self.pending = None;
         for km in &mut self.sets {
-            km.bind_in(context, action, &specs);
+            km.append(Some(context), action, &specs);
         }
     }
 
@@ -893,7 +889,7 @@ impl Keymaps {
         }
         self.sets
             .iter()
-            .flat_map(|km| km.binds.iter())
+            .flat_map(|km| km.map.binds.iter())
             .map(|b| b.action)
             .find(|a| matches!(a, Action::Custom(s) if *s == id))
     }
@@ -901,7 +897,7 @@ impl Keymaps {
     /// The names of every shipped keymap (`Default` / `Vim` / `Leader`) —
     /// the choices a user picks between (for a UI list or config docs).
     pub fn map_names(&self) -> Vec<&'static str> {
-        self.sets.iter().map(|k| k.name).collect()
+        self.sets.iter().map(|k| k.map.name).collect()
     }
 
     /// Pick the active keymap **by name** (case-insensitive), so a user can
@@ -912,7 +908,7 @@ impl Keymaps {
         if let Some(i) = self
             .sets
             .iter()
-            .position(|k| k.name.eq_ignore_ascii_case(name.trim()))
+            .position(|k| k.map.name.eq_ignore_ascii_case(name.trim()))
         {
             self.customized.take();
             self.active = i;
@@ -959,7 +955,7 @@ impl Keymaps {
     /// Active keymap name and whether a sequence leader is currently armed
     /// (for the status hint).
     pub fn status(&self) -> (&'static str, bool) {
-        (self.sets[self.active].name, self.pending.is_some())
+        (self.sets[self.active].map.name, self.pending.is_some())
     }
 
     /// Whether a leader/prefix has been pressed and we are waiting for the
@@ -1023,7 +1019,7 @@ impl Keymaps {
 
     /// The active keymap's name.
     pub fn active_name(&self) -> &'static str {
-        self.sets[self.active].name
+        self.sets[self.active].map.name
     }
 
     /// Declare how an activated `context` treats keys it doesn't bind
@@ -1114,11 +1110,11 @@ impl Keymaps {
             .map_or_else(KeySequence::default, |(keys, _)| keys);
         let extending = !candidate.is_empty();
         candidate.push(next);
-        let mut resolved = Self::match_sequence(self.eligible(), &candidate);
+        let mut resolved = self.lookup(&candidate);
         if extending && matches!(resolved, Resolved::Fall) {
             // A mismatch can itself be the first key of a new binding.
             candidate = Trigger::Key(next).into();
-            resolved = Self::match_sequence(self.eligible(), &candidate);
+            resolved = self.lookup(&candidate);
         }
         match resolved {
             Resolved::Act(action) => Some(action),
