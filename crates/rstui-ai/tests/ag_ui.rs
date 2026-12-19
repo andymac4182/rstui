@@ -511,3 +511,28 @@ fn duplicate_ids_only_suppress_records_in_the_configured_window() {
         assert_eq!(s.messages()[0].text(), expected);
     }
 }
+
+#[test]
+fn expiration_requires_a_valid_timestamp_with_an_explicit_offset() {
+    for (value, ok) in [
+        ("2000-02-29T18:20:09.1234-07:00", true),
+        ("2000-02-29t18:20:09z", true),
+        ("2001-02-29T18:20:09Z", false),
+        ("2000-02-29T18:20:09", false),
+        ("2000-02-29T18:20Z", false),
+        ("2000-02-29T18:20:09Z[UTC]", false),
+        ("2000-02-29T18:20:09+1234", false),
+        ("broken", false),
+    ] {
+        let (mut s, w) = begin();
+        let event = interrupt(json!([{"id":"question","reason":"form","expiresAt":value}]));
+        let result = send(&mut s, w, &event);
+        if ok {
+            result.unwrap();
+            assert!(s.interrupts()[0].expired());
+        } else {
+            assert_eq!(result, Err(Error::Malformed), "{value}");
+            assert!(s.interrupts().is_empty());
+        }
+    }
+}

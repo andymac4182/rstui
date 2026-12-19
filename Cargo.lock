@@ -1571,7 +1571,7 @@ dependencies = [
 name = "rstui-ai"
 version = "0.0.1"
 dependencies = [
- "chrono",
+ "jiff 1.1.1",
  "rstui-code",
  "rstui-core",
  "rstui-crossterm",

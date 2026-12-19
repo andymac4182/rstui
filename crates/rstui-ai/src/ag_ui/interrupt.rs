@@ -1,13 +1,37 @@
 //! Bound and generic [AG-UI interruptions](https://docs.ag-ui.com/concepts/interrupts).
 use super::{Error, transcript::Log, wire::required};
 use crate::{ConfirmationIntent, PendingQueue, PendingTask, ToolState};
-use chrono::{DateTime, FixedOffset, Utc};
+use jiff::Timestamp;
 use rstui_core::RequestId;
 use serde_json::{Value, json};
-use std::{
-    collections::{HashMap, HashSet},
-    time::SystemTime,
-};
+use std::collections::{HashMap, HashSet};
+
+// Keep the wire grammar limited to RFC 3339. Jiff also accepts basic
+// dates, shorter times and zone annotations from Temporal.
+fn expiration(value: &str) -> Result<Timestamp, Error> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return Err(Error::Malformed);
+    }
+    let mut rest = &bytes[19..];
+    if let [b'.', digits @ ..] = rest {
+        let fraction = digits.iter().take_while(|c| c.is_ascii_digit()).count();
+        if fraction == 0 {
+            return Err(Error::Malformed);
+        }
+        rest = &digits[fraction..];
+    }
+    if !matches!(rest, [b'z' | b'Z'] | [b'+' | b'-', _, _, b':', _, _]) {
+        return Err(Error::Malformed);
+    }
+    value.parse().map_err(|_| Error::Malformed)
+}
 
 /// A request is scoped to the paused run, including when a later
 /// interrupt reuses the same server id.
@@ -15,7 +39,7 @@ use std::{
 pub struct Interrupt {
     ticket: RequestId,
     descriptor: Value,
-    deadline: Option<DateTime<FixedOffset>>,
+    deadline: Option<Timestamp>,
 }
 
 impl Interrupt {
@@ -52,8 +76,7 @@ impl Interrupt {
     /// checked at submission so a long-running dialog cannot bypass it.
     #[must_use]
     pub fn expired(&self) -> bool {
-        self.deadline
-            .is_some_and(|when| DateTime::<Utc>::from(SystemTime::now()) >= when)
+        self.deadline.is_some_and(|when| Timestamp::now() >= when)
     }
 }
 
@@ -125,10 +148,7 @@ impl Pause {
             }
             let deadline = item
                 .get("expiresAt")
-                .map(|value| {
-                    DateTime::parse_from_rfc3339(value.as_str().ok_or(Error::Malformed)?)
-                        .map_err(|_| Error::Malformed)
-                })
+                .map(|value| expiration(value.as_str().ok_or(Error::Malformed)?))
                 .transpose()?;
             let ticket = if reason == "tool_call" {
                 let call = required(item, "toolCallId")?;

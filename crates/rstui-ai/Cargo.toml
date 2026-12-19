@@ -22,11 +22,11 @@ path = "src/lib.rs"
 
 [features]
 default = []
-ag-ui = ["dep:rstui-data", "dep:chrono", "serde_json/raw_value"]
+ag-ui = ["dep:rstui-data", "dep:jiff", "serde_json/raw_value"]
 
 [dependencies]
 rstui-data = { path = "../rstui-data", version = "0.0.1", optional = true }
-chrono = { version = "0.4.44", default-features = false, features = ["std"], optional = true }
+jiff = { version = "1.1", default-features = false, features = ["std"], optional = true }
 # The dependency-free primitives (Widget, Buffer, geometry, style, text)
 # and the concrete widget set this crate composes (ADR 0002 / ADR 0017).
 # `version` + `path` per the workspace publishability convention.
