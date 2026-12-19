@@ -123,7 +123,7 @@ def main():
         if args.tables:
             workloads = [("chart_cpu", [case]) for case in ("table", "sheet", "narrow", "labels")]
         if args.calendar:
-            workloads = [("chart_cpu", [case]) for case in ("day", "week", "month", "overlaps")]
+            workloads = [("chart_cpu", [case]) for case in ("day", "week", "month", "overlaps", "bookings", "trips")]
         if args.charts:
             workloads = [("chart_cpu", [case]) for case in
                          ("bullet", "vertical", "pie", "donut", "sankey")]

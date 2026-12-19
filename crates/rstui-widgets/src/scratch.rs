@@ -7,10 +7,11 @@ use std::{
     rc::Rc,
 };
 
-const CAPACITY: usize = 16;
+const NORMAL: usize = 16;
+pub(crate) type Scratch<T> = Inline<T, NORMAL>;
 
 #[derive(Debug)]
-pub(crate) enum Scratch<T: 'static> {
+pub(crate) enum Inline<T: 'static, const CAPACITY: usize> {
     Local([T; CAPACITY], usize),
     Heap(Spill<T>),
 }
@@ -84,7 +85,7 @@ impl<T> Drop for Spill<T> {
     }
 }
 
-impl<T: Copy> Scratch<T> {
+impl<T: Copy, const CAPACITY: usize> Inline<T, CAPACITY> {
     pub(crate) fn filled(value: T, n: usize) -> Self {
         if n <= CAPACITY {
             Self::Local([value; CAPACITY], n)
@@ -100,6 +101,22 @@ impl<T: Copy> Scratch<T> {
         match self {
             Self::Local(_, n) => *n = 0,
             Self::Heap(v) => v.values.clear(),
+        }
+    }
+
+    pub(crate) fn extend_from_slice(&mut self, values: &[T]) {
+        match self {
+            Self::Local(data, n) if values.len() <= CAPACITY - *n => {
+                data[*n..*n + values.len()].copy_from_slice(values);
+                *n += values.len();
+            }
+            Self::Local(data, n) => {
+                let mut v = Spill::new((2 * CAPACITY).max(*n + values.len()));
+                v.values.extend_from_slice(&data[..*n]);
+                v.values.extend_from_slice(values);
+                *self = Self::Heap(v);
+            }
+            Self::Heap(v) => v.values.extend_from_slice(values),
         }
     }
 
@@ -120,13 +137,13 @@ impl<T: Copy> Scratch<T> {
     }
 }
 
-impl<T: Copy + Default> Default for Scratch<T> {
+impl<T: Copy + Default, const CAPACITY: usize> Default for Inline<T, CAPACITY> {
     fn default() -> Self {
         Self::filled(T::default(), 0)
     }
 }
 
-impl<T: Copy + Default> FromIterator<T> for Scratch<T> {
+impl<T: Copy + Default, const CAPACITY: usize> FromIterator<T> for Inline<T, CAPACITY> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         let iter = iter.into_iter();
         if iter.size_hint().0 > CAPACITY {
@@ -142,7 +159,7 @@ impl<T: Copy + Default> FromIterator<T> for Scratch<T> {
     }
 }
 
-impl<T> Deref for Scratch<T> {
+impl<T, const CAPACITY: usize> Deref for Inline<T, CAPACITY> {
     type Target = [T];
     fn deref(&self) -> &[T] {
         match self {
@@ -152,7 +169,7 @@ impl<T> Deref for Scratch<T> {
     }
 }
 
-impl<T> DerefMut for Scratch<T> {
+impl<T, const CAPACITY: usize> DerefMut for Inline<T, CAPACITY> {
     fn deref_mut(&mut self) -> &mut [T] {
         match self {
             Self::Local(data, n) => &mut data[..*n],
@@ -179,7 +196,7 @@ pub(crate) fn axis(
             }
         });
     };
-    if count <= CAPACITY {
+    if count <= NORMAL {
         solve(&mut rstui_core::LayoutScratch::default());
     } else {
         crate::RenderCache::with_scratch(solve);
@@ -211,7 +228,7 @@ mod tests {
 
     #[test]
     fn preserves_order_through_unknown_length_spills_and_reuse() {
-        for n in [0, 1, CAPACITY, CAPACITY + 1, 500] {
+        for n in [0, 1, NORMAL, NORMAL + 1, 500] {
             let mut data: Scratch<usize> = (0..n).filter(|_| true).collect();
             assert!(data.iter().copied().eq(0..n));
             data.clear();

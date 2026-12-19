@@ -33,7 +33,8 @@
 //!
 //! [`Context::layer`] commits a layer and clears its coverage so later
 //! colours can replace it. [`Context::print`] and [`Context::print_str`]
-//! stamp labels above all layers. The latter borrows plain text.
+//! stamp labels above all layers. Use [`Context::print_line`] to borrow an
+//! existing styled line and [`Context::print_runs`] for an iterator of labels.
 //!
 //! # Total, never a panic
 //!
@@ -46,7 +47,6 @@
 use rstui_core::{Buffer, Color, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
-use crate::widget_data::{Caption, WidgetData};
 
 /// The Braille dot bit for sub-cell column `0..2` × row `0..4`, added to
 /// [`BRAILLE_BASE`] to form the glyph (the standard Unicode Braille layout).
@@ -453,28 +453,46 @@ impl Painter<'_> {
     }
 }
 
-/// A text [`Line`] anchored at a data-space point, stamped above every layer.
-#[derive(Debug, Clone)]
-struct Label<'a> {
-    x: f64,
-    y: f64,
-    line: Caption<'a>,
+// Flatten the visible pieces of labels before returning from the paint
+// callback. A temporary string, borrowed line or stack array of spans can
+// then disappear immediately. Replay preserves label order and applies the
+// original style patches to whichever layer ended up underneath each glyph.
+#[derive(Debug, Default, Clone, Copy)]
+struct LabelRun {
+    position: Position,
+    style: Style,
+    end: usize,
+}
+
+#[derive(Debug, Default)]
+struct Labels {
+    runs: crate::scratch::Scratch<LabelRun>,
+    text: crate::scratch::Inline<u8, 256>,
+}
+
+impl Labels {
+    fn paint(&self, buf: &mut Buffer) {
+        let text = std::str::from_utf8(&self.text).expect("complete label characters");
+        let mut start = 0;
+        for run in self.runs.iter() {
+            buf.set_str(run.position, &text[start..run.end], run.style);
+            start = run.end;
+        }
+    }
 }
 
 /// The drawing surface handed to the [`Canvas::paint`] closure.
 ///
-/// [`draw`](Self::draw) plots a [`Shape`]; [`layer`](Self::layer) commits the
-/// current pixels and starts fresh so later colours never blend into earlier
-/// ones; [`print`](Self::print) anchors a text [`Line`] at data coordinates.
+/// [`draw`](Self::draw) plots a [`Shape`]. [`layer`](Self::layer) commits the
+/// current pixels so later colours never blend into earlier ones. Labels
+/// always sit above the last layer, even if issued before it.
 #[derive(Debug)]
 pub struct Context<'a> {
     painter: Painter<'a>,
-    labels: [Option<Label<'a>>; 8],
-    count: usize,
-    overflow: Vec<Label<'a>>,
+    labels: Labels,
 }
 
-impl<'a> Context<'a> {
+impl Context<'_> {
     /// Plots a shape into the current layer.
     pub fn draw<S: Shape>(&mut self, shape: &S) {
         shape.draw(&mut self.painter);
@@ -486,31 +504,83 @@ impl<'a> Context<'a> {
         self.painter.commit();
     }
 
-    fn label(&mut self, label: Label<'a>) {
-        if let Some(slot) = self.labels.get_mut(self.count) {
-            *slot = Some(label);
-            self.count += 1;
-        } else {
-            self.overflow.push(label);
+    /// Anchors a rich line at data coordinates. Use [`Self::print_str`]
+    /// for plain labels or [`Self::print_line`] to borrow a prepared line.
+    pub fn print<'a>(&mut self, x: f64, y: f64, line: impl Into<Line<'a>>) {
+        self.print_line(x, y, &line.into());
+    }
+
+    /// Anchors plain text. The text may be local to this paint callback.
+    pub fn print_str(&mut self, x: f64, y: f64, text: &str) {
+        self.print_runs(x, y, [(text, Style::new())]);
+    }
+
+    /// Borrow a styled line without cloning it or its spans.
+    pub fn print_line(&mut self, x: f64, y: f64, line: &Line<'_>) {
+        self.print_runs(
+            x,
+            y,
+            line.spans
+                .iter()
+                .map(|span| (span.content.as_ref(), line.style.patch(span.style))),
+        );
+    }
+
+    /// Queue borrowed label runs on the top layer. Short labels fit in
+    /// inline storage. Larger sets reuse the active [`crate::RenderCache`].
+    pub fn print_runs<'a>(
+        &mut self,
+        x: f64,
+        y: f64,
+        runs: impl IntoIterator<Item = (&'a str, Style)>,
+    ) {
+        let Some((px, py)) = self.painter.to_pixel(x, y) else {
+            return;
+        };
+        let (dx, dy) = self.painter.marker.density();
+        let inner = self.painter.inner;
+        let mut pos = Position::new(
+            inner.x + (px / usize::from(dx)) as u16,
+            inner.y + (py / usize::from(dy)) as u16,
+        );
+        let visible = self.painter.visible;
+        if pos.y < visible.y || pos.y >= visible.bottom() || pos.x >= visible.right() {
+            return;
         }
-    }
-
-    /// Anchors a rich line at data coordinates, above all plotted layers.
-    pub fn print(&mut self, x: f64, y: f64, line: impl Into<Line<'a>>) {
-        self.label(Label {
-            x,
-            y,
-            line: Caption::Rich(WidgetData::Owned(line.into())),
-        });
-    }
-
-    /// Anchors plain text without allocating a span vector.
-    pub fn print_str(&mut self, x: f64, y: f64, text: &'a str) {
-        self.label(Label {
-            x,
-            y,
-            line: Caption::Text(text),
-        });
+        for (mut text, style) in runs {
+            if pos.x < visible.x {
+                let mut chars = text.chars();
+                while pos.x < visible.x && chars.next().is_some() {
+                    pos.x += 1;
+                }
+                text = chars.as_str();
+            }
+            if text.is_empty() {
+                continue;
+            }
+            let width = usize::from(visible.right() - pos.x);
+            let prefix = &text.as_bytes()[..text.len().min(width)];
+            let (bytes, cells) = if prefix.is_ascii() {
+                (prefix, prefix.len())
+            } else {
+                let mut chars = text.chars();
+                let mut n = 0;
+                while n < width && chars.next().is_some() {
+                    n += 1;
+                }
+                (&text.as_bytes()[..text.len() - chars.as_str().len()], n)
+            };
+            self.labels.text.extend_from_slice(bytes);
+            self.labels.runs.push(LabelRun {
+                position: pos,
+                style: self.painter.background.patch(style),
+                end: self.labels.text.len(),
+            });
+            pos.x += cells as u16;
+            if pos.x >= visible.right() {
+                break;
+            }
+        }
     }
 }
 
@@ -708,26 +778,11 @@ where
                     x_bounds,
                     y_bounds,
                 },
-                labels: [const { None }; 8],
-                count: 0,
-                overflow: Vec::new(),
+                labels: Labels::default(),
             };
             painter(&mut ctx);
             ctx.layer();
-
-            for label in ctx.labels.into_iter().flatten().chain(ctx.overflow) {
-                let Some((lpx, lpy)) = ctx.painter.to_pixel(label.x, label.y) else {
-                    continue;
-                };
-                let cx = inner.left() + (lpx / dx as usize) as u16;
-                let cy = inner.top() + (lpy / dy as usize) as u16;
-                label.line.paint(
-                    ctx.painter.buf,
-                    Rect::new(cx, cy, inner.right() - cx, 1),
-                    background,
-                    None,
-                );
-            }
+            ctx.labels.paint(ctx.painter.buf);
         };
         const LOCAL: usize = 1024;
         if words <= 2 * LOCAL && lower_len <= LOCAL {
@@ -883,6 +938,63 @@ mod tests {
                 assert_eq!(cell.symbol as u32, BRAILLE_BASE + pattern);
                 assert_eq!(cell.fg, Color::Indexed(mask.trailing_zeros() as u8));
             }
+        }
+    }
+
+    #[test]
+    fn labels_borrow_ephemeral_sources_survive_spills_and_clip_after_layers() {
+        use rstui_core::{Modifier, Span};
+        let first = Line::from(vec![
+            Span::raw("αβ"),
+            Span::styled("🦀z", Style::new().fg(Color::Red)),
+        ])
+        .style(Style::new().add_modifier(Modifier::BOLD));
+        let area = Rect::new(5, 2, 32, 34);
+        let mut buf = Buffer::empty(Rect::new(6, 2, 12, 34));
+        Canvas::default()
+            .x_bounds([0., 31.])
+            .y_bounds([0., 33.])
+            .marker(Marker::Block)
+            .background(Style::new().bg(Color::Blue))
+            .paint(|ctx| {
+                for idx in 0..34 {
+                    let temp = format!("{}  01234567890123456789", idx % 10);
+                    ctx.print_str(0., f64::from(idx), &temp);
+                }
+                ctx.print_line(0., 33., &first);
+                ctx.print_runs(
+                    3.,
+                    33.,
+                    [
+                        ("α", Style::new().add_modifier(Modifier::ITALIC)),
+                        ("β", Style::new().fg(Color::Cyan)),
+                    ],
+                );
+                ctx.print_str(f64::NAN, 0., "never");
+                ctx.layer();
+                ctx.draw(&CanvasLine {
+                    x1: 0.,
+                    x2: 31.,
+                    y1: 33.,
+                    y2: 33.,
+                    color: Color::Yellow,
+                });
+            })
+            .render(area, &mut buf);
+        let cell = |x| buf.get(Position::new(x, 2)).unwrap();
+        assert_eq!(cell(6).symbol, 'β');
+        assert_eq!(cell(7).symbol, '🦀');
+        assert_eq!(cell(7).fg, Color::Red);
+        assert_eq!(cell(7).bg, Color::Blue);
+        assert_eq!(cell(8).symbol, 'α');
+        assert_eq!(cell(8).fg, Color::Red);
+        assert!(cell(8).modifier.contains(Modifier::BOLD));
+        assert!(cell(8).modifier.contains(Modifier::ITALIC));
+        assert_eq!(cell(9).symbol, 'β');
+        assert_eq!(cell(9).fg, Color::Cyan);
+        for y in 3..area.bottom() {
+            let text: String = buf.row_slice(y, 6..18).iter().map(|c| c.symbol).collect();
+            assert_eq!(text, "  0123456789");
         }
     }
 

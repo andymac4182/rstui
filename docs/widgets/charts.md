@@ -36,6 +36,16 @@ Canvas::default()
 .paint(impl FnOnce(&mut Context))   // ctx.draw(&Points/&CanvasLine/&Rectangle), ctx.print, ctx.layer
 ```
 
+Use `ctx.print_str(x, y, &text)` for plain labels, `ctx.print_line(x, y, &line)`
+for prebuilt styled lines, or `ctx.print_runs(x, y, runs)` for borrowed
+`(&str, Style)` pairs. The text may be local to the paint closure. Later
+labels can add styles to earlier labels at the same position. Every
+label draws above the last layer.
+
+The first 16 visible runs and 256 bytes fit inline. For larger labels,
+use a [RenderCache](../component-performance.md). Reserve room for the
+largest visible set by warming a representative frame.
+
 **Demo:** `cargo run -p rstui-widgets --example canvas_demo`
 
 ---

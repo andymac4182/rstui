@@ -487,9 +487,46 @@ pub fn time_label(minute: u16) -> String {
     clock(minute).to_string()
 }
 
-pub(crate) fn clock(minute: u16) -> rstui_core::InlineText {
+/// A compact stack label for ticks and chips. All digits are ASCII.
+pub(crate) struct Clock {
+    bytes: [u8; 7],
+    start: usize,
+}
+
+impl Clock {
+    pub(crate) fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[self.start..]).expect("ASCII clock")
+    }
+}
+
+impl std::ops::Deref for Clock {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Display for Clock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(self.as_str())
+    }
+}
+
+pub(crate) fn clock(minute: u16) -> Clock {
     let m = minute.min(MINUTES_PER_DAY);
-    rstui_core::format_inline!("{:02}:{:02}", m / 60, m % 60)
+    let (h, mm) = ((m / 60) as u8, (m % 60) as u8);
+    Clock {
+        bytes: [
+            0,
+            0,
+            b'0' + h / 10,
+            b'0' + h % 10,
+            b':',
+            b'0' + mm / 10,
+            b'0' + mm % 10,
+        ],
+        start: 2,
+    }
 }
 
 /// Formats a minute-of-day as compact 12-hour `9am`/`1:05pm` — the label the
@@ -500,18 +537,25 @@ pub fn time_label_12h(minute: u16) -> String {
     clock_12h(minute).to_string()
 }
 
-pub(crate) fn clock_12h(minute: u16) -> rstui_core::InlineText {
+pub(crate) fn clock_12h(minute: u16) -> Clock {
     let m = minute.min(MINUTES_PER_DAY) % MINUTES_PER_DAY;
-    let (h24, mm) = (m / 60, m % 60);
-    let period = if h24 < 12 { "am" } else { "pm" };
-    let h12 = match h24 % 12 {
-        0 => 12,
-        h => h,
-    };
-    if mm == 0 {
-        rstui_core::format_inline!("{h12}{period}")
-    } else {
-        rstui_core::format_inline!("{h12}:{mm:02}{period}")
+    let (hour, mm) = ((m / 60) as u8, (m % 60) as u8);
+    let h = (hour + 11) % 12 + 1;
+    let mut bytes = [
+        0,
+        0,
+        b':',
+        b'0' + mm / 10,
+        b'0' + mm % 10,
+        if hour < 12 { b'a' } else { b'p' },
+        b'm',
+    ];
+    let start = if mm == 0 { 3 } else { 0 };
+    bytes[start] = b'1';
+    bytes[start + 1] = b'0' + h % 10;
+    Clock {
+        bytes,
+        start: start + usize::from(h < 10),
     }
 }
 
@@ -724,6 +768,23 @@ mod tests {
         let laid = pack_day(&[&holiday, &a]);
         assert_eq!(laid.len(), 1);
         assert_eq!(laid[0].id, 1);
+    }
+
+    #[test]
+    fn clock_ticks_match_formatted_labels_for_every_minute() {
+        for minute in (0..=1440).chain([1441, 5000, u16::MAX]) {
+            let m = minute.min(1440);
+            let (hours, mm) = (m / 60, m % 60);
+            assert_eq!(clock(minute).as_str(), format!("{hours:02}:{mm:02}"));
+            let h = (hours + 11) % 12 + 1;
+            let period = if hours % 24 < 12 { "am" } else { "pm" };
+            let expected = if mm == 0 {
+                format!("{h}{period}")
+            } else {
+                format!("{h}:{mm:02}{period}")
+            };
+            assert_eq!(clock_12h(minute).as_str(), expected);
+        }
     }
 
     #[test]

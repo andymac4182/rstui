@@ -102,6 +102,24 @@ fn run() {
                 .with_span(540 + (n % 40) as u16, 720)
         })
         .collect();
+    let long = "meeting ".repeat(160);
+    let booked: Vec<_> = (0..512)
+        .map(|i| {
+            CalendarEvent::new(i, long.as_str())
+                .with_day((i / 16) as i64)
+                .with_span(540, 675)
+                .with_location(long.as_str())
+        })
+        .collect();
+    let trips: Vec<_> = (0..2048)
+        .map(|i| {
+            let day = (i % 39) as i64 - 4;
+            CalendarEvent::new(i, long.as_str())
+                .with_day(day)
+                .with_end_day(day + (i % 8) as i64)
+                .with_color(Color::Yellow)
+        })
+        .collect();
     let source = Events {
         labels: mode == "labels",
     };
@@ -246,6 +264,12 @@ fn run() {
             "overlaps" => DayView::new(1)
                 .events(black_box(&crowded))
                 .hours(8, 18)
+                .render(area, &mut buf),
+            "bookings" => MonthView::new(2026, 2, 28, 4)
+                .events(black_box(&booked))
+                .render(area, &mut buf),
+            "trips" => MonthView::new(2026, 5, 31, 5)
+                .events(black_box(&trips))
                 .render(area, &mut buf),
             "month" => MonthView::new(2026, 5, 31, 5)
                 .first_day(0)

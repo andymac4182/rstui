@@ -390,42 +390,93 @@ impl<'a> MonthView<'a> {
         }
         let chip_row = usize::from(rel - 1);
         let axis_day = self.first_day.checked_add(i64::from(dom) - 1)?;
-        let (mut rows, _) = self.cell_chips(axis_day, geo.cell_h);
-        if pos.x >= cell_x && pos.x < cell_x + geo.cell_w {
-            return rows.nth(chip_row).map(CalendarEvent::id);
+        if pos.x < cell_x || pos.x >= cell_x + geo.cell_w {
+            return None;
         }
-        None
+        let mut found = None;
+        self.visit_chips(axis_day, 1, geo.cell_h, |_, row, e| {
+            if usize::from(row) == chip_row {
+                found = Some(e.id());
+            }
+        });
+        found
     }
 
-    /// The single source of truth for a day cell's stacked rows: the events
-    /// shown as rows below the day number, **spanning/all-day events first**
-    /// (the rows the per-week bars occupy) then single-day chips, truncated to
-    /// the row budget, plus the count hidden behind the "+N more" footer.
-    ///
-    /// Render and [`event_at`](Self::event_at) both resolve through this so a
-    /// click maps to exactly the chip the paint drew (see the
-    /// [module docs](self)).
-    fn cell_chips(
+    /// Resolve one day for hit testing or the whole grid for painting.
+    /// The two boundary counters count spans once even for a full-month
+    /// booking. A bit per day lets us skip all hidden rows once a cell fills.
+    /// Return the hidden counts for the last line of each cell.
+    fn visit_chips(
         &self,
-        axis_day: i64,
+        first: i64,
+        days: usize,
         cell_h: u16,
-    ) -> (impl Iterator<Item = &CalendarEvent<'a>>, usize) {
-        let events = self.events.iter().filter(move |e| e.covers_day(axis_day));
-        let total = events.clone().count();
-        let max_chips = self.max_chips_for(cell_h);
-        let body_rows = cell_h.saturating_sub(1);
-        let cap = usize::from(max_chips.min(body_rows));
-        let visible = if total > cap {
-            usize::from(body_rows.saturating_sub(1).min(max_chips))
-        } else {
-            cap
+        mut visit: impl FnMut(usize, u16, &CalendarEvent<'a>),
+    ) -> [usize; 31] {
+        debug_assert!(days <= 31);
+        let mut totals = [0usize; 31];
+        let body = cell_h.saturating_sub(1);
+        if self.events.is_empty() || body == 0 || days == 0 {
+            return totals;
+        }
+        let limit = days as i64;
+        let bounds = |e: &CalendarEvent<'_>| {
+            let start = e.day().saturating_sub(first).clamp(0, limit) as usize;
+            let end = e
+                .end_day()
+                .saturating_sub(first)
+                .saturating_add(1)
+                .clamp(0, limit) as usize;
+            (start, end)
         };
-        let spanning = events.clone().filter(|e| e.multi_day() || e.all_day());
-        let single = events.filter(|e| !e.multi_day() && !e.all_day());
-        (
-            spanning.chain(single).take(visible),
-            total.saturating_sub(visible),
-        )
+        let mut starts = [0usize; 32];
+        let mut ends = [0usize; 32];
+        for event in self.events {
+            let (start, end) = bounds(event);
+            starts[start] += 1;
+            ends[end] += 1;
+        }
+        let cap = self.max_chips_for(cell_h).min(body);
+        let mut visible = [0u16; 31];
+        let mut open = 0u32;
+        let mut total = 0;
+        for day in 0..days {
+            total = total + starts[day] - ends[day];
+            let rows = if total > usize::from(cap) {
+                cap.min(body - 1)
+            } else {
+                total as u16
+            };
+            totals[day] = total - usize::from(rows);
+            visible[day] = rows;
+            if rows != 0 {
+                open |= 1 << day;
+            }
+        }
+        let mut next = [0u16; 31];
+        // Each pass preserves the input order within its priority group.
+        for bars in [true, false] {
+            for event in self.events {
+                if open == 0 {
+                    return totals;
+                }
+                if (event.multi_day() || event.all_day()) != bars {
+                    continue;
+                }
+                let (start, end) = bounds(event);
+                let mut mask = open & ((1u32 << end) - (1u32 << start));
+                while mask != 0 {
+                    let day = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    visit(day, next[day], event);
+                    next[day] += 1;
+                    if next[day] == visible[day] {
+                        open &= !(1 << day);
+                    }
+                }
+            }
+        }
+        totals
     }
 
     /// Chips per cell before the "+N more" footer: the caller's
@@ -493,14 +544,7 @@ impl Geometry {
 
 /// Writes `text` left-to-right from `x0` on row `y`, clipped at `right`.
 fn put(buf: &mut Buffer, text: &str, style: Style, x0: u16, y: u16, right: u16) {
-    let mut x = x0;
-    for ch in text.chars() {
-        if x >= right {
-            break;
-        }
-        buf.set_cell(Position::new(x, y), ch, style);
-        x = x.saturating_add(1);
-    }
+    buf.set_str_clipped(Position::new(x0, y), right.saturating_sub(x0), text, style);
 }
 
 /// Tints `style` with `color` as a foreground unless the event left it
@@ -558,12 +602,8 @@ impl Widget for MonthView<'_> {
             buf.paint_region(Rect::new(rx, geo.grid_top, 1, geo.grid_h), '│', grid);
         }
 
-        // Each day cell drawn from the one source of truth, `cell_chips`: the
-        // day number (today accented, selection patched last so it wins), then
-        // every visible event on its own row — a multi-day/all-day event as a
-        // full-cell-width bar segment (contiguous covered cells abut into one
-        // continuous bar), a single-day event as a tinted chip — then the
-        // "+N more" footer on the cell's last body row.
+        let mut cells = [Position::new(0, 0); 31];
+        let mut days = 0;
         for dom in 1..=day_count {
             let (week, col) = MonthView::cell_of(dom, col_of_first);
             if week >= geo.weeks {
@@ -615,64 +655,59 @@ impl Widget for MonthView<'_> {
                 );
             }
 
-            // The visible rows for this cell (spanning-first, then single,
-            // truncated to the row budget) and the hidden overflow count —
-            // the identical resolution `event_at` reads.
-            let Some(axis_day) = self.first_day.checked_add(i64::from(dom) - 1) else {
+            if self.first_day.checked_add(i64::from(dom) - 1).is_none() {
                 continue;
-            };
-            let (rows, hidden) = self.cell_chips(axis_day, geo.cell_h);
-
-            let chip_top = cell_y.saturating_add(1);
-            for (r, e) in rows.enumerate() {
-                let y = chip_top.saturating_add(r as u16);
-                if y >= bottom || y >= cell_y + geo.cell_h {
-                    break;
-                }
-                if e.multi_day() || e.all_day() {
-                    // A bar segment: a solid colour fill with a contrast
-                    // label (so a spanning event reads as an actual bar, not
-                    // faint tinted text), then the title; contiguous covered
-                    // cells abut into one continuous bar. `Reset` keeps the
-                    // cell's own colours.
-                    let st = if e.color() == Color::Reset {
-                        base
-                    } else {
-                        base.bg(e.color()).fg(crate::event::readable_fg(e.color()))
-                    };
-                    buf.paint_region(Rect::new(cell_x, y, cell_right - cell_x, 1), ' ', st);
-                    put(buf, e.title(), st, cell_x, y, cell_right);
-                } else {
-                    // A chip: a leading 12h time marker then the title.
-                    let st = tint(grid, e.color());
-                    crate::event::paint_line(
-                        buf,
-                        cell_x,
-                        y,
-                        cell_right,
-                        [
-                            (crate::event::clock_12h(e.start_min()).as_str(), st),
-                            (" ", st),
-                            (e.title(), st),
-                        ],
-                    );
-                }
             }
-
-            // "+N more" footer when the cell could not show every event. It
-            // sits on the cell's last body row, which `cell_chips` left free.
-            if hidden > 0 {
-                let foot_y = cell_y + geo.cell_h.saturating_sub(1);
-                if foot_y < bottom && foot_y > cell_y {
-                    put(
-                        buf,
-                        &rstui_core::format_inline!("+{hidden}"),
-                        grid,
-                        cell_x,
-                        foot_y,
-                        cell_right,
-                    );
+            cells[days] = Position::new(cell_x, cell_y);
+            days += 1;
+        }
+        let hidden = self.visit_chips(self.first_day, days, geo.cell_h, |day, row, e| {
+            let Position {
+                x: cell_x,
+                y: cell_y,
+            } = cells[day];
+            let cell_right = cell_x + geo.cell_w;
+            let y = cell_y + 1 + row;
+            if e.multi_day() || e.all_day() {
+                // A bar segment: a solid colour fill with a contrast
+                // label (so a spanning event reads as an actual bar, not
+                // faint tinted text), then the title; contiguous covered
+                // cells abut into one continuous bar. `Reset` keeps the
+                // cell's own colours.
+                let st = if e.color() == Color::Reset {
+                    base
+                } else {
+                    base.bg(e.color()).fg(crate::event::readable_fg(e.color()))
+                };
+                let next = buf.set_str_clipped(Position::new(cell_x, y), geo.cell_w, e.title(), st);
+                if next.x < cell_right {
+                    buf.paint_region(Rect::new(next.x, y, cell_right - next.x, 1), ' ', st);
                 }
+            } else {
+                // A chip: a leading 12h time marker then the title.
+                let st = tint(grid, e.color());
+                buf.set_runs(
+                    Position::new(cell_x, y),
+                    geo.cell_w,
+                    0,
+                    [
+                        (crate::event::clock_12h(e.start_min()).as_str(), st),
+                        (" ", st),
+                        (e.title(), st),
+                    ],
+                );
+            }
+        });
+        for (position, hidden) in cells[..days].iter().zip(hidden) {
+            if hidden > 0 {
+                put(
+                    buf,
+                    &rstui_core::format_inline!("+{hidden}"),
+                    grid,
+                    position.x,
+                    position.y + geo.cell_h - 1,
+                    position.x + geo.cell_w,
+                );
             }
         }
     }
@@ -868,6 +903,66 @@ mod tests {
         assert_eq!(buf.get(Position::new(25, 3)).unwrap().bg, Color::Blue);
         assert_eq!(buf.get(Position::new(30, 3)).unwrap().bg, Color::Blue);
         assert_eq!(buf.get(Position::new(34, 3)).unwrap().bg, Color::Blue);
+    }
+
+    #[test]
+    fn batched_layout_matches_independent_day_scans_and_hits() {
+        for first in [i64::MIN, -10, 0, 47, i64::MAX - 18, i64::MAX] {
+            let events: Vec<_> = (0..256u64)
+                .map(|n| {
+                    let day = first.saturating_add(((n * 17) % 67) as i64 - 18);
+                    CalendarEvent::new(n, "event")
+                        .with_day(day)
+                        .with_end_day(day.saturating_add(if n % 4 == 0 {
+                            (n % 43) as i64
+                        } else {
+                            0
+                        }))
+                        .with_all_day(n % 7 == 0)
+                })
+                .collect();
+            for height in [1, 2, 3, 6, 19, 60] {
+                for cap in [0, 1, 4, 17, u16::MAX] {
+                    let view = MonthView::new(2026, 5, 31, 5)
+                        .first_day(first)
+                        .events(&events)
+                        .max_chips(cap);
+                    let mut actual = [const { Vec::new() }; 31];
+                    let area = Rect::new(4, 2, 105, 2 + 6 * height);
+                    let days = (0..31)
+                        .take_while(|&d| first.checked_add(d).is_some())
+                        .count();
+                    let more = view.visit_chips(first, days, height, |day, row, e| {
+                        assert_eq!(actual[day].len(), usize::from(row));
+                        actual[day].push(e.id());
+                    });
+                    for day in 0..days {
+                        let axis = first + day as i64;
+                        let mut expected: Vec<_> =
+                            events.iter().filter(|e| e.covers_day(axis)).collect();
+                        expected.sort_by_key(|e| !e.multi_day() && !e.all_day());
+                        let mut count = expected.len().min(usize::from(cap.max(1).min(height - 1)));
+                        if count < expected.len() && count == usize::from(height - 1) {
+                            count = count.saturating_sub(1);
+                        }
+                        if height > 1 {
+                            assert_eq!(more[day], expected.len() - count);
+                        }
+                        expected.truncate(count);
+                        let ids: Vec<_> = expected.iter().map(|e| e.id()).collect();
+                        assert_eq!(actual[day], ids);
+                        let cell = view.cell_rect(area, day as u32 + 1);
+                        for row in 0..height - 1 {
+                            let pos = Position::new(cell.x, cell.y + row + 1);
+                            assert_eq!(
+                                view.event_at(area, pos),
+                                ids.get(usize::from(row)).copied()
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -442,6 +442,19 @@ while packing events. A tree of lane end times finds the first available lane
 in logarithmic time. The [parity tests](../crates/rstui-widgets/tests/calendar_layout.rs)
 check that the assigned lanes match a simple linear scan.
 
+A follow-up run on the same Mac used `38db6f1` and the expanded calendar
+driver for both builds. The month view counts range boundaries and skips
+days that have filled their chip rows. Clocks write the digits directly
+into a seven-byte label. The trip test uses 2,048 overlapping events of
+one to eight days. The booking test uses 512 meetings with long titles.
+
+| Calendar | Before | After | Fewer instructions |
+|---|---:|---:|---:|
+| Month with bookings | 2,053,018 | 589,629 | 71.3% |
+| Month with trips | 3,423,309 | 655,792 | 80.8% |
+| Day with 1,024 overlaps | 1,674,635 | 1,185,180 | 29.2% |
+| Month with five events | 180,758 | 171,757 | 5.0% |
+
 ### Virtual table instructions on a full screen
 
 ```sh
