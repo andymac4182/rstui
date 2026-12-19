@@ -81,7 +81,13 @@ fn vhs_available() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-const WIDGET_PACKAGES: &[&str] = &["rstui-widgets", "rstui-keymap", "rstui-code", "rstui-ai"];
+const WIDGET_PACKAGES: &[&str] = &[
+    "rstui-widgets",
+    "rstui-keymap",
+    "rstui-code",
+    "rstui-ai",
+    "rstui-devtools",
+];
 
 fn build_widgets(root: &Path) -> bool {
     let mut args = vec!["build", "--examples"];
@@ -198,12 +204,17 @@ fn record_widgets(root: &Path, only: Option<&str>, built: bool) -> bool {
     for (i, stem) in stems.iter().enumerate() {
         println!("xtask record: widget [{}/{total}] {stem}", i + 1);
         let tape = gen_dir.join(format!("{stem}.tape"));
+        let args = if *stem == "devtools_demo" {
+            " --summary"
+        } else {
+            ""
+        };
         let body = format!(
             "Output docs/widgets/media/{stem}.gif\n\
              Source vhs/common.tape\n\
              Set TypingSpeed 1ms\n\
              Hide\n\
-             Type \"target/debug/examples/{stem}\"\n\
+             Type \"target/debug/examples/{stem}{args}\"\n\
              Enter\n\
              Sleep 1200ms\n\
              Show\n\

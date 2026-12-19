@@ -197,3 +197,41 @@ the level, timestamp, target and message. Each text field can borrow
 a string or use `format_inline!` for computed labels.
 
 **Demo:** `cargo run -p rstui-widgets --example log_stream_demo`
+
+---
+
+## DevTools
+
+![DevTools demo](media/devtools_demo.gif)
+
+Show frame, allocation, event and lifecycle measurements in a fixed dashboard. [Capture live data](../devtools.md) through a runtime observer.
+
+- **Companion types** `PerfMeter`, `PerfSession`, `DevToolsAdapter`, `Phase`.
+- **State model** The observer records batches in a caller-owned ring. The view borrows the meter and the selected tab.
+
+```rust
+DevTools::new(&meter).tab(usize).style(Style).block(Block)
+meter.with_session(|s| s.phase(Phase::Total).p99)
+```
+
+**Demo** `cargo run -p rstui-devtools --example devtools_demo`
+
+---
+
+## Inspector
+
+![Inspector demo](media/inspector_demo.gif)
+
+Select a frame or diagnostic and inspect its fields in a resizable pane. [Add a panel and run the interactive example](../devtools.md#interactive-inspector).
+
+- **Companion types** `InspectorState`, `InspectorSettings`, `InspectorPanel`, `InspectorAction`, `EventLog`, `Diagnostic`.
+- **State model** Borrow active collections and resolve stable IDs when handling input. The widget requests only visible rows and the selected record’s fields.
+
+```rust
+Inspector::new(panels, &state).paused(bool).status(&str)
+.hit_test(area, position) -> Option<InspectorHit>
+.selection() -> Option<InspectorSelection>
+state.handle(panels, area, &event) -> InspectorAction
+```
+
+**Demo** `cargo run -p rstui-devtools --example inspector_demo`

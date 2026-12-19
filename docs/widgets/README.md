@@ -7,7 +7,7 @@ is total (degenerate input clips or no-ops, never panics). The crate is the
 worked reference for building your own widget crate
 ([ADR 0002](../adr/0002-widget-crate-boundary.md)).
 
-- Run `cargo run -p rstui-widgets --example <name>` for a widget demo. Shortcut demos use `-p rstui-keymap`. Agent demos use `-p rstui-ai`.
+- Run `cargo run -p rstui-widgets --example <name>` for a widget demo. Shortcut demos use `-p rstui-keymap`. Agent demos use `-p rstui-ai`. Inspector and profiler demos use `-p rstui-devtools`.
 - Every widget has a recorded GIF under [`media/`](media/) (regenerate with
   `cargo xtask record`, see [Recording](../recording.md)).
 - The `gallery` composes widgets in one Elm-loop app.
@@ -46,7 +46,7 @@ caller-owned state it projects — this is the part that matters most), the
 | **Calendar app** | MonthView, WeekView, DayView, AgendaView, YearView, TimePicker, EventCard, EventEditor, DateNavigator | [calendar-app.md](calendar-app.md) |
 | **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination, PageControls, RouteOutlet | [navigation-and-layout.md](navigation-and-layout.md) |
 | **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed, ShortcutPreferences | [overlays-and-control.md](overlays-and-control.md) |
-| **Observability** | LineChart, Heatmap, Histogram, StatPanel, FlameGraph, TraceWaterfall, LogStream | [observability.md](observability.md) |
+| **Observability** | LineChart, Heatmap, Histogram, StatPanel, FlameGraph, TraceWaterfall, LogStream, DevTools, Inspector | [observability.md](observability.md) |
 | **Charts & visualization** | Canvas, ScatterPlot, PieChart, RadarChart, BoxPlot, ViolinChart, Candlestick, Waterfall, Funnel, BulletChart, Treemap, Sankey, Gantt, CalendarHeatmap, StackedBarChart, Plot, PlotLegend, WaffleChart, PolarPlot | [charts.md](charts.md) |
 | **Agent controls** | RunStatus, MediaCard, AgentTree, PendingActions | [agent-controls.md](agent-controls.md) |
 
@@ -84,6 +84,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [DatePicker](forms-and-data.md#datepicker) | forms/data | `date_picker_demo` |
 | [DayView](calendar-app.md#dayview) | calendar | `day_view_demo` |
 | [DescriptionList](forms-and-data.md#descriptionlist) | forms/data | `description_list_demo` |
+| [DevTools](observability.md#devtools) | observability | `devtools_demo` |
 | [Diff](code.md#diff) | code | `diff_demo` |
 | [Divider](forms-and-data.md#divider) | forms/data | `divider_demo` |
 | [DocumentOutline](rich-rendering.md#documentoutline) | rich | `document_outline_demo` |
@@ -111,6 +112,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [HelpOverlay](overlays-and-control.md#helpoverlay) | overlays | `help_overlay_demo` |
 | [Histogram](observability.md#histogram) | observability | `histogram_demo` |
 | [Input](core-set.md#input) | core | `input_demo` |
+| [Inspector](observability.md#inspector) | observability | `inspector_demo` |
 | [JsonCanvas](rich-rendering.md#jsoncanvas) | rich | `json_canvas_demo` |
 | [Kbd](overlays-and-control.md#kbd) | overlays | `kbd_demo` |
 | [KeymapView](overlays-and-control.md#keymapview) | overlays | `keymap_view_demo` |

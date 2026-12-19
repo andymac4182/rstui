@@ -47,6 +47,7 @@ rstui-core,String,0
 rstui-core,Terminal::draw,0
 rstui-core,Text,0
 rstui-devtools,DevTools,0
+rstui-devtools,Inspector,0
 rstui-keymap,&ShortcutPreferences,0
 rstui-keymap,&ShortcutRecorder,0
 rstui-kitchen-sink,NodeView,0

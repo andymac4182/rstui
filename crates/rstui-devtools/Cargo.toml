@@ -41,3 +41,8 @@ needless_pass_by_value = "warn"
 rstui-core = { path = "../rstui-core" }
 rstui-widgets = { path = "../rstui-widgets" }
 rstui-runtime = { path = "../rstui-runtime" }
+
+[dev-dependencies]
+rstui-crossterm = { path = "../rstui-crossterm" }
+rstui-data = { path = "../rstui-data" }
+tempfile = "3.27"

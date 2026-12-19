@@ -30,7 +30,7 @@ scripts/record-demos.sh [all|widgets|gallery|kitchen-sink|e2e] [--check]
 
 | Target | What it produces |
 |--------|------------------|
-| `widgets` | one GIF per widget demo, including `rstui-keymap`, `rstui-code` and `rstui-ai` → `docs/widgets/media/<name>.gif` |
+| `widgets` | one GIF per widget demo, including `rstui-keymap`, `rstui-code`, `rstui-ai` and `rstui-devtools` → `docs/widgets/media/<name>.gif` |
 | `gallery` | the flagship hero GIF → `docs/widgets/media/gallery.gif` |
 | `kitchen-sink` | the showcase at ~80×24 / ~120×40 / ~160×50 / ~200×60 → `docs/media/` |
 | `e2e` | drives the kitchen sink, chat and terminal fixtures, captures terminal text |

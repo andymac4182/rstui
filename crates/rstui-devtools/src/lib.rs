@@ -9,6 +9,8 @@
 //!
 //! # What it gives you
 //!
+//! - [`Inspector`] projects borrowed [`InspectorPanel`]s including live
+//!   frames, a filtered [`EventLog`] and application-defined panels.
 //! - [`alloc::CountingAllocator`] — a `#[global_allocator]`-installable
 //!   shim over the system allocator that counts every allocation,
 //!   deallocation, and live/peak byte with atomics. One line in your
@@ -61,10 +63,16 @@
 //! except that single line.
 
 pub mod alloc;
+pub mod inspector;
 mod observer;
 pub mod overlay;
 mod session;
 
+pub use inspector::{
+    Diagnostic, EventLog, Inspector, InspectorAction, InspectorFields, InspectorHit,
+    InspectorLayout, InspectorPanel, InspectorRow, InspectorSelection, InspectorSettings,
+    InspectorState, InvalidSettings, SourceLocation,
+};
 pub use observer::{DevToolsAdapter, PerfMeter};
 pub use overlay::DevTools;
 pub use session::{Aggregate, FrameSample, PerfSession, Phase, WindowTotals};

@@ -66,7 +66,11 @@ fn main() {
         meter.record(f);
     }
 
-    let mut terminal = Terminal::new(TestBackend::new(96, 26)).expect("TestBackend is infallible");
+    // The widget gallery fits one pane in its recording window.
+    let summary = std::env::args().any(|s| s == "--summary");
+    let size = if summary { (86, 20) } else { (96, 26) };
+    let mut terminal =
+        Terminal::new(TestBackend::new(size.0, size.1)).expect("TestBackend is infallible");
 
     // One tab per browser-style pane: Performance / Memory / Events /
     // Inspect. An app keeps the index in its model and renders the active
@@ -82,7 +86,11 @@ fn main() {
             })
             .expect("draw is infallible on TestBackend");
         let out = terminal.backend().to_string();
-        println!("=== {name} ===\n{out}");
+        if !summary {
+            println!("=== {name} ===\n{out}");
+        } else if tab == 0 {
+            print!("{out}");
+        }
 
         // The tab bar lists every pane; the active pane shows its
         // signature content. Deterministic — the metrics above are fixed.
@@ -116,5 +124,7 @@ fn main() {
         "Events tab must show the worst coalesced burst (96) + the RT-01 line:\n{events}"
     );
 
-    println!("devtools_demo: all four tabs render their signature content.");
+    if !summary {
+        println!("devtools_demo: all four tabs render their signature content.");
+    }
 }

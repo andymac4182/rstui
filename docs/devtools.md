@@ -21,6 +21,84 @@ renders all four tabs over a deterministic `TestBackend` (it doubles as a
 snapshot smoke test). The kitchen sink wires the *live* overlay behind
 `F12`.
 
+## Interactive inspector
+
+Run the [interactive example](../crates/rstui-devtools/examples/inspect.rs)
+in a terminal. The optional file stores the selected tab, split percentage,
+orientation and whether details are shown. Omit it for an in-memory session.
+The example reads preferences on startup and saves edits after the terminal
+has been restored. `Persisted<String>` reports a conflict if a second process
+changed the file. The event log, filters and recording state stay in memory.
+
+```sh
+cargo run --release -p rstui-devtools --example inspect -- layout.json
+```
+
+**Events** shows a simulated feed of 100 diagnostics per tick, with a
+20 ms tick interval. **Frames** shows live batches from the runtime
+observer. Each row has a stable ID. Press Enter to pin the current
+arrival and End to return to live updates. A filtered or expired selection
+has no active target, so opening a source cannot accidentally use a new
+record at the same screen position.
+
+| Input | Result |
+|---|---|
+| Left, Right, Tab, Shift+Tab or tab click | Switch panels |
+| Up, Down, Page Up, Page Down, Home, End or wheel | Move selection or scroll focused details |
+| Row click or Enter | Select a specific record |
+| `d` or click in fields | Focus details, then use `d` to return |
+| `s`, `a`, `v` | Switch orientation, restore automatic sizing or toggle details |
+| Drag divider, `+`, `-` | Resize the list |
+| Space, `c` | Pause both histories or clear only the active one |
+| `/`, type, Enter or Escape | Apply or cancel an event filter |
+| `l` | Cycle the minimum event level |
+| `o` or source click | Show a caller-supplied source location |
+| `q` or Escape | Exit when outside the filter |
+
+### Add a panel
+
+A panel borrows the model. The inspector asks for one summary per visible
+row and fields for the selected row. Titles come from a window of up to
+256 neighboring tabs. `format_args!` writes into clipped rows without
+allocating a string. Fetch a new snapshot in each update and view. Keep
+panels in a stable order and give mutable datasets a stable `key` and
+corresponding `locate`. The default mapping uses the row index.
+
+```rust,ignore
+use rstui_devtools::{InspectorPanel, InspectorRow, InspectorFields};
+struct Workers<'a>(&'a [(&'a str, usize)]);
+
+impl InspectorPanel for Workers<'_> {
+    fn title(&self) -> &str { "Workers" }
+    fn len(&self) -> usize { self.0.len() }
+    fn row(&self, i: usize, row: &mut InspectorRow<'_>) {
+        let (name, queued) = self.0[i];
+        row.write(format_args!("{name}  {queued} queued"));
+    }
+    fn details(&self, i: usize, fields: &mut InspectorFields<'_>) {
+        fields.field("Worker", self.0[i].0);
+        fields.field("Queued", self.0[i].1);
+    }
+}
+```
+
+Build the same borrowed slice during input and drawing. Use
+`state.handle(panels, area, &event)` in the reducer and
+`Inspector::new(panels, &state)` as the widget. `Inspector::hit_test`
+and `Inspector::visible` expose the geometry for a custom input scheme.
+After the snapshot borrow ends, handle `InspectorAction` requests in
+the application. The widget has no file, editor or clipboard access.
+`Diagnostic::here()` captures a source path only on explicit opt-in.
+
+`EventLog::with_capacity(n)` reserves storage for events and their filtered
+indices. A new record checks only its own target and name. Filter changes
+scan retained metadata once, independent of draws. Search ignores ASCII
+case. A zero capacity disables recording. The log keeps static labels,
+optional IDs, elapsed times, durations and source locations. Choose labels
+that are safe to display. The [stress check](../scripts/components/inspector_actions.rs)
+cycles a 100,000-record ring through 100,000 additional writes, filter
+changes, navigation, hit tests and 1,000 redraws.
+
 ## The three pieces
 
 ### 1. Allocation tracking — one line

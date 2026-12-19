@@ -183,7 +183,8 @@ fn main() {
                                 ("../rstui-data/tests/delta.rs", "delta"),
                                 ("../rstui-jsonui/tests/standard.rs", "standard"),
                                 ("../rstui-ai/tests/ag_ui.rs", "ag_ui"),
-                                ("../rstui/src/json_form", "json_form")]:
+                                ("../rstui/src/json_form", "json_form"),
+                                ("../rstui-devtools/src/inspector", "inspector_actions")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")
