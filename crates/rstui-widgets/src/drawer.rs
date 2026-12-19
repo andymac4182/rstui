@@ -245,24 +245,9 @@ impl Widget for Drawer<'_> {
             return;
         }
 
-        // The optional dim backdrop over the whole overlay. `set_style` only
-        // patches, so the background glyphs stay (dimmed); default-empty is a
-        // no-op (Modal's scrim, edge-anchored).
-        buf.set_style(area, self.backdrop_style);
-
         let panel = self.panel(area);
-        if panel.is_empty() {
-            return;
-        }
-
-        // Opaque: take exclusive ownership of the cells (the Modal
-        // `clear_region` affordance — modal.rs:24-38), colour the box, then
-        // draw the optional frame; the caller draws content into `inner`.
-        buf.clear_region(panel);
-        buf.set_style(panel, self.style);
-        if let Some(block) = self.block {
-            block.render(panel, buf);
-        }
+        buf.set_style_around(area, panel, self.backdrop_style);
+        Block::opaque_panel(panel, buf, self.style, self.block.as_ref());
     }
 }
 

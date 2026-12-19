@@ -222,7 +222,21 @@ impl<A: App> Harness<A> {
     /// the snapshot to assert against.
     #[must_use]
     pub fn snapshot(&self) -> String {
-        format!("{}", self.terminal.backend())
+        let mut out = String::new();
+        self.snapshot_into(&mut out);
+        out
+    }
+
+    /// Replace a caller's string with the current screen, reusing storage
+    /// across frames. For arbitrary Unicode, four bytes per cell plus one
+    /// byte per row suffices even on the first call.
+    pub fn snapshot_into(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        let backend = self.backend();
+        let size = backend.buffer().area();
+        out.clear();
+        out.reserve(size.area() as usize + usize::from(size.height));
+        write!(out, "{backend}").expect("writing a String cannot fail");
     }
 
     /// Processes a command and every message it cascades into, in order, until
@@ -351,6 +365,20 @@ mod tests {
         assert_eq!(harness.app().value, 0);
         assert_eq!(harness.snapshot(), "n=0   \n");
         assert!(harness.is_running());
+    }
+
+    #[test]
+    fn snapshot_into_reuses_the_supplied_string_after_updates() {
+        let mut harness = Harness::new(Counter::default(), 400, 120);
+        let mut text = String::with_capacity(400 * 120 * 4 + 120);
+        text.push_str("replace");
+        let allocation = text.as_ptr();
+        for _ in 0..4 {
+            harness.handle(Event::from(KeyEvent::char('+')));
+            harness.snapshot_into(&mut text);
+            assert_eq!(text, harness.snapshot());
+            assert_eq!(text.as_ptr(), allocation);
+        }
     }
 
     #[test]

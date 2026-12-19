@@ -236,6 +236,33 @@ The same change reduced 400×120 headless Markdown from 1,342,313 to
 469,060, busy-room chat from 902,438 to 610,286 and split chat from
 807,753 to 544,467. These include the faster in-memory presentation.
 
+### Opaque panels and screen snapshots
+
+The same `--draw` command also measures a drawer covering 35% of the screen
+and a modal 60% as wide and 70% as high as the screen. Both dim a framed
+workspace and draw the changing label and marker. The snapshot case formats
+a mixed UTF-8 screen into a reused string. These are median instructions
+per operation over five runs of 1,000 iterations at 400×120 on the M1 Pro,
+using the same benchmark with and without the changes to `addc19b`.
+
+| Workload | Before | After | Reduction |
+|---|---:|---:|---:|
+| Drawer, memory | 1,312,029 | 621,404 | 52.6% |
+| Modal, memory | 1,091,067 | 542,146 | 50.3% |
+| Drawer, ANSI sink | 2,950,104 | 1,030,299 | 65.1% |
+| Modal, ANSI sink | 2,730,061 | 1,106,822 | 59.5% |
+| Format a snapshot | 1,959,933 | 590,691 | 69.9% |
+
+`Buffer::set_style_around` skips the area hidden by the opaque panel.
+The frame tracks the panel's rectangle and fill separately from the
+backdrop. A mismatch makes the diff scan the full screen. A
+[reference test](../crates/rstui-core/src/buffer/damage.rs) checks both
+streamed and memory output against a full comparison as the panels change.
+
+`Harness::snapshot_into(&mut text)` reuses the caller's string. Allow four
+bytes per cell and one newline per row to avoid growth for arbitrary Unicode.
+The display formatter writes complete UTF-8 chunks in a fixed stack buffer.
+
 ### Chart instructions on a full screen
 
 ```sh

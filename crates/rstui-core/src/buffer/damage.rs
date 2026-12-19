@@ -1,5 +1,8 @@
 //! Conservative coverage of cells that may differ from the base fill in a terminal frame.
-//! A clear bit is proof that a tile hasn't been written since reset or a uniform fill. A set
+//! One opaque panel may use a second fill. Outside the marked tiles the
+//! base and optional panel describe every cell exactly. Only equal fill
+//! descriptions permit skipping cells in successive frames.
+//! A clear bit means that a tile still matches these fills. A set
 //! bit makes no promise at all. Compare the union of both frames to include
 //! erasures. Never use this metadata to infer equality for moved rows.
 
@@ -18,6 +21,7 @@ const DENSE: u8 = DISABLED - 1;
 pub(super) struct Damage {
     rows: [u32; ROWS],
     base: Cell,
+    panel: Option<(Rect, Cell)>,
     x: u8,
     y: u8,
 }
@@ -26,6 +30,7 @@ impl Damage {
     pub(super) const OFF: Self = Self {
         rows: [0; ROWS],
         base: Cell::EMPTY,
+        panel: None,
         x: DISABLED,
         y: DISABLED,
     };
@@ -39,6 +44,7 @@ impl Damage {
         Self {
             rows: [0; ROWS],
             base: Cell::EMPTY,
+            panel: None,
             x: x.saturating_sub(5) as u8,
             y: y.saturating_sub(4) as u8,
         }
@@ -61,13 +67,47 @@ impl Damage {
         }
     }
     pub(super) fn uniform(&self) -> Option<Cell> {
-        (self.enabled() && self.rows == [0; ROWS]).then_some(self.base)
+        (self.enabled() && self.panel.is_none() && self.rows == [0; ROWS]).then_some(self.base)
     }
     pub(super) fn clear_spans(self, area: Rect) -> Option<Spans> {
-        if self.base == Cell::EMPTY {
+        if self.base == Cell::EMPTY && self.panel.is_none() {
             self.ranges(&self, area, 5)
         } else {
             None
+        }
+    }
+
+    // A full-screen backdrop transforms every unmarked cell the same
+    // way except for this panel. Keep all marks, even inside the panel.
+    pub(super) fn backdrop(&self, panel: Rect, style: crate::Style) -> Option<Self> {
+        if !self.enabled() {
+            return None;
+        }
+        let mut next = *self;
+        let inner = match self.panel {
+            None => self.base,
+            Some((r, cell)) if r == panel => cell,
+            _ => return None,
+        };
+        next.base.apply_style(style);
+        next.panel = (next.base != inner).then_some((panel, inner));
+        Some(next)
+    }
+
+    // Keep large fills as a rectangle instead of marking many tiles.
+    // A different second panel uses the ordinary conservative path.
+    pub(super) fn fill(&mut self, area: Rect, clip: Rect, cell: Cell) {
+        if !self.enabled() {
+            return;
+        }
+        let track = match self.panel {
+            Some((rect, _)) => rect == clip,
+            None => clip.area() >= area.area() / 8,
+        };
+        if track {
+            self.panel = (cell != self.base).then_some((clip, cell));
+        } else {
+            self.mark(area, clip);
         }
     }
 
@@ -114,7 +154,12 @@ impl Damage {
     // Dense frames cost less as a single contiguous span. Returning None
     // always selects the full scan, including mixed tracked/untracked pairs.
     pub(super) fn ranges(mut self, old: &Self, area: Rect, threshold: u32) -> Option<Spans> {
-        if !self.enabled() || !old.enabled() || area.is_empty() || self.base != old.base {
+        if !self.enabled()
+            || !old.enabled()
+            || area.is_empty()
+            || self.base != old.base
+            || self.panel != old.panel
+        {
             return None;
         }
         debug_assert_eq!((self.x, self.y), (old.x, old.y));
@@ -289,6 +334,61 @@ mod tests {
         verify_pair(&old, &frame);
         old.resize(Rect::new(0, 0, 40, 90));
         verify_pair(&old, &Buffer::frame(old.area()));
+    }
+
+    #[test]
+    fn repeated_overlays_match_cell_diffs_when_moved_restyled_nested_or_removed() {
+        let area = Rect::new(17, 3, 400, 120);
+        let mut previous = Buffer::frame(area);
+        let mut next = Buffer::frame(area);
+        let mut identical_layout = 0;
+        let mut sparse = 0;
+        for i in 0..96 {
+            next.reset();
+            let mut untracked = Buffer::empty(area);
+            let panel = Rect::new(30 + ((i / 4) % 4) * 12, 5, 152, 113);
+            let fill = Cell {
+                fg: if i % 12 < 6 {
+                    Color::Cyan
+                } else {
+                    Color::Yellow
+                },
+                ..Cell::new('é')
+            };
+            let shade = if i % 16 < 8 {
+                Style::new().fg(Color::DarkGray)
+            } else {
+                Style::new().add_modifier(Modifier::DIM)
+            };
+            for frame in [&mut next, &mut untracked] {
+                frame.set_cell(Position::new(28 + i % 20, 40), 'a', Style::new());
+                if i % 13 != 0 {
+                    if i % 8 != 0 {
+                        frame.set_style_around(area, panel, shade);
+                    }
+                    if i % 15 != 1 {
+                        frame.fill_region(panel, fill);
+                    }
+                    if i % 7 == 3 {
+                        frame.fill_region(Rect::new(50, 10, 167, 47), Cell::new('f'));
+                    }
+                    if i % 5 == 0 {
+                        frame.set_style_around(area, Rect::new(12, 8, 41, 112), shade);
+                    }
+                    frame.set_cell(Position::new(41 + i, 84), 'x', Style::new());
+                }
+            }
+            assert_eq!(next, untracked);
+            if previous.damage.panel == next.damage.panel && next.damage.panel.is_some() {
+                identical_layout += 1;
+                if next.damage.ranges(&previous.damage, area, 2).is_some() {
+                    sparse += 1;
+                }
+            }
+            verify_pair(&previous, &next);
+            std::mem::swap(&mut previous, &mut next);
+        }
+        assert!(identical_layout > 0 && sparse > 0);
     }
 
     #[test]

@@ -126,7 +126,8 @@ def main():
                          ("bullet", "vertical", "pie", "donut", "sankey")]
         if args.draw:
             workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
-                         for pattern in ("field", "frame", "dense")]
+                         for pattern in ("field", "frame", "dense", "drawer", "modal")]
+            workloads.append(("draw_cpu", ["snapshot"]))
         for name, flags in workloads:
             label = " ".join(flags if args.charts or args.draw or args.calendar or args.tables or args.plots else [name, *flags[1:]])
             if args.telemetry:

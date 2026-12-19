@@ -1,6 +1,7 @@
 // Verify whole operations too, including construction and changing inputs.
 // Keep these counts independent of the per-implementation allocation CSV.
 fn steady() {
+    check_snapshot();
     use rstui_core::{Buffer, Cell, Color, Rect, Style, Widget};
     use rstui_widgets::canvas::{Marker, Points};
     use rstui_widgets::{Canvas, JsonCanvas, Markdown, Mermaid, RenderCache, Structurizr};
@@ -95,4 +96,34 @@ fn steady() {
             assert_eq!(actual.cells(), expected.cells());
         }
     }
+}
+
+fn check_snapshot() {
+    use rstui_core::{Color, Constraint, Style, Terminal, TestBackend};
+    use rstui_widgets::{Block, Drawer};
+    use std::fmt::Write as _;
+    let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    let mut output = String::with_capacity((400 * 4 + 1) * 120);
+    let mut draw = |width| {
+        terminal.draw(|frame| {
+            let area = frame.area();
+            frame.render_widget(Block::bordered().title_str("🦀 Stats"), area);
+            frame.render_widget(
+                Drawer::new().open(true).size(Constraint::Length(width))
+                    .style(Style::new().bg(Color::Blue))
+                    .backdrop_style(Style::new().fg(Color::DarkGray))
+                    .block(Block::bordered().title_str("λ Settings")),
+                area,
+            );
+        }).unwrap();
+        output.clear();
+        write!(&mut output, "{}", terminal.backend()).unwrap();
+        std::hint::black_box(&output);
+    };
+    draw(30);
+    let start = snapshot();
+    for width in 1..=400 {
+        draw(width);
+    }
+    check_allocations(start, "sliding drawer and UTF-8 snapshot");
 }

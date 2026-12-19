@@ -437,33 +437,99 @@ impl Buffer {
         let rows = self.cells[start..]
             .chunks_exact_mut(stride)
             .take(usize::from(clipped.height));
-        // A background fill is common for full-screen panels. Leave
-        // foreground, glyph and modifier data untouched in that case.
+        // Avoid reading unchanged colors and attributes on common
+        // full-row patches, including the foreground of a dim backdrop.
+        let plain = style.add_modifier.is_empty() && style.sub_modifier.is_empty();
         for row in rows {
             let cells = &mut row[x..x + usize::from(clipped.width)];
-            if let (Some(fg), Some(bg)) = (style.fg, style.bg) {
-                if style.add_modifier.is_empty() && style.sub_modifier.is_empty() {
+            match (style.fg, style.bg) {
+                (Some(fg), Some(bg)) if plain => {
                     for cell in cells {
                         cell.fg = fg;
                         cell.bg = bg;
                     }
-                    continue;
                 }
-            }
-            if let Some(bg) = style.bg {
-                if style.fg.is_none()
-                    && style.add_modifier.is_empty()
-                    && style.sub_modifier.is_empty()
-                {
+                (Some(fg), None) if plain => {
+                    for cell in cells {
+                        cell.fg = fg;
+                    }
+                }
+                (None, Some(bg)) if plain => {
                     for cell in cells {
                         cell.bg = bg;
                     }
-                    continue;
+                }
+                (None, None) => {
+                    for cell in cells {
+                        cell.modifier = cell
+                            .modifier
+                            .difference(style.sub_modifier)
+                            .union(style.add_modifier);
+                    }
+                }
+                _ => {
+                    for cell in cells {
+                        cell.apply_style(style);
+                    }
                 }
             }
-            for cell in cells {
-                cell.apply_style(style);
+        }
+    }
+
+    /// Patch `area` outside `covered`, preserving the underlying glyphs.
+    /// An opaque overlay can skip styling the cells it will replace.
+    pub fn set_style_around(&mut self, area: Rect, covered: Rect, style: Style) {
+        if style == Style::new() {
+            return;
+        }
+        let area = self.area.intersection(area);
+        if area.is_empty() {
+            return;
+        }
+        let inner = area.intersection(covered);
+        if inner.is_empty() {
+            self.set_style(area, style);
+            return;
+        }
+        if inner == area {
+            return;
+        }
+        let backdrop = if area == self.area {
+            self.damage.backdrop(inner, style)
+        } else {
+            None
+        };
+        let uniform = self.damage.uniform().map(|mut cell| {
+            cell.apply_style(style);
+            cell
+        });
+        for band in [
+            Rect::new(area.x, area.y, area.width, inner.y - area.y),
+            Rect::new(
+                area.x,
+                inner.bottom(),
+                area.width,
+                area.bottom() - inner.bottom(),
+            ),
+            Rect::new(area.x, inner.y, inner.x - area.x, inner.height),
+            Rect::new(
+                inner.right(),
+                inner.y,
+                area.right() - inner.right(),
+                inner.height,
+            ),
+        ] {
+            if band.is_empty() {
+                continue;
             }
+            if let Some(cell) = uniform {
+                self.fill_region(band, cell);
+            } else {
+                self.set_style(band, style);
+            }
+        }
+        if let Some(coverage) = backdrop {
+            self.damage = coverage;
         }
     }
 
@@ -496,7 +562,10 @@ impl Buffer {
             fill_cells(&mut self.cells, cell);
             return;
         }
-        self.invalidate(clip);
+        self.damage.fill(self.area, clip, cell);
+        if self.origin.is_some_and(|o| o.area.intersects(clip)) {
+            self.origin = None;
+        }
         let width = usize::from(clip.width);
         let stride = usize::from(self.area.width);
         let start = usize::from(clip.y - self.area.y) * stride;
@@ -804,6 +873,66 @@ mod tests {
                 let end = actual.set_fmt(pos, width, format_args!("[{a}]  λ{b} + more"), style);
                 assert_eq!(end, reference.set_str(pos, &text, style));
                 assert_eq!(actual, reference);
+            }
+        }
+    }
+
+    #[test]
+    fn style_around_matches_cell_patches_for_any_clipped_overlap() {
+        let area = Rect::new(5, 4, 17, 9);
+        let source = Cell {
+            symbol: 'β',
+            fg: Color::Blue,
+            bg: Color::Yellow,
+            modifier: Modifier::BOLD,
+        };
+        let mixed = Style::new()
+            .fg(Color::Red)
+            .bg(Color::Reset)
+            .remove_modifier(Modifier::BOLD)
+            .add_modifier(Modifier::DIM);
+        for varied in [false, true] {
+            let mut seed = Buffer::filled(area, source);
+            if varied {
+                for p in area.positions().step_by(3) {
+                    seed.set_cell(p, 'x', Style::new().fg(Color::Green));
+                }
+            }
+            for style in [
+                Style::new(),
+                Style::new().fg(Color::Cyan),
+                Style::new().bg(Color::Reset),
+                Style::new().fg(Color::Reset).bg(Color::Black),
+                Style::new()
+                    .remove_modifier(Modifier::BOLD)
+                    .add_modifier(Modifier::DIM),
+                mixed,
+            ] {
+                for outer in [
+                    Rect::new(6, 5, 9, 4),
+                    Rect::new(0, 0, 40, 30),
+                    Rect::ZERO,
+                    area,
+                ] {
+                    for x in [0, 4, 5, 8, 14, 25] {
+                        for cover in [
+                            Rect::new(x, 0, 10, 10),
+                            Rect::new(x, 6, 5, 4),
+                            Rect::new(x, 0, 33, 21),
+                            Rect::ZERO,
+                        ] {
+                            let mut actual = seed.clone();
+                            let mut reference = seed.clone();
+                            actual.set_style_around(outer, cover, style);
+                            for pos in area.positions() {
+                                if outer.contains(pos) && !cover.contains(pos) {
+                                    reference.get_mut(pos).unwrap().apply_style(style);
+                                }
+                            }
+                            assert_eq!(actual, reference);
+                        }
+                    }
+                }
             }
         }
     }

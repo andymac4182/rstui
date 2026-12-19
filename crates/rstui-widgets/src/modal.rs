@@ -228,28 +228,9 @@ impl Widget for Modal<'_> {
             return;
         }
 
-        // 1. The scrim over the whole overlay. `set_style` only patches, so
-        //    the background glyphs stay (dimmed); default-empty is a no-op.
-        buf.set_style(area, self.backdrop_style);
-
-        // 2. The centred dialog box. A degenerate (zero-sized) box leaves just
-        //    the scrim — total, no panic.
         let dialog = self.area(area);
-        if dialog.is_empty() {
-            return;
-        }
-
-        // 3. Clear the box opaque so background content cannot bleed through
-        //    the gaps, then colour it. The clear is the defining modal
-        //    affordance (see the module docs); the fill is optional polish.
-        buf.clear_region(dialog);
-        buf.set_style(dialog, self.style);
-
-        // 4. The optional frame. Content goes into `inner`, drawn by the
-        //    caller (the render-then-fill-`inner` pattern `Block` uses).
-        if let Some(block) = self.block {
-            block.render(dialog, buf);
-        }
+        buf.set_style_around(area, dialog, self.backdrop_style);
+        Block::opaque_panel(dialog, buf, self.style, self.block.as_ref());
     }
 }
 

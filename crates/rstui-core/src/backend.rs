@@ -34,7 +34,7 @@
 //! ```
 
 use std::convert::Infallible;
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use crate::buffer::{Buffer, Cell};
 use crate::geometry::{Position, Rect, Size};
@@ -226,15 +226,29 @@ impl fmt::Display for TestBackend {
     /// terminated. Deterministic, so it doubles as a snapshot format.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let area = self.buffer.area();
+        // Batch whole UTF-8 scalars. Calling a formatter (or a locked
+        // terminal writer) once per cell dominates wide snapshots.
+        const CHUNK: usize = 512;
+        let mut bytes = [0u8; CHUNK * 4];
         for y in area.top()..area.bottom() {
-            for x in area.left()..area.right() {
-                let symbol = self
-                    .buffer
-                    .get(Position::new(x, y))
-                    .map_or(' ', |c| c.symbol);
-                f.write_char(symbol)?;
+            for cells in self
+                .buffer
+                .row_slice(y, area.left()..area.right())
+                .chunks(CHUNK)
+            {
+                let mut end = 0;
+                for cell in cells {
+                    let ch = cell.symbol;
+                    if ch.is_ascii() {
+                        bytes[end] = ch as u8;
+                        end += 1;
+                    } else {
+                        end += ch.encode_utf8(&mut bytes[end..]).len();
+                    }
+                }
+                f.write_str(std::str::from_utf8(&bytes[..end]).expect("encoded complete chars"))?;
             }
-            f.write_char('\n')?;
+            f.write_str("\n")?;
         }
         Ok(())
     }
@@ -383,6 +397,27 @@ mod tests {
         backend.resize(4, 4);
         assert_eq!(backend.size().unwrap(), Size::new(4, 4));
         assert_eq!(backend.buffer().get(Position::ORIGIN).unwrap().symbol, 'Q');
+    }
+
+    #[test]
+    fn snapshot_packs_ascii_and_four_byte_scalars_without_splitting() {
+        for width in [0, 1, 511, 512, 513, 2049, u16::MAX] {
+            let mut backend = TestBackend::new(width, 3);
+            let mut expected = String::new();
+            for y in 0..3 {
+                for x in 0..width {
+                    let ch = match y {
+                        0 => '🦀',
+                        1 => 'a',
+                        _ => ['ß', '✕', 'δ', 'Z', '🌊'][usize::from(x) % 5],
+                    };
+                    expected.push(ch);
+                    backend.buffer.get_mut(Position::new(x, y)).unwrap().symbol = ch;
+                }
+                expected.push('\n');
+            }
+            assert_eq!(backend.to_string(), expected);
+        }
     }
 
     #[test]

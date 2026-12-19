@@ -395,37 +395,35 @@ impl Block<'_> {
     /// underlying glyphs and attributes before applying the block style.
     /// Use [`Self::render_ref`] to preserve content underneath instead.
     pub fn render_opaque(&self, area: Rect, buf: &mut Buffer) {
+        Self::opaque_panel(area, buf, Style::new(), Some(self));
+    }
+
+    // Compose an overlay's fill and its optional frame on one blank
+    // cell. Border and title patches still happen in the normal order.
+    pub(crate) fn opaque_panel(
+        area: Rect,
+        buf: &mut Buffer,
+        base: Style,
+        frame: Option<&Block<'_>>,
+    ) {
+        if area.is_empty() {
+            return;
+        }
         let mut cell = rstui_core::Cell::EMPTY;
-        cell.apply_style(self.style);
+        cell.apply_style(base);
+        if let Some(block) = frame {
+            cell.apply_style(block.style);
+        }
         buf.fill_region(area, cell);
-        self.render_edges(area, buf);
+        if let Some(block) = frame {
+            block.render_edges(area, buf);
+        }
     }
 
     // The caller replaces the complete interior with opaque content.
     // Keep padding and border backgrounds without filling it twice.
     pub(crate) fn render_around(&self, area: Rect, inner: Rect, buf: &mut Buffer) {
-        if inner.is_empty() {
-            self.render_ref(area, buf);
-            return;
-        }
-        for band in [
-            Rect::new(area.x, area.y, area.width, inner.y - area.y),
-            Rect::new(
-                area.x,
-                inner.bottom(),
-                area.width,
-                area.bottom() - inner.bottom(),
-            ),
-            Rect::new(area.x, inner.y, inner.x - area.x, inner.height),
-            Rect::new(
-                inner.right(),
-                inner.y,
-                area.right() - inner.right(),
-                inner.height,
-            ),
-        ] {
-            buf.set_style(band, self.style);
-        }
+        buf.set_style_around(area, inner, self.style);
         self.render_edges(area, buf);
     }
 
@@ -508,6 +506,57 @@ impl Widget for Block<'_> {
 mod tests {
     use super::*;
     use rstui_core::{Color, Modifier, Span};
+
+    #[test]
+    fn one_pass_opaque_frame_matches_separate_clear_patches_and_edges() {
+        let area = Rect::new(3, 4, 29, 13);
+        let mut original = Buffer::empty(area);
+        original.paint_region(
+            area,
+            'β',
+            Style::new()
+                .fg(Color::Red)
+                .bg(Color::Green)
+                .add_modifier(Modifier::ITALIC),
+        );
+        let block = Block::bordered()
+            .title_str("δ")
+            .title_style(Style::new().fg(Color::Blue))
+            .style(
+                Style::new()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD)
+                    .remove_modifier(Modifier::DIM),
+            )
+            .border_style(Style::new().fg(Color::Yellow));
+        for frame in [None, Some(&block)] {
+            for base in [
+                Style::new(),
+                Style::new()
+                    .bg(Color::Blue)
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::DIM),
+            ] {
+                for rect in [
+                    Rect::ZERO,
+                    area,
+                    Rect::new(0, 2, 20, 8),
+                    Rect::new(6, 8, 10, 1),
+                    Rect::new(12, 5, 8, 30),
+                ] {
+                    let mut actual = original.clone();
+                    let mut expected = original.clone();
+                    expected.clear_region(rect);
+                    expected.set_style(rect, base);
+                    if let Some(frame) = frame {
+                        frame.render_ref(rect, &mut expected);
+                    }
+                    Block::opaque_panel(rect, &mut actual, base, frame);
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row — legible for asserting

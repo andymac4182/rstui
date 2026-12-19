@@ -96,9 +96,10 @@ changing content from projecting existing content into a viewport.
 14. [Frame coverage](../../crates/rstui-core/src/buffer/damage.rs)
     stores 16 masks of 32 bits inside each buffer. Terminal grids of
     at least 2,048 cells track writes and mutable borrows. A zero bit
-    proves that a tile still contains the frame's base fill. When base
-    fills agree, ordinary diffs can skip tiles untouched in **both**
-    frames. A sparse reset clears just the previously touched runs on a
+    proves that a tile matches the base fill and an optional second fill
+    inside one opaque panel. Applying a full-screen backdrop changes the
+    base outside that panel. When both fills and the panel bounds agree,
+    ordinary diffs can skip tiles untouched in **both** frames. A sparse reset clears just the previously touched runs on a
     blank base. Range clipping, style-only edits, copies and erasures use
     the same rules. Dense writes fall back to a linear scan. Memory
     surfaces copy the affected spans directly. Streaming backends

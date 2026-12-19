@@ -1,8 +1,10 @@
 //! Measure complete draw calls for sparse, framed and dense changes.
 //! ANSI mode includes encoding into the backend's reusable byte buffer.
-use rstui_core::{Backend, Color, Position, Rect, Size, Style, Terminal, TestBackend};
+use rstui_core::{
+    Backend, Color, Constraint, Modifier, Position, Rect, Size, Style, Terminal, TestBackend,
+};
 use rstui_crossterm::CrosstermBackend;
-use rstui_widgets::Block;
+use rstui_widgets::{Block, Drawer, Modal};
 use std::{
     hint::black_box,
     io::{self, Write},
@@ -21,6 +23,8 @@ enum Pattern {
     Field,
     Framed,
     Dense,
+    Drawer,
+    Modal,
 }
 fn run<B: Backend>(backend: B, pattern: Pattern) {
     let mut terminal = Terminal::new(backend).unwrap();
@@ -37,6 +41,33 @@ fn run<B: Backend>(backend: B, pattern: Pattern) {
                         frame
                             .buffer_mut()
                             .paint_region(area, '·', Style::new().fg(Color::Blue));
+                    }
+                    Pattern::Drawer | Pattern::Modal => {
+                        frame.render_widget(Block::bordered().title_str(" Workspace "), area);
+                        let block = Block::bordered()
+                            .title_str(" Preferences ")
+                            .style(Style::new().fg(Color::White));
+                        let panel = Style::new().bg(Color::Blue);
+                        match pattern {
+                            Pattern::Drawer => frame.render_widget(
+                                Drawer::new()
+                                    .open(true)
+                                    .size(Constraint::Percentage(35))
+                                    .backdrop_style(Style::new().fg(Color::DarkGray))
+                                    .style(panel)
+                                    .block(block),
+                                area,
+                            ),
+                            _ => frame.render_widget(
+                                Modal::new()
+                                    .width(Constraint::Percentage(60))
+                                    .height(Constraint::Percentage(70))
+                                    .backdrop_style(Style::new().add_modifier(Modifier::DIM))
+                                    .style(panel)
+                                    .block(block),
+                                area,
+                            ),
+                        }
                     }
                 }
                 let y = area.height / 2;
@@ -70,6 +101,34 @@ fn run<B: Backend>(backend: B, pattern: Pattern) {
     black_box(terminal);
 }
 
+// Reuse the output string just as a headless app comparing frames can.
+fn snapshot(size: Size) {
+    use std::fmt::Write as _;
+    let mut terminal = Terminal::new(TestBackend::new(size.width, size.height)).unwrap();
+    terminal
+        .draw(|frame| {
+            frame.render_widget(Block::bordered().title_str(" Events "), frame.area());
+            for y in 1..size.height - 1 {
+                frame
+                    .buffer_mut()
+                    .set_str(Position::new(1, y), "café  Δ  ログ  🦀", Style::new());
+            }
+        })
+        .unwrap();
+    let backend = terminal.backend();
+    let mut output = backend.to_string();
+    checkpoint("start");
+    let start = Instant::now();
+    for _ in 0..1_000 {
+        output.clear();
+        write!(&mut output, "{}", black_box(backend)).unwrap();
+        black_box(output.as_str());
+    }
+    let elapsed = start.elapsed();
+    checkpoint("finish");
+    println!("1000 frames in {elapsed:?}");
+}
+
 fn main() {
     let grid = std::env::var("RSTUI_BENCH_SIZE").unwrap_or_else(|_| "400x120".into());
     let (width, height) = grid.split_once('x').unwrap();
@@ -84,7 +143,10 @@ fn main() {
         Some("field") | None => Pattern::Field,
         Some("frame") => Pattern::Framed,
         Some("dense") => Pattern::Dense,
-        _ => panic!("expected field, frame or dense"),
+        Some("drawer") => Pattern::Drawer,
+        Some("modal") => Pattern::Modal,
+        Some("snapshot") => return snapshot(size),
+        _ => panic!("expected field, frame, dense, drawer, modal or snapshot"),
     };
     if args.any(|a| a == "--ansi") {
         run(

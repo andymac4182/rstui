@@ -256,17 +256,7 @@ impl<'a> Popover<'a> {
     /// the origin).
     pub fn render_anchored(self, anchor: Rect, buf: &mut Buffer) {
         let rect = self.placement(anchor, buf.area());
-        if rect.is_empty() {
-            return;
-        }
-        // Opaque: take exclusive ownership of the cells (the Modal
-        // `clear_region` affordance), colour the box, then draw the frame; the
-        // caller draws content into `inner`.
-        buf.clear_region(rect);
-        buf.set_style(rect, self.style);
-        if let Some(block) = self.block {
-            block.render(rect, buf);
-        }
+        Block::opaque_panel(rect, buf, self.style, self.block.as_ref());
     }
 }
 
