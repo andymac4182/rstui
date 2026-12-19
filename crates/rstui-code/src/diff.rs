@@ -110,6 +110,8 @@ use crate::syntax::{self, Language, LexState, SyntaxStyles};
 use crate::treesitter::{Analyzer, TsLanguage};
 use rstui_core::{Buffer, Color, Line, Modifier, Rect, Span, Style, Widget};
 use rstui_widgets::Block;
+mod document;
+pub use document::{DiffDocument, DiffLocation, DiffRowKind, DiffSide, DiffView};
 
 /// Lines longer than this skip the (quadratic) intra-line word diff and fall
 /// back to a whole-line highlight. A pathological minified line should not cost
@@ -680,6 +682,15 @@ impl<'a> Diff<'a> {
 
     /// Reuse the full gutter and hunk geometry but only style requested rows.
     fn window(&self, width: u16, window: Range<usize>) -> Vec<Line<'static>> {
+        self.project(width, window, None)
+    }
+
+    fn project(
+        &self,
+        width: u16,
+        window: Range<usize>,
+        mut index: Option<&mut document::Index>,
+    ) -> Vec<Line<'static>> {
         if width == 0 || window.is_empty() {
             return Vec::new();
         }
@@ -716,9 +727,22 @@ impl<'a> Diff<'a> {
             // before, so its lookups are byte-identical.
             tier1: tier1.as_deref(),
         };
-        match self.layout {
-            DiffLayout::Unified => layout_rows(&rows, width, &opts, window),
-            DiffLayout::Split => layout_rows_split(&rows, width, &opts, window),
+        let split = self.layout == DiffLayout::Split
+            && fits_split(width, opts.number_width, opts.sign_width);
+        if let Some(track) = index.as_deref_mut() {
+            track.reserve(
+                if split {
+                    metrics.total - metrics.pairs
+                } else {
+                    metrics.total
+                },
+                split,
+            );
+        }
+        if split {
+            layout_rows_split(&rows, width, &opts, window, index)
+        } else {
+            layout_rows(&rows, width, &opts, window, index)
         }
     }
 }
@@ -1456,6 +1480,7 @@ fn layout_rows(
     width: usize,
     opts: &RenderOpts<'_>,
     window: Range<usize>,
+    mut track: Option<&mut document::Index>,
 ) -> Vec<Line<'static>> {
     let num_w = opts.number_width;
     // The widest body sign gutter: 1 for ordinary hunks, the parent count for
@@ -1478,6 +1503,9 @@ fn layout_rows(
     for (row, mask) in rows[window.start..end].iter().zip(&marks) {
         if let DiffRow::File { path } = row {
             current_path = Some(path.as_str());
+        }
+        if let Some(index) = track.as_deref_mut() {
+            index.push(row);
         }
         out.push(render_row(
             row,
@@ -1828,15 +1856,14 @@ fn layout_rows_split(
     width: usize,
     opts: &RenderOpts<'_>,
     window: Range<usize>,
+    mut track: Option<&mut document::Index>,
 ) -> Vec<Line<'static>> {
     let num_w = opts.number_width;
     let sign_w = opts.sign_width;
 
     // Per side: `<num_w> <sign_w> ` gutter + at least one content column. Two
     // of those plus the 1-col separator is the minimum legible split.
-    if !fits_split(width, num_w, sign_w) {
-        return layout_rows(rows, width, opts, window);
-    }
+    debug_assert!(fits_split(width, num_w, sign_w));
     let left_w = (width - 1) / 2;
     let right_w = width - 1 - left_w;
 
@@ -1859,6 +1886,9 @@ fn layout_rows_split(
         );
         if !body || context {
             if index >= window.start {
+                if let Some(track) = track.as_deref_mut() {
+                    track.push(row);
+                }
                 if context {
                     let left = SideCell {
                         side: Side::Left,
@@ -1888,6 +1918,9 @@ fn layout_rows_split(
         for k in start..end {
             let old = rows[deleted.clone()].get(k);
             let new = rows[added.clone()].get(k);
+            if let Some(track) = track.as_deref_mut() {
+                track.pair(old, new);
+            }
             let (dm, am) = pair_marks(old, new);
             let left = SideCell {
                 side: Side::Left,

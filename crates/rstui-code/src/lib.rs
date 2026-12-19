@@ -89,7 +89,10 @@ pub mod treesitter;
 
 pub use changeset::{Changeset, DiffFile, FileStatus, HunkRef};
 pub use code_block::{CodeBlock, CodeDocument, CodeHit, CopyCode, SemanticSpan};
-pub use diff::{Diff, DiffCache, DiffLayout, DiffTheme};
+pub use diff::{
+    Diff, DiffCache, DiffDocument, DiffLayout, DiffLocation, DiffRowKind, DiffSide, DiffTheme,
+    DiffView,
+};
 pub use diff_syntax_cache::DiffSyntaxCache;
 pub use editor::Editor;
 pub use line_number_gutter::LineNumberGutter;

@@ -41,7 +41,7 @@ caller-owned state it projects — this is the part that matters most), the
 |--------|---------|-----------|
 | **Core set** | Block, Paragraph, List, Tabs, Gauge, Scrollbar, Spinner, FpsCounter, Table, Checkbox, Button, Radio, Input, Modal, StatusBar, Toast, Tree, Select | [core-set.md](core-set.md) |
 | **Rich rendering** | Markdown, Link, Mermaid, Structurizr, JsonCanvas, Extmark, DocumentView, DocumentOutline, ExampleTabs, DiagramView | [rich-rendering.md](rich-rendering.md) |
-| **Code** | Editor, Diff, LineNumberGutter, CodeBlock | [code.md](code.md) |
+| **Code** | Editor, Diff, LineNumberGutter, CodeBlock, DiffView | [code.md](code.md) |
 | **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable, FacetMenu, FilterBar, GeneratedForm, ResourceView, SyncStatus | [forms-and-data.md](forms-and-data.md) |
 | **Calendar app** | MonthView, WeekView, DayView, AgendaView, YearView, TimePicker, EventCard, EventEditor, DateNavigator | [calendar-app.md](calendar-app.md) |
 | **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination, PageControls, RouteOutlet | [navigation-and-layout.md](navigation-and-layout.md) |
@@ -87,6 +87,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [DevTools](observability.md#devtools) | observability | `devtools_demo` |
 | [DiagramView](rich-rendering.md#diagramview) | rich | `diagram_view_demo` |
 | [Diff](code.md#diff) | code | `diff_demo` |
+| [DiffView](code.md#diffview) | code | `diff_view_demo` |
 | [Divider](forms-and-data.md#divider) | forms/data | `divider_demo` |
 | [DocumentOutline](rich-rendering.md#documentoutline) | rich | `document_outline_demo` |
 | [DocumentView](rich-rendering.md#documentview) | rich | `document_view_demo` |

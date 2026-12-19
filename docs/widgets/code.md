@@ -56,7 +56,9 @@ Diff::new(src: &str)
 .row_count(width)
 ```
 
-Keep a `DiffCache::new()` alongside the patch for repeated draws.
+For patches that stay open during review, prepare a [DiffView](#diffview)
+and keep its file and hunk index. For repeated projections from input
+text, keep a `DiffCache::new()` alongside the patch.
 Vertical scrolling and `row_count` reuse the prepared rows. Changes to
 the source, width or layout options invalidate the single stored entry.
 `lines(width)` still returns an owned copy. With no prepared rows,
@@ -125,3 +127,24 @@ view.copy_text(area, CopyCode::Visible) -> &str
 ```
 
 **Demo** `cargo run -p rstui-code --example code_block_demo`
+
+---
+
+## DiffView
+
+![DiffView demo](media/diff_view_demo.gif)
+
+Scroll a unified or split patch, highlight a row and open its source location. Prepare the document outside the frame at the content width inside any surrounding block. Rebuild when the patch, layout, width or syntax options change. A narrower window clips prepared lines. Narrow split requests may use the unified layout, so check `layout()` before drawing column labels.
+
+- **Companion types** `DiffDocument`, `DiffLocation`, `DiffLayout`, `DiffRowKind`, `DiffSide`.
+- **State model** Keep the selected absolute display row and top offset in the reducer. Navigate between the sorted `file_rows()` and `hunk_rows()`. `hunk_at` returns the header row for content in a hunk. `view.window(area)` gives the displayed range. Hit tests return a target for a row or side. Dividers and unpaired empty columns have no target. Use the optional `old_line` and `new_line` for source navigation.
+
+```rust
+let doc = Diff::new(patch).side_by_side().prepare(area.width);
+let selected = doc.hunk_rows().first().copied().unwrap_or(0);
+let view = doc.view(selected).highlight_row(selected, style);
+let target = view.hit_test(area, pointer);
+frame.render_widget(view, area);
+```
+
+**Demo** `cargo run -p rstui-code --example diff_view_demo`

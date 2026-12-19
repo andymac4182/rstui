@@ -37,6 +37,7 @@ rstui-ai,Tool,0
 rstui-ai,WebConsole,0
 rstui-code,CodeBlock,0
 rstui-code,Diff,0
+rstui-code,DiffView,0
 rstui-code,Editor,0
 rstui-code,LineNumberGutter,0
 rstui-core,&str,0

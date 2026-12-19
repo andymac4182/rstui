@@ -62,8 +62,9 @@ pub use table_settings::TableSettings;
 pub mod prelude {
     #[cfg(feature = "code")]
     pub use crate::code::{
-        CodeBlock, CodeDocument, CodeHit, CopyCode, Language, LexState, LineLexer, SemanticSpan,
-        SyntaxKind, SyntaxStyles, line_tokens,
+        CodeBlock, CodeDocument, CodeHit, CopyCode, Diff, DiffDocument, DiffLayout, DiffLocation,
+        DiffRowKind, DiffSide, DiffView, Language, LexState, LineLexer, SemanticSpan, SyntaxKind,
+        SyntaxStyles, line_tokens,
     };
     pub use crate::core::{
         Alignment, Buffer, Cell, Color, Constraint, Direction, Event, FocusId, FocusRing, Frame,
