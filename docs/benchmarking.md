@@ -490,6 +490,44 @@ a second pass without storing intermediate spans. Horizontal violins
 sample a strip of columns once, then skip empty runs and paint solid runs
 together. The tests compare cropped and complete output at screen edges.
 
+### Canvas layers and pixel rows
+
+```sh
+python3 scripts/bench-cpu.py --pixels --size 400x120 --runs 5 --csv target/pixels.csv
+```
+
+The layer cases write different colors into the two halves of each cell.
+The sparse case visits every 191st cell at twelve different offsets, one
+layer per offset. The dense case writes 96,000 pixels in a single layer.
+The driver also exercises two existing widgets that use single-color
+coverage. These are median instructions per frame including buffer reset
+over five 1,000-frame runs on the same M1 Pro, with a baseline built
+against `98facc5`.
+
+| Workload | Before | After | Fewer instructions |
+|---|---:|---:|---:|
+| Twelve sparse layers | 5,676,926 | 729,540 | 87.1% |
+| One dense layer | 14,733,927 | 2,947,017 | 80.0% |
+| Scatter | 618,512 | 602,527 | 2.6% |
+| Sankey | 698,261 | 639,070 | 8.5% |
+
+On the same build, drawing a prepared RGB surface took 3,875,297
+instructions with individual `paint_pixel` calls and 2,119,798 with
+`paint_row` (45.3% fewer). Both consume the same 240 rows of 400 samples.
+
+The dense layer also dropped from 2,130,997 to 514,414 cycles per frame.
+Independent upper and lower coverage words let the processor mark both
+halves in parallel. In an intermediate build with interleaved bits, the
+dense layer had a slightly lower instruction count (2,857,546) but took
+832,495 cycles. Each update had to wait for a write to the same word.
+
+The mixed-color path trades storage for fewer writes. It keeps a pair
+of colors per visible cell and a two-bit coverage mask. The old path
+stored one optional lower color and one bit. At 400×120, the new path
+uses 96,000 color slots and 1,500 mask words. Reuse
+[`CanvasPixels`](widgets/charts.md#canvas) or a render cache. Single-color
+drawing at this size only needs the mask and fits inline.
+
 ### Filled plots and overlays
 
 ```sh

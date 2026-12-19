@@ -60,6 +60,7 @@ def main():
     suite.add_argument("--plots", action="store_true", help="count layered plot instructions including buffer reset")
     suite.add_argument("--tables", action="store_true", help="count virtual table instructions including buffer reset")
     suite.add_argument("--calendar", action="store_true", help="count day, week and month drawing instructions including buffer reset")
+    suite.add_argument("--pixels", action="store_true", help="count sparse and dense Canvas layers, scatter and Sankey drawing")
     suite.add_argument("--shapes", action="store_true", help="count funnel, bar, waterfall, violin and mixed-marker scatter drawing")
     suite.add_argument("--charts", action="store_true", help="count chart drawing instructions including buffer reset")
     suite.add_argument("--text", action="store_true", help="measure text rows, labels, word wrap and indexed log jumps")
@@ -71,7 +72,7 @@ def main():
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
     specialized = any((args.input, args.source, args.strips, args.text, args.telemetry,
-                       args.plots, args.tables, args.calendar, args.draw, args.charts, args.shapes))
+                       args.plots, args.tables, args.calendar, args.draw, args.charts, args.shapes, args.pixels))
     if specialized and (args.basic or args.terminal):
         parser.error("use --basic and --terminal only with the default playback suite")
     grids = args.size or [os.getenv("RSTUI_BENCH_SIZE", "284x92")]
@@ -81,7 +82,7 @@ def main():
         cols, rows = map(int, grid.split("x"))
         if not (80 <= cols < 65535 and 24 <= rows < 65535 and cols * rows <= 1000000):
             parser.error("select a terminal grid of at least 80x24 and at most one million cells")
-    targets = ["-p", "rstui-bench", "--example", "chart_cpu"] if (args.shapes or args.charts or args.calendar or args.tables or args.plots or args.strips) else [
+    targets = ["-p", "rstui-bench", "--example", "chart_cpu"] if (args.pixels or args.shapes or args.charts or args.calendar or args.tables or args.plots or args.strips) else [
         "-p", "rstui-kitchen-sink", "--examples"]
     if args.draw or args.text or args.source:
         targets = ["-p", "rstui-kitchen-sink", "--example", "draw_cpu"]
@@ -128,6 +129,8 @@ def main():
             workloads = [("chart_cpu", [case]) for case in ("table", "sheet", "narrow", "labels")]
         if args.calendar:
             workloads = [("chart_cpu", [case]) for case in ("day", "week", "month", "overlaps", "bookings", "trips")]
+        if args.pixels:
+            workloads = [("chart_cpu", [case]) for case in ("layered", "solid", "scatter", "sankey", "pixels", "rows")]
         if args.shapes:
             workloads = [("chart_cpu", [case]) for case in ("funnel", "bars", "bars_h", "waterfall", "waterfall_h", "violin", "violin_h", "scatter")]
         if args.charts:

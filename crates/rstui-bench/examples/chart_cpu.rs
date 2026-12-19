@@ -36,6 +36,45 @@ impl CellSource for Events {
     }
 }
 
+// Use raw positions so the counters include pixel placement and layer
+// composition without the trigonometry of generating a scene.
+struct PixelLayer {
+    width: usize,
+    height: usize,
+    phase: usize,
+    step: usize,
+}
+impl rstui_widgets::canvas::Shape for PixelLayer {
+    fn draw(&self, painter: &mut rstui_widgets::canvas::Painter) {
+        let colors = [Color::Red, Color::Green, Color::Yellow, Color::Blue];
+        for i in (self.phase..self.width * self.height).step_by(self.step) {
+            let x = i % self.width;
+            let y = i / self.width;
+            painter.paint_pixel(x, 2 * y, colors[x % 4]);
+            painter.paint_pixel(x, 2 * y + 1, colors[y % 4]);
+        }
+    }
+}
+
+struct PixelRows {
+    width: usize,
+    colors: Vec<Color>,
+    batched: bool,
+}
+impl rstui_widgets::canvas::Shape for PixelRows {
+    fn draw(&self, painter: &mut rstui_widgets::canvas::Painter) {
+        for (y, row) in self.colors.chunks(self.width).enumerate() {
+            if self.batched {
+                painter.paint_row(0, y, row);
+            } else {
+                for (x, &color) in row.iter().enumerate() {
+                    painter.paint_pixel(x, y, color);
+                }
+            }
+        }
+    }
+}
+
 fn main() {
     rstui_widgets::RenderCache::new().scope(run);
 }
@@ -320,9 +359,41 @@ fn run() {
         Series::new(&points[..96], Color::Green),
         Series::new(&points[96..], Color::Magenta).marker(Marker::HalfBlock),
     ];
+    let image = PixelRows {
+        width: usize::from(area.width),
+        batched: mode == "rows",
+        colors: (0..usize::from(area.width) * usize::from(area.height) * 2)
+            .map(|i| Color::Rgb(i as u8, (i >> 4) as u8, (i >> 7) as u8))
+            .collect(),
+    };
     let mut draw = || {
         buf.reset();
         match mode.as_str() {
+            "rows" | "pixels" => rstui_widgets::canvas::Canvas::default()
+                .marker(Marker::HalfBlock)
+                .paint(|ctx| ctx.draw(black_box(&image)))
+                .render(area, &mut buf),
+            "layered" | "solid" => {
+                let sparse = mode == "layered";
+                rstui_widgets::canvas::Canvas::default()
+                    .marker(Marker::HalfBlock)
+                    .paint(|ctx| {
+                        let mut layer = PixelLayer {
+                            width: usize::from(area.width),
+                            height: usize::from(area.height),
+                            phase: 0,
+                            step: if sparse { 191 } else { 1 },
+                        };
+                        for phase in 0..if sparse { 12 } else { 1 } {
+                            if phase != 0 {
+                                ctx.layer();
+                            }
+                            layer.phase = phase;
+                            ctx.draw(black_box(&layer));
+                        }
+                    })
+                    .render(area, &mut buf);
+            }
             "bars" | "bars_h" => {
                 let (dir, axis) = if mode == "bars" {
                     (BarChartDirection::Vertical, area.width)

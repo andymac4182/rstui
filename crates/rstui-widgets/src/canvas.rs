@@ -26,8 +26,9 @@
 //! .. })`); the reducer owns *what* the data is and the closure only reads it,
 //! exactly the [`Sparkline`](crate::Sparkline) `&[u64]` discipline one
 //! dimension up. Dots are stamped into the buffer as they are drawn.
-//! Each layer tracks one bit per visible cell. Half blocks defer the lower
-//! colour until the layer ends to preserve transparent backgrounds.
+//! A layer tracks one bit per visible Braille cell or per half block.
+//! Only occupied half-block cells need to be resolved when the layer ends.
+//! [`CanvasPixels`] lets you reserve all pixel storage up front.
 //!
 //! # Layers and labels
 //!
@@ -47,6 +48,10 @@
 use rstui_core::{Buffer, Color, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
+
+mod pixels;
+pub use pixels::CanvasPixels;
+use pixels::{resolve, resolve_mono};
 
 /// The Braille dot bit for sub-cell column `0..2` × row `0..4`, added to
 /// [`BRAILLE_BASE`] to form the glyph (the standard Unicode Braille layout).
@@ -139,7 +144,6 @@ impl Shape for CanvasLine {
         // Shallow left-to-right ribbons have long runs on a single
         // pixel row. Resolve each run with one mask per touched word.
         if painter.ink.is_some() && x2 >= x1 && x2 - x1 >= 2 * y1.abs_diff(y2) {
-            debug_assert_eq!(painter.ink, Some(self.color));
             painter.ribbon(x1, y1, x2, y2);
             return;
         }
@@ -252,11 +256,13 @@ pub struct Painter<'a> {
     background: Style,
     width: usize,
     height: usize,
-    // One bit per visible cell separates this layer from earlier content.
+    // Braille needs one bit per cell. Half blocks need two. Single-ink
+    // layers interleave them. Mixed layers use independent masks for the
+    // top and bottom halves of each 64 cells so a pair of pixel writes
+    // can update both words in parallel.
     touched: &'a mut [u64],
-    // Only HalfBlock needs a second colour. Defer its lower halves until
-    // the layer ends so repeated writes preserve the original background.
-    lower: &'a mut [Option<Color>],
+    // Only mixed-color half blocks need to remember pixel colors.
+    halves: &'a mut [[Color; 2]],
     x_bounds: [f64; 2],
     y_bounds: [f64; 2],
 }
@@ -303,23 +309,91 @@ impl Painter<'_> {
 
     /// Paints sub-cell pixel `(px, py)` directly (used by rasterising shapes
     /// that already work in pixel space); a no-op if out of range.
-    #[inline]
+    // Keep the marker branch visible to loops painting several pixels.
+    #[inline(always)]
     pub fn paint_pixel(&mut self, px: usize, py: usize, color: Color) {
-        if let Some(ink) = self.ink {
-            debug_assert_eq!(ink, color);
-            if self.visible.is_empty() {
-                return;
-            }
+        if self.marker == Marker::HalfBlock {
+            // The intersection starts at or after the inner origin.
+            // Empty intersections fail a bounds check below.
             let x = px.wrapping_sub(usize::from(self.visible.x - self.inner.x));
             let y = (py / 2).wrapping_sub(usize::from(self.visible.y - self.inner.y));
             let width = usize::from(self.visible.width);
             if x < width && y < usize::from(self.visible.height) {
                 let index = y * width + x;
-                self.touched[index / 32] |= 1u64 << ((index % 32) * 2 + py % 2);
+                if self.ink.is_none() {
+                    // One bounds check covers the two neighboring masks.
+                    let start = 2 * (index / 64);
+                    self.touched[start..start + 2][py % 2] |= 1u64 << (index % 64);
+                    self.halves[index][py % 2] = color;
+                } else {
+                    self.touched[index / 32] |= 1u64 << ((index % 32) * 2 + py % 2);
+                }
             }
             return;
         }
         self.paint_coloured(px, py, color);
+    }
+
+    /// Paint a horizontal row of borrowed colors, starting at pixel `(px, py)`
+    /// in the selected marker's grid. Equivalent to consecutive calls to
+    /// [`Self::paint_pixel`]. Half blocks clip the row once and write whole
+    /// coverage words. An offscreen suffix is never visited.
+    pub fn paint_row(&mut self, px: usize, py: usize, colors: &[Color]) {
+        if colors.is_empty() || self.visible.is_empty() || py >= self.height || px >= self.width {
+            return;
+        }
+        let (dx, dy) = self.marker.density();
+        let left = usize::from(self.visible.x - self.inner.x) * usize::from(dx);
+        let width = usize::from(self.visible.width) * usize::from(dx);
+        let top = usize::from(self.visible.y - self.inner.y) * usize::from(dy);
+        if py < top || py - top >= usize::from(self.visible.height) * usize::from(dy) {
+            return;
+        }
+        let x = px.max(left);
+        let end = px.saturating_add(colors.len()).min(left + width);
+        if x >= end {
+            return;
+        }
+        let visible = &colors[x - px..end - px];
+        if self.marker == Marker::HalfBlock {
+            let start = (py - top) / 2 * width + (x - left);
+            let last = start + visible.len() - 1;
+            if self.ink.is_some() {
+                self.mark_half(start, last, py % 2);
+            } else {
+                let mut i = start;
+                while i <= last {
+                    let n = (64 - i % 64).min(last - i + 1);
+                    self.touched[2 * (i / 64) + py % 2] |= (u64::MAX >> (64 - n)) << (i % 64);
+                    i += n;
+                }
+                for (pair, &color) in self.halves[start..=last].iter_mut().zip(visible) {
+                    pair[py % 2] = color;
+                }
+            }
+        } else {
+            for (i, &color) in visible.iter().enumerate() {
+                self.paint_coloured(x + i, py, color);
+            }
+        }
+    }
+
+    // Both endpoints are inclusive and already clipped to the visible grid.
+    #[inline]
+    fn mark_half(&mut self, a: usize, b: usize, half: usize) {
+        let mask = 0x5555_5555_5555_5555u64 << half;
+        let first = mask & (u64::MAX << ((a % 32) * 2));
+        let last = mask & (u64::MAX >> (62 - (b % 32) * 2));
+        let (i, j) = (a / 32, b / 32);
+        if i == j {
+            self.touched[i] |= first & last;
+        } else {
+            self.touched[i] |= first;
+            for word in &mut self.touched[i + 1..j] {
+                *word |= mask;
+            }
+            self.touched[j] |= last;
+        }
     }
 
     fn ribbon(&mut self, x1: usize, y1: usize, x2: usize, y2: usize) {
@@ -351,19 +425,7 @@ impl Painter<'_> {
             }
             let a = row * width + (lo - left);
             let b = row * width + (hi - left) - 1;
-            let mask = 0x5555_5555_5555_5555u64 << (y % 2);
-            let first = mask & (u64::MAX << ((a % 32) * 2));
-            let last = mask & (u64::MAX >> (62 - (b % 32) * 2));
-            let (i, j) = (a / 32, b / 32);
-            if i == j {
-                self.touched[i] |= first & last;
-            } else {
-                self.touched[i] |= first;
-                for word in &mut self.touched[i + 1..j] {
-                    *word |= mask;
-                }
-                self.touched[j] |= last;
-            }
+            self.mark_half(a, b, y % 2);
         }
     }
 
@@ -394,7 +456,10 @@ impl Painter<'_> {
 
     #[inline]
     fn braille_cell(&mut self, x: usize, y: usize, dots: u32, before: u32, color: Color) {
-        let pos = Position::new(self.inner.x + x as u16, self.inner.y + y as u16);
+        let pos = Position::new(
+            self.inner.x.saturating_add(x as u16),
+            self.inner.y.saturating_add(y as u16),
+        );
         let Some(cell) = self.buf.get_mut(pos) else {
             return;
         };
@@ -408,12 +473,16 @@ impl Painter<'_> {
         } else {
             cell.symbol as u32 - BRAILLE_BASE
         };
+        // The background and modifiers are common to every Braille layer.
         if old & before == 0 {
-            cell.apply_style(self.background.fg(color));
+            cell.fg = color;
         }
         cell.symbol = char::from_u32(BRAILLE_BASE + (old | dots)).unwrap_or(' ');
     }
 
+    // Inlining both marker paths lets LLVM move the marker and clip
+    // tests out of shape loops, including user-defined Shapes.
+    #[inline(always)]
     fn paint_coloured(&mut self, px: usize, py: usize, color: Color) {
         if px >= self.width || py >= self.height {
             return;
@@ -425,80 +494,30 @@ impl Painter<'_> {
         }
         let (dx, dy) = self.marker.density();
         let pos = Position::new(
-            self.inner.x + (px / usize::from(dx)) as u16,
-            self.inner.y + (py / usize::from(dy)) as u16,
+            self.inner.x.saturating_add((px / usize::from(dx)) as u16),
+            self.inner.y.saturating_add((py / usize::from(dy)) as u16),
         );
-        let Some(cell) = self.buf.get_mut(pos) else {
-            return;
-        };
-        let index = usize::from(pos.y - self.visible.y) * usize::from(self.visible.width)
-            + usize::from(pos.x - self.visible.x);
-        let bit = 1u64 << (index % 64);
-        match self.marker {
-            Marker::HalfBlock if py % 2 == 1 => {
-                self.lower[index] = Some(color);
-            }
-            _ => {
-                cell.symbol = match self.marker {
-                    Marker::HalfBlock => {
-                        self.touched[index / 64] |= bit;
-                        '▀'
-                    }
-                    Marker::Dot => '•',
-                    _ => '█',
-                };
-                cell.apply_style(self.background.fg(color));
-            }
+        if let Some(cell) = self.buf.get_mut(pos) {
+            cell.symbol = match self.marker {
+                Marker::Dot => '•',
+                _ => '█',
+            };
+            cell.fg = color;
         }
     }
 
     fn commit(&mut self) {
-        let width = usize::from(self.visible.width);
         if let Some(ink) = self.ink {
-            // The background was applied when the canvas was opened.
-            let mut index = 0;
-            let rect = self.visible;
-            for y in rect.y..rect.bottom() {
-                let row = self.buf.row_slice_mut(y, rect.x..rect.right());
-                let mut rest = row;
-                while !rest.is_empty() {
-                    let n = rest.len().min(32 - index % 32);
-                    let mut bits = self.touched[index / 32] >> ((index % 32) * 2);
-                    if bits != 0 {
-                        for cell in &mut rest[..n] {
-                            let half = bits & 3;
-                            if half != 0 {
-                                cell.symbol = [' ', '▀', '▄', '█'][half as usize];
-                                cell.fg = ink;
-                            }
-                            bits >>= 2;
-                        }
-                    }
-                    rest = &mut rest[n..];
-                    index += n;
-                }
-            }
-            self.touched.fill(0);
-            return;
-        }
-        for (i, lower) in self.lower.iter_mut().enumerate() {
-            let Some(color) = lower.take() else { continue };
-            let pos = Position::new(
-                self.visible.x + (i % width) as u16,
-                self.visible.y + (i / width) as u16,
+            resolve_mono(self.buf, self.visible, self.touched, ink);
+        } else if !self.halves.is_empty() {
+            resolve(
+                self.buf,
+                self.visible,
+                self.touched,
+                self.halves,
+                self.background.bg,
             );
-            if let Some(cell) = self.buf.get_mut(pos) {
-                if self.touched[i / 64] & (1 << (i % 64)) == 0 {
-                    cell.symbol = '▄';
-                    cell.apply_style(self.background.fg(color));
-                } else if color == cell.fg {
-                    cell.symbol = '█';
-                } else if color != Color::Reset {
-                    cell.bg = color;
-                }
-            }
         }
-        self.touched.fill(0);
     }
 }
 
@@ -551,6 +570,7 @@ impl Context<'_> {
     /// without blending its dots or colours with earlier shapes.
     pub fn layer(&mut self) {
         self.painter.commit();
+        self.painter.touched.fill(0);
     }
 
     /// Anchors a rich line at data coordinates. Use [`Self::print_str`]
@@ -589,8 +609,8 @@ impl Context<'_> {
         let (dx, dy) = self.painter.marker.density();
         let inner = self.painter.inner;
         let mut pos = Position::new(
-            inner.x + (px / usize::from(dx)) as u16,
-            inner.y + (py / usize::from(dy)) as u16,
+            inner.x.saturating_add((px / usize::from(dx)) as u16),
+            inner.y.saturating_add((py / usize::from(dy)) as u16),
         );
         let visible = self.painter.visible;
         if pos.y < visible.y || pos.y >= visible.bottom() || pos.x >= visible.right() {
@@ -666,6 +686,7 @@ pub struct Canvas<'a, F> {
     y_bounds: [f64; 2],
     marker: Marker,
     ink: Option<Color>,
+    pixels: Option<&'a mut CanvasPixels>,
     background: Style,
     painter: Option<F>,
 }
@@ -678,6 +699,7 @@ impl<F> std::fmt::Debug for Canvas<'_, F> {
             .field("y_bounds", &self.y_bounds)
             .field("marker", &self.marker)
             .field("ink", &self.ink)
+            .field("pixels", &self.pixels.is_some())
             .field("background", &self.background)
             .field("painter", &self.painter.as_ref().map(|_| "<closure>"))
             .finish()
@@ -692,6 +714,7 @@ impl<F> Default for Canvas<'_, F> {
             y_bounds: [0.0, 0.0],
             marker: Marker::Braille,
             ink: None,
+            pixels: None,
             background: Style::default(),
             painter: None,
         }
@@ -725,16 +748,29 @@ where
         self
     }
 
-    /// Sets the sub-cell [`Marker`] resolution (default [`Marker::Braille`]).
+    /// Sets the sub-cell [`Marker`] resolution (default [`Marker::Braille`])
+    /// and selects the colors specified by the individual shapes.
     #[must_use]
     pub fn marker(mut self, marker: Marker) -> Self {
         self.marker = marker;
+        self.ink = None;
         self
     }
 
-    // All shapes in this canvas use a single colour. Store two occupancy
-    // bits per visible cell and resolve each cell once at the layer boundary.
-    pub(crate) fn single_ink(mut self, color: Color) -> Self {
+    /// Supply reusable storage for pixels, including large, mixed-color
+    /// half-block plots. This takes priority over [`crate::RenderCache`].
+    /// Labels and the painter's own data have separate storage.
+    #[must_use]
+    pub fn pixels(mut self, pixels: &'a mut CanvasPixels) -> Self {
+        self.pixels = Some(pixels);
+        self
+    }
+
+    /// Use half blocks with the same foreground for all shapes. This saves
+    /// the color array, leaving two bits per visible cell. Labels keep their
+    /// own styles. A subsequent [`Self::marker`] restores per-shape colors.
+    #[must_use]
+    pub fn single_ink(mut self, color: Color) -> Self {
         self.ink = Some(color);
         self.marker = Marker::HalfBlock;
         self
@@ -771,6 +807,7 @@ where
             y_bounds,
             marker,
             ink,
+            pixels,
             background,
             painter,
         } = self;
@@ -798,20 +835,18 @@ where
         // Index scratch by the intersection, never by off-screen dimensions.
         let visible = inner.intersection(buf.area());
         let cells = usize::from(visible.width) * usize::from(visible.height);
-        let ink = ink.filter(|_| marker == Marker::HalfBlock);
-        let words = if ink.is_some() {
-            cells.div_ceil(32)
-        } else if matches!(marker, Marker::Braille | Marker::HalfBlock) {
-            cells.div_ceil(64)
-        } else {
-            0
+        let words = match marker {
+            Marker::HalfBlock if ink.is_none() => 2 * cells.div_ceil(64),
+            Marker::HalfBlock => cells.div_ceil(32),
+            Marker::Braille => cells.div_ceil(64),
+            _ => 0,
         };
-        let lower_len = if ink.is_none() && marker == Marker::HalfBlock {
+        let halves_len = if ink.is_none() && marker == Marker::HalfBlock {
             cells
         } else {
             0
         };
-        let render = |touched: &mut [u64], lower: &mut [Option<Color>]| {
+        let render = |touched: &mut [u64], halves: &mut [[Color; 2]]| {
             let mut ctx = Context {
                 painter: Painter {
                     buf,
@@ -823,40 +858,32 @@ where
                     width: px_w,
                     height: px_h,
                     touched,
-                    lower,
+                    halves,
                     x_bounds,
                     y_bounds,
                 },
                 labels: Labels::default(),
             };
             painter(&mut ctx);
-            ctx.layer();
+            // A new draw initializes the mask before using it. Only an
+            // explicit layer transition needs to clear it within a draw.
+            ctx.painter.commit();
             ctx.labels.paint(ctx.painter.buf);
         };
         const LOCAL: usize = 1024;
-        if words <= 2 * LOCAL && lower_len <= LOCAL {
+        if words <= 2 * LOCAL && halves_len <= LOCAL {
             let mut bits = [0u64; 2 * LOCAL];
-            let mut colors = [None; LOCAL];
-            render(&mut bits[..words], &mut colors[..lower_len]);
+            let mut colors = [[Color::Reset; 2]; LOCAL];
+            render(&mut bits[..words], &mut colors[..halves_len]);
+        } else if let Some(pixels) = pixels {
+            pixels.draw(words, halves_len, render);
         } else {
-            crate::RenderCache::with_scratch(|scratch: &mut ExtraPixels| {
-                scratch.bits.clear();
-                scratch.bits.resize(words, 0);
-                scratch.lower.clear();
-                scratch.lower.resize(lower_len, None);
-                render(&mut scratch.bits, &mut scratch.lower);
-                if scratch.lower.capacity() > 1_048_576 || scratch.bits.capacity() > 16_384 {
-                    *scratch = ExtraPixels::default();
-                }
+            crate::RenderCache::with_scratch(|scratch: &mut CanvasPixels| {
+                scratch.draw(words, halves_len, render);
+                scratch.limit_retained_size();
             });
         }
     }
-}
-
-#[derive(Default)]
-struct ExtraPixels {
-    bits: Vec<u64>,
-    lower: Vec<Option<Color>>,
 }
 
 #[cfg(test)]

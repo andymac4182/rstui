@@ -331,13 +331,13 @@ impl ScatterPlot<'_> {
                 if s.marker != Marker::Braille {
                     let pts = s.points;
                     let color = s.color;
-                    Canvas::default()
-                        .x_bounds(xb)
-                        .y_bounds(yb)
-                        // Only half blocks use an ink mask. Preserve the
-                        // selected marker for dot and block series.
-                        .single_ink(color)
-                        .marker(s.marker)
+                    let canvas = Canvas::default().x_bounds(xb).y_bounds(yb);
+                    let canvas = if s.marker == Marker::HalfBlock {
+                        canvas.single_ink(color)
+                    } else {
+                        canvas.marker(s.marker)
+                    };
+                    canvas
                         .paint(|ctx| {
                             ctx.draw(&Points { coords: pts, color });
                         })

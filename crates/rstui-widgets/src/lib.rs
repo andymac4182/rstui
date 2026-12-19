@@ -492,7 +492,9 @@ pub use block::{Block, BorderSet, BorderType, Borders, Padding};
 pub use breadcrumb::Breadcrumb;
 pub use button::Button;
 pub use calendar::Calendar;
-pub use canvas::{Canvas, CanvasLine, Context, Marker, Painter, Points, Rectangle, Shape};
+pub use canvas::{
+    Canvas, CanvasLine, CanvasPixels, Context, Marker, Painter, Points, Rectangle, Shape,
+};
 pub use card::Card;
 pub use checkbox::{CheckState, Checkbox};
 pub use combobox::{Choice, ChoiceRequest, ComboAction, ComboState, Combobox};

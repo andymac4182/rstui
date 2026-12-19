@@ -19,8 +19,8 @@ Gantt and an activity calendar in one screen.
 
 ![Canvas demo](media/canvas_demo.gif)
 
-The keystone free-form Cartesian plotting surface: a `paint` closure draws
-caller-owned data in data space at sub-cell `Marker` resolution.
+Use `Canvas` to draw points, lines, shapes and labels in data coordinates.
+The marker determines how many pixels fit in a terminal cell.
 
 - **Companion types:** `Marker` (`Braille`/`HalfBlock`/`Dot`/`Block`),
   `Points`, `CanvasLine`, `Rectangle`, `Shape` (the draw trait), `Context`,
@@ -33,7 +33,43 @@ caller-owned data in data space at sub-cell `Marker` resolution.
 Canvas::default()
 .x_bounds([f64; 2]) .y_bounds([f64; 2]) .marker(Marker)
 .background(Style) .block(Block)
+.pixels(&mut CanvasPixels) .single_ink(Color)
 .paint(impl FnOnce(&mut Context))   // ctx.draw(&Points/&CanvasLine/&Rectangle), ctx.print, ctx.layer
+```
+
+For a two-color plot, choose `Marker::HalfBlock`. Each cell can hold an
+upper and a lower color. Within a layer, the last write to each half wins.
+When both halves have the same color, the result is a full block. Calling
+`ctx.layer()` starts fresh coverage over the previous result.
+
+Use `.single_ink(color)` for a half-block plot whose shapes all share one
+color. This overrides individual shape colors and only needs two bits per
+visible cell. Labels keep their own styles. Calling `.marker(...)` afterwards
+restores individual shape colors.
+
+For mixed colors, reserve storage once with
+`CanvasPixels::with_capacity(400 * 120)` for a 400×120 screen. Pass
+`.pixels(&mut pixels)` on each draw. Larger visible areas may grow the
+vectors. This controls pixel storage only. Without this option,
+`Canvas` uses inline storage for small plots and the active
+[RenderCache](../component-performance.md) for larger plots.
+
+A custom `Shape` can send entire rows with `Painter::paint_row`. The
+coordinates count pixels from the top left of the plot. At half-block
+resolution, rows zero and one occupy the first terminal row.
+
+```rust
+use rstui_core::Color;
+use rstui_widgets::canvas::{Painter, Shape};
+
+struct Strip<'a>(&'a [Color], &'a [Color]);
+
+impl Shape for Strip<'_> {
+    fn draw(&self, painter: &mut Painter) {
+        painter.paint_row(0, 0, self.0);
+        painter.paint_row(0, 1, self.1);
+    }
+}
 ```
 
 Use `ctx.print_str(x, y, &text)` for plain labels, `ctx.print_line(x, y, &line)`
