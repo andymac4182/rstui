@@ -193,10 +193,15 @@ impl FormState {
     pub fn group(&self, id: u64) -> impl Iterator<Item = &FieldMeta> {
         self.fields.iter().filter(move |f| f.group == Some(id))
     }
+    /// Display position of a registered field in constant expected time.
+    #[must_use]
+    pub fn position(&self, id: u64) -> Option<usize> {
+        self.positions.get(&id).copied()
+    }
     /// Look up metadata by stable identity.
     #[must_use]
     pub fn field(&self, id: u64) -> Option<&FieldMeta> {
-        self.fields.get(*self.positions.get(&id)?)
+        self.fields.get(self.position(id)?)
     }
     fn field_mut(&mut self, id: u64) -> Option<&mut FieldMeta> {
         self.fields.get_mut(*self.positions.get(&id)?)

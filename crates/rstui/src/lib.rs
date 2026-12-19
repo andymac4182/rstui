@@ -96,11 +96,11 @@ pub mod prelude {
     };
     pub use crate::runtime::{App, Cmd, Harness};
     pub use crate::widgets::{
-        AgendaIndex, AgendaView, AreaMode, AreaStack, AxisWindow, BandPoint, Block, Borders,
-        Breadcrumb, Button, CalendarEvent, Callout, CellEdit, CellEdits, CellKey, CellSource,
-        CellValue, Channel, ChannelList, ChannelStyle, CheckState, Checkbox, Choice, ChoiceRequest,
-        Column, ComboAction, ComboState, Combobox, CrosshairStyle, Crossing, DayView,
-        DocumentBlock, DocumentCursor, DocumentKind, DocumentOutline, DocumentPosition,
+        AgendaIndex, AgendaView, AreaMode, AreaStack, AxisBand, AxisWindow, BandPoint, Block,
+        Borders, Breadcrumb, Button, CalendarEvent, Callout, CellEdit, CellEdits, CellKey,
+        CellSource, CellValue, Channel, ChannelList, ChannelStyle, CheckState, Checkbox, Choice,
+        ChoiceRequest, Column, ComboAction, ComboState, Combobox, CrosshairStyle, Crossing,
+        DayView, DocumentBlock, DocumentCursor, DocumentKind, DocumentOutline, DocumentPosition,
         DocumentTask, Dodge, DotLayout, EditError, EditableCells, ErrorSummary, ExampleHit,
         ExampleMode, ExampleTabs, FacetIndex, FacetMenu, FacetSelection, FacetValue, Facets,
         FeedEntry, FeedHistory, FeedHit, FeedStyle, FieldBand, FieldFeedback, FieldKind, FieldMode,

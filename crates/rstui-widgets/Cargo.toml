@@ -11,6 +11,10 @@ description = "The concrete widget set for the rstui TUI framework: Block, Parag
 [lints]
 workspace = true
 
+[features]
+# Track scoped layout/raster reuse during profiling only.
+cache-stats = []
+
 [dependencies]
 # Widgets depend only on the dependency-free primitives crate (ADR 0002):
 # `Widget` trait, `Buffer`/`Cell`, geometry, style, layout, the text model.

@@ -448,17 +448,27 @@ impl<'a> Markdown<'a> {
                 &scoped
             }
         };
-        Some(use_rows(
-            cache,
-            cache.resolve(
-                &self.source,
-                width,
-                self.focused_link,
-                self.diagrams,
-                &self.theme,
-                || self.layout_lines(width),
-            ),
-        ))
+        #[cfg(feature = "cache-stats")]
+        let mut hit = true;
+        let rows = cache.resolve(
+            &self.source,
+            width,
+            self.focused_link,
+            self.diagrams,
+            &self.theme,
+            || {
+                #[cfg(feature = "cache-stats")]
+                {
+                    hit = false;
+                }
+                self.layout_lines(width)
+            },
+        );
+        #[cfg(feature = "cache-stats")]
+        if self.cache.is_none() {
+            crate::RenderCache::record(|stats| &mut stats.markdown, hit);
+        }
+        Some(use_rows(cache, rows))
     }
 
     fn layout_lines(&self, width: u16) -> Vec<Line<'static>> {

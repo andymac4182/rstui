@@ -29,6 +29,11 @@ use rstui_core::Line;
 
 use crate::line_cache::LineCache;
 
+#[cfg(feature = "cache-stats")]
+mod stats;
+#[cfg(feature = "cache-stats")]
+pub use stats::{CacheLookups, RenderStats};
+
 thread_local! {
     static ACTIVE: RefCell<Option<RenderCache>> = const { RefCell::new(None) };
 }
@@ -41,6 +46,8 @@ pub struct RenderCache {
     // A small number of different layout types. One Rc per type lets
     // nested widgets resolve other types without holding a registry borrow.
     resources: Vec<Rc<dyn Any>>,
+    #[cfg(feature = "cache-stats")]
+    stats: RenderStats,
 }
 
 impl RenderCache {
@@ -53,6 +60,8 @@ impl RenderCache {
     /// Drops all retained sources, layouts, and scratch storage.
     pub fn clear(&mut self) {
         self.resources.clear();
+        #[cfg(feature = "cache-stats")]
+        self.reset_stats();
     }
 
     /// Makes this cache available for the duration of a synchronous draw or loop.
@@ -136,7 +145,18 @@ impl RenderCache {
         compute: impl FnOnce() -> Vec<Line<'static>>,
     ) -> Option<Rc<[Line<'static>]>> {
         let cache = Self::resource::<LineCache<K>>()?;
-        Some(cache.resolve(source, key, compute))
+        #[cfg(feature = "cache-stats")]
+        let mut hit = true;
+        let rows = cache.resolve(source, key, || {
+            #[cfg(feature = "cache-stats")]
+            {
+                hit = false;
+            }
+            compute()
+        });
+        #[cfg(feature = "cache-stats")]
+        Self::record(|stats| &mut stats.lines, hit);
+        Some(rows)
     }
 }
 

@@ -558,6 +558,8 @@ pub use paragraph::{Paragraph, Wrap};
 pub use popover::{Popover, PopoverSide};
 pub use radio::Radio;
 pub use render_cache::RenderCache;
+#[cfg(feature = "cache-stats")]
+pub use render_cache::{CacheLookups, RenderStats};
 pub use scroll_view::ScrollView;
 pub use scrollbar::{Scrollbar, ScrollbarOrientation};
 pub use select::Select;
@@ -615,7 +617,9 @@ pub use virtual_table::{
     TablePaste, TableQuery, TableStyle, TableTarget, TableTree, TreeError, TreeMarker, TreeRows,
     TreeSource, VirtualTable, fuzzy_rank,
 };
-pub use virtual_view::{AxisWindow, LaneLayout, VirtualGrid, VirtualList, VirtualMasonry};
+pub use virtual_view::{
+    AxisBand, AxisWindow, LaneLayout, VirtualGrid, VirtualList, VirtualMasonry,
+};
 pub use waffle_chart::WaffleChart;
 pub use waterfall::{Waterfall, WaterfallDirection, WaterfallKind, WaterfallStep};
 // The calendar-app widget family — a later additive export wave (the pattern

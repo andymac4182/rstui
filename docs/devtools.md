@@ -55,6 +55,48 @@ record at the same screen position.
 | `o` or source click | Show a caller-supplied source location |
 | `q` or Escape | Exit when outside the filter |
 
+### Inspect widgets
+
+Press F12 in the inspector example to see the filtered log as a live
+table. Press it again to return to the inspector. **Table** reports the
+source revision, projected row count, sort priority, visible columns and
+selection. **Viewports** shows where pinned and scrolling rows and
+columns land. Use either to verify the effect of filtering or resizing.
+
+Enable `cache-stats` for hit and miss counters. Toggle to the grid a few
+times and look under **Cache** for the Markdown heading's hit rate.
+
+```sh
+cargo run --release -p rstui-devtools --features cache-stats --example inspect
+```
+
+The [panel adapters](../crates/rstui-devtools/src/panels/mod.rs) borrow
+model state. Use `TablePanel::new(&source, &model)` without reading
+cell values. `VirtualTable::with_windows` passes the first row of the
+page and both axis windows to a closure. Give `ViewportPanel::new` a
+slice of named windows. Each `AxisWindow::bands()` range excludes its
+end. Row indices are local to the page. Add the first row before mapping
+to source data. Gaps and padding have no item ID.
+
+`FormPanel::new(&form)` tracks fields by stable ID. It shows dirty and
+touched flags, pending checks, errors and submission status. It cannot
+see field values. Use `show_labels(true)` or `show_errors(true)` only when
+that text is safe to display.
+
+`RenderCache::current_stats()` returns a copy of counters for the active
+scope, suitable for use as an `InspectorPanel`. Use `cache.stats()`
+between draws. `reset_stats()` preserves warmed layouts and `clear()`
+drops them. Each lookup counts once, even when a frame uses several
+layouts. Explicit per-widget caches and plain text fast paths bypass
+these counters. With the feature disabled the counters and their
+updates are compiled out.
+
+For a separate 400×120 check of each adapter, run
+
+```sh
+RSTUI_CHECK_FRAMES=1 cargo test --release -p rstui-devtools --features cache-stats --test panels -- --nocapture
+```
+
 ### Add a panel
 
 A panel borrows the model. The inspector asks for one summary per visible

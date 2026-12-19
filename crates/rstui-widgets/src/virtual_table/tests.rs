@@ -204,6 +204,24 @@ fn reveal_across_edges_and_local_or_remote_pages() {
         v.hit(area, Position::new(2, 1)),
         Some(TableHit::Cell(CellKey::new(936, 5)))
     );
+    v.with_windows(area, |start, rows, columns| {
+        assert_eq!(start, 36);
+        assert_eq!(rows.bands()[1].items, 0..4);
+        assert_eq!(columns.bands()[0].items, 0..1);
+        for y in 0..5 {
+            for x in 0..11 {
+                let expected = rows
+                    .hit(y)
+                    .zip(columns.hit(x))
+                    .and_then(|(row, column)| m.cell_at(&src, start + row, column));
+                assert_eq!(
+                    v.hit(area, Position::new(x as u16, y as u16 + 1)),
+                    expected.map(TableHit::Cell)
+                );
+            }
+        }
+    });
+
     assert_eq!(v.hit(area, Position::new(2, 5)), None);
     page.resize(NonZeroUsize::new(10).unwrap());
     assert_eq!(page.index(), 3);

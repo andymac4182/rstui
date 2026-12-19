@@ -192,6 +192,20 @@ impl<'a> VirtualTable<'a> {
         )
         .pinned(self.pin.0, self.pin.1)
     }
+    /// Inspect the page start and the same row and column windows used
+    /// by hit testing and drawing. These exclude headers, footers and the
+    /// checkbox gutter. Add the page start to row indices before asking
+    /// [`TableModel::source_row`] for their source positions.
+    pub fn with_windows<R>(
+        &self,
+        area: Rect,
+        inspect: impl FnOnce(usize, AxisWindow<'_>, AxisWindow<'_>) -> R,
+    ) -> R {
+        let inner = self.inner(area);
+        let axis = VirtualAxis::uniform(self.count, 1);
+        inspect(self.start, self.rows(&axis, inner), self.cols(inner))
+    }
+
     /// Offsets that reveal the active cell without moving frozen regions.
     /// A hidden or off-page cell has no offsets.
     #[must_use]

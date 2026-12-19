@@ -66,6 +66,7 @@ pub mod alloc;
 pub mod inspector;
 mod observer;
 pub mod overlay;
+pub mod panels;
 mod session;
 
 pub use inspector::{

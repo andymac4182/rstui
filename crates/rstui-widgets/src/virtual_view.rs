@@ -19,6 +19,19 @@ pub use lanes::{LaneLayout, VirtualMasonry};
 
 use rstui_core::{Buffer, Placement, Position, Rect, VirtualAxis, Widget};
 
+/// One contiguous part of a pinned viewport, using half-open intervals.
+/// Map a screen cell to its source by adding the distance from the start
+/// of `screen` to `content.start`, up to the end of `content`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AxisBand {
+    /// Cell offsets relative to the viewport, including any empty space.
+    pub screen: std::ops::Range<usize>,
+    /// Content cells, clipped to the axis. Includes padding and gaps.
+    pub content: std::ops::Range<usize>,
+    /// Items with at least one visible cell, or `0..0` for an empty band.
+    pub items: std::ops::Range<usize>,
+}
+
 /// The same scrolled and pinned axis for layout and hit testing. Pins
 /// select a number of items at each edge. The leading edge has priority
 /// if both groups cannot fit. Pinned items remain part of the same index.
@@ -108,6 +121,28 @@ impl<'a> AxisWindow<'a> {
     #[must_use]
     pub fn hit(self, cell: usize) -> Option<usize> {
         self.axis.item_at(self.logical(cell)?)
+    }
+    /// Leading pins, scrolling body and trailing pins. Empty bands are
+    /// preserved. Use the item ranges for prefetch or inspection without
+    /// enumerating every visible item.
+    #[must_use]
+    pub fn bands(self) -> [AxisBand; 3] {
+        let total = self.axis.total();
+        let tail = self.extent - self.trailing;
+        let band = |screen: std::ops::Range<usize>, shift: usize| {
+            let content = (screen.start + shift).min(total)..(screen.end + shift).min(total);
+            let items = self.axis.range(content.start, content.len(), 0);
+            AxisBand {
+                screen,
+                content,
+                items,
+            }
+        };
+        [
+            band(0..self.leading, 0),
+            band(self.leading..tail, self.offset),
+            band(tail..self.extent, total.saturating_sub(self.extent)),
+        ]
     }
     /// Candidate item intervals for the leading, scrolling and trailing
     /// segments. Include the preceding cell so a clipped interior gap of
@@ -401,6 +436,43 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bands_match_hits_and_placements_even_in_gaps_and_clipped_pins() {
+        let axis = VirtualAxis::measured([1, 3, 7, 1, 4]).gap(2).padding(2, 4);
+        for extent in 0..axis.total() + 3 {
+            for offset in 0..axis.total() + 3 {
+                for (start, end) in [(0, 0), (1, 2), (4, 2), (0, 8), (8, 0)] {
+                    let window = AxisWindow::new(&axis, offset, extent).pinned(start, end);
+                    let bands = window.bands();
+                    assert_eq!(
+                        bands
+                            .iter()
+                            .flat_map(|b| b.screen.clone())
+                            .collect::<Vec<_>>(),
+                        (0..extent).collect::<Vec<_>>()
+                    );
+                    for b in bands {
+                        let mut hits = Vec::new();
+                        for (i, cell) in b.screen.clone().enumerate() {
+                            assert_eq!(
+                                window.logical(cell),
+                                (i < b.content.len()).then_some(b.content.start + i)
+                            );
+                            if let Some(id) = window.hit(cell) {
+                                hits.push(id);
+                            }
+                        }
+                        hits.dedup();
+                        assert_eq!(hits, b.items.collect::<Vec<_>>());
+                    }
+                }
+            }
+        }
+        let huge = VirtualAxis::uniform(usize::MAX, 1);
+        let b = AxisWindow::new(&huge, usize::MAX, 120).pinned(1, 2).bands();
+        assert_eq!(b[2].items, usize::MAX - 2..usize::MAX);
+    }
+
     #[test]
     fn hit_matches_paint_for_all_cells_and_pins() {
         let axis = VirtualAxis::measured([1, 3, 4, 2, 9, 5])

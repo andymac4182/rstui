@@ -88,6 +88,8 @@ pub(crate) fn render<P: Clone + Eq + 'static, K: Eq + 'static>(
     // Layout is independent of clipping. A partially visible panel can
     // later expose a different part without needing to parse again.
     if inner.area() as usize > MAX_BYTES / size_of::<Stroke>() || source.len() > MAX_BYTES {
+        #[cfg(feature = "cache-stats")]
+        RenderCache::record(|stats| &mut stats.diagrams, false);
         return draw(buf);
     }
     for saved in cache.borrow().entries.iter().rev() {
@@ -96,11 +98,15 @@ pub(crate) fn render<P: Clone + Eq + 'static, K: Eq + 'static>(
             && saved.source.as_ref() == source
             && saved.parsed.as_ref() == parsed
         {
+            #[cfg(feature = "cache-stats")]
+            RenderCache::record(|stats| &mut stats.diagrams, true);
             return replay(&saved.strokes, buf);
         }
     }
     let mut strokes = Vec::new();
     draw(&mut strokes);
+    #[cfg(feature = "cache-stats")]
+    RenderCache::record(|stats| &mut stats.diagrams, false);
     replay(&strokes, buf);
     let bytes = strokes.capacity() * size_of::<Stroke>() + source.len() + size_of::<Entry<P, K>>();
     if bytes > MAX_BYTES {

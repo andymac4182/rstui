@@ -33,6 +33,9 @@ unescaped_backticks = "warn"
 uninlined_format_args = "warn"
 needless_pass_by_value = "warn"
 
+[features]
+cache-stats = ["rstui-widgets/cache-stats"]
+
 # First-party rstui crates + std only, mirroring `rstui-bench`/`xtask`
 # (ADR 0003 §7, ADR 0005): the dev tooling must not pull a profiling
 # framework. The dependency direction is one-way — devtools depends on

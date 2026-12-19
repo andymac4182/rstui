@@ -5,6 +5,9 @@
 //! cargo run --release -p rstui-devtools --example inspect -- layout.json
 //! ```
 
+#[path = "inspect/grid.rs"]
+mod grid;
+
 use rstui_core::{Event, InlineText, KeyCode, KeyModifiers, Rect};
 use rstui_data::{JsonFile, Persisted};
 use rstui_devtools::{
@@ -12,7 +15,7 @@ use rstui_devtools::{
     InspectorState, PerfMeter, SourceLocation, alloc::CountingAllocator,
 };
 use rstui_runtime::{App, Cmd, Frame};
-use rstui_widgets::LogLevel;
+use rstui_widgets::{LogLevel, RenderCache};
 use std::{cell::Cell, error::Error, path::Path, rc::Rc, time::Duration};
 
 #[global_allocator]
@@ -36,6 +39,8 @@ fn save(prefs: &mut Persisted<String>, navigation: &InspectorState) -> Result<()
 struct Monitor {
     meter: Rc<PerfMeter>,
     log: EventLog,
+    grid: grid::Grid,
+    showing_grid: bool,
     navigation: InspectorState,
     area: Cell<Rect>,
     generated: u64,
@@ -51,10 +56,13 @@ enum Msg {
 
 impl Monitor {
     fn new(meter: Rc<PerfMeter>, settings: InspectorSettings) -> Self {
+        let log = EventLog::with_capacity(100_000);
         let mut model = Self {
             meter,
             navigation: InspectorState::new(settings),
-            log: EventLog::with_capacity(100_000),
+            grid: grid::Grid::new(&log),
+            showing_grid: false,
+            log,
             area: Cell::new(Rect::ZERO),
             generated: 0,
             editing: false,
@@ -83,6 +91,7 @@ impl Monitor {
             e.duration = Some(Duration::from_micros(100 + i % 247));
             self.log.record(e);
         }
+        self.grid.refresh(&self.log);
     }
 
     fn input(&mut self, event: &Event) -> Cmd<Msg> {
@@ -97,6 +106,7 @@ impl Monitor {
                 Some(KeyCode::Esc) => self.editing = false,
                 Some(KeyCode::Enter) => {
                     self.log.set_filter(self.log.filter().0, &self.draft);
+                    self.grid.refresh(&self.log);
                     self.navigation.follow();
                     self.editing = false;
                 }
@@ -116,12 +126,26 @@ impl Monitor {
             return Cmd::quit();
         }
         self.location = None;
+        if key.is_some_and(|k| k.code == KeyCode::F(12)) {
+            self.showing_grid = !self.showing_grid;
+            return Cmd::none();
+        }
         // Release the frame snapshot before calling meter.clear or changing
         // the application's state. No mutable borrow escapes the observer.
-        let action = self.meter.with_session(|session| {
-            self.navigation
-                .handle(&[&self.log, session], self.area.get(), event)
-        });
+        let action = if self.showing_grid {
+            match key.map(|key| key.code) {
+                Some(KeyCode::Esc) => return Cmd::quit(),
+                Some(KeyCode::Char(' ')) => InspectorAction::TogglePause,
+                _ => return Cmd::none(),
+            }
+        } else {
+            self.meter.with_session(|session| {
+                self.grid
+                    .with_panels(&self.log, session, self.area.get(), |panels| {
+                        self.navigation.handle(panels, self.area.get(), event)
+                    })
+            })
+        };
         match action {
             InspectorAction::Close => return Cmd::quit(),
             InspectorAction::TogglePause => {
@@ -129,9 +153,10 @@ impl Monitor {
                 self.meter.set_paused(pause);
                 self.log.set_paused(pause);
             }
-            InspectorAction::Clear(tab) => {
+            InspectorAction::Clear(tab @ (0 | 1)) => {
                 if tab == 0 {
                     self.log.clear();
+                    self.grid.refresh(&self.log);
                 } else {
                     self.meter.clear();
                 }
@@ -153,6 +178,7 @@ impl Monitor {
                 self.draft.clear();
                 self.draft.push_str(self.log.filter().1);
                 self.log.set_filter(next, &self.draft);
+                self.grid.refresh(&self.log);
                 self.navigation.follow();
             }
             InspectorAction::Activate(item) => self.navigation.select(item.key),
@@ -188,6 +214,10 @@ impl App for Monitor {
     }
     fn view(&self, frame: &mut Frame<'_>) {
         self.area.set(frame.area());
+        if self.showing_grid {
+            self.grid.render(&self.log, frame, self.meter.paused());
+            return;
+        }
         let (level, query) = self.log.filter();
         let status: InlineText<256> = if self.editing {
             InlineText::new(format_args!("/{}▏  Enter apply  Esc cancel", self.draft))
@@ -195,19 +225,23 @@ impl App for Monitor {
             InlineText::new(format_args!("{}:{}:{}", loc.file, loc.line, loc.column))
         } else if self.navigation.settings().tab == 0 {
             InlineText::new(format_args!(
-                "{} /{}  l level  / filter  Space pause  c clear  q quit",
+                "{} /{}  l level  / filter  F12 grid  Space pause  c clear  q quit",
                 level.tag(),
                 query
             ))
+        } else if self.navigation.settings().tab == 1 {
+            InlineText::new(format_args!("F12 grid  Space pause  c clear  q quit"))
         } else {
-            InlineText::new(format_args!("Space pause  c clear  q quit"))
+            InlineText::new(format_args!("F12 grid  Space pause  q quit"))
         };
         self.meter.with_session(|session| {
-            let panels: &[&dyn rstui_devtools::InspectorPanel] = &[&self.log, session];
-            let widget = Inspector::new(panels, &self.navigation)
-                .paused(self.meter.paused())
-                .status(&status);
-            frame.render_widget(widget, frame.area());
+            self.grid
+                .with_panels(&self.log, session, frame.area(), |panels| {
+                    let widget = Inspector::new(panels, &self.navigation)
+                        .paused(self.meter.paused())
+                        .status(&status);
+                    frame.render_widget(widget, frame.area());
+                });
         });
     }
 }
@@ -225,7 +259,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let meter = Rc::new(PerfMeter::with_capacity(4096));
     let app = Monitor::new(Rc::clone(&meter), settings);
     let mut observer = DevToolsAdapter::new(&meter);
-    let app = rstui_crossterm::run_app_with_observer(app, &mut observer)?;
+    let app =
+        RenderCache::new().scope(|| rstui_crossterm::run_app_with_observer(app, &mut observer))?;
     if let Some(prefs) = &mut prefs {
         save(prefs, &app.navigation)?;
     }
@@ -277,6 +312,37 @@ mod tests {
         assert_eq!(settings.layout, InspectorLayout::Stacked);
         assert_eq!(settings.split, 50);
         assert!(!std::fs::read_to_string(path).unwrap().contains("retry"));
+    }
+
+    #[test]
+    fn grid_and_panels_share_the_filtered_projection() {
+        let meter = Rc::new(PerfMeter::with_capacity(32));
+        let mut h = Harness::new(Monitor::new(meter, InspectorSettings::default()), 180, 36);
+        for c in "/retry".chars() {
+            send(&mut h, KeyCode::Char(c));
+        }
+        send(&mut h, KeyCode::Enter);
+        render_checks(&mut h);
+        h.tick();
+        render_checks(&mut h);
+        send(&mut h, KeyCode::Tab);
+        send(&mut h, KeyCode::Tab);
+        let text = h.snapshot();
+        assert!(text.contains("15 rows") && !text.contains("stale"));
+        send(&mut h, KeyCode::Tab);
+        assert!(h.snapshot().contains("0..15 items"));
+        send(&mut h, KeyCode::Down);
+        assert!(h.snapshot().contains("0..5 items"));
+
+        fn render_checks(h: &mut Harness<Monitor>) {
+            send(h, KeyCode::F(12));
+            let text = h.snapshot();
+            assert!(text.contains("Sequence") && text.contains("retry"));
+            assert!(!text.contains("received"));
+            send(h, KeyCode::F(12));
+            let text = h.snapshot();
+            assert!(text.contains("retry") && !text.contains("received"));
+        }
     }
 
     #[test]
