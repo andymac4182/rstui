@@ -141,7 +141,7 @@ fn locate(snapshot: &str, label: &str) -> Position {
     for (row, line) in snapshot.lines().enumerate() {
         if let Some(column) = line.find(label) {
             #[allow(clippy::cast_possible_truncation)]
-            return Position::new(column as u16 + 1, row as u16);
+            return Position::new(line[..column].chars().count() as u16, row as u16);
         }
     }
     Position::new(0, 0)
@@ -176,9 +176,10 @@ fn main() {
 
     // The ConfirmInput's "Yes" button is interactive; click it.
     let yes = locate(&initial, "Yes");
-    assert!(
-        harness.app().node_at(yes).is_some(),
-        "the Add confirm button is hit-testable from the recorded rects"
+    assert_eq!(harness.app().node_at(yes).as_deref(), Some("add#confirm"));
+    assert_eq!(
+        harness.app().node_at(locate(&initial, "No")).as_deref(),
+        Some("add#deny")
     );
     harness.handle(Event::from(MouseEvent::new(
         MouseEventKind::Down(MouseButton::Left),

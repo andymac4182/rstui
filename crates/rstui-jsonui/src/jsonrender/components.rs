@@ -51,7 +51,7 @@ pub fn project(spec: &Spec, scope: &ResolveScope<'_>, loading: Loading) -> UiNod
         return UiNode::Placeholder(String::new());
     }
     let mut guard = RecursionGuard::new();
-    project_element(&spec.root, spec, scope, loading, &mut guard)
+    project_element(&spec.root, spec, scope, loading, &mut guard).unwrap_or(UiNode::Spacer)
 }
 
 /// Bounds recursion so a self-referential child list (an LLM cycle)
@@ -74,21 +74,17 @@ fn project_element(
     scope: &ResolveScope<'_>,
     loading: Loading,
     guard: &mut RecursionGuard,
-) -> UiNode {
+) -> Option<UiNode> {
     if guard.depth >= RecursionGuard::MAX_DEPTH {
-        return UiNode::Placeholder("cycle".to_owned());
+        return Some(UiNode::Placeholder("cycle".to_owned()));
     }
     let Some(element) = spec.element(key) else {
-        return if loading.0 {
-            UiNode::Spacer
-        } else {
-            UiNode::Placeholder(format!("Missing: {key}"))
-        };
+        return (!loading.0).then(|| UiNode::Placeholder(format!("Missing: {key}")));
     };
 
     // visible: skip the element entirely when false.
     if !evaluate_visibility(element.visible.as_ref(), scope) {
-        return UiNode::Spacer;
+        return None;
     }
 
     // Bindings are collected from the RAW props (before resolution) so a
@@ -103,12 +99,12 @@ fn project_element(
         element
             .children
             .iter()
-            .map(|child_key| project_element(child_key, spec, scope, loading, guard))
+            .filter_map(|child_key| project_element(child_key, spec, scope, loading, guard))
             .collect()
     };
     guard.depth -= 1;
 
-    map_component(
+    Some(map_component(
         &element.type_name,
         &props,
         children,
@@ -116,7 +112,7 @@ fn project_element(
         &bindings,
         &element.on,
         scope.palette,
-    )
+    ))
 }
 
 fn project_repeat_children(
@@ -140,7 +136,7 @@ fn project_repeat_children(
         };
         let child_scope = scope.with_repeat(&item_scope);
         for child_key in &element.children {
-            rendered.push(project_element(
+            rendered.extend(project_element(
                 child_key,
                 spec,
                 &child_scope,
@@ -239,7 +235,9 @@ fn justify_from(value: Option<&str>) -> Justify {
         Some("center") => Justify::Center,
         Some("flex-end") => Justify::End,
         Some("space-between") => Justify::SpaceBetween,
-        Some("space-around" | "space-evenly") => Justify::SpaceAround,
+        Some("space-around") => Justify::SpaceAround,
+        Some("space-evenly") => Justify::SpaceEvenly,
+        Some("stretch") => Justify::Stretch,
         _ => Justify::Start,
     }
 }
@@ -303,7 +301,16 @@ fn map_component(
     match type_name {
         "Box" => {
             let direction = prop_str(props, "flexDirection");
-            let justify = justify_from(prop_str(props, "justifyContent"));
+            let mut children = children;
+            let mut justify = justify_from(prop_str(props, "justifyContent"));
+            if matches!(direction, Some("row-reverse" | "column-reverse")) {
+                children.reverse();
+                justify = match justify {
+                    Justify::Start => Justify::End,
+                    Justify::End => Justify::Start,
+                    other => other,
+                };
+            }
             let align = align_from(prop_str(props, "alignItems"));
             if matches!(direction, Some("row") | Some("row-reverse")) {
                 UiNode::Row {
@@ -330,7 +337,8 @@ fn map_component(
                 wrap: matches!(prop_str(props, "wrap"), Some("wrap") | None),
             }
         }
-        "Newline" | "Spacer" => UiNode::Spacer,
+        "Newline" => one_styled(String::new(), Style::new()),
+        "Spacer" => UiNode::Spacer,
         "Heading" => {
             let variant = match prop_str(props, "level") {
                 Some("h1") => TextVariant::H1,
@@ -519,6 +527,7 @@ fn map_component(
                 disabled: false,
                 focused: false,
             });
+            row.push(one_styled(" ".to_owned(), Style::new()));
             row.push(UiNode::Button {
                 id: format!("{node_id}#deny"),
                 label: no,
@@ -894,6 +903,33 @@ mod tests {
     }
 
     #[test]
+    fn reversed_boxes_pack_at_the_opposite_edge_and_preserve_control_order() {
+        for (dir, main) in [("row-reverse", true), ("column-reverse", false)] {
+            for (requested, expected) in [
+                ("flex-start", Justify::End),
+                ("flex-end", Justify::Start),
+                ("space-evenly", Justify::SpaceEvenly),
+            ] {
+                let node = project_json(
+                    &json!({
+                        "root":"box","elements":{
+                            "box":{"type":"Box","props":{"flexDirection":dir,"justifyContent":requested},"children":["a","b"]},
+                            "a":{"type":"Text","props":{"text":"First"}},
+                            "b":{"type":"Text","props":{"text":"Last"}}
+                        }
+                    }),
+                    json!({}),
+                );
+                assert_eq!(node.to_plain(), "Last First");
+                assert_eq!(matches!(&node, UiNode::Row { .. }), main);
+                assert!(
+                    matches!(node,UiNode::Row{justify,..}|UiNode::Column{justify,..} if justify==expected)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn state_binding_and_visibility_drive_projection() {
         let spec = json!({
             "root": "root",
@@ -908,7 +944,8 @@ mod tests {
             },
         });
         let visible = project_json(&spec, json!({ "greeting": "Hi Ada", "show": false }));
-        assert_eq!(visible.to_plain(), "Hi Ada ");
+        assert_eq!(visible.to_plain(), "Hi Ada");
+        assert_eq!(visible.measure_height(40), 1);
         let shown = project_json(&spec, json!({ "greeting": "Hey", "show": true }));
         assert_eq!(shown.to_plain(), "Hey secret");
     }

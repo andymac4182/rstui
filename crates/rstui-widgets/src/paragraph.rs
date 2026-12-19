@@ -431,6 +431,67 @@ impl Paragraph<'_> {
         area.height - rows.area.height
     }
 
+    /// Paint styled runs containing embedded newlines. Styles survive
+    /// line breaks and adjacent runs still form one word. Returns the
+    /// number of visual rows consumed, including empty lines.
+    pub fn render_multiline_runs<'a>(
+        runs: impl Iterator<Item = (&'a str, Style)> + Clone,
+        align: Alignment,
+        wrap: Option<Wrap>,
+        area: Rect,
+        buf: &mut Buffer,
+    ) -> u16 {
+        let area = Rect::new(area.x, area.y, area.width, area.height);
+        if area.is_empty() {
+            return 0;
+        }
+        let mut rows = Rows {
+            area,
+            scroll: (0, 0),
+            wrap,
+            buf,
+        };
+        let mut input = LogicalRuns::new(runs);
+        loop {
+            rows.line(input.clone(), align);
+            if rows.area.height == 0 || !input.advance() {
+                break;
+            }
+        }
+        area.height - rows.area.height
+    }
+
+    /// Height of [`Self::render_multiline_runs`] at a particular width.
+    /// With a width of zero each logical line counts as one row, like
+    /// [`Self::line_count`].
+    pub fn count_multiline_runs<'a>(
+        runs: impl Iterator<Item = (&'a str, Style)>,
+        wrap: Option<Wrap>,
+        width: u16,
+    ) -> usize {
+        if wrap.is_none() || width == 0 {
+            return 1 + runs
+                .map(|(text, _)| text.bytes().filter(|&b| b == b'\n').count())
+                .sum::<usize>();
+        }
+        let mut input = LogicalRuns::new(runs);
+        let mut count = 0;
+        loop {
+            wrap_chars(
+                input.by_ref().flat_map(|(s, _)| s.chars()),
+                width.into(),
+                wrap.is_some_and(|w| w.trim),
+                |_| {
+                    count += 1;
+                    true
+                },
+            );
+            if !input.advance() {
+                return count;
+            }
+        }
+    }
+
     /// Paints one line of borrowed styled runs, with optional wrapping.
     /// Runs may come from a model iterator. Words can cross run boundaries.
     pub fn render_runs<'a>(
@@ -449,6 +510,49 @@ impl Paragraph<'_> {
                 buf,
             }
             .line(runs, align);
+        }
+    }
+}
+
+// Lend the existing single-line layouter one logical line at a time.
+// After a split, retain even an empty tail. A trailing newline has a
+// final blank line, and a later span may continue that same line.
+#[derive(Clone)]
+struct LogicalRuns<'a, I> {
+    runs: I,
+    tail: Option<(&'a str, Style)>,
+    split: bool,
+}
+
+impl<'a, I: Iterator<Item = (&'a str, Style)>> LogicalRuns<'a, I> {
+    fn new(runs: I) -> Self {
+        Self {
+            runs,
+            tail: None,
+            split: false,
+        }
+    }
+    fn advance(&mut self) -> bool {
+        // A clipped row may leave unvisited spans on this line.
+        self.by_ref().for_each(drop);
+        std::mem::take(&mut self.split)
+    }
+}
+
+impl<'a, I: Iterator<Item = (&'a str, Style)>> Iterator for LogicalRuns<'a, I> {
+    type Item = (&'a str, Style);
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.split {
+            return None;
+        }
+        let (text, style) = self.tail.take().or_else(|| self.runs.next())?;
+        match text.split_once('\n') {
+            None => Some((text, style)),
+            Some((line, rest)) => {
+                self.tail = Some((rest, style));
+                self.split = true;
+                Some((line, style))
+            }
         }
     }
 }
@@ -598,6 +702,62 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn multiline_run_breaks_match_a_prebuilt_paragraph() {
+        let normal = Style::new().fg(Color::Cyan);
+        let emphasis = Style::new().bg(Color::Blue).add_modifier(Modifier::BOLD);
+        for parts in [
+            [
+                ("abc\nd", normal),
+                ("ef   ghi\n\n", emphasis),
+                ("j\n", normal),
+            ],
+            [("\n\n", normal), ("", emphasis), ("", normal)],
+            [("界🦀", normal), ("Δξη", emphasis), ("  a  b", normal)],
+            [("ab ", normal), ("cd\ndef", emphasis), ("ghi   ", normal)],
+        ] {
+            let mut expected = vec![Line::default()];
+            for (text, style) in parts {
+                for (i, s) in text.split('\n').enumerate() {
+                    if i > 0 {
+                        expected.push(Line::default());
+                    }
+                    expected
+                        .last_mut()
+                        .unwrap()
+                        .push_span(Span::styled(s, style));
+                }
+            }
+            for align in [Alignment::Left, Alignment::Right, Alignment::Center] {
+                for wrap in [None, Some(Wrap { trim: true }), Some(Wrap { trim: false })] {
+                    for width in 1..=17 {
+                        let mut para = Paragraph::from_lines(&expected).alignment(align);
+                        if let Some(w) = wrap {
+                            para = para.wrap(w);
+                        }
+                        let count = Paragraph::count_multiline_runs(parts.into_iter(), wrap, width);
+                        assert_eq!(count, para.line_count(width));
+                        for height in [1, 3, 24] {
+                            let area = Rect::new(2, 1, width, height);
+                            let mut a = Buffer::empty(area);
+                            let mut b = a.clone();
+                            para.clone().render(area, &mut a);
+                            let n = Paragraph::render_multiline_runs(
+                                parts.into_iter(),
+                                align,
+                                wrap,
+                                area,
+                                &mut b,
+                            );
+                            assert_eq!(usize::from(n), count.min(usize::from(height)));
+                            assert_eq!(a, b);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

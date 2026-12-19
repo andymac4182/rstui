@@ -18,6 +18,8 @@
 //! the agent's action/event JSON. Every node clips or no-ops on a tiny,
 //! zero, or oversized area — never a panic (the rstui totality rule).
 
+mod axis;
+
 use rstui_core::{
     Alignment, Buffer, Color, Constraint, Direction, Layout, Line, Modifier, Position, Rect, Span,
     Style, Widget,
@@ -47,6 +49,8 @@ pub enum Justify {
     SpaceBetween,
     /// Equal space around children.
     SpaceAround,
+    /// Equal space between children and at the edges.
+    SpaceEvenly,
     /// Stretch children to fill.
     Stretch,
 }
@@ -431,6 +435,9 @@ pub struct HitRect {
 pub struct HitMap {
     rects: Vec<HitRect>,
     used: usize,
+    prepared: usize,
+    next_target: usize,
+    swaps: Vec<(usize, usize)>,
 }
 
 impl HitMap {
@@ -440,36 +447,48 @@ impl HitMap {
         Self::default()
     }
 
-    /// Clear obsolete hits and reserve slots when a new model is projected.
-    /// Call from the reducer on model changes. Rendering a new tree can
-    /// also grow the map lazily without this call.
+    /// Prepare the interactive IDs in draw order on a model change.
+    /// Visible IDs form a subsequence even when scrolling skips controls.
+    /// Reusing the same strings prevents a long ID from growing every slot
+    /// it passes through. Without preparation, rendering grows slots lazily.
     pub fn prepare(&mut self, root: &UiNode) {
         self.clear();
+        self.prepared = 0;
         root.visit_targets(&mut |id| {
-            if let Some(hit) = self.rects.get_mut(self.used) {
-                hit.id.reserve(id.len());
+            if let Some(hit) = self.rects.get_mut(self.prepared) {
+                if hit.id != id {
+                    hit.id.clear();
+                    hit.id.push_str(id);
+                }
             } else {
                 self.rects.push(HitRect {
-                    id: String::with_capacity(id.len()),
+                    id: id.to_string(),
                     area: Rect::default(),
                 });
             }
-            self.used += 1;
+            self.prepared += 1;
         });
-        self.used = 0;
+        self.swaps.reserve(self.prepared);
     }
 
-    /// Clears the recorded rectangles (call before re-rendering).
+    /// Clear visible rectangles and restore the original order of prepared slots.
     pub fn clear(&mut self) {
-        // Keep the string capacities as well as the vector storage.
-        for hit in &mut self.rects[..self.used] {
-            hit.id.clear();
+        for (a, b) in self.swaps.drain(..).rev() {
+            self.rects.swap(a, b);
+        }
+        if self.prepared == 0 {
+            for hit in &mut self.rects[..self.used] {
+                hit.id.clear();
+            }
         }
         self.used = 0;
+        self.next_target = 0;
     }
 
-    /// Records an interactive node's rectangle.
+    /// Record a manually supplied ID, returning to lazy storage.
     pub fn push(&mut self, id: NodeId, area: Rect) {
+        self.prepared = 0;
+        self.swaps.clear();
         if self.used == self.rects.len() {
             self.rects.push(HitRect { id, area });
         } else {
@@ -479,6 +498,23 @@ impl HitMap {
     }
 
     fn record(&mut self, id: &str, area: Rect) {
+        if self.prepared > 0 {
+            let range = self.next_target..self.prepared;
+            if let Some(skip) = self.rects[range].iter().position(|hit| hit.id == id) {
+                let slot = self.next_target + skip;
+                self.next_target = slot + 1;
+                if slot != self.used {
+                    self.rects.swap(slot, self.used);
+                    self.swaps.push((slot, self.used));
+                }
+                self.rects[self.used].area = area;
+                self.used += 1;
+                return;
+            }
+            // Model changed or more than one tree rendered into this map.
+            self.prepared = 0;
+            self.swaps.clear();
+        }
         if let Some(hit) = self.rects.get_mut(self.used) {
             hit.id.clear();
             hit.id.push_str(id);
@@ -498,6 +534,17 @@ impl HitMap {
             .rev()
             .find(|hit| contains(hit.area, position))
             .map(|hit| hit.id.as_str())
+    }
+
+    /// Rectangle of the last visible occurrence of an ID in draw order.
+    /// For overlapping controls, [`Self::at`] still selects the top layer.
+    #[must_use]
+    pub fn area_for(&self, id: &str) -> Option<Rect> {
+        self.entries()
+            .iter()
+            .rev()
+            .find(|hit| hit.id == id)
+            .map(|hit| hit.area)
     }
 
     /// Every interactive node's `(id, area)` in **draw order** (the
@@ -546,7 +593,13 @@ impl UiNode {
     /// descendant's rectangle into `hits`. Total: a zero/oversized area
     /// or empty content is a safe no-op.
     pub fn render(&self, area: Rect, buf: &mut Buffer, hits: &mut HitMap) {
-        self.paint(area, buf, &mut |id, rect| hits.record(id, rect));
+        let clip = buf.area();
+        self.paint(area, buf, &mut |id, rect| {
+            let visible = clip.intersection(rect);
+            if !visible.is_empty() {
+                hits.record(id, visible);
+            }
+        });
     }
 
     /// Paints a preview without allocating or recording interactive rectangles.
@@ -556,7 +609,7 @@ impl UiNode {
     }
 
     fn paint(&self, area: Rect, buf: &mut Buffer, hits: &mut dyn FnMut(&str, Rect)) {
-        if area.width == 0 || area.height == 0 {
+        if area.intersection(buf.area()).is_empty() {
             return;
         }
         match self {
@@ -564,7 +617,7 @@ impl UiNode {
                 children,
                 justify,
                 align,
-            } => self.render_axis(
+            } => Self::render_axis(
                 children,
                 *justify,
                 *align,
@@ -577,7 +630,7 @@ impl UiNode {
                 children,
                 justify,
                 align,
-            } => self.render_axis(
+            } => Self::render_axis(
                 children,
                 *justify,
                 *align,
@@ -609,6 +662,18 @@ impl UiNode {
                 if visible.is_empty() {
                     return;
                 }
+                // Directly nested viewports share the same origin and
+                // extent. Translate once and avoid copying the cells twice.
+                let mut child = child.as_ref();
+                let mut offset = *offset;
+                while let Self::Scroll {
+                    child: next,
+                    offset: by,
+                } = child
+                {
+                    offset = offset.saturating_add(*by);
+                    child = next;
+                }
                 let src = Rect::new(
                     visible.x - area.x,
                     offset.saturating_add(visible.y - area.y),
@@ -618,7 +683,14 @@ impl UiNode {
                 if src.is_empty() {
                     return;
                 }
-                let full = Rect::new(0, 0, area.width, area.height.saturating_add(*offset));
+                // Lay out complete rows before cropping. A partially visible
+                // bottom row must keep its cross-axis alignment as it scrolls.
+                let full = Rect::new(
+                    0,
+                    0,
+                    area.width,
+                    area.height.max(child.measure_height(area.width)),
+                );
                 rstui_widgets::RenderCache::with_scratch(|window: &mut Window| {
                     let scratch = match &mut window.0 {
                         Some(buf) => {
@@ -656,7 +728,7 @@ impl UiNode {
                 wrap,
             } => {
                 let base = variant.style();
-                Paragraph::render_runs(
+                Paragraph::render_multiline_runs(
                     spans
                         .iter()
                         .map(|(text, style)| (text.as_str(), base.patch(*style))),
@@ -834,35 +906,6 @@ impl UiNode {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_axis(
-        &self,
-        children: &[UiNode],
-        _justify: Justify,
-        _align: CrossAlign,
-        direction: Direction,
-        area: Rect,
-        buf: &mut Buffer,
-        hits: &mut dyn FnMut(&str, Rect),
-    ) {
-        if children.is_empty() {
-            return;
-        }
-        // Equal-share layout is the total, predictable default; richer
-        // justify/weight handling is a deliberate later additive (the
-        // ADR 0012 "start minimal, total" rule).
-        let constraints =
-            std::iter::repeat_n(Constraint::Ratio(1, children.len() as u32), children.len());
-        let mut children = children.iter();
-        rstui_widgets::RenderCache::with_scratch(|scratch: &mut rstui_core::LayoutScratch| {
-            scratch.for_each_rect(direction, area, 0, constraints, |slot| {
-                if let Some(child) = children.next() {
-                    child.paint(slot, buf, hits);
-                }
-            });
-        });
-    }
-
     /// The single-line plain-text projection of this node (for a
     /// compact/log rendering and snapshot tests).
     #[must_use]
@@ -906,11 +949,16 @@ impl UiNode {
     pub fn measure_height(&self, width: u16) -> u16 {
         let width = width.max(1);
         let height = match self {
-            Self::Column { children, .. } => children
+            Self::Column {
+                children, align, ..
+            } => children
                 .iter()
-                .map(|child| u32::from(child.measure_height(width)))
-                .sum(),
-            Self::Row { children, .. } | Self::Stack(children) => children
+                .map(|child| u32::from(child.measure_height(child.column_width(*align, width))))
+                .fold(0, u32::saturating_add),
+            Self::Row {
+                children, justify, ..
+            } => u32::from(Self::row_height(children, *justify, width)),
+            Self::Stack(children) => children
                 .iter()
                 .map(|child| u32::from(child.measure_height(width)))
                 .max()
@@ -923,16 +971,12 @@ impl UiNode {
             Self::Markdown(source) => {
                 Markdown::new(source.as_str()).line_count(width).max(1) as u32
             }
-            Self::Text { spans, .. } => {
-                let text: String = spans.iter().map(|(run, _)| run.as_str()).collect();
-                text.split('\n')
-                    .map(|line| {
-                        let columns = line.chars().count().max(1);
-                        columns.div_ceil(width as usize).max(1) as u32
-                    })
-                    .sum::<u32>()
-                    .max(1)
-            }
+            Self::Text { spans, wrap, .. } => Paragraph::count_multiline_runs(
+                spans.iter().map(|(s, style)| (s.as_str(), *style)),
+                wrap.then_some(Wrap { trim: false }),
+                width,
+            )
+            .min(usize::from(u16::MAX)) as u32,
             Self::KeyValue(rows) => (rows.len().max(1)) as u32,
             // A chart sizes to its caller-requested row height.
             Self::Chart { height, .. } => u32::from((*height).max(1)),
@@ -1326,8 +1370,9 @@ mod tests {
         };
         let (buf, hits) = render_to(&node, 12, 4);
         assert_eq!(buf.get(Position::new(0, 0)).unwrap().symbol, 'T');
-        // The button occupies the lower half; a click there resolves.
-        let target = hits.at(Position::new(1, 3));
+        // Start packs the two one-line controls. Empty rows are inactive.
+        assert_eq!(hits.at(Position::new(1, 3)), None);
+        let target = hits.at(Position::new(1, 1));
         assert_eq!(target, Some("ok"));
         assert_eq!(hits.at(Position::new(1, 0)), None);
         assert_eq!(node.to_plain(), "Title OK");

@@ -175,20 +175,32 @@ fn main() {
     println!("-- after the A2UI stream --");
     println!("{}", harness.snapshot());
 
-    // Click the checkbox (row 2) — its bound value flips in the model.
-    harness.handle(Event::Mouse(MouseEvent::new(
-        MouseEventKind::Down(MouseButton::Left),
-        Position::new(1, 2),
-        rstui_core::KeyModifiers::NONE,
-    )));
-
-    // Click the primary Button (last row of the body) — resolves to the
-    // agent's client→server action with the bound context resolved.
-    harness.handle(Event::Mouse(MouseEvent::new(
-        MouseEventKind::Down(MouseButton::Left),
-        Position::new(1, 8),
-        rstui_core::KeyModifiers::NONE,
-    )));
+    // Use the actual positions after each layout, including after resize.
+    for id in ["subscribe", "send"] {
+        let position = harness
+            .app()
+            .hits
+            .borrow()
+            .area_for(id)
+            .expect("visible control")
+            .position();
+        harness.handle(Event::Mouse(MouseEvent::new(
+            MouseEventKind::Down(MouseButton::Left),
+            position,
+            rstui_core::KeyModifiers::NONE,
+        )));
+    }
+    assert_eq!(
+        harness.app().surface.model().get("/form/subscribe"),
+        Some(&serde_json::json!(true))
+    );
+    assert!(
+        harness
+            .app()
+            .last_action
+            .as_deref()
+            .is_some_and(|s| s.contains("submitForm"))
+    );
 
     println!("-- after clicking the checkbox, then the Send button --");
     print!("{}", harness.snapshot());

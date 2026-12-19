@@ -660,7 +660,8 @@ fn justify_of(value: Option<&Value>) -> Justify {
         Some("center") => Justify::Center,
         Some("end") => Justify::End,
         Some("spaceBetween") => Justify::SpaceBetween,
-        Some("spaceAround" | "spaceEvenly") => Justify::SpaceAround,
+        Some("spaceAround") => Justify::SpaceAround,
+        Some("spaceEvenly") => Justify::SpaceEvenly,
         Some("stretch") => Justify::Stretch,
         _ => Justify::Start,
     }

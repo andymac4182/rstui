@@ -33,6 +33,34 @@ interaction surfaces as a pure `tree::HitMap` accessor, never a callback.
 | `jsonrender` | Vercel **json-render**: the flat `{root,elements,state}` map, the twelve-step `$`-expression resolver, the eight directives, the RFC-6902 patch-stream compiler, the standard component set |
 | `capability` | The descriptors the client sends an agent so it targets exactly what this terminal renders (below) |
 
+### Place and scroll a surface
+
+Project a fresh `UiNode` when the inputs change. For a stable projection,
+keep the result beside your model and call `HitMap::prepare(&node)` once.
+During a draw, clear the hit map and call `node.render(area, buffer, &mut hits)`.
+Use `hits.at(position)` for clicks or `hits.entries()` in visual order for
+the focus ring. Loading a new document and resolving expressions can
+allocate. Drawing an unchanged projection can reuse its storage, including
+while changing scroll offsets. Use `RenderCache` for nested scroll windows
+and large layouts.
+
+- `measure_width()` reports preferred columns. `measure_height(width)`
+  accounts for the space each item receives, line breaks inside styled
+  spans and word wrapping across style changes.
+- Rows and columns start at their natural sizes. Choose `Justify` to center
+  the group, align to the end, distribute gaps or stretch the children.
+  `Spacer` takes priority over alignment and absorbs remaining space.
+  `CrossAlign` controls the perpendicular axis. Its default is stretch.
+  The json-render adapter also handles reversed directions and removes
+  hidden children from the layout.
+- As a row shrinks, longer children give up columns first. A column clips
+  at the bottom. Use `UiNode::Scroll` to reach the rest. Scrolling crops
+  the painted surface and the matching hit rectangles together, including
+  partially visible rows and nested viewports.
+
+The [layout tests](../crates/rstui-jsonui/tests/layout.rs) compare cells,
+styles and clickable IDs against a full document.
+
 ### Sending the catalog to the agent
 
 Both formats require the client to *send the catalog*, not merely a
