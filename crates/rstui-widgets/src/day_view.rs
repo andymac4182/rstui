@@ -364,15 +364,12 @@ impl<'a> DayView<'a> {
         let win_hi = u32::from(e) * 60;
         let rows = u32::from(body.height);
 
-        let timed = self
-            .events
-            .iter()
-            .filter(|ev| ev.covers_day(self.day) && !ev.all_day());
-        let laid = crate::event::pack_visible(timed.clone());
+        let laid = crate::event::pack_visible(self.events, self.day);
         // Walk in reverse so a later-drawn (higher-column) block, which paints
         // over an earlier one where they share a cell, wins the hit-test —
         // matching what the user sees.
-        for layout in laid.iter().rev() {
+        for packed in laid.iter().rev() {
+            let layout = packed.layout;
             let (bx, bw) = column_span(body, layout.column, layout.columns);
             if pos.x < bx || pos.x >= bx.saturating_add(bw) {
                 continue;
@@ -397,14 +394,7 @@ impl<'a> DayView<'a> {
 /// `body`, every column equal width with the remainder spread over the leftmost
 /// columns so the lanes always tile the full width with no gap.
 fn column_span(body: Rect, column: u16, columns: u16) -> (u16, u16) {
-    let cols = columns.max(1);
-    let col = column.min(cols - 1);
-    let w = body.width / cols;
-    let extra = body.width % cols;
-    // The first `extra` columns are one cell wider; offset is the running sum.
-    let x = u32::from(col) * u32::from(w) + u32::from(col.min(extra));
-    let width = w + u16::from(col < extra);
-    (body.left().saturating_add(x as u16), width)
+    crate::event::column_span(body.left(), body.width, column, columns)
 }
 
 /// The `[top, height)` of a timed `[start_min, end_min]` span clipped to the
@@ -548,23 +538,14 @@ impl Widget for DayView<'_> {
             put(buf, &clock(minute as u16), ruler_glyph, left, y, grid_x);
             // The faint hour grid line across the event column (drawn before
             // the blocks so they paint over it).
-            for x in grid_x..right {
-                buf.set_cell(Position::new(x, y), '·', grid_glyph);
-            }
+            buf.paint_region(Rect::new(grid_x, y, right - grid_x, 1), '·', grid_glyph);
         }
 
         // Timed events: those covering this day that are not all-day. Tile
         // them across the single wide column by pack_day's (column, columns).
-        let timed = self
-            .events
-            .iter()
-            .filter(|e| e.covers_day(self.day) && !e.all_day());
-        let laid = crate::event::pack_visible(timed.clone());
-        for layout in laid.iter() {
-            let ev = match timed.clone().find(|e| e.id() == layout.id) {
-                Some(e) => e,
-                None => continue,
-            };
+        let laid = crate::event::pack_visible(self.events, self.day);
+        for packed in laid.iter() {
+            let layout = packed.layout;
             let (bx, bw) = column_span(body, layout.column, layout.columns);
             if bw == 0 {
                 continue;
@@ -580,6 +561,7 @@ impl Widget for DayView<'_> {
             if h == 0 {
                 continue;
             }
+            let ev = &self.events[packed.source];
             // The block fill carries a contrast label colour (a category
             // tint must never render unreadable text); `Reset` keeps the
             // panel's own colours. `selected_style` is patched last.
@@ -626,9 +608,7 @@ impl Widget for DayView<'_> {
                 if (yo as u16) < grid_h {
                     let y = grid_top.saturating_add(yo as u16);
                     let marker = self.style.patch(self.now_style);
-                    for x in grid_x..right {
-                        buf.set_cell(Position::new(x, y), '▔', marker);
-                    }
+                    buf.paint_region(Rect::new(grid_x, y, right - grid_x, 1), '▔', marker);
                     // A one-cell caret in the ruler's separator column points
                     // at the now-row without clobbering an "HH:00" label.
                     if grid_x > left {

@@ -179,6 +179,24 @@ AgendaView::new(events: &[CalendarEvent])
 .row_count() -> usize                 // total flattened rows, to clamp `offset`
 ```
 
+For long schedules, build an `AgendaIndex` whenever the event slice changes.
+It borrows the events and retains the sorted row positions. Scrolling visits
+only visible rows. Counting rows and looking up a pointer take constant time.
+Find a date's first row by binary search, then pass an offset to the view.
+
+```rust
+let index = AgendaIndex::new(&events);
+let top = index.row_for_day(today).unwrap_or(0);
+let view = index.view().offset(top).selected(selected);
+let hit = view.event_at(area, pointer);
+frame.render_widget(view, area);
+```
+
+The component checks exercise 100,000 borrowed events, long labels, and
+1,024 simultaneous bookings. Day and week panels share a lane layout with
+their hit tests. Extra columns go to the leftmost lanes. When there are more
+lanes than cells, the remaining lanes take no space and cannot intercept a click.
+
 **Demo:** `cargo run -p rstui-widgets --example agenda_view_demo`
 
 ---

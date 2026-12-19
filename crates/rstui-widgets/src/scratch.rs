@@ -95,6 +95,7 @@ impl<T: Copy> Scratch<T> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         match self {
             Self::Local(_, n) => *n = 0,

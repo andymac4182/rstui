@@ -389,7 +389,7 @@ impl<'a> MonthView<'a> {
             return None;
         }
         let chip_row = usize::from(rel - 1);
-        let axis_day = self.first_day + i64::from(dom) - 1;
+        let axis_day = self.first_day.checked_add(i64::from(dom) - 1)?;
         let (mut rows, _) = self.cell_chips(axis_day, geo.cell_h);
         if pos.x >= cell_x && pos.x < cell_x + geo.cell_w {
             return rows.nth(chip_row).map(CalendarEvent::id);
@@ -553,21 +553,9 @@ impl Widget for MonthView<'_> {
 
         // Light vertical rules between the seven columns of every week row,
         // drawn first so cell content (numbers, chips, bars) overlays them.
-        for week in 0..geo.weeks {
-            let cell_y = geo.grid_top + week * geo.cell_h;
-            for col in 1..7u16 {
-                let rx = left + col * geo.cell_w;
-                if rx >= right {
-                    break;
-                }
-                for r in 0..geo.cell_h {
-                    let ry = cell_y + r;
-                    if ry >= bottom {
-                        break;
-                    }
-                    buf.set_cell(Position::new(rx, ry), '│', grid);
-                }
-            }
+        for col in 1..7u16 {
+            let rx = left + col * geo.cell_w;
+            buf.paint_region(Rect::new(rx, geo.grid_top, 1, geo.grid_h), '│', grid);
         }
 
         // Each day cell drawn from the one source of truth, `cell_chips`: the
@@ -609,25 +597,30 @@ impl Widget for MonthView<'_> {
                 buf.set_cell(Position::new(cell_x, cell_y), hi, num_style);
             }
             let lo_x = cell_x.saturating_add(1);
-            if lo_x < right {
+            if lo_x < cell_right {
                 buf.set_cell(Position::new(lo_x, cell_y), lo, num_style);
             }
             // If selected/today, wash the rest of the number row too so the
             // accent reads as the whole header strip of the cell.
             if self.selected == Some(dom) || self.today == Some(dom) {
-                for dx in 2..geo.cell_w {
-                    let x = cell_x.saturating_add(dx);
-                    if x >= right {
-                        break;
-                    }
-                    buf.set_cell(Position::new(x, cell_y), ' ', num_style);
-                }
+                buf.paint_region(
+                    Rect::new(
+                        cell_x.saturating_add(2),
+                        cell_y,
+                        geo.cell_w.saturating_sub(2),
+                        1,
+                    ),
+                    ' ',
+                    num_style,
+                );
             }
 
             // The visible rows for this cell (spanning-first, then single,
             // truncated to the row budget) and the hidden overflow count —
             // the identical resolution `event_at` reads.
-            let axis_day = self.first_day + i64::from(dom) - 1;
+            let Some(axis_day) = self.first_day.checked_add(i64::from(dom) - 1) else {
+                continue;
+            };
             let (rows, hidden) = self.cell_chips(axis_day, geo.cell_h);
 
             let chip_top = cell_y.saturating_add(1);
@@ -647,19 +640,22 @@ impl Widget for MonthView<'_> {
                     } else {
                         base.bg(e.color()).fg(crate::event::readable_fg(e.color()))
                     };
-                    for x in cell_x..cell_right {
-                        buf.set_cell(Position::new(x, y), ' ', st);
-                    }
+                    buf.paint_region(Rect::new(cell_x, y, cell_right - cell_x, 1), ' ', st);
                     put(buf, e.title(), st, cell_x, y, cell_right);
                 } else {
                     // A chip: a leading 12h time marker then the title.
                     let st = tint(grid, e.color());
-                    let label = rstui_core::format_inline!(
-                        "{} {}",
-                        crate::event::clock_12h(e.start_min()),
-                        e.title()
+                    crate::event::paint_line(
+                        buf,
+                        cell_x,
+                        y,
+                        cell_right,
+                        [
+                            (crate::event::clock_12h(e.start_min()).as_str(), st),
+                            (" ", st),
+                            (e.title(), st),
+                        ],
                     );
-                    put(buf, &label, st, cell_x, y, cell_right);
                 }
             }
 

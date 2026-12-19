@@ -333,13 +333,12 @@ impl<'a> WeekView<'a> {
         let win_min = win_hi - win_lo;
         let grid_rows = body.height;
 
-        let col = ((u32::from(pos.x - body.left()) * u32::from(count)) / u32::from(body.width))
-            .min(u32::from(count) - 1) as i64;
+        let col = event::column_at(pos.x - body.left(), body.width, count)?;
         let row = u32::from(pos.y - body.top());
         let raw = win_lo as u32 + (row * u32::from(win_min)) / u32::from(grid_rows);
         let snapped =
             ((raw / u32::from(SNAP_MIN)) * u32::from(SNAP_MIN)).min(u32::from(win_hi)) as u16;
-        Some((self.start_day + col, snapped))
+        Some((self.start_day.checked_add(i64::from(col))?, snapped))
     }
 
     /// The **full-column-width** rectangle a timed `[start_min, end_min]`
@@ -357,28 +356,25 @@ impl<'a> WeekView<'a> {
         if body.is_empty() {
             return Rect::ZERO;
         }
-        let count = u32::from(self.clamped_count());
-        let col = day - self.start_day;
-        if col < 0 || col as u32 >= count {
+        let count = self.clamped_count();
+        let Some(col) = day
+            .checked_sub(self.start_day)
+            .filter(|&d| (0..i64::from(count)).contains(&d))
+        else {
             return Rect::ZERO;
-        }
-        let col = col as u32;
-        let (win_lo, win_hi) = self.window();
-        let (win_lo, win_hi) = (u32::from(win_lo), u32::from(win_hi));
-        let win_min = win_hi - win_lo;
-        let s = u32::from(start_min).clamp(win_lo, win_hi);
-        let e = u32::from(end_min).clamp(win_lo, win_hi);
-        if e <= win_lo || s >= win_hi || e <= s {
-            return Rect::ZERO;
-        }
-        let w = u32::from(body.width);
-        let h = u32::from(body.height);
-        let lx0 = u32::from(body.left()) + col * w / count;
-        let lx1 = u32::from(body.left()) + (col + 1) * w / count;
-        let y0 = u32::from(body.top()) + (s - win_lo) * h / win_min;
-        let y1 = (u32::from(body.top()) + (e - win_lo) * h / win_min).max(y0 + 1);
-        let y1 = y1.min(u32::from(body.bottom()));
-        Rect::new(lx0 as u16, y0 as u16, (lx1 - lx0) as u16, (y1 - y0) as u16)
+        };
+        let (x, w) = event::column_span(body.x, body.width, col as u16, count);
+        event_rect(
+            Rect::new(x, body.y, w, body.height),
+            self.window(),
+            event::EventLayout {
+                column: 0,
+                columns: 1,
+                start_min,
+                end_min,
+                id: 0,
+            },
+        )
     }
 
     /// The caller-owned id of the timed event whose block is under `pos`, or
@@ -391,53 +387,41 @@ impl<'a> WeekView<'a> {
             return None;
         }
         let count = self.clamped_count();
-        let (win_lo, win_hi) = self.window();
-        let win_min = win_hi - win_lo;
-        let grid_rows = u32::from(body.height);
-        let col_w = body.width / count;
-        if col_w == 0 {
-            return None;
-        }
-
-        let rel_col = (pos.x - body.left()) / col_w;
-        if rel_col >= count {
-            return None;
-        }
-        let col_day = self.start_day + i64::from(rel_col);
-        let col_x0 = body.left() + rel_col * col_w;
-
-        // Re-run the exact per-column tiling `render` used.
-        let day_events = self
-            .events
-            .iter()
-            .filter(|e| e.covers_day(col_day) && !e.all_day());
-        let laid = crate::event::pack_visible(day_events.clone());
-        // Last-drawn wins (matches `render`'s draw order): scan in reverse.
-        for l in laid.iter().rev() {
-            let s = l.start_min.clamp(win_lo, win_hi);
-            let e = l.end_min.clamp(win_lo, win_hi);
-            if e <= s {
-                continue;
-            }
-            let y0 = body.top() as u32 + ((u32::from(s - win_lo) * grid_rows) / u32::from(win_min));
-            let y1 = (body.top() as u32
-                + ((u32::from(e - win_lo) * grid_rows) / u32::from(win_min)))
-            .max(y0 + 1);
-            let lanes = l.columns.max(1);
-            let lane_w = (col_w / lanes).max(1);
-            let lx0 = col_x0 + (l.column.min(lanes - 1)) * lane_w;
-            let lx1 = if l.column + 1 >= lanes {
-                col_x0 + col_w
-            } else {
-                lx0 + lane_w
-            };
-            let py = u32::from(pos.y);
-            if py >= y0 && py < y1 && pos.x >= lx0 && pos.x < lx1 {
-                return Some(l.id);
-            }
-        }
-        None
+        let column = event::column_at(pos.x - body.x, body.width, count)?;
+        let day = self.start_day.checked_add(i64::from(column))?;
+        let (x, w) = event::column_span(body.x, body.width, column, count);
+        let day_area = Rect::new(x, body.y, w, body.height);
+        let window = self.window();
+        // The last visible event at this cell wins.
+        let laid = event::pack_visible(self.events, day);
+        laid.iter()
+            .rev()
+            .find(|p| event_rect(day_area, window, p.layout).contains(pos))
+            .map(|p| p.layout.id)
     }
+}
+
+/// Single geometry path for painting, click targets and drag previews.
+fn event_rect(day: Rect, window: (u16, u16), layout: event::EventLayout) -> Rect {
+    let (lo, hi) = window;
+    let start = layout.start_min.clamp(lo, hi);
+    let end = layout.end_min.clamp(lo, hi);
+    if day.is_empty() || start >= end {
+        return Rect::ZERO;
+    }
+    let (x, w) = event::column_span(day.x, day.width, layout.column, layout.columns);
+    if w == 0 {
+        return Rect::ZERO;
+    }
+    let offset =
+        |min: u16| ((u32::from(min - lo) * u32::from(day.height)) / u32::from(hi - lo)) as u16;
+    let y = offset(start);
+    Rect::new(
+        x,
+        day.y.saturating_add(y),
+        w,
+        offset(end).saturating_sub(y).max(1),
+    )
 }
 
 /// Writes `text` left-to-right from `x0` on row `y`, clipped at `right`.
@@ -492,33 +476,28 @@ impl Widget for WeekView<'_> {
             return;
         }
         let cols_w = right - grid_x0;
-        let col_w = cols_w / count;
-        if col_w == 0 {
-            self.draw_ruler(buf, inner, win_lo, win_hi);
-            return;
-        }
+        let column = |c| event::column_span(grid_x0, cols_w, c, count);
 
         // Row 0: the day-column header. The base carries every column; the
         // `today` column alone is patched with `header_style` so it reads as
         // an accent band, exactly the `Calendar` base-then-accent discipline.
         let base = self.style;
         for c in 0..count {
-            let cx = grid_x0 + c * col_w;
-            let day = self.start_day + i64::from(c);
+            let (cx, cw) = column(c);
+            let Some(day) = self.start_day.checked_add(i64::from(c)) else {
+                break;
+            };
             let label = self.day_labels.get(c as usize).copied().unwrap_or("");
-            let cw = col_w.min(right.saturating_sub(cx));
             let hs = if self.today == Some(day) {
                 let accent = base.patch(self.header_style);
                 // Fill the whole header cell so the active column reads as a
                 // band even where the label is short.
-                for dx in 0..cw {
-                    buf.set_cell(Position::new(cx + dx, top), ' ', accent);
-                }
+                buf.paint_region(Rect::new(cx, top, cw, 1), ' ', accent);
                 accent
             } else {
                 base
             };
-            put(buf, label, hs, cx, top, (cx + col_w).min(right));
+            put(buf, label, hs, cx, top, cx + cw);
         }
 
         // The left ruler ("HH:00" per visible hour) — drawn after the header
@@ -530,20 +509,15 @@ impl Widget for WeekView<'_> {
         let band_y = top.saturating_add(1);
         if band_y < bottom {
             let band_base = self.style.patch(self.all_day_style);
+            buf.paint_region(Rect::new(grid_x0, band_y, cols_w, 1), ' ', band_base);
             for c in 0..count {
-                let cx = grid_x0 + c * col_w;
-                let cw = (col_w).min(right.saturating_sub(cx));
-                for dx in 0..cw {
-                    buf.set_cell(Position::new(cx + dx, band_y), ' ', band_base);
-                }
-            }
-            for c in 0..count {
-                let day = self.start_day + i64::from(c);
-                let cx = grid_x0 + c * col_w;
-                let cw = (col_w).min(right.saturating_sub(cx));
+                let (cx, cw) = column(c);
                 if cw == 0 {
-                    continue;
+                    break;
                 }
+                let Some(day) = self.start_day.checked_add(i64::from(c)) else {
+                    break;
+                };
                 if let Some(ev) = self
                     .events
                     .iter()
@@ -556,9 +530,7 @@ impl Widget for WeekView<'_> {
                     if self.selected_event == Some(ev.id()) {
                         bs = bs.patch(self.selected_style);
                     }
-                    for dx in 0..cw {
-                        buf.set_cell(Position::new(cx + dx, band_y), ' ', bs);
-                    }
+                    buf.paint_region(Rect::new(cx, band_y, cw, 1), ' ', bs);
                     put(buf, ev.title(), bs, cx, band_y, cx + cw);
                 }
             }
@@ -572,71 +544,46 @@ impl Widget for WeekView<'_> {
         }
         let grid_rows = bottom - grid_top;
         let grid_glyph = self.style.patch(self.grid_style);
-        for y in grid_top..bottom {
-            for x in grid_x0..right {
-                buf.set_cell(Position::new(x, y), ' ', grid_glyph);
-            }
-        }
-
+        buf.paint_region(
+            Rect::new(grid_x0, grid_top, cols_w, grid_rows),
+            ' ',
+            grid_glyph,
+        );
         for c in 0..count {
-            let col_day = self.start_day + i64::from(c);
-            let col_x0 = grid_x0 + c * col_w;
-            let day_events = self
-                .events
-                .iter()
-                .filter(|e| e.covers_day(col_day) && !e.all_day());
-            let laid = crate::event::pack_visible(day_events.clone());
-            for l in laid.iter() {
-                let s = l.start_min.clamp(win_lo, win_hi);
-                let e = l.end_min.clamp(win_lo, win_hi);
-                if e <= s {
-                    continue; // wholly outside the window or zero-length
+            let (x, w) = column(c);
+            if w == 0 {
+                break;
+            }
+            let Some(day) = self.start_day.checked_add(i64::from(c)) else {
+                break;
+            };
+            let day_area = Rect::new(x, grid_top, w, grid_rows);
+            let laid = event::pack_visible(self.events, day);
+            for packed in laid.iter() {
+                let l = packed.layout;
+                let bounds = event_rect(day_area, (win_lo, win_hi), l);
+                if bounds.is_empty() {
+                    continue;
                 }
-                // Map the minute span linearly across the grid rows.
-                let y0 = grid_top
-                    + ((u32::from(s - win_lo) * u32::from(grid_rows)) / u32::from(win_min)) as u16;
-                let y1 = (grid_top
-                    + ((u32::from(e - win_lo) * u32::from(grid_rows)) / u32::from(win_min)) as u16)
-                    .max(y0 + 1); // a sliver is at least one row
-                let y1 = y1.min(bottom);
-
-                // The lane subdivides the day column; the last lane runs to the
-                // column edge so rounding never leaves a one-cell seam.
-                let lanes = l.columns.max(1);
-                let lane_w = (col_w / lanes).max(1);
-                let lx0 = col_x0 + l.column.min(lanes - 1) * lane_w;
-                let lx1 = if l.column + 1 >= lanes {
-                    col_x0 + col_w
-                } else {
-                    lx0 + lane_w
-                };
-                let lx1 = lx1.min(right);
-
-                // The event tint, with the selected style patched last.
-                let ev = self.events.iter().find(|x| x.id() == l.id);
+                let ev = &self.events[packed.source];
                 let mut bs = grid_glyph;
-                if let Some(ev) = ev {
-                    if ev.color() != Color::Reset {
-                        bs = bs.bg(ev.color()).fg(event::readable_fg(ev.color()));
-                    }
+                if ev.color() != Color::Reset {
+                    bs = bs.bg(ev.color()).fg(event::readable_fg(ev.color()))
                 }
                 if self.selected_event == Some(l.id) {
-                    bs = bs.patch(self.selected_style);
+                    bs = bs.patch(self.selected_style)
                 }
-
-                for y in y0..y1 {
-                    for x in lx0..lx1 {
-                        buf.set_cell(Position::new(x, y), ' ', bs);
-                    }
-                }
-                // Title on the first row, "HH:MM" on the next if there's room.
-                if let Some(ev) = ev {
-                    if y0 < bottom {
-                        put(buf, ev.title(), bs, lx0, y0, lx1);
-                    }
-                    if y1 > y0 + 1 && y0 + 1 < bottom {
-                        put(buf, &event::clock(l.start_min), bs, lx0, y0 + 1, lx1);
-                    }
+                buf.paint_region(bounds, ' ', bs);
+                put(buf, ev.title(), bs, bounds.x, bounds.y, bounds.right());
+                if bounds.height > 1 && bounds.y + 1 < bottom {
+                    put(
+                        buf,
+                        &event::clock(l.start_min),
+                        bs,
+                        bounds.x,
+                        bounds.y + 1,
+                        bounds.right(),
+                    );
                 }
             }
         }
@@ -649,9 +596,7 @@ impl Widget for WeekView<'_> {
                     + ((u32::from(n - win_lo) * u32::from(grid_rows)) / u32::from(win_min)) as u16;
                 if ny < bottom {
                     let marker = self.style.patch(self.now_style);
-                    for x in grid_x0..right {
-                        buf.set_cell(Position::new(x, ny), '─', marker);
-                    }
+                    buf.paint_region(Rect::new(grid_x0, ny, cols_w, 1), '─', marker);
                 }
             }
         }
@@ -675,12 +620,12 @@ impl WeekView<'_> {
         let win_min = win_hi - win_lo;
         let ruler_base = self.style.patch(self.ruler_style);
         // Fill the ruler column so its style owns it even between hour labels.
-        let ruler_right = (left + RULER_W).min(right);
-        for y in top..bottom {
-            for x in left..ruler_right {
-                buf.set_cell(Position::new(x, y), ' ', ruler_base);
-            }
-        }
+        let ruler_right = left.saturating_add(RULER_W).min(right);
+        buf.paint_region(
+            Rect::new(left, top, ruler_right - left, bottom - top),
+            ' ',
+            ruler_base,
+        );
         // One label per whole hour inside the window.
         let mut m = win_lo;
         while m < win_hi {

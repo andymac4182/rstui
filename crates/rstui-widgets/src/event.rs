@@ -203,7 +203,10 @@ impl<'a> CalendarEvent<'a> {
     /// The number of day columns the event spans, always `>= 1`.
     #[must_use]
     pub fn span_days(&self) -> u32 {
-        (self.end_day.max(self.day) - self.day + 1) as u32
+        self.end_day
+            .saturating_sub(self.day)
+            .clamp(0, i64::from(u32::MAX) - 1) as u32
+            + 1
     }
 
     /// The start minute-of-day (clamped to `0..=`[`MINUTES_PER_DAY`]).
@@ -281,7 +284,7 @@ impl<'a> CalendarEvent<'a> {
 pub struct EventLayout {
     /// The packed event's [`CalendarEvent::id`].
     pub id: u64,
-    /// This event's 0-based column within its overlap cluster.
+    /// Zero-based column, saturated at `u16::MAX` for undisplayable overflow.
     pub column: u16,
     /// The cluster's total column count (`>= 1`); every event in one
     /// mutually-overlapping run shares this so they tile to equal widths.
@@ -326,70 +329,153 @@ pub struct EventLayout {
 /// ```
 #[must_use]
 pub fn pack_day(events: &[&CalendarEvent<'_>]) -> Vec<EventLayout> {
-    pack_visible(events.iter().copied()).to_vec()
+    pack_indexed(events.iter().copied().enumerate())
+        .iter()
+        .map(|e| e.layout)
+        .collect()
 }
 
-pub(crate) fn pack_visible<'a, 'b: 'a>(
-    events: impl Iterator<Item = &'a CalendarEvent<'b>>,
-) -> crate::scratch::Scratch<EventLayout> {
-    // Timed events only, normalised to clamped (start, end), kept with their
-    // original handle so the output is keyed by id.
-    let mut timed: crate::scratch::Scratch<(u16, u16, u64)> = events
-        .filter(|e| !e.all_day())
-        .map(|e| (e.start_min(), e.end_min(), e.id()))
+/// Retain the source index through sorting, avoiding an ID search for
+/// every event and keeping distinct titles even if an ID is repeated.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Packed {
+    pub(crate) source: usize,
+    pub(crate) layout: EventLayout,
+}
+
+pub(crate) fn pack_visible(
+    events: &[CalendarEvent<'_>],
+    day: i64,
+) -> crate::scratch::Scratch<Packed> {
+    pack_indexed(events.iter().enumerate().filter(|(_, e)| e.covers_day(day)))
+}
+
+fn pack_indexed<'a, 'b: 'a>(
+    events: impl Iterator<Item = (usize, &'a CalendarEvent<'b>)>,
+) -> crate::scratch::Scratch<Packed> {
+    let mut timed: crate::scratch::Scratch<Packed> = events
+        .filter(|(_, e)| !e.all_day())
+        .map(|(source, e)| Packed {
+            source,
+            layout: EventLayout {
+                id: e.id(),
+                column: 0,
+                columns: 1,
+                start_min: e.start_min(),
+                end_min: e.end_min(),
+            },
+        })
         .collect();
-    // Deterministic order: by start, then end, then id (ties can't reorder).
-    timed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-
-    let mut out = crate::scratch::Scratch::<EventLayout>::default();
-    // `lane_end[i]` = the end minute of the event currently occupying lane i
-    // within the open cluster (empty between clusters).
-    let mut lane_end = crate::scratch::Scratch::<u16>::default();
-    // The half-open range of `out` indices forming the current cluster, and
-    // the peak lane count seen in it (its eventual `columns`).
-    let mut cluster_start = 0usize;
-    let mut cluster_cols: u16 = 0;
-    // The latest end seen in the open cluster: once an event starts at or
-    // after it, every lane has freed and a new cluster begins.
-    let mut cluster_end: u16 = 0;
-
-    for &(s, e, id) in timed.iter() {
-        if !lane_end.is_empty() && s >= cluster_end {
-            // Gap: close the cluster, stamping its peak column count onto
-            // every member, then start a fresh one.
-            for layout in &mut out[cluster_start..] {
-                layout.columns = cluster_cols.max(1);
+    timed.sort_unstable_by_key(|p| (p.layout.start_min, p.layout.end_min, p.layout.id, p.source));
+    if timed.len() < 2 {
+        return timed;
+    }
+    // A leaf holds the end minute of one lane. An internal node holds
+    // the earliest end in its subtree. Descending left whenever possible
+    // finds the lowest numbered free lane in logarithmic time. Leaves
+    // from older clusters already compare as free, so no clearing pass.
+    let base = timed.len().min(usize::from(u16::MAX)).next_power_of_two();
+    // Keep the full 16-event inline case on the stack too.
+    let mut local = [0u16; 32];
+    let mut scratch;
+    let ends = if base <= 16 {
+        &mut local[..]
+    } else {
+        scratch = crate::scratch::Scratch::filled(0u16, base * 2);
+        &mut scratch[..]
+    };
+    let mut cluster_start = 0;
+    let mut cluster_end = 0;
+    let mut columns = 1;
+    for i in 0..timed.len() {
+        let EventLayout {
+            start_min: start,
+            end_min: end,
+            ..
+        } = timed[i].layout;
+        if start >= cluster_end && i > 0 {
+            for p in &mut timed[cluster_start..i] {
+                p.layout.columns = columns
             }
-            lane_end.clear();
-            cluster_start = out.len();
-            cluster_cols = 0;
+            cluster_start = i;
+            columns = 1;
         }
-        // Lowest lane whose occupant has ended by `s` (touching is free).
-        let col = match lane_end.iter().position(|&end| end <= s) {
-            Some(i) => {
-                lane_end[i] = e;
-                i
+        cluster_end = cluster_end.max(end);
+        if ends[1] > start {
+            // More simultaneous lanes than the terminal coordinate type.
+            // A sentinel lane gets no cells and must not wrap onto lane zero.
+            timed[i].layout.column = u16::MAX;
+            continue;
+        }
+        let mut node = 1;
+        while node < base {
+            node *= 2;
+            node += usize::from(ends[node] > start);
+        }
+        let lane = (node - base) as u16;
+        timed[i].layout.column = lane;
+        columns = columns.max(lane.saturating_add(1));
+        ends[node] = end;
+        while node > 1 {
+            node /= 2;
+            let earliest = ends[node * 2].min(ends[node * 2 + 1]);
+            if ends[node] == earliest {
+                break;
             }
-            None => {
-                lane_end.push(e);
-                lane_end.len() - 1
-            }
-        };
-        cluster_cols = cluster_cols.max(lane_end.len() as u16);
-        cluster_end = cluster_end.max(e);
-        out.push(EventLayout {
-            id,
-            column: col as u16,
-            columns: 1, // back-patched when the cluster closes
-            start_min: s,
-            end_min: e,
-        });
+            ends[node] = earliest;
+        }
     }
-    // Close the final open cluster.
-    for layout in &mut out[cluster_start..] {
-        layout.columns = cluster_cols.max(1);
+    for p in &mut timed[cluster_start..] {
+        p.layout.columns = columns
     }
-    out
+    timed
+}
+
+/// Left-aligned equal columns. Any spare cells go to the leading columns.
+/// Zero-width lanes at the right edge never spill into a neighbor.
+pub(crate) fn column_span(left: u16, width: u16, column: u16, count: u16) -> (u16, u16) {
+    if column >= count {
+        return (left.saturating_add(width), 0);
+    }
+    let w = width / count;
+    let extra = width % count;
+    let offset = column * w + column.min(extra);
+    (left.saturating_add(offset), w + u16::from(column < extra))
+}
+
+/// Inverse of [`column_span`] for an offset in the day grid.
+pub(crate) fn column_at(offset: u16, width: u16, count: u16) -> Option<u16> {
+    if offset >= width || count == 0 {
+        return None;
+    }
+    let w = width / count;
+    let extra = width % count;
+    let wider = extra * w + extra;
+    Some(if offset < wider {
+        offset / (w + 1)
+    } else {
+        extra + (offset - wider) / w
+    })
+}
+
+/// Write a single row of time labels and borrowed metadata. Clip to
+/// both the widget and buffer, without scanning a long offscreen suffix.
+pub(crate) fn paint_line<const N: usize>(
+    buf: &mut rstui_core::Buffer,
+    left: u16,
+    y: u16,
+    right: u16,
+    runs: [(&str, rstui_core::Style); N],
+) {
+    let skip = usize::from(buf.area().left().saturating_sub(left));
+    let cells = buf.row_slice_mut(y, left..right);
+    let symbols = runs
+        .into_iter()
+        .flat_map(|(s, style)| s.chars().map(move |ch| (ch, style)));
+    for (cell, (ch, style)) in cells.iter_mut().zip(symbols.skip(skip)) {
+        cell.symbol = ch;
+        cell.apply_style(style);
+    }
 }
 
 /// Formats a minute-of-day as 24-hour `HH:MM` (e.g. `540` → `"09:00"`).

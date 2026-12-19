@@ -325,7 +325,7 @@
 //!   band, [`event::pack_day`] overlap tiling, now-line).
 //! - [`day_view`]: [`DayView`] — the single-day timeline, the focused
 //!   one-column sibling of [`WeekView`].
-//! - [`agenda_view`]: [`AgendaView`] — a chronological day-grouped event
+//! - [`agenda_view`]: [`AgendaIndex`] and [`AgendaView`] — a chronological day-grouped event
 //!   list, the [`List`] scroll-`offset` projection.
 //! - [`year_view`]: [`YearView`] — twelve mini-months (reusing [`Calendar`])
 //!   with busy-day accents.
@@ -600,7 +600,7 @@ pub use waterfall::{Waterfall, WaterfallDirection, WaterfallKind, WaterfallStep}
 // the observability and business-dashboard clusters use). Every view is a
 // pure projection of the shared caller-owned [`CalendarEvent`] model; the
 // app owns moving/scheduling via the views' `*_at` hit accessors (ADR 0026).
-pub use agenda_view::AgendaView;
+pub use agenda_view::{AgendaIndex, AgendaView};
 pub use date_navigator::{DateNavigator, NavTarget};
 pub use day_view::DayView;
 pub use event::{CalendarEvent, EventLayout};

@@ -83,6 +83,8 @@ def prepare(source, folder, repeats):
         extra = (HERE / "extra.rs").read_text()
         states = [HERE / (path.stem.removesuffix("_demo") + "_states.rs")
                   for path in sorted(crates.glob("*/examples/*_demo.rs"))]
+        if (crates / "rstui-widgets/tests/calendar_layout.rs").exists():
+            states.append(HERE / "calendar_states.rs")
         extra = extra.replace("// EXTRA_WIDGET_STATES",
                               "\n".join(p.read_text() for p in states if p.exists()))
         modules.append(extra)
@@ -128,7 +130,8 @@ fn main() {
                                 ("examples/document_outline_demo.rs", "outline"),
                                 ("examples/example_tabs_demo.rs", "examples"),
                                 ("../rstui-code/examples/code_block_demo.rs", "code_block"),
-                                ("../rstui-keymap/examples/shortcut_preferences_demo.rs", "shortcut_preferences")]:
+                                ("../rstui-keymap/examples/shortcut_preferences_demo.rs", "shortcut_preferences"),
+                                ("tests/calendar_layout.rs", "calendar")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

@@ -185,26 +185,6 @@ impl<'a> EventCard<'a> {
             None => area,
         }
     }
-
-    /// The date·time line: `<day_label> · HH:MM–HH:MM`, or
-    /// `<day_label> · All day` for an all-day event. An empty day label drops
-    /// the separator so an all-day event with no label is just `"All day"`.
-    fn time_line(&self) -> rstui_core::InlineText {
-        let when = if self.event.all_day() {
-            rstui_core::format_inline!("All day")
-        } else {
-            rstui_core::format_inline!(
-                "{}–{}",
-                clock(self.event.start_min()),
-                clock(self.event.end_min())
-            )
-        };
-        if self.day_label.is_empty() {
-            when
-        } else {
-            rstui_core::format_inline!("{} · {}", self.day_label, when)
-        }
-    }
 }
 
 impl Widget for EventCard<'_> {
@@ -246,21 +226,56 @@ impl Widget for EventCard<'_> {
             }
             let title_x = left.saturating_add(2);
             if title_x < right {
-                buf.set_str(Position::new(title_x, y), self.event.title(), title_base);
+                crate::event::paint_line(
+                    buf,
+                    title_x,
+                    y,
+                    right,
+                    [(self.event.title(), title_base)],
+                );
             }
             y = y.saturating_add(1);
         }
 
         // Row 2: the date·time line.
         if y < bottom {
-            buf.set_str(Position::new(left, y), &self.time_line(), time_base);
+            let when = if self.event.all_day() {
+                rstui_core::format_inline!("All day")
+            } else {
+                rstui_core::format_inline!(
+                    "{}–{}",
+                    clock(self.event.start_min()),
+                    clock(self.event.end_min())
+                )
+            };
+            let sep = if self.day_label.is_empty() {
+                ""
+            } else {
+                " · "
+            };
+            crate::event::paint_line(
+                buf,
+                left,
+                y,
+                right,
+                [
+                    (&self.day_label, time_base),
+                    (sep, time_base),
+                    (when.as_str(), time_base),
+                ],
+            );
             y = y.saturating_add(1);
         }
 
         // Row 3: "📍 <location>" — only when there is a location.
         if y < bottom && !self.event.location().is_empty() {
-            let line = rstui_core::format_inline!("📍 {}", self.event.location());
-            buf.set_str(Position::new(left, y), &line, loc_base);
+            crate::event::paint_line(
+                buf,
+                left,
+                y,
+                right,
+                [("📍 ", loc_base), (self.event.location(), loc_base)],
+            );
             y = y.saturating_add(1);
         }
 

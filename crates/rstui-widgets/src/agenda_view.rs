@@ -63,6 +63,50 @@ enum Row {
     Event(usize),
 }
 
+/// A prepared view of a read-only event collection. Index once after
+/// loading or editing the events. Scrolling visits only visible rows,
+/// and hit-testing accesses a single row regardless of the list length.
+///
+/// ```
+/// use rstui_widgets::{AgendaIndex,CalendarEvent};
+/// let events=[CalendarEvent::new(1,"Demo").with_day(3),CalendarEvent::new(2,"Launch").with_day(4)];
+/// let index=AgendaIndex::new(&events);
+/// assert_eq!(index.row_for_day(4),Some(2));
+/// assert_eq!(index.view().row_count(),4);
+/// ```
+#[derive(Debug)]
+pub struct AgendaIndex<'a> {
+    events: &'a [CalendarEvent<'a>],
+    rows: Vec<Row>,
+}
+impl<'a> AgendaIndex<'a> {
+    /// Sort once and retain the event and group-header positions.
+    #[must_use]
+    pub fn new(events: &'a [CalendarEvent<'a>]) -> Self {
+        let rows = AgendaView::new(events).rows().to_vec();
+        Self { events, rows }
+    }
+    /// Borrow a new viewport. Offsets count headers as well as event rows.
+    #[must_use]
+    pub fn view(&self) -> AgendaView<'_> {
+        AgendaView {
+            prepared: Some(&self.rows),
+            ..AgendaView::new(self.events)
+        }
+    }
+    /// Find a date's header row by binary search.
+    #[must_use]
+    pub fn row_for_day(&self, day: i64) -> Option<usize> {
+        let i = self.rows.partition_point(|row| {
+            (match *row {
+                Row::Header(d) => d,
+                Row::Event(i) => self.events[i].day(),
+            }) < day
+        });
+        (self.rows.get(i) == Some(&Row::Header(day))).then_some(i)
+    }
+}
+
 /// A chronological, day-grouped event list — the "schedule" / list calendar
 /// view — as a pure projection of a caller-owned `&[CalendarEvent]` and a
 /// [`List`](crate::List)-style scroll [`offset`](Self::offset).
@@ -102,6 +146,7 @@ enum Row {
 /// ```
 #[derive(Debug, Clone)]
 pub struct AgendaView<'a> {
+    prepared: Option<&'a [Row]>,
     events: &'a [CalendarEvent<'a>],
     day_labels: &'a [(i64, &'a str)],
     offset: usize,
@@ -123,6 +168,7 @@ impl<'a> AgendaView<'a> {
     pub fn new(events: &'a [CalendarEvent<'a>]) -> Self {
         Self {
             events,
+            prepared: None,
             day_labels: &[],
             offset: 0,
             selected: None,
@@ -247,29 +293,6 @@ impl<'a> AgendaView<'a> {
         rows
     }
 
-    /// One event row's display string, e.g. `"09:00–09:30  ● Standup  @Room 4"`
-    /// or `"all day  ● Holiday"`, with a `→ +2d` hint for a multi-day event.
-    fn event_text(&self, e: &CalendarEvent<'a>) -> rstui_core::InlineText {
-        use std::fmt::Write;
-        let mut text = if e.all_day() {
-            rstui_core::format_inline!("all day  ● {}", e.title())
-        } else {
-            rstui_core::format_inline!(
-                "{}–{}  ● {}",
-                clock(e.start_min()),
-                clock(e.end_min()),
-                e.title()
-            )
-        };
-        if !e.location().is_empty() {
-            let _ = write!(text, "  @{}", e.location());
-        }
-        if e.multi_day() {
-            let _ = write!(text, "  → +{}d", e.span_days().saturating_sub(1));
-        }
-        text
-    }
-
     /// Returns the ID of the event under the pointer, excluding group headers.
     #[must_use]
     pub fn event_at(&self, area: Rect, pos: Position) -> Option<u64> {
@@ -280,10 +303,13 @@ impl<'a> AgendaView<'a> {
         if inner.is_empty() || !inner.contains(pos) {
             return None;
         }
-        let rows = self.rows();
-        let row_idx = self.offset + usize::from(pos.y - inner.top());
-        match rows.get(row_idx) {
-            Some(Row::Event(i)) => Some(self.events[*i].id()),
+        let row_idx = self.offset.checked_add(usize::from(pos.y - inner.top()))?;
+        let row = match self.prepared {
+            Some(rows) => rows.get(row_idx).copied(),
+            None => self.rows().get(row_idx).copied(),
+        };
+        match row {
+            Some(Row::Event(i)) => Some(self.events[i].id()),
             _ => None,
         }
     }
@@ -293,7 +319,8 @@ impl<'a> AgendaView<'a> {
     /// are no events.
     #[must_use]
     pub fn row_count(&self) -> usize {
-        self.rows().len()
+        self.prepared
+            .map_or_else(|| self.rows().len(), <[Row]>::len)
     }
 
     /// The one-row, full-inner-width rectangle of the populated list row
@@ -313,8 +340,8 @@ impl<'a> AgendaView<'a> {
         if inner.is_empty() || !inner.contains(pos) {
             return Rect::ZERO;
         }
-        let row_idx = self.offset + usize::from(pos.y - inner.top());
-        if row_idx >= self.rows().len() {
+        let row_idx = self.offset.saturating_add(usize::from(pos.y - inner.top()));
+        if row_idx >= self.row_count() {
             return Rect::ZERO;
         }
         Rect::new(inner.left(), pos.y, inner.width, 1)
@@ -362,14 +389,20 @@ impl Widget for AgendaView<'_> {
         // No events → the empty-state text, centred in the inner area.
         if self.events.is_empty() {
             let text = self.empty_text.as_ref();
-            let w = (text.chars().count() as u16).min(inner.width);
+            let w = text.chars().take(usize::from(inner.width)).count() as u16;
             let x = left + (inner.width - w) / 2;
             let y = top + inner.height / 2;
             put(buf, text, self.style, x, y, right);
             return;
         }
 
-        let rows = self.rows();
+        let scratch;
+        let rows = if let Some(rows) = self.prepared {
+            rows
+        } else {
+            scratch = self.rows();
+            &scratch[..]
+        };
         let header_base = self.style.patch(self.day_header_style);
         let time_base = self.style.patch(self.time_style);
 
@@ -408,11 +441,9 @@ impl Widget for AgendaView<'_> {
                         buf.set_style(Rect::new(left, y, inner.width, 1), self.selected_style);
                     }
 
-                    let text = self.event_text(e);
                     // The leading time/`all day` column carries `time_style`
                     // (under any accent colour the event itself sets); the
                     // selection patch wins last on both segments.
-                    let time_len = if e.all_day() { 9 } else { 13 };
                     let mut time_st = time_base;
                     let mut body_st = self.style;
                     if e.color() != rstui_core::Color::Reset {
@@ -423,15 +454,33 @@ impl Widget for AgendaView<'_> {
                         body_st = body_st.patch(self.selected_style);
                     }
 
-                    let mut x = left;
-                    for (i, ch) in text.chars().enumerate() {
-                        if x >= right {
-                            break;
-                        }
-                        let st = if i < time_len { time_st } else { body_st };
-                        buf.set_cell(Position::new(x, y), ch, st);
-                        x = x.saturating_add(1);
-                    }
+                    let when = if e.all_day() {
+                        rstui_core::format_inline!("all day  ")
+                    } else {
+                        rstui_core::format_inline!(
+                            "{}–{}  ",
+                            clock(e.start_min()),
+                            clock(e.end_min())
+                        )
+                    };
+                    let loc = if e.location().is_empty() { "" } else { "  @" };
+                    let extra = e.multi_day().then(|| {
+                        rstui_core::format_inline!("  → +{}d", e.span_days().saturating_sub(1))
+                    });
+                    crate::event::paint_line(
+                        buf,
+                        left,
+                        y,
+                        right,
+                        [
+                            (when.as_str(), time_st),
+                            ("● ", body_st),
+                            (e.title(), body_st),
+                            (loc, body_st),
+                            (e.location(), body_st),
+                            (extra.as_deref().unwrap_or(""), body_st),
+                        ],
+                    );
                 }
             }
         }

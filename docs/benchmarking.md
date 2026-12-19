@@ -252,6 +252,28 @@ Sankey connectors use two bits per visible cell. Their horizontal runs
 follow the same rounding rules as the pixel renderer. Tests compare
 the optimized paths with cell-by-cell drawing, including partial clips.
 
+### Calendar instructions on a full screen
+
+```sh
+python3 scripts/bench-cpu.py --calendar --size 400x120 --runs 5 --csv target/calendar.csv
+```
+
+The same driver and timing boundaries as the chart test give these median
+instructions per frame on an Apple M1 Pro. The baseline uses the same event
+slices and driver against `d181d55`. The week covers five working days.
+
+| Calendar | Before | After | Fewer instructions |
+|---|---:|---:|---:|
+| Day | 536,629 | 253,643 | 52.7% |
+| Week | 3,167,835 | 289,966 | 90.8% |
+| Month | 228,648 | 180,428 | 21.1% |
+| Day with 1,024 overlaps | 14,361,294 | 1,674,724 | 88.3% |
+
+The renderer fills event rectangles in spans and retains source positions
+while packing events. A tree of lane end times finds the first available lane
+in logarithmic time. The [parity tests](../crates/rstui-widgets/tests/calendar_layout.rs)
+check that the assigned lanes match a simple linear scan.
+
 ### Historical comparison with 4cca62c
 
 In a separate comparison, five runs alternated the order of the original

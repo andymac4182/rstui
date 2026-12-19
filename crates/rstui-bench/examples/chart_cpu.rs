@@ -1,8 +1,9 @@
-//! Repeated 400×120 chart renders, with optional counter checkpoints for
+//! Repeated 400×120 chart and calendar renders, with optional counter checkpoints for
 //! scripts/bench-cpu.py. Includes clearing, excludes terminal I/O and diff.
 use rstui_core::{Buffer, Color, Rect, Style, Widget};
 use rstui_widgets::{
-    Bullet, BulletChart, BulletChartDirection, PieChart, Sankey, SankeyLink, SankeyNode, Slice,
+    Bullet, BulletChart, BulletChartDirection, CalendarEvent, DayView, MonthView, PieChart, Sankey,
+    SankeyLink, SankeyNode, Slice, WeekView,
 };
 use std::{
     hint::black_box,
@@ -51,7 +52,38 @@ fn run() {
         SankeyLink::new(1, 3, 45),
         SankeyLink::new(1, 4, 15),
     ];
+    let events = [
+        CalendarEvent::new(1, "Standup")
+            .with_day(0)
+            .with_span(540, 570)
+            .with_color(Color::Cyan),
+        CalendarEvent::new(2, "Design review")
+            .with_day(1)
+            .with_span(600, 690)
+            .with_color(Color::Green),
+        CalendarEvent::new(3, "Check-in")
+            .with_day(1)
+            .with_span(660, 720)
+            .with_color(Color::Magenta),
+        CalendarEvent::new(4, "Planning")
+            .with_day(3)
+            .with_span(840, 900)
+            .with_color(Color::Blue),
+        CalendarEvent::new(5, "Offsite")
+            .with_day(3)
+            .with_end_day(4)
+            .with_all_day(true)
+            .with_color(Color::Yellow),
+    ];
+    let weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri"];
     let mode = std::env::args().nth(1).unwrap_or_else(|| "bullet".into());
+    let crowded: Vec<_> = (0..1024)
+        .map(|n| {
+            CalendarEvent::new(n, "Rooms")
+                .with_day(1)
+                .with_span(540 + (n % 40) as u16, 720)
+        })
+        .collect();
     let mut draw = || {
         buf.reset();
         match mode.as_str() {
@@ -71,7 +103,36 @@ fn run() {
             "sankey" => Sankey::new(black_box(&nodes), black_box(&links))
                 .node_width(2)
                 .render(area, &mut buf),
-            _ => panic!("expected bullet, vertical, pie, donut or sankey"),
+            "week" => WeekView::new(0, 5)
+                .events(black_box(&events))
+                .day_labels(&weekdays)
+                .hours(8, 18)
+                .now(Some(810))
+                .today(Some(2))
+                .selected_event(Some(2))
+                .grid_style(Style::new().fg(Color::DarkGray))
+                .render(area, &mut buf),
+            "day" => DayView::new(1)
+                .events(black_box(&events))
+                .day_label("Tuesday")
+                .hours(8, 18)
+                .now(Some(810))
+                .selected_event(Some(2))
+                .grid_style(Style::new().fg(Color::DarkGray))
+                .render(area, &mut buf),
+            "overlaps" => DayView::new(1)
+                .events(black_box(&crowded))
+                .hours(8, 18)
+                .render(area, &mut buf),
+            "month" => MonthView::new(2026, 5, 31, 5)
+                .first_day(0)
+                .events(black_box(&events))
+                .today(Some(3))
+                .selected(Some(4))
+                .render(area, &mut buf),
+            _ => panic!(
+                "expected bullet, vertical, pie, donut, sankey, week, day, overlaps or month"
+            ),
         }
         black_box(&buf);
     };
