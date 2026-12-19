@@ -160,13 +160,24 @@ The highest p99 was 125 µs. All four used zero allocations over 1,000
 draws each. See [the test command](devtools.md#inspect-widgets).
 
 The [all-features run](devtools.md#inspect-bindings-and-workers) exercises
-13 panels. The first binding inspector repeatedly iterated over earlier
+15 panel workloads. The first binding inspector repeatedly iterated over earlier
 shortcuts to find visible rows. In a 10,000-binding profile with a focus
 change every draw, it averaged 8.38 ms. After switching to direct indexing
 it averaged 63.4 µs, with p99 at 88.4 µs. The run also covered 100,000
 agents, 10,000 pending requests and a 100,000-key query graph. Across
-1,000 draws per panel, the highest p99 was 140.3 µs. All 13 panels
+1,000 draws per panel in that 13-panel test, the highest p99 was 140.3 µs. All 13 panels
 recorded zero allocations.
+
+[StorePanel](devtools.md#inspect-data-services)
+also refreshes a 5,000-element projection of 10,000 rows and checks
+subscriber notifications. In a separate release comparison of the
+projection alone, allocating the output on every edit cost 5,000
+allocations and 200 MB per 5,000 edits. Reusing two buffers cost zero
+allocations. The median edit took 9.54 µs with new vectors and 7.75 µs
+with reuse (median of five runs). The combined refresh and panel draw
+took 29.7 µs per frame in a 1,000-frame run. All 15 current workloads
+used zero allocations. The slowest averaged 67.2 µs. The highest p99
+was 403.5 µs.
 
 The [network check](../scripts/components/force.rs) holds 2,048 nodes, moves an anchor, steps the simulation and paints the nodes and links. The [app benchmark](../crates/rstui/benches/apps.rs) also toggles nearest-region drawing for the interactive network.
 

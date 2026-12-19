@@ -1,6 +1,6 @@
 //! Reversible edits, indexed reductions, joins and state subscriptions.
 use rstui_data::{
-    Change, Collection, Derived, EditJournal, GroupTotals, JoinByKey, SecondaryIndex,
+    Change, Collection, Derived, EditJournal, GroupTotals, JoinByKey, SecondaryIndex, Selector,
     SourceChange::{Replaced, Unchanged, Updated},
     Store, Subscription, Totals,
 };
@@ -254,4 +254,122 @@ fn related_records_are_lazy_ordered_and_ignore_stale_indices() {
     );
     let authors = posts.rows().iter().inner_join(&people, |row| row.1.1);
     assert!(authors.map(|(_, author)| *author).eq(["Grace"]));
+}
+
+#[test]
+fn inspecting_inputs_cannot_acknowledge_notifications() {
+    let mut names = Store::new("before");
+    let mut counts = Store::new(90);
+    let mut updates = Subscription::<2>::default();
+    assert_eq!(updates.change(1, &names.revision()), Some(Replaced));
+    assert_eq!(updates.change(2, &names.revision()), None);
+    assert!(updates.observed().is_none());
+    assert_eq!(
+        updates.poll([names.revision(), counts.revision()]),
+        Some([Replaced, Replaced])
+    );
+    let input = updates.observed().unwrap();
+    names.set("first");
+    names.set("second");
+    assert!(!counts.set(90));
+    assert_eq!(names.revision().generation(), 2);
+    assert_eq!(input[0].generation(), 0);
+    let old_name = updates.change(0, &names.revision());
+    let same = updates.change(1, &counts.revision());
+    assert_eq!((old_name, same), (Some(Updated(2)), Some(Unchanged)));
+    assert_eq!(
+        updates.poll([names.revision(), counts.revision()]),
+        Some([Updated(2), Unchanged])
+    );
+    let replacement = Store::new("second");
+    assert_eq!(updates.change(0, &replacement.revision()), Some(Replaced));
+
+    let mut selector = Selector::new(|text: &&str| text.len());
+    assert!(selector.inputs().observed().is_none());
+    let result = selector.select(&names).revision();
+    names.set("latest");
+    assert_eq!(
+        selector.inputs().change(0, &names.revision()),
+        Some(Updated(1))
+    );
+    assert!(selector.select(&names).is_current(&result));
+    assert!(!selector.inputs().pending(&[names.revision()]));
+    selector.invalidate();
+    assert!(selector.inputs().observed().is_none());
+}
+
+#[test]
+fn reusable_projection_commits_once_and_failed_reductions_are_retryable() {
+    let mut input = Store::new(3);
+    let mut view = Derived::default();
+    let mut work = Vec::<usize>::with_capacity(8);
+    let a = work.as_ptr();
+    let fail = |v: &mut Vec<usize>| {
+        v.push(9);
+        Err("incomplete")
+    };
+    assert!(
+        view.try_refresh_into([input.revision()], &mut work, fail)
+            .is_err()
+    );
+    assert_eq!(work, &[9]);
+    assert!(view.cached().is_none());
+    assert!(view.inputs().observed().is_none());
+    let build = |v: &mut Vec<usize>| {
+        v.clear();
+        v.extend(0..3);
+    };
+    let first = view.refresh_into([input.revision()], &mut work, build);
+    assert_eq!(first.get().as_ptr(), a);
+    let initial = first.revision();
+    assert!(work.is_empty());
+    work.reserve(8);
+    let b = work.as_ptr();
+    assert!(
+        view.try_refresh_into([input.revision()], &mut work, fail)
+            .is_ok()
+    );
+    assert!(work.is_empty());
+    input.set(4);
+    let same = view.refresh_into([input.revision()], &mut work, build);
+    assert!(same.is_current(&initial));
+    assert_eq!(work.as_ptr(), b);
+    assert!(!view.inputs().pending(&[input.revision()]));
+    input.set(5);
+    assert!(
+        view.try_refresh_into([input.revision()], &mut work, fail)
+            .is_err()
+    );
+    assert!(view.cached().unwrap().is_current(&initial));
+    assert_eq!(view.cached().unwrap().get(), &[0, 1, 2]);
+    assert_eq!(view.inputs().change(0, &input.revision()), Some(Updated(1)));
+    let fixed = view.refresh_into([input.revision()], &mut work, |out| {
+        out.clear();
+        out.extend(0..5);
+    });
+    assert_eq!(fixed.get().as_ptr(), b);
+    assert_eq!(fixed.revision().generation(), 1);
+    assert_eq!(work.as_ptr(), a);
+    assert_eq!(work, &[0, 1, 2]);
+    let stable = fixed.revision();
+    view.invalidate();
+    let retry = view.refresh([input.revision()], || (0..5).collect());
+    assert!(retry.is_current(&stable));
+}
+
+#[test]
+fn equal_buffers_stay_in_place_across_skipped_reductions() {
+    let mut store = Store::new(String::from("ok"));
+    let mut work = String::from("ok");
+    let p = work.as_ptr();
+    assert!(!store.swap_if_changed(&mut work));
+    assert_eq!(work.as_ptr(), p);
+    assert_eq!(store.revision().generation(), 0);
+    work.replace_range(.., "xx");
+    assert!(store.swap_if_changed(&mut work));
+    assert_eq!(work, "ok");
+    assert_eq!(store.get().as_ptr(), p);
+    let mut view = Derived::<String, 0>::default();
+    view.refresh_into([], &mut work, |out| out.clear());
+    view.refresh_into([], &mut work, |_| panic!("unnecessary refresh"));
 }

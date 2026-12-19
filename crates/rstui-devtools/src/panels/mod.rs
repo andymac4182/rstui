@@ -30,6 +30,8 @@ mod cache;
 mod query;
 #[cfg(feature = "data")]
 mod services;
+#[cfg(feature = "data")]
+mod store;
 #[cfg(feature = "ai")]
 pub use agents::RunPanel;
 mod widgets;
@@ -37,6 +39,8 @@ mod widgets;
 pub use query::QueryPanel;
 #[cfg(feature = "data")]
 pub use services::RoutePanel;
+#[cfg(feature = "data")]
+pub use store::StorePanel;
 
 pub use widgets::{FormPanel, TablePanel, ViewportPanel};
 

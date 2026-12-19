@@ -132,6 +132,28 @@ use the index. The [service checks](../crates/rstui-devtools/tests/panels.rs)
 exercise 100,000 queries, 100,000 paged records and 10,000 offline edits.
 Run the panel check above with `--all-features` to include them.
 
+Use `StorePanel` to inspect a subscriber before it polls. Pass the
+sources in the same order as the reducer. Each row compares the live
+revision against the cursor, including replacements whose generation
+happens to match. The panel reads the selected revisions without looking
+at any stored values. An invalidated or new cursor shows "unobserved".
+
+```rust
+use rstui_data::{Store, Subscription};
+use rstui_devtools::panels::StorePanel;
+
+let mut pending = Store::new(0);
+let updates = Subscription::from_current([pending.revision()]);
+pending.set(1);
+let now = [pending.revision()];
+let panel = StorePanel::new(&["Pending"], &now, &updates);
+assert!(updates.pending(&now));
+```
+
+For a multi-input derived result, pass `derived.inputs()` as the last
+argument. A single-input selector also exposes `selector.inputs()`.
+Only use display labels suitable for diagnostics.
+
 ### Inspect bindings and workers
 
 Enable `rstui-devtools/keymap` to pass `&Keymaps` as a panel. It reads

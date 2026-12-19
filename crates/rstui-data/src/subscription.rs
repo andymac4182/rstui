@@ -63,23 +63,38 @@ impl<const N: usize> Subscription<N> {
         self.seen.as_ref() != Some(revisions)
     }
 
+    /// Last successfully observed inputs. This never consumes a change.
+    #[must_use]
+    pub fn observed(&self) -> Option<&[Revision; N]> {
+        self.seen.as_ref()
+    }
+
+    /// Preview one slot without polling the other sources or updating
+    /// the cursor. Returns `None` only for an out-of-range slot.
+    #[must_use]
+    pub fn change(&self, index: usize, current: &Revision) -> Option<SourceChange> {
+        (index < N).then(|| self.compare(index, current))
+    }
+
+    fn compare(&self, index: usize, current: &Revision) -> SourceChange {
+        match self
+            .seen
+            .as_ref()
+            .and_then(|seen| current.changes_since(&seen[index]))
+        {
+            None => SourceChange::Replaced,
+            Some(0) => SourceChange::Unchanged,
+            Some(n) => SourceChange::Updated(n),
+        }
+    }
+
     /// Consume the latest snapshot. Return one change per source when any
     /// changed. The default cursor reports all sources as replaced at first.
     pub fn poll(&mut self, revisions: [Revision; N]) -> Option<[SourceChange; N]> {
         if !self.pending(&revisions) {
             return None;
         }
-        let changes = std::array::from_fn(|i| {
-            match self
-                .seen
-                .as_ref()
-                .and_then(|seen| revisions[i].changes_since(&seen[i]))
-            {
-                None => SourceChange::Replaced,
-                Some(0) => SourceChange::Unchanged,
-                Some(n) => SourceChange::Updated(n),
-            }
-        });
+        let changes = std::array::from_fn(|i| self.compare(i, &revisions[i]));
         self.seen = Some(revisions);
         Some(changes)
     }
@@ -126,6 +141,75 @@ impl<T, const N: usize> Derived<T, N> {
             self.inputs = Subscription::from_current(revisions);
         }
         self.result.as_ref().expect("computed on the first refresh")
+    }
+
+    /// Recompute into a reusable buffer. Only a changed result is
+    /// published. Start each computation by clearing or overwriting
+    /// `scratch`, which can contain the previous result. The first
+    /// successful call takes its value and leaves `T::default()` behind.
+    ///
+    /// ```
+    /// use rstui_data::{Derived, Store};
+    /// let readings = Store::new([2, 7, 12]);
+    /// let mut visible = Derived::default();
+    /// let mut scratch = Vec::with_capacity(3);
+    /// let rows = visible.refresh_into([readings.revision()], &mut scratch, |out| {
+    ///     out.clear();
+    ///     out.extend(readings.get().iter().copied().filter(|value| *value > 4));
+    /// });
+    /// assert_eq!(rows.get(), &[7, 12]);
+    /// ```
+    pub fn refresh_into(
+        &mut self,
+        revisions: [Revision; N],
+        scratch: &mut T,
+        derive: impl FnOnce(&mut T),
+    ) -> &Store<T>
+    where
+        T: Default + PartialEq,
+    {
+        match self.try_refresh_into(revisions, scratch, |out| {
+            derive(out);
+            Ok::<(), std::convert::Infallible>(())
+        }) {
+            Ok(store) => store,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Like [`Self::refresh_into`] with a fallible computation. On error
+    /// keep the last published result and its observed inputs unchanged.
+    /// A retry with the same revisions will run again. Partial work may
+    /// remain in the caller's scratch buffer.
+    pub fn try_refresh_into<E>(
+        &mut self,
+        revisions: [Revision; N],
+        scratch: &mut T,
+        derive: impl FnOnce(&mut T) -> Result<(), E>,
+    ) -> Result<&Store<T>, E>
+    where
+        T: Default + PartialEq,
+    {
+        if self.inputs.pending(&revisions) {
+            derive(scratch)?;
+            if let Some(previous) = &mut self.result {
+                previous.swap_if_changed(scratch);
+            } else {
+                self.result = Some(Store::new(std::mem::take(scratch)));
+            }
+            self.inputs = Subscription::from_current(revisions);
+        }
+        Ok(self
+            .result
+            .as_ref()
+            .expect("computed on the first successful refresh"))
+    }
+
+    /// Borrow the cursor for the last successful computation. Inspecting
+    /// these revisions does not change the next refresh.
+    #[must_use]
+    pub fn inputs(&self) -> &Subscription<N> {
+        &self.inputs
     }
 
     /// Read the last computed value, even when invalidated.

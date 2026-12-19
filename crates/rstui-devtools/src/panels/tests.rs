@@ -244,3 +244,35 @@ mod data {
         assert_eq!(queue.queue().len(), 1);
     }
 }
+
+#[cfg(feature = "data")]
+#[test]
+fn stores_compare_slots_without_polling_or_rendering_values() {
+    use rstui_data::{SourceChange, Store, Subscription};
+    let mut first = Store::new("private value");
+    let mut watch = Subscription::default();
+    let second = Store::new("another private value");
+    let initial = [first.revision(), second.revision()];
+    let labels = ["Orders", "Settings"];
+    let text = draw(&StorePanel::new(&labels, &initial, &watch), 0);
+    assert!(text.contains("unobserved"));
+    assert!(watch.observed().is_none());
+    watch.poll(initial);
+    first.update(|_| {});
+    first.update(|_| {});
+    let replacement = Store::new("private value");
+    let latest = [first.revision(), replacement.revision()];
+    let panel = StorePanel::new(&labels, &latest, &watch);
+    let text = draw(&panel, 0);
+    assert!(text.contains("Orders  pending  +2"), "{text}");
+    assert!(text.contains("Settings  replaced"));
+    assert!(!text.contains("private value"));
+    assert!(draw(&panel, 1).contains("replaced"));
+    assert_eq!(
+        watch.poll(latest.clone()),
+        Some([SourceChange::Updated(2), SourceChange::Replaced])
+    );
+    assert!(draw(&StorePanel::new(&labels, &latest, &watch), 1).contains("Settings  current"));
+    assert_eq!(watch.poll(latest), None);
+    assert!(StorePanel::new(&[], &[], &Subscription::default()).is_empty());
+}

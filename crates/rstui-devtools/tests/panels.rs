@@ -98,7 +98,10 @@ fn active_panel_draws_without_allocations() {
     }
 
     #[cfg(feature = "data")]
-    services(&mut terminal);
+    {
+        services(&mut terminal);
+        stores(&mut terminal);
+    }
 
     #[cfg(feature = "keymap")]
     bindings(&mut terminal);
@@ -264,4 +267,44 @@ fn agents(terminal: &mut Terminal<TestBackend>) {
             terminal.draw(|f| f.render_widget(inspector, AREA)).unwrap();
         });
     }
+}
+
+#[cfg(feature = "data")]
+fn stores(terminal: &mut Terminal<TestBackend>) {
+    use rstui_data::{Derived, Store, Subscription};
+    use rstui_devtools::panels::StorePanel;
+    let mut rows = Store::new((0..10_000u64).collect::<Vec<_>>());
+    let limit = Store::new(5_000);
+    let mut visible = Derived::default();
+    let mut work = Vec::with_capacity(5_000);
+    let mut watcher = Subscription::default();
+    let refresh = |rows: &Store<Vec<u64>>, view: &mut Derived<Vec<u64>, 2>, work: &mut Vec<u64>| {
+        view.refresh_into([rows.revision(), limit.revision()], work, |out| {
+            out.clear();
+            out.extend(
+                rows.get()
+                    .iter()
+                    .copied()
+                    .filter(|n| n % 2 == 1)
+                    .take(*limit.get()),
+            );
+        })
+        .revision()
+    };
+    let mut nav = InspectorState::default();
+    // Reserve the second buffer once the view takes the first.
+    watcher.poll([refresh(&rows, &mut visible, &mut work)]);
+    work.reserve(5_000);
+    measure("Stores", |i| {
+        rows.update(|items| items[i % 10_000] += 2);
+        let current = [rows.revision(), limit.revision()];
+        let panel = StorePanel::new(&["Rows", "Limit"], &current, visible.inputs());
+        nav.select((i % 2) as u64);
+        terminal
+            .draw(|f| f.render_widget(Inspector::new(&[&panel], &nav), AREA))
+            .unwrap();
+        assert!(visible.inputs().pending(&current));
+        let next = refresh(&rows, &mut visible, &mut work);
+        assert_eq!(watcher.poll([next]).is_some(), i % 2 == 1);
+    });
 }

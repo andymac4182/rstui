@@ -10,6 +10,7 @@
 //! assert!(count.select(&messages).is_current(&before));
 //! ```
 
+use crate::Subscription;
 use rstui_runtime::RequestId;
 
 /// Opaque, comparable snapshot of one store's identity and generation.
@@ -27,6 +28,14 @@ impl Revision {
             generation: 0,
         }
     }
+    /// Number of edits in this generation of the source. For diagnostics
+    /// only. Compare revisions to detect changes, since a replacement or
+    /// wrap can restart this counter at zero.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     // Only comparable for revisions of the same source. A wrapped
     // generation gets a new identity in advance().
     pub(crate) fn changes_since(&self, previous: &Self) -> Option<usize> {
@@ -96,6 +105,19 @@ impl<T> Store<T> {
         self.update(|slot| *slot = value);
         true
     }
+    /// Exchange a changed value with the caller's buffer. Equal values
+    /// leave both buffers in place and preserve the current revision.
+    /// This lets the next reduction reuse the outgoing allocation.
+    pub fn swap_if_changed(&mut self, next: &mut T) -> bool
+    where
+        T: PartialEq,
+    {
+        if self.value == *next {
+            return false;
+        }
+        self.update(|slot| std::mem::swap(slot, next));
+        true
+    }
     /// Extract the value for ownership transfer or persistence.
     #[must_use]
     pub fn into_inner(self) -> T {
@@ -112,7 +134,7 @@ impl<T: Default> Default for Store<T> {
 /// is also a store. Only changed results invalidate the next selector.
 #[derive(Debug)]
 pub struct Selector<U, F> {
-    source: Option<Revision>,
+    source: Subscription,
     selected: Option<Store<U>>,
     map: F,
 }
@@ -122,7 +144,7 @@ impl<U: PartialEq, F> Selector<U, F> {
     #[must_use]
     pub fn new(map: F) -> Self {
         Self {
-            source: None,
+            source: Subscription::default(),
             selected: None,
             map,
         }
@@ -132,14 +154,14 @@ impl<U: PartialEq, F> Selector<U, F> {
     where
         F: FnMut(&T) -> U,
     {
-        if self.source.as_ref() != Some(&store.revision) {
+        if self.source.pending(std::array::from_ref(&store.revision)) {
             let value = (self.map)(store.get());
             if let Some(out) = &mut self.selected {
                 out.set(value);
             } else {
                 self.selected = Some(Store::new(value));
             }
-            self.source = Some(store.revision());
+            self.source = Subscription::from_current([store.revision()]);
         }
         self.selected
             .as_ref()
@@ -150,8 +172,14 @@ impl<U: PartialEq, F> Selector<U, F> {
     pub fn cached(&self) -> Option<&U> {
         self.selected.as_ref().map(Store::get)
     }
+    /// Inspect the revision used to compute the last result. An
+    /// invalidated selector reports the input as unobserved.
+    #[must_use]
+    pub fn inputs(&self) -> &Subscription {
+        &self.source
+    }
     /// Force evaluation the next time even if the source is unchanged.
     pub fn invalidate(&mut self) {
-        self.source = None
+        self.source.invalidate()
     }
 }

@@ -789,6 +789,44 @@ Call `invalidate` for untracked inputs. A stable revision can also serve
 as the key for a cached view. Observe the source directly when you need
 to hear about a write even if the derived value is equal.
 
+### Reuse buffers across projections
+
+Use `Derived::refresh_into` when a filter produces a vector, string or
+other reusable value. The first successful refresh takes the scratch
+value. Reserve the second buffer before entering the loop. The projection
+must clear or overwrite the buffer each time it runs.
+
+```rust
+use rstui::prelude::*;
+
+let mut rows = Store::new(vec![1, 2, 3]);
+let mut visible = Derived::default();
+let mut scratch = Vec::with_capacity(3);
+let filter = |source: &Store<Vec<i32>>, out: &mut Vec<i32>| {
+    out.clear();
+    out.extend(source.get().iter().copied().filter(|n| *n > 1));
+};
+let initial = visible.refresh_into([rows.revision()], &mut scratch, |out| filter(&rows, out));
+let saved = initial.revision();
+scratch.reserve(3);
+rows.update(|v| v[0] = 0);
+let same = visible.refresh_into([rows.revision()], &mut scratch, |out| filter(&rows, out));
+assert!(same.is_current(&saved));
+assert_eq!(same.get(), &[2, 3]);
+```
+
+Changed results swap buffers. Equal results leave the published revision
+and both buffers in place. For fallible transforms, use
+`try_refresh_into`. On error the last good value and its input revisions
+stay available. Retrying the same change runs the transform again.
+Partial results may remain in the scratch space. For one value outside a
+projection, `Store::swap_if_changed` provides the exchange directly.
+
+`Subscription::change` previews one source without acknowledging the
+batch. Pass `selector.inputs()` or `derived.inputs()` to the
+[store inspector](devtools.md#inspect-data-services) to see which inputs
+changed since a successful refresh.
+
 ## Save and replay offline edits
 
 Use [`DurableOutbox`](../crates/rstui-data/src/outbox/durable.rs) with
