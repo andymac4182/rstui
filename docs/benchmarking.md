@@ -274,6 +274,39 @@ before merging overlapping column runs and skipping repeated line cells.
 the optimized fill against per-sample and per-column interpolation with
 duplicates, reversed coordinates, gaps and different viewport sizes.
 
+### Live telemetry with a linked table
+
+```sh
+cargo bench -p rstui --bench apps -- --telemetry
+python3 scripts/bench-cpu.py --telemetry --size 400x120 --runs 5
+```
+
+The [live workload](../crates/rstui/examples/telemetry.rs) retains two
+100,000-point streams. It pushes 64 pairs per frame, samples the latest
+50,000 pairs by terminal column and updates the table. The end-to-end
+measurement includes the in-memory terminal draw. The sampling counter
+isolates projection and table updates on a fixed data range. Each CPU
+number is the median instructions per frame of five 1,000-frame runs
+on the same Apple M1 Pro.
+
+| Stage | Binary searches | Checked interpolation | Reused boundaries |
+|---|---:|---:|---:|
+| Ingest 64 pairs | 147,335 | 147,784 | 150,488 |
+| Sample and update selection | 908,381 | 499,027 | 400,000 |
+| Ingest, project and draw | 2,648,387 | 2,240,186 | 2,145,926 |
+
+Checking the spacing costs a little on insertion. The retained pixel
+boundaries reduce total instructions by 19.0%. A change in spacing,
+domain shape, width or sample count invalidates the optimization.
+The [reference test](../crates/rstui-widgets/src/plot/tests.rs) checks
+a moving window across timestamp gaps, wrap, resizes and reversed axes.
+
+Five 500-frame unpaced runs after warmup reported 3,225–3,655 FPS
+(median 3,598) and 355–604 µs p99 at 400×120, with zero allocations and
+zero growth bytes. These are local processing times. Earlier runs under
+heavier host load had longer wall-clock tails, so compare instructions
+and repeat the timing on the target machine.
+
 ### Calendar instructions on a full screen
 
 ```sh

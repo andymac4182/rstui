@@ -854,6 +854,48 @@ and application-specific reconciliation. The example uses two single-writer
 JSON files and a simulated conflict. A production receiver owns its durable
 operation IDs, retention policy and concurrency rules.
 
+## Link a live chart and table
+
+Run `cargo run -p rstui --example telemetry` to explore two streams
+retaining 100,000 observations each. The [monitor](../crates/rstui/examples/telemetry.rs)
+starts with 50,000 visible observations. It ingests 64 new pairs per
+tick. On terminals at least 76 cells wide it also displays a virtual table.
+
+- Select a table cell or click the plot to inspect the same observation.
+  Drag or press Shift+Left or Shift+Right to brush a range. Enter zooms
+  to it. Use +/- to change scale or Page Up and Page Down to pan.
+- Space pins a value for comparison. Arrow keys move through observations.
+  End resumes live follow. Press p to pause updates.
+- Tab into the [legend](widgets/charts.md#plotlegend) to show, hide or
+  isolate series. Press Tab again to go back to the chart.
+
+### Keep peaks while sampling
+
+Append finite `PlotSample` values to a bounded `TimeSeries` with strictly
+increasing IDs and nondecreasing timestamps. The ID can also serve as a
+`CellSource` row key. Project with `SampledLine::update_rows` at the
+**inner** plot width. Its output is bounded by four samples per column
+plus up to two boundary neighbors. The extrema index preserves short
+spikes and ties use the earlier ID. Projection is independent of how
+many samples the table paints. Allocate the ring, both index buffers
+and the output vectors once. Reserve for the largest expected terminal
+width to avoid growth when resizing.
+
+```rust
+let rows = cursor.window(&series);
+if let Some(scale) = cursor.scale(&series) {
+    let body = Plot::new(scale, y_scale).layout(area);
+    line.update_rows(&series, rows, scale, body.rect.width);
+}
+```
+
+Borrow `line.points()` for an area or line layer and pass `line.ids()`
+to the associated selection code. Use `PlotCursor::paint` after rendering
+to highlight the range and crosshair. Use `PlotLegend::placement` beside
+the selected cell to show grouped values. A pin refers to the original
+ID until eviction. An evicted selection clamps to the oldest retained row,
+and brushing ends if either endpoint has left the ring.
+
 ## Group and save a table
 
 ```sh

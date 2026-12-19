@@ -587,8 +587,9 @@ pub use message_feed::{
 };
 pub use pie_chart::{PieChart, Slice};
 pub use plot::{
-    AreaMode, AreaStack, BandPoint, Plot, PlotArea, PlotLayer, PlotMark, PlotScale, PlotTick,
-    ScaleKind, StackError, TrendLine,
+    AreaMode, AreaStack, BandPoint, CrosshairStyle, LegendAction, LegendItem, Plot, PlotArea,
+    PlotCursor, PlotLayer, PlotLegend, PlotMark, PlotSample, PlotScale, PlotTick, SampleError,
+    SampledLine, ScaleKind, StackError, TimeSeries, TrendLine,
 };
 pub use radar_chart::{RadarAxis, RadarChart, RadarSeries};
 pub use sankey::{Sankey, SankeyLink, SankeyNode};

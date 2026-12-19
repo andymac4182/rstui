@@ -8,6 +8,9 @@ mod data_flow;
 #[path = "../examples/inbox/main.rs"]
 mod inbox;
 #[allow(dead_code)]
+#[path = "../examples/telemetry.rs"]
+mod telemetry;
+#[allow(dead_code)]
 #[path = "../examples/traffic/main.rs"]
 mod traffic;
 
@@ -32,6 +35,11 @@ fn measure(label: &str, run: &mut dyn FnMut()) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(stage) = std::env::args().find_map(|a| a.strip_prefix("--cpu-").map(str::to_owned))
+    {
+        telemetry_cpu(&stage);
+        return Ok(());
+    }
     let mut queue = Outbox::new(2);
     queue.enqueue(1, 42).unwrap();
     measure(
@@ -58,6 +66,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         projection_checks();
         relation_checks();
         live_checks();
+        return Ok(());
+    }
+    telemetry_checks();
+    if std::env::args().any(|arg| arg == "--telemetry") {
         return Ok(());
     }
     stack_checks();
@@ -675,4 +687,87 @@ fn stack_checks() {
             std::hint::black_box(TrendLine::fit(&line).unwrap());
         }
     });
+}
+
+fn telemetry_checks() {
+    use rstui::core::{Terminal, TestBackend};
+    use std::time::Instant;
+    let mut app = telemetry::Monitor::new(Size::new(400, 120));
+    let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    let mut times = [[0u64; 500]; 4];
+    for _ in 0..12 {
+        let _ = app.update(telemetry::Msg::Tick);
+        terminal.draw(|frame| app.view(frame)).unwrap();
+    }
+    measure(
+        "Live plot and table, two rolling 100,000-sample series, 400x120",
+        &mut || {
+            for i in 0..500 {
+                let a = Instant::now();
+                app.ingest();
+                let b = Instant::now();
+                app.refresh();
+                let c = Instant::now();
+                terminal.draw(|frame| app.view(frame)).unwrap();
+                let d = Instant::now();
+                for (t, dt) in times.iter_mut().zip([b - a, c - b, d - c, d - a]) {
+                    t[i] = dt.as_nanos() as u64;
+                }
+            }
+        },
+    );
+    for (name, mut times) in ["64 paired samples", "projection", "draw", "end to end"]
+        .into_iter()
+        .zip(times)
+    {
+        times.sort_unstable();
+        let mean = times.iter().sum::<u64>() as f64 / times.len() as f64;
+        println!(
+            "{name}, {:.1} FPS, p50 {:.1} us, p99 {:.1} us",
+            1e9 / mean,
+            times[249] as f64 / 1e3,
+            times[494] as f64 / 1e3
+        );
+    }
+}
+
+fn telemetry_cpu(stage: &str) {
+    use rstui::core::{Terminal, TestBackend};
+    use std::{
+        io::{self, Write},
+        time::Instant,
+    };
+    let size = std::env::var("RSTUI_BENCH_SIZE").unwrap_or_else(|_| "400x120".into());
+    let (cols, rows) = size.split_once('x').unwrap();
+    let (cols, rows) = (cols.parse().unwrap(), rows.parse().unwrap());
+    let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
+    let mut app = telemetry::Monitor::new(Size::new(cols, rows));
+    let mut tick = || {
+        match stage {
+            "ingest" => app.ingest(),
+            "sample" => app.refresh(),
+            "live" => {
+                let _ = app.update(telemetry::Msg::Tick);
+                terminal.draw(|frame| app.view(frame)).unwrap();
+            }
+            _ => panic!("unknown stage"),
+        }
+        std::hint::black_box(&app);
+    };
+    for _ in 0..16 {
+        tick();
+    }
+    let checkpoint = |label: &str| {
+        println!("cpu {label}");
+        io::stdout().flush().unwrap();
+        io::stdin().read_line(&mut String::new()).unwrap();
+    };
+    checkpoint("start");
+    let start = Instant::now();
+    for _ in 0..1000 {
+        tick();
+    }
+    let elapsed = start.elapsed();
+    checkpoint("finish");
+    println!("1000 frames in {elapsed:?}");
 }

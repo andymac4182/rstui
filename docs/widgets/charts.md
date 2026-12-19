@@ -412,3 +412,27 @@ let layers = [
 let plot = Plot::new(time, PlotScale::linear(low, high)).layers(&layers);
 frame.render_widget(plot, area);
 ```
+
+---
+
+## PlotLegend
+
+![PlotLegend demo](media/plot_legend_demo.gif)
+
+Show one row per series with a marker, visibility and an optional value. Use the same widget beside a plot or as a floating readout at the active sample.
+
+- **Companion types** `LegendItem`, `LegendAction` and [`PlotCursor`](../building-apps.md#link-a-live-chart-and-table).
+- **State model** Borrow rows from the reducer. Keep series IDs stable when reordering. Up and Down move focus, Space toggles a series and Enter isolates it. Hidden rows remain selectable.
+
+```rust
+PlotLegend::new(&[LegendItem])
+.window(top: usize, focus: Option<usize>)
+.styles(base: Style, selected: Style, hidden: Style)
+.key(KeyEvent) -> Option<LegendAction>
+.hit_test(Rect, Position) -> Option<LegendAction>
+.placement(area: Rect, anchor: Position, width: u16) -> Rect
+LegendItem::new(id: u64, label: &str, style: Style)
+.value(&str) .symbol(char) .visible(bool)
+```
+
+**Demo** `cargo run -p rstui-widgets --example plot_legend_demo`

@@ -277,3 +277,273 @@ fn stable_trend_with_large_timestamps_and_missing_observations() {
     assert_eq!(fit.points(), &[(base, 3.), (base + 4., 11.)]);
     assert!(TrendLine::fit(&[(base, 1.), (base, 2.)]).is_none());
 }
+
+#[test]
+fn rolling_extrema_keys_and_nearest_match_a_linear_scan_after_wrap() {
+    use std::collections::VecDeque;
+    let mut seed = 89_u64;
+    let mut random = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 32) as usize
+    };
+    for cap in [1, 2, 3, 7, 10, 17, 32, 91, 127, 256] {
+        let mut data = TimeSeries::new(cap.try_into().unwrap());
+        let mut rows = VecDeque::new();
+        for i in 0..1_200 {
+            let v = PlotSample::new(i * 3, (i / 3) as f64, (random() % 37) as f64);
+            let old = if rows.len() == cap {
+                rows.pop_front()
+            } else {
+                None
+            };
+            assert_eq!(data.push(v), Ok(old));
+            rows.push_back(v);
+            assert_eq!(data.push(v), Err(SampleError::Order));
+            assert_eq!(data.get(0), rows.front().copied());
+            assert_eq!(data.last(), Some(v));
+            assert_eq!(data.extrema(0..data.len() + 1), None);
+            if let Some(evicted) = old {
+                assert_eq!(data.row(evicted.id), None);
+            }
+            let x = v.x - (random() % (cap + 1)) as f64 * 0.5 + 1.;
+            let reference = rows
+                .iter()
+                .min_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs()));
+            assert_eq!(data.nearest(x), reference.copied());
+            for _ in 0..4 {
+                let a = random() % rows.len();
+                let b = random() % rows.len();
+                let range = a.min(b)..a.max(b) + 1;
+                let min = rows
+                    .range(range.clone())
+                    .min_by(|a, b| a.y.total_cmp(&b.y))
+                    .unwrap();
+                let max = rows
+                    .range(range.clone())
+                    .min_by(|a, b| b.y.total_cmp(&a.y))
+                    .unwrap();
+                assert_eq!(data.extrema(range), Some((*min, *max)));
+                assert_eq!(data.row(rows[a].id), Some(a));
+            }
+        }
+        data.clear();
+        assert!(data.is_empty());
+        assert_eq!(
+            data.push(PlotSample::new(0, 1., f64::NAN)),
+            Err(SampleError::Invalid)
+        );
+        assert_eq!(data.push(PlotSample::new(0, 1., 1.)), Ok(None));
+    }
+}
+
+#[test]
+fn resampling_keeps_each_pixels_boundaries_and_spikes_on_log_reversed_and_linear_axes() {
+    let mut data = TimeSeries::new(10_003.try_into().unwrap());
+    for i in 0..15_000 {
+        data.push(PlotSample::new(i, (i / 3) as f64, (i * 3943 % 1001) as f64))
+            .unwrap();
+    }
+    let mut line = SampledLine::new(400);
+    for scale in [
+        PlotScale::linear(1830., 4909.),
+        PlotScale::linear(4924., 1830.),
+        PlotScale::log(1897., 4512.).unwrap(),
+    ] {
+        for w in [1, 2, 3, 7, 23, 100, 400] {
+            line.update(&data, scale, w);
+            assert!(line.ids().len() <= 4 * w as usize + 2);
+            assert!(line.ids().windows(2).all(|pair| pair[0] < pair[1]));
+            let position =
+                PlotArea::new(Rect::new(0, 0, w, 3), scale, PlotScale::linear(0., 1000.));
+            let mut columns = vec![Vec::new(); w as usize];
+            for i in 0..data.len() {
+                let s = data.get(i).unwrap();
+                if let Some(x) = position.column(s.x) {
+                    columns[x as usize].push(s);
+                }
+            }
+            for samples in columns.iter().filter(|v| !v.is_empty()) {
+                let min = samples.iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+                let max = samples.iter().min_by(|a, b| b.y.total_cmp(&a.y)).unwrap();
+                for sample in [samples.first().unwrap(), samples.last().unwrap(), min, max] {
+                    let i = line.ids().binary_search(&sample.id).unwrap();
+                    assert_eq!(line.points()[i], (sample.x, sample.y));
+                }
+            }
+        }
+    }
+    line.update(&data, PlotScale::linear(2001.1, 2001.9), 30);
+    assert_eq!(line.points().len(), 2);
+    line.update(&data, PlotScale::linear(0., 10.), 30);
+    assert!(line.points().is_empty());
+    line.update(&data, PlotScale::linear(2000., 3000.), 0);
+    assert!(line.ids().is_empty());
+}
+
+#[test]
+fn cursor_brush_and_pin_follow_ids_through_evictions() {
+    use rstui_core::{KeyCode, KeyEvent, KeyModifiers};
+    let mut data = TimeSeries::new(10.try_into().unwrap());
+    let mut cursor = PlotCursor::new(6.try_into().unwrap());
+    let add = |data: &mut TimeSeries, i: u64| {
+        data.push(PlotSample::new(i * 2, i as f64, (i % 7) as f64))
+            .unwrap()
+    };
+    assert!(cursor.scale(&data).is_none());
+    for i in 0..10 {
+        add(&mut data, i);
+    }
+    assert_eq!(cursor.window(&data), 4..10);
+    cursor.step(&data, -3, false);
+    cursor.toggle_pin(&data);
+    assert_eq!(cursor.pinned(&data).unwrap().id, 12);
+    for i in 10..14 {
+        add(&mut data, i);
+    }
+    assert_eq!(cursor.window(&data), 0..6);
+    assert_eq!(cursor.row(&data), Some(2));
+    assert_eq!(cursor.selected(&data).unwrap().id, 12);
+    let right = KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT);
+    assert!(cursor.key(&data, right));
+    assert!(cursor.key(&data, right));
+    assert_eq!(cursor.brush(&data), Some(2..5));
+    assert!(cursor.zoom_brush(&data));
+    assert_eq!(cursor.window(&data), 2..5);
+    cursor.pan(&data, 3);
+    assert_eq!(cursor.window(&data), 5..8);
+    assert_eq!(cursor.row(&data), Some(7));
+    cursor.step(&data, -4, true);
+    assert_eq!(cursor.brush(&data), Some(3..8));
+    for i in 14..18 {
+        add(&mut data, i);
+    }
+    assert_eq!(cursor.pinned(&data), None);
+    assert_eq!(cursor.brush(&data), None);
+    assert_eq!(cursor.row(&data), Some(0));
+    cursor.follow();
+    assert_eq!(cursor.window(&data), 7..10);
+    assert_eq!(cursor.selected(&data).unwrap().id, 34);
+}
+
+#[test]
+fn duplicate_timestamps_do_not_extend_a_brush_past_selected_rows() {
+    let mut data = TimeSeries::new(100.try_into().unwrap());
+    for i in 0..100 {
+        data.push(PlotSample::new(i, 5., i as f64)).unwrap();
+    }
+    let mut cursor = PlotCursor::new(10.try_into().unwrap());
+    cursor.select(&data, 93, false);
+    cursor.select(&data, 96, true);
+    assert!(cursor.zoom_brush(&data));
+    let mut line = SampledLine::default();
+    let scale = cursor.scale(&data).unwrap();
+    line.update_rows(&data, cursor.window(&data), scale, 400);
+    assert_eq!(line.ids(), [93, 94, 95, 96]);
+    let area = PlotArea::new(Rect::new(4, 2, 21, 8), scale, PlotScale::linear(0., 100.));
+    assert!(cursor.point(&data, area, Position::new(14, 5), false));
+    assert_eq!(cursor.selected(&data).unwrap().id, 93);
+    assert!(!cursor.point(&data, area, Position::new(0, 0), false));
+}
+
+#[test]
+fn legend_places_popups_and_hits_only_retained_visible_series() {
+    use rstui_core::{KeyCode, KeyEvent, KeyEventKind};
+    let items: Vec<_> = (0..10_000)
+        .map(|i| {
+            LegendItem::new(i * 2, "Load", Style::new())
+                .visible(i != 9_999)
+                .value("96%")
+        })
+        .collect();
+    let legend = PlotLegend::new(&items).window(0, Some(9_999));
+    let area = Rect::new(8, 11, 20, 3);
+    assert_eq!(legend.offset(area), 9_997);
+    assert_eq!(
+        legend.hit_test(area, Position::new(8, 13)),
+        Some(LegendAction::Toggle(19_998))
+    );
+    assert_eq!(
+        legend.key(KeyEvent::from_code(KeyCode::Enter)),
+        Some(LegendAction::Isolate(19_998))
+    );
+    let mut repeat = KeyEvent::char(' ');
+    repeat.kind = KeyEventKind::Repeat;
+    assert_eq!(legend.key(repeat), None);
+    let mut b = Buffer::empty(area);
+    legend.render(area, &mut b);
+    assert_eq!(b.get(Position::new(8, 13)).unwrap().symbol, '○');
+    assert_eq!(b.get(Position::new(27, 13)).unwrap().symbol, '%');
+    for pos in area.positions() {
+        let popup = legend.placement(area, pos, 12);
+        assert_eq!(popup.intersection(area), popup);
+        assert!(!popup.contains(pos));
+        assert!(!popup.is_empty());
+    }
+}
+
+#[test]
+fn moving_bucket_boundaries_match_scanning_after_gaps_and_domain_changes() {
+    let mut series = TimeSeries::new(521.try_into().unwrap());
+    let mut line = SampledLine::new(50);
+    let mut x = -1000_f64;
+    let mut samples = std::collections::VecDeque::new();
+    for id in 1u64..=3000 {
+        x += match id {
+            1..=800 => 1.,
+            801..=1200 => (id * 529 % 23) as f64 / 7.,
+            1201..=1900 => 2.,
+            1901 => x.ceil() - x,
+            _ => 3.,
+        };
+        let v = PlotSample::new(id, x, (id * 3123 % 107) as f64);
+        series.push(v).unwrap();
+        samples.push_back(v);
+        if samples.len() > series.capacity() {
+            samples.pop_front();
+        }
+        if id < 521 {
+            continue;
+        }
+        let width = if id % 20 == 0 { 47 } else { 17 };
+        let (a, b) = (samples[71].x, x);
+        let axis = if id % 37 == 0 {
+            PlotScale::linear(b, a)
+        } else {
+            PlotScale::linear(a, b)
+        };
+        let rect = PlotArea::new(Rect::new(0, 0, width, 3), axis, PlotScale::linear(0., 1.));
+        line.update_rows(&series, 71..series.len(), axis, width);
+        let mut expected = Vec::new();
+        let mut first = 71;
+        while first < samples.len() {
+            let col = rect.column(samples[first].x);
+            let mut end = first + 1;
+            while end < samples.len() && rect.column(samples[end].x) == col {
+                end += 1;
+            }
+            if end - first <= 4 {
+                expected.extend(samples.range(first..end).map(|v| v.id));
+            } else {
+                let min = samples
+                    .range(first..end)
+                    .min_by_key(|s| s.y as i64)
+                    .unwrap()
+                    .id;
+                let max = samples
+                    .range(first..end)
+                    .min_by_key(|s| -(s.y as i64))
+                    .unwrap()
+                    .id;
+                expected.extend([
+                    samples[first].id,
+                    min.min(max),
+                    min.max(max),
+                    samples[end - 1].id,
+                ]);
+                expected.dedup();
+            }
+            first = end;
+        }
+        assert_eq!(line.ids(), &expected, "observation {id}");
+    }
+}

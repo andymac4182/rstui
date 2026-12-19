@@ -51,6 +51,7 @@ def main():
     parser.add_argument("--bin-dir", type=Path, help="use already built release examples")
     parser.add_argument("--size", action="append", help="COLSxROWS. Repeat for multiple grids.")
     parser.add_argument("--basic", action="store_true", help="skip --hot and --split for older comparison builds")
+    parser.add_argument("--telemetry", action="store_true", help="measure ingestion, live sampling and the linked plot/table")
     parser.add_argument("--plots", action="store_true", help="count layered plot instructions including buffer reset")
     parser.add_argument("--tables", action="store_true", help="count virtual table instructions including buffer reset")
     parser.add_argument("--calendar", action="store_true", help="count day, week and month drawing instructions including buffer reset")
@@ -62,6 +63,8 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
+    if args.telemetry and (args.plots or args.tables or args.calendar or args.draw or args.charts or args.basic or args.terminal):
+        parser.error("--telemetry runs standalone")
     if args.plots and (args.tables or args.calendar or args.draw or args.charts or args.basic or args.terminal):
         parser.error("--plots runs standalone")
     if args.tables and (args.calendar or args.draw or args.charts or args.basic or args.terminal):
@@ -83,8 +86,10 @@ def main():
         "-p", "rstui-kitchen-sink", "--examples"]
     if args.draw:
         targets = ["-p", "rstui-kitchen-sink", "--example", "draw_cpu"]
+    if args.telemetry:
+        targets = ["-p", "rstui", "--bench", "apps"]
     if args.bin_dir:
-        binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate", "chart_cpu", "draw_cpu")}
+        binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate", "chart_cpu", "draw_cpu", "apps")}
     else:
         build = subprocess.check_output(
             ["cargo", "build", "--release", *targets, "--message-format=json-render-diagnostics"],
@@ -108,6 +113,8 @@ def main():
             workloads.append(("chat", ["--bench", "--hot"]))
         if not args.basic and int(grid.split("x")[0]) >= 180:
             workloads.append(("chat", ["--bench", "--split"]))
+        if args.telemetry:
+            workloads = [("apps", ["--cpu-" + stage]) for stage in ("ingest", "sample", "live")]
         if args.plots:
             workloads = [("chart_cpu", [case]) for case in ("area", "ribbon", "overlay")]
         if args.tables:
@@ -122,6 +129,8 @@ def main():
                          for pattern in ("field", "frame", "dense")]
         for name, flags in workloads:
             label = " ".join(flags if args.charts or args.draw or args.calendar or args.tables or args.plots else [name, *flags[1:]])
+            if args.telemetry:
+                label = flags[0].removeprefix("--cpu-")
             results = [measure(binaries[name], flags, grid) for _ in range(args.runs)]
             for index, result in enumerate(results, 1):
                 records.append([grid, label, index, 1000, *result])
