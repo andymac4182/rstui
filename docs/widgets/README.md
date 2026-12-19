@@ -47,7 +47,7 @@ caller-owned state it projects — this is the part that matters most), the
 | **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination, PageControls, RouteOutlet | [navigation-and-layout.md](navigation-and-layout.md) |
 | **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed, ShortcutPreferences | [overlays-and-control.md](overlays-and-control.md) |
 | **Observability** | LineChart, Heatmap, Histogram, StatPanel, FlameGraph, TraceWaterfall, LogStream | [observability.md](observability.md) |
-| **Charts & visualization** | Canvas, ScatterPlot, PieChart, RadarChart, BoxPlot, ViolinChart, Candlestick, Waterfall, Funnel, BulletChart, Treemap, Sankey, Gantt, CalendarHeatmap, StackedBarChart, Plot, PlotLegend, WaffleChart | [charts.md](charts.md) |
+| **Charts & visualization** | Canvas, ScatterPlot, PieChart, RadarChart, BoxPlot, ViolinChart, Candlestick, Waterfall, Funnel, BulletChart, Treemap, Sankey, Gantt, CalendarHeatmap, StackedBarChart, Plot, PlotLegend, WaffleChart, PolarPlot | [charts.md](charts.md) |
 
 ## Alphabetical index
 
@@ -131,6 +131,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [PieChart](charts.md#piechart) | charts | `pie_chart_demo` |
 | [Plot](charts.md#plot) | charts | `plot_demo` |
 | [PlotLegend](charts.md#plotlegend) | charts | `plot_legend_demo` |
+| [PolarPlot](charts.md#polarplot) | charts | `polar_plot_demo` |
 | [Popover](overlays-and-control.md#popover) | overlays | `popover_demo` |
 | [RadarChart](charts.md#radarchart) | charts | `radar_chart_demo` |
 | [Radio](core-set.md#radio) | core | `radio_demo` |

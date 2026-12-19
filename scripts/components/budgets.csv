@@ -118,6 +118,7 @@ rstui-widgets,Paragraph,0
 rstui-widgets,PieChart,0
 rstui-widgets,Plot,0
 rstui-widgets,PlotLegend,0
+rstui-widgets,PolarPlot,0
 rstui-widgets,Popover,0
 rstui-widgets,RadarChart,0
 rstui-widgets,Radio,0

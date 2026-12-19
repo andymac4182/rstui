@@ -476,3 +476,52 @@ loses its arrowhead. For ridgelines, place one `Ridge(points, base, gain)`
 per group. The baseline and scaled heights share the plot's Y axis.
 
 **Demo** `cargo run -p rstui-widgets --example swarm_demo`
+
+---
+
+## PolarPlot
+
+![PolarPlot demo](media/polar_plot_demo.gif)
+
+Combine points, paths, spokes, arcs and labels using angle and radius scales. Ticks draw labeled spokes or rings. The projection accounts for rows being about twice as tall as columns are wide.
+
+- **Companion types** `PolarArea`, `PolarLayer`, `PolarMark`, `PlotScale`, `PlotTick`, `Sunburst`, `SunNode`, `SunError`.
+- **State model** Use `layout` for hit tests and prepared layers. The default sweep runs clockwise from twelve o’clock. Pass turns to `sweep` and values in your own scale to the marks.
+
+```rust
+PolarPlot::new(angle: PlotScale, radius: PlotScale)
+.hole(fraction: f64) .sweep(start: f64, span: f64)
+.ticks(angles: &[PlotTick], radii: &[PlotTick])
+.styles(labels: Style, grid: Style) .layers(&[PolarLayer])
+.layout(Rect) -> PolarArea
+PolarArea::position(angle: f64, radius: f64) -> Option<Position>
+PolarArea::value_at(Position) -> Option<(f64, f64)>
+PolarLayer::new(mark: PolarMark, style: Style).symbol(char)
+```
+
+**Demo** `cargo run -p rstui-widgets --example polar_plot_demo`
+
+### Sunburst
+
+![Disk space by category and folder](media/sunburst_demo.gif)
+
+Send `SunNode` records in preorder. Each root has depth zero. Give each
+record its **own** weight, excluding its children. For example, a group
+folder containing only two subfolders of sizes 12 and 8 has weight zero
+and `total(group_id)` returns 20. A group with additional direct files
+leaves the corresponding share blank on the next ring.
+
+```rust
+tree.prepare(plot.layout(area), rows.iter().copied(), root)?;
+let layers = [PolarLayer::new(PolarMark::Sunburst(&tree, selection), emphasis)];
+frame.render_widget(plot.layers(&layers), area);
+```
+
+Use `hit_test(position)` for selection. Pass that ID as the next root to
+drill in or use `parent(id)` to drill out. Rebuild after data, root or
+viewport changes. A mismatched layout skips the prepared mark. Reuse
+the same IDs for a text outline on smaller screens. For a table-backed
+hierarchy, iterate `TreeRows`, skip detail entries and use the depth
+from `CellSource::outline`.
+
+**Demo** `cargo run -p rstui-widgets --example sunburst_demo`

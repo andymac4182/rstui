@@ -22,10 +22,15 @@ mod cursor;
 mod geometry;
 mod legend;
 mod marks;
+mod region;
 mod scale;
+mod sunburst;
+pub use sunburst::{SunError, SunNode, Sunburst};
+mod polar;
 pub use cloud::{Dodge, DotLayout, PlotDot};
 pub use cursor::{CrosshairStyle, PlotCursor};
 pub use legend::{LegendAction, LegendItem, PlotLegend};
+pub use polar::{PolarArea, PolarLayer, PolarMark, PolarPlot};
 mod series;
 pub use series::{PlotSample, SampleError, SampledLine, TimeSeries};
 mod transform;
@@ -250,5 +255,7 @@ impl Widget for Plot<'_> {
     }
 }
 
+#[cfg(test)]
+mod polar_tests;
 #[cfg(test)]
 mod tests;
