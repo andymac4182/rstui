@@ -59,7 +59,8 @@ let mut observer = DevToolsAdapter::new(&perf);    // the runtime writes it
 // Any runtime entrypoint has a `*_with_observer` twin (ADR 0018 §3); the
 // zero-observer path is byte-identical and pays no timing cost.
 rstui_runtime::run_threaded_with_observer(app, backend, &mut events, &mut observer)?;
-// also: run_with_observer (inline) / run_pooled_with_observer (bounded pool)
+// For a bounded pool use run_pooled_with_observer. With the async feature
+// use run_async_with_observer(...).await inside a tokio runtime.
 ```
 
 `DevToolsAdapter` implements `rstui_runtime::FrameObserver`; on every
@@ -77,8 +78,42 @@ outlive an `on_frame`):
 
 ```rust,ignore
 perf.with_session(|s| {
-    println!("{:.0} fps, frame p99 {:?}", s.fps(), s.aggregate(|f| f.total).p99);
+    println!("{:.0} fps, frame p99 {:?}", s.fps(), s.phase(rstui_devtools::Phase::Total).p99);
 });
+```
+
+#### Explore a long history
+
+Use `PerfSession::phase(Phase::Total)` for exact duration statistics.
+The median uses the lower middle sample, p95 and p99 use nearest rank.
+`Phase::InputLatency` only measures input batches. The active FPS value
+includes skipped paints and excludes idle waits, so it describes loop
+throughput. Count `totals().produced` over wall time to measure paints.
+The Inspect tab also distinguishes input events, worker replies and
+periodic ticks from the [batch observer](runtime.md#observe-input-worker-results-and-ticks).
+
+* At most 256 retained samples use a fixed scratch array. Larger windows
+  reserve five rank indexes with the ring. Adding an observation takes
+  logarithmic time. Reading a built-in percentile takes logarithmic time
+  and reading counters takes constant time. The sparklines show the
+  newest samples that fit, up to 512 per card.
+* `aggregate` supports an arbitrary selection at the cost of sorting.
+  On larger windows it reuses reserved scratch. Concurrent or reentrant
+  queries can need a separate buffer. Use `aggregate_into` with a reserved
+  vector per reader when that matters.
+* `meter.set_paused(true)` freezes history. Resume with
+  `meter.set_paused(false)` to start a fresh allocation interval.
+  `meter.clear()` keeps the reserved storage and frame ID sequence.
+  Use `s.position(frame_id)` to detect evicted selections, `s.get(i)` for
+  a sample by chronological index and `s.cause(i)` for the event source.
+
+The regression test checks all four tabs with up to 100,000 retained
+samples. Each iteration records another observation and draws a full
+400 × 120 frame to the test backend. Set the environment variable on a
+quiet machine to enforce the mean and p99 timing limits as well.
+
+```sh
+RSTUI_CHECK_FRAMES=1 cargo test -p rstui-devtools --release --test history -- --nocapture
 ```
 
 ### 3. `DevTools` — the overlay

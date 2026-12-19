@@ -17,7 +17,7 @@ use rstui_core::{Buffer, Constraint, Layout, Line, Rect, Style, Widget};
 use rstui_widgets::{Block, Paragraph, StatPanel, Tabs, Wrap};
 
 use crate::observer::PerfMeter;
-use crate::session::PerfSession;
+use crate::session::{PerfSession, Phase};
 use std::time::Duration;
 
 /// The overlay tab labels, in order; index with [`DevTools::tab`].
@@ -85,7 +85,8 @@ fn dur(d: Duration) -> rstui_core::InlineText {
 }
 
 /// Adaptive `B`/`KiB`/`MiB` formatting.
-fn bytes(n: u64) -> rstui_core::InlineText {
+fn bytes(n: impl Into<u128>) -> rstui_core::InlineText {
+    let n = n.into();
     if n < 1024 {
         rstui_core::format_inline!("{n} B")
     } else if n < 1024 * 1024 {
@@ -107,19 +108,22 @@ fn card(area: Rect, buf: &mut Buffer, caption: &str, value: &str, spark: &[u64])
     panel.render(area, buf);
 }
 
+// Show the most recent samples that fit the card. The old path copied
+// every sample, then clipped the graph to the oldest few frames.
 fn spark(
     storage: &mut [u64],
-    len: usize,
-    samples: impl Iterator<Item = u64>,
-) -> std::borrow::Cow<'_, [u64]> {
-    if len > storage.len() {
-        return std::borrow::Cow::Owned(samples.collect());
+    width: u16,
+    samples: impl DoubleEndedIterator<Item = u64> + ExactSizeIterator,
+) -> &[u64] {
+    let n = storage
+        .len()
+        .min(usize::from(width.saturating_sub(2)))
+        .min(samples.len());
+    let slots = &mut storage[..n];
+    for (slot, sample) in slots.iter_mut().rev().zip(samples.rev()) {
+        *slot = sample;
     }
-    let slots = &mut storage[..len];
-    for (slot, value) in slots.iter_mut().zip(samples) {
-        *slot = value;
-    }
-    std::borrow::Cow::Borrowed(slots)
+    slots
 }
 
 fn note(label: &str, area: Rect, buf: &mut Buffer) {
@@ -140,30 +144,30 @@ fn grid(body: Rect) -> ([Rect; 4], Rect) {
 
 impl DevTools<'_> {
     fn performance(&self, s: &PerfSession, body: Rect, buf: &mut Buffer) {
-        let total = s.aggregate(|f| f.total);
-        let view = s.aggregate(|f| f.view);
-        let flush = s.aggregate(|f| f.flush);
-        let logic = s.aggregate(|f| f.update);
-        let mut storage = [0; 256];
+        let total = s.phase(Phase::Total);
+        let view = s.phase(Phase::View);
+        let flush = s.phase(Phase::Flush);
+        let logic = s.phase(Phase::Update);
+        let (cells, hist) = grid(body);
+        let mut storage = [0; 512];
         let totals = spark(
             &mut storage,
-            s.len(),
+            cells[0].width,
             s.samples().map(|f| f.total.as_micros() as u64),
         );
-        let (cells, hist) = grid(body);
         card(
             cells[0],
             buf,
-            "FPS (window)",
+            "Active FPS (window)",
             &rstui_core::format_inline!("{:.0}", s.fps()),
-            &totals,
+            totals,
         );
         card(
             cells[1],
             buf,
             "frame p50 / p99",
             &rstui_core::format_inline!("{} / {}", dur(total.median), dur(total.p99)),
-            &totals,
+            totals,
         );
         card(
             cells[2],
@@ -179,7 +183,7 @@ impl DevTools<'_> {
             &rstui_core::format_inline!("{} / {}", dur(view.median), dur(flush.median)),
             &[],
         );
-        let label = rstui_core::format_inline!(
+        let label = rstui_core::InlineText::<256>::new(format_args!(
             "frame total — min {}  p50 {}  p95 {}  p99 {}  max {}   ({} frames)",
             dur(total.min),
             dur(total.median),
@@ -187,25 +191,30 @@ impl DevTools<'_> {
             dur(total.p99),
             dur(total.max),
             s.len(),
-        );
+        ));
         note(&label, hist, buf);
     }
 
     fn memory(&self, s: &PerfSession, body: Rect, buf: &mut Buffer) {
         let snap = crate::alloc::snapshot();
-        let net: i64 = s.samples().map(|f| f.alloc.net_live).sum();
-        let allocs: u64 = s.samples().map(|f| f.alloc.allocs).sum();
-        let frees: u64 = s.samples().map(|f| f.alloc.deallocs).sum();
-        let window_bytes: u64 = s.samples().map(|f| f.alloc.bytes).sum();
-        let mut storage = [0; 256];
-        let per_frame = spark(&mut storage, s.len(), s.samples().map(|f| f.alloc.bytes));
+        let totals = s.totals();
+        let net = totals.net;
+        let allocs = totals.allocs;
+        let frees = totals.deallocs;
+        let window_bytes = totals.bytes;
         let (cells, hist) = grid(body);
+        let mut storage = [0; 512];
+        let per_frame = spark(
+            &mut storage,
+            cells[0].width,
+            s.samples().map(|f| f.alloc.bytes),
+        );
         card(
             cells[0],
             buf,
             "live heap",
             &bytes(snap.live_bytes as u64),
-            &per_frame,
+            per_frame,
         );
         card(
             cells[1],
@@ -219,7 +228,7 @@ impl DevTools<'_> {
             buf,
             "alloc bytes (window)",
             &bytes(window_bytes),
-            &per_frame,
+            per_frame,
         );
         card(
             cells[3],
@@ -231,53 +240,57 @@ impl DevTools<'_> {
         // A persistently positive net-live with allocs > frees across the
         // window is the per-frame-leak signature (ADR 0018 §2).
         let leak = net > 0 && allocs > frees && !s.is_empty();
+        fn details(args: std::fmt::Arguments<'_>) -> rstui_core::InlineText<256> {
+            rstui_core::InlineText::new(args)
+        }
         let verdict = if s.is_empty() {
-            rstui_core::format_inline!("no frames recorded")
+            details(format_args!("no frames recorded"))
         } else if leak {
-            rstui_core::format_inline!(
-                "LEAK SUSPECT — net live +{} over {} frames ({} allocs, {} frees). \
-                 If this only grows the app retains per frame.",
+            details(format_args!(
+                "LEAK SUSPECT — live heap grew by {} over {} frames ({allocs} allocs, {frees} frees). Check whether growth continues.",
                 bytes(net.unsigned_abs()),
                 s.len(),
-                allocs,
-                frees,
-            )
+            ))
         } else {
-            rstui_core::format_inline!(
-                "steady — net live {}{} over {} frames; allocations balance.",
+            details(format_args!(
+                "Live heap changed by {}{} over {} frames.",
                 if net >= 0 { "+" } else { "-" },
                 bytes(net.unsigned_abs()),
                 s.len(),
-            )
+            ))
         };
         note(&verdict, hist, buf);
     }
 
     fn events(&self, s: &PerfSession, body: Rect, buf: &mut Buffer) {
-        let lat = s.aggregate(|f| f.input_latency);
-        let worst = s.worst(|f| f.input_latency);
-        let max_coalesced = s.samples().map(|f| f.events_coalesced).max().unwrap_or(0);
-        let mut storage = [0; 256];
+        let lat = s.phase(Phase::InputLatency);
+
+        let max_coalesced = s.max_input();
+        let (cells, hist) = grid(body);
+        let mut storage = [0; 512];
         let coalesced = spark(
             &mut storage,
-            s.len(),
+            cells[0].width,
             s.samples().map(|f| u64::from(f.events_coalesced)),
         );
-        let produced = s.samples().filter(|f| f.produced).count();
-        let (cells, hist) = grid(body);
+        let produced = s.totals().produced;
         card(
             cells[0],
             buf,
             "input→frame p50",
             &dur(lat.median),
-            &coalesced,
+            coalesced,
         );
         card(cells[1], buf, "input→frame p99", &dur(lat.p99), &[]);
         card(
             cells[2],
             buf,
             "worst stall",
-            &worst.map_or_else(|| rstui_core::format_inline!("—"), |f| dur(f.input_latency)),
+            &if s.totals().input == 0 {
+                rstui_core::format_inline!("—")
+            } else {
+                dur(lat.max)
+            },
             &[],
         );
         card(
@@ -285,7 +298,7 @@ impl DevTools<'_> {
             buf,
             "max events / frame",
             &rstui_core::format_inline!("{max_coalesced}"),
-            &coalesced,
+            coalesced,
         );
         let skipped = s.len().saturating_sub(produced);
         let msg = rstui_core::InlineText::<320>::new(format_args!(
@@ -298,11 +311,11 @@ impl DevTools<'_> {
     }
 
     fn inspect(&self, s: &PerfSession, body: Rect, buf: &mut Buffer) {
-        let produced = s.samples().filter(|f| f.produced).count();
-        let update = s.aggregate(|f| f.update);
-        let view = s.aggregate(|f| f.view);
-        let flush = s.aggregate(|f| f.flush);
-        let total = s.aggregate(|f| f.total);
+        let produced = s.totals().produced;
+        let update = s.phase(Phase::Update);
+        let view = s.phase(Phase::View);
+        let flush = s.phase(Phase::Flush);
+        let total = s.phase(Phase::Total);
         let lines = [
             rstui_core::format_inline!("frames recorded (window) : {}", s.len()),
             rstui_core::format_inline!("frames total (all-time)  : {}", s.total_frames()),
@@ -312,6 +325,12 @@ impl DevTools<'_> {
                 s.len() - produced
             ),
             rstui_core::format_inline!("fps (window)             : {:.1}", s.fps()),
+            rstui_core::format_inline!(
+                "input / replies / ticks  : {} / {} / {}",
+                s.totals().input,
+                s.totals().replies,
+                s.totals().ticks
+            ),
             rstui_core::format_inline!(
                 "logic  p50 / p99         : {} / {}",
                 dur(update.median),

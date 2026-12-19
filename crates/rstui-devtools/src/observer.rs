@@ -39,7 +39,7 @@
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use rstui_runtime::{FrameMetrics, FrameObserver};
+use rstui_runtime::{FrameCause, FrameMetrics, FrameObserver};
 
 use crate::alloc::{self, AllocSnapshot};
 use crate::session::{FrameSample, PerfSession};
@@ -54,6 +54,7 @@ pub struct PerfMeter {
     /// The allocator counters as of the previous [`record`](Self::record),
     /// so each frame is attributed only *its* heap delta.
     prev_alloc: Cell<AllocSnapshot>,
+    paused: Cell<bool>,
 }
 
 impl PerfMeter {
@@ -62,9 +63,16 @@ impl PerfMeter {
     /// measured from construction.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
+        Self::from_session(PerfSession::with_capacity(capacity))
+    }
+
+    /// Display a pre-recorded history and optionally continue capturing it.
+    #[must_use]
+    pub fn from_session(session: PerfSession) -> Self {
         Self {
-            session: RefCell::new(PerfSession::with_capacity(capacity)),
+            session: RefCell::new(session),
             prev_alloc: Cell::new(alloc::snapshot()),
+            paused: Cell::new(false),
         }
     }
 
@@ -77,21 +85,56 @@ impl PerfMeter {
     /// The runtime's `logic` phase maps to [`FrameSample::update`]; the
     /// idle `poll` wait is not a cost and is reported as zero `input`.
     pub fn record(&self, m: &FrameMetrics) {
+        self.record_from(m, None);
+    }
+
+    /// Stop recording while keeping all samples available. Resuming resets
+    /// the allocation baseline so the first delta excludes the pause.
+    pub fn set_paused(&self, paused: bool) {
+        if self.paused.replace(paused) && !paused {
+            self.prev_alloc.set(alloc::snapshot());
+        }
+    }
+
+    /// Whether capture is paused.
+    #[must_use]
+    pub fn paused(&self) -> bool {
+        self.paused.get()
+    }
+
+    /// Remove retained frames without changing capacity or the pause state.
+    pub fn clear(&self) {
+        self.session.borrow_mut().clear();
+        self.prev_alloc.set(alloc::snapshot());
+    }
+
+    /// Include the cause of a batch in the recorded history.
+    pub fn record_batch(&self, m: &FrameMetrics, cause: FrameCause) {
+        self.record_from(m, Some(cause));
+    }
+
+    fn record_from(&self, m: &FrameMetrics, cause: Option<FrameCause>) {
+        if self.paused.get() {
+            return;
+        }
         let now = alloc::snapshot();
         let delta = now.delta(&self.prev_alloc.get());
         self.prev_alloc.set(now);
-        self.session.borrow_mut().record(FrameSample {
-            frame: m.frame,
-            input: Duration::ZERO,
-            update: m.logic,
-            view: m.view,
-            flush: m.flush,
-            total: m.total,
-            produced: m.produced,
-            events_coalesced: m.events_coalesced,
-            input_latency: m.input_latency,
-            alloc: delta,
-        });
+        self.session.borrow_mut().push(
+            FrameSample {
+                frame: m.frame,
+                input: Duration::ZERO,
+                update: m.logic,
+                view: m.view,
+                flush: m.flush,
+                total: m.total,
+                produced: m.produced,
+                events_coalesced: m.events_coalesced,
+                input_latency: m.input_latency,
+                alloc: delta,
+            },
+            cause,
+        );
     }
 
     /// Reads the recorded [`PerfSession`] — the overlay projects this.
@@ -122,6 +165,9 @@ impl<'a> DevToolsAdapter<'a> {
 impl FrameObserver for DevToolsAdapter<'_> {
     fn on_frame(&mut self, metrics: &FrameMetrics) {
         self.meter.record(metrics);
+    }
+    fn on_batch(&mut self, cause: FrameCause, metrics: &FrameMetrics) {
+        self.meter.record_batch(metrics, cause);
     }
 }
 

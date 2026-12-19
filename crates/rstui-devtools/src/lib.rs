@@ -67,4 +67,4 @@ mod session;
 
 pub use observer::{DevToolsAdapter, PerfMeter};
 pub use overlay::DevTools;
-pub use session::{Aggregate, FrameSample, PerfSession};
+pub use session::{Aggregate, FrameSample, PerfSession, Phase, WindowTotals};

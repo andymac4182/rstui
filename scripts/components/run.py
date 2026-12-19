@@ -91,6 +91,8 @@ def prepare(source, folder, repeats):
             states.append(HERE / "calendar_states.rs")
         if (crates / "rstui/src/json_form").is_dir():
             states.append(HERE / "json_form_states.rs")
+        if (crates / "rstui-devtools/src/session/ranks.rs").exists():
+            states.append(HERE / "history_states.rs")
         extra = extra.replace("// EXTRA_WIDGET_STATES",
                               "\n".join(p.read_text() for p in states if p.exists()))
         modules.append(extra)
