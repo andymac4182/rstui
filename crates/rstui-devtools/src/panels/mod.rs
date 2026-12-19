@@ -20,12 +20,18 @@
 //! Inspector::new(panels, &InspectorState::default()).render(buf.area(), &mut buf);
 //! ```
 
+#[cfg(feature = "ai")]
+mod agents;
+#[cfg(feature = "keymap")]
+mod bindings;
 #[cfg(feature = "cache-stats")]
 mod cache;
 #[cfg(feature = "data")]
 mod query;
 #[cfg(feature = "data")]
 mod services;
+#[cfg(feature = "ai")]
+pub use agents::RunPanel;
 mod widgets;
 #[cfg(feature = "data")]
 pub use query::QueryPanel;

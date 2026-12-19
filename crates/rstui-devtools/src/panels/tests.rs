@@ -3,7 +3,7 @@ use crate::{Inspector, InspectorPanel, InspectorState};
 use rstui_core::{Terminal, TestBackend, VirtualAxis};
 use rstui_widgets::{AxisWindow, CellSource, CellValue, Column, FormState, TableModel};
 
-fn draw(panel: &dyn InspectorPanel, selection: u64) -> String {
+pub(super) fn draw(panel: &dyn InspectorPanel, selection: u64) -> String {
     let mut state = InspectorState::default();
     state.select(selection);
     let mut terminal = Terminal::new(TestBackend::new(180, 28)).unwrap();

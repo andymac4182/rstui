@@ -1646,9 +1646,11 @@ dependencies = [
 name = "rstui-devtools"
 version = "0.0.1"
 dependencies = [
+ "rstui-ai",
  "rstui-core",
  "rstui-crossterm",
  "rstui-data",
+ "rstui-keymap",
  "rstui-runtime",
  "rstui-widgets",
  "tempfile",

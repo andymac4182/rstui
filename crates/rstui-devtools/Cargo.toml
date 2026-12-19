@@ -34,6 +34,8 @@ uninlined_format_args = "warn"
 needless_pass_by_value = "warn"
 
 [features]
+keymap = ["dep:rstui-keymap"]
+ai = ["dep:rstui-ai"]
 data = ["dep:rstui-data"]
 cache-stats = ["rstui-widgets/cache-stats"]
 
@@ -42,6 +44,8 @@ cache-stats = ["rstui-widgets/cache-stats"]
 # framework. The dependency direction is one-way — devtools depends on
 # core/widgets/runtime, never the reverse (ADR 0018 §1).
 [dependencies]
+rstui-keymap = { path = "../rstui-keymap", optional = true }
+rstui-ai = { path = "../rstui-ai", optional = true }
 rstui-data = { path = "../rstui-data", optional = true }
 rstui-core = { path = "../rstui-core" }
 rstui-widgets = { path = "../rstui-widgets" }

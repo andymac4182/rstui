@@ -264,6 +264,12 @@ resets and Q exits. Nothing is sent to an agent or browser.
    displays labels and leaves tool payloads and link destinations out
    of the list.
 
+For [runtime inspection](devtools.md#inspect-bindings-and-workers),
+enable `rstui-devtools/ai`. Match a pending interrupt to a worker using
+its process-local ID. `AgentForest::position` uses the visible row
+index. `PendingQueue::position` uses binary search across the retained
+requests. Use the original tickets for responses.
+
 ### Consume AG-UI events
 
 Enable `rstui-ai/ag-ui` in the workspace. Run the offline replay with

@@ -110,10 +110,12 @@
 //! app whose vocabulary is entirely its own can instead build complete
 //! maps with [`Keymap::new`]/[`Keymap::bound`] and [`Keymaps::from_maps`].
 
+mod bindings;
 mod held;
 mod preferences;
 mod recorder;
 mod shortcuts;
+pub use bindings::BindingInfo;
 pub use held::{HeldKey, HeldKeys};
 pub use preferences::{PreferenceChange, ShortcutPreferences, ShortcutStyle};
 mod sequence;
@@ -1128,24 +1130,6 @@ impl Keymaps {
             }
             Resolved::Fall => None,
         }
-    }
-
-    fn eligible(&self) -> impl Iterator<Item = &Bind> {
-        let km = self.effective_ref();
-        let top = self.ctx.last().copied();
-        let text = top.is_some_and(|t| self.capture_of(t) == Capture::Text);
-        let scoped = km.binds.iter().filter(move |b| {
-            if text {
-                b.context == top
-            } else {
-                b.context.is_some_and(|name| self.ctx.contains(&name))
-            }
-        });
-        scoped.chain(
-            km.binds
-                .iter()
-                .filter(move |b| !text && b.context.is_none()),
-        )
     }
 
     /// Drop a leader that has sat un-completed past its timeout, so a

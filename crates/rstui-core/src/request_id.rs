@@ -16,6 +16,14 @@ use std::num::NonZeroU64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId(NonZeroU64);
 impl RequestId {
+    /// Numeric identity for diagnostics or correlation within this
+    /// process. Keep the original ticket for completing a request.
+    /// Across restarts, use a separate durable key.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
     /// Issue a fresh ID. Panics on exhaustion of the 64-bit counter so a
     /// previously issued ID can never identify a different operation.
     #[must_use]

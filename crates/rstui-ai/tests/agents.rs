@@ -279,3 +279,44 @@ fn approval_ids_recycle_on_cancellation_and_answer() {
     assert_eq!(q.cancel_run(owner), 10000);
     assert!(q.push(owner, permission("0")).is_some());
 }
+
+#[test]
+fn queue_lookup_matches_an_ordered_reference_across_wraparound_and_gaps() {
+    let mut q = PendingQueue::default();
+    let mut expected = std::collections::VecDeque::new();
+    let owners = [RequestId::next(), RequestId::next(), RequestId::next()];
+    for i in 0..16_384 {
+        let owner = owners[i % owners.len()];
+        let id = q.push(owner, login()).unwrap();
+        expected.push_back((owner, id));
+        if i % 3 == 0 {
+            let (_, gone) = expected.pop_front().unwrap();
+            assert!(q.signed_in(gone));
+            assert!(!q.signed_in(gone));
+            assert_eq!(q.position(gone.get()), None);
+        }
+        if i % 11 == 0 && !expected.is_empty() {
+            let index = expected.len() / 2;
+            let (_, gone) = expected.remove(index).unwrap();
+            assert!(q.signed_in(gone));
+        }
+        if i % 701 == 0 {
+            let before = expected.len();
+            expected.retain(|(worker, _)| *worker != owner);
+            assert_eq!(q.cancel_run(owner), before - expected.len());
+        }
+        if i % 71 == 0 {
+            assert_eq!(q.len(), expected.len());
+            for (index, (_, id)) in expected.iter().enumerate() {
+                assert_eq!(q.item(index).unwrap().id, *id);
+                assert_eq!(q.position(id.get()), Some(index));
+            }
+            for worker in owners {
+                assert_eq!(q.position(worker.get()), None);
+            }
+        }
+    }
+    let form = q.push(owners[0], question()).unwrap();
+    assert!(!q.signed_in(form));
+    assert_eq!(q.position(form.get()), Some(expected.len()));
+}

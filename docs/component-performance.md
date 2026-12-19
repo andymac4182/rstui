@@ -127,6 +127,15 @@ draw, including inspector construction and an in-memory terminal flush.
 The highest p99 was 125 µs. All four used zero allocations over 1,000
 draws each. See [the test command](devtools.md#inspect-widgets).
 
+The [all-features run](devtools.md#inspect-bindings-and-workers) exercises
+13 panels. The first binding inspector repeatedly iterated over earlier
+shortcuts to find visible rows. In a 10,000-binding profile with a focus
+change every draw, it averaged 8.38 ms. After switching to direct indexing
+it averaged 63.4 µs, with p99 at 88.4 µs. The run also covered 100,000
+agents, 10,000 pending requests and a 100,000-key query graph. Across
+1,000 draws per panel, the highest p99 was 140.3 µs. All 13 panels
+recorded zero allocations.
+
 The [network check](../scripts/components/force.rs) holds 2,048 nodes, moves an anchor, steps the simulation and paints the nodes and links. The [app benchmark](../crates/rstui/benches/apps.rs) also toggles nearest-region drawing for the interactive network.
 
 The [mesh check](../scripts/components/mesh.rs) projects 8,192 observations, then checks repeated Voronoi and Delaunay draws and 48,000 pointer lookups.

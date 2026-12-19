@@ -32,7 +32,8 @@
 //!
 //! - [`panels`] — ready-made adapters for viewports, table projections
 //!   and form validation. Enable `cache-stats` for render cache lookups
-//!   or `data` for queries, route matches, page loading, pacing and sync.
+//!   and `data` for queries, route matches, page loading, pacing and sync.
+//!   `keymap` adds effective shortcuts. `ai` adds runs, agents and requests.
 //!
 //! # Allocation tracking
 //!

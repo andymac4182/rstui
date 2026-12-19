@@ -91,8 +91,9 @@ pub mod prelude {
     pub use crate::data::{HistoryCursor, HistoryEntry, SqliteStore};
     #[cfg(feature = "keymap")]
     pub use crate::keymap::{
-        Action, BindingConflict, Chord, Dispatch, HeldKey, HeldKeys, KeySequence, Keymap, Keymaps,
-        PreferenceChange, Recording, ShortcutPreferences, ShortcutRecorder, ShortcutStyle,
+        Action, BindingConflict, BindingInfo, Chord, Dispatch, HeldKey, HeldKeys, KeySequence,
+        Keymap, Keymaps, PreferenceChange, Recording, ShortcutPreferences, ShortcutRecorder,
+        ShortcutStyle,
     };
     pub use crate::runtime::{App, Cmd, Harness};
     pub use crate::widgets::{

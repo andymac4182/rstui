@@ -32,7 +32,9 @@ impl PendingTask {
             Self::SignIn(link) => &link.label,
         }
     }
-    fn kind(&self) -> &'static str {
+    /// Request kind without any application-supplied text.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Approval(_) => "Approval",
             Self::Form { .. } => "Form",
@@ -126,6 +128,17 @@ impl PendingQueue {
     #[must_use]
     pub fn item(&self, index: usize) -> Option<&PendingItem> {
         self.items.get(index)
+    }
+    /// Current index for a process-local request number. Can be used
+    /// to restore a selection after cancellations. An answer still needs
+    /// the exact [`RequestId`] and worker associated with the request.
+    #[must_use]
+    pub fn position(&self, number: u64) -> Option<usize> {
+        // Tickets are issued by push in strictly increasing order.
+        // Fulfillment and cancellation preserve the order of survivors.
+        self.items
+            .binary_search_by_key(&number, |item| item.id.get())
+            .ok()
     }
     /// Current item.
     #[must_use]
@@ -221,7 +234,7 @@ impl PendingQueue {
         ticket: &Submission,
         result: Result<(), String>,
     ) -> bool {
-        let Some(i) = self.items.iter().position(|item| item.id == id) else {
+        let Some(i) = self.position(id.get()) else {
             return false;
         };
         let PendingTask::Form { model, .. } = &mut self.items[i].task else {
@@ -248,13 +261,12 @@ impl PendingQueue {
     }
     /// Remove a sign-in request only after the host has confirmed completion.
     pub fn signed_in(&mut self, id: RequestId) -> bool {
-        let Some(i) = self
-            .items
-            .iter()
-            .position(|item| item.id == id && matches!(item.task, PendingTask::SignIn(_)))
-        else {
+        let Some(i) = self.position(id.get()) else {
             return false;
         };
+        if !matches!(self.items[i].task, PendingTask::SignIn(_)) {
+            return false;
+        }
         self.take(i);
         true
     }

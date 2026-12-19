@@ -132,6 +132,40 @@ use the index. The [service checks](../crates/rstui-devtools/tests/panels.rs)
 exercise 100,000 queries, 100,000 paged records and 10,000 offline edits.
 Run the panel check above with `--all-features` to include them.
 
+### Inspect bindings and workers
+
+Enable `rstui-devtools/keymap` to pass `&Keymaps` as a panel. It reads
+the active profile with overrides, lists each context and shows which
+bindings are eligible. A higher-priority binding can still win a chord.
+The panel shows the pending prefix length and configured alternatives.
+It never consumes a key event. Call `InspectorState::follow()` on profile
+switches because registrations can move. For a custom view, use
+`Keymaps::bindings()` to traverse entries or `Keymaps::binding(index)`
+to jump to a visible one. Format each borrowed `BindingInfo` directly.
+The first use after an override can rebuild the profile.
+
+Enable `rstui-devtools/ai` for three worker views. To correlate an
+interruption with an active run, match the **Worker** number across
+the **Runs** and **Requests** panels.
+
+```rust
+use rstui_devtools::{Inspector, InspectorPanel, panels::RunPanel};
+
+let slots = [("Review", &review), ("Search", &search)];
+let panels: &[&dyn InspectorPanel] = &[&RunPanel::new(&slots), &forest, &queue];
+frame.render_widget(Inspector::new(panels, &navigation), frame.area());
+```
+
+Keep the slot order stable. `AgentForest` respects collapsed branches and
+shows IDs instead of names. `PendingQueue` exposes request kinds and form
+status while keeping tool arguments, sign-in links and form text out of the
+inspector. A worker number is local to this process. Keep the original
+`RequestId` for dispatch. These views are read-only.
+
+```sh
+RSTUI_CHECK_FRAMES=1 cargo test --release -p rstui-devtools --all-features --test panels -- --nocapture
+```
+
 ### Add a panel
 
 A panel borrows the model. The inspector asks for one summary per visible

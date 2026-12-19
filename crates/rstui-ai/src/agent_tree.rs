@@ -66,6 +66,11 @@ impl AgentNode {
     pub fn id(&self) -> u64 {
         self.id
     }
+    /// Immediate parent, or none at the root.
+    #[must_use]
+    pub fn parent_id(&self) -> Option<u64> {
+        self.parent
+    }
     /// Current status.
     #[must_use]
     pub fn phase(&self) -> RunPhase {
@@ -209,6 +214,11 @@ impl AgentForest {
     pub fn row(&self, index: usize) -> Option<&AgentNode> {
         self.nodes.0.get(self.rows().source_row(index)?)
     }
+    /// Display position by stable ID. Hidden or absent agents have no row.
+    #[must_use]
+    pub fn position(&self, id: u64) -> Option<usize> {
+        self.rows().row_index(id)
+    }
     /// Find any agent, including one hidden by a collapsed ancestor.
     #[must_use]
     pub fn get(&self, id: u64) -> Option<&AgentNode> {
@@ -234,10 +244,7 @@ impl AgentForest {
     #[must_use]
     pub fn reveal(&self, offset: usize, height: u16) -> usize {
         let height = usize::from(height).max(1);
-        let i = self
-            .selected
-            .and_then(|id| self.rows().row_index(id))
-            .unwrap_or(0);
+        let i = self.selected.and_then(|id| self.position(id)).unwrap_or(0);
         offset
             .min(self.len().saturating_sub(height))
             .min(i)

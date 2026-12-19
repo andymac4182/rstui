@@ -100,6 +100,11 @@ fn active_panel_draws_without_allocations() {
     #[cfg(feature = "data")]
     services(&mut terminal);
 
+    #[cfg(feature = "keymap")]
+    bindings(&mut terminal);
+    #[cfg(feature = "ai")]
+    agents(&mut terminal);
+
     #[cfg(feature = "cache-stats")]
     {
         use rstui_widgets::{Markdown, RenderCache};
@@ -183,6 +188,62 @@ fn services(terminal: &mut Terminal<TestBackend>) {
             terminal
                 .draw(|f| f.render_widget(Inspector::new(panels, &nav), AREA))
                 .unwrap();
+        });
+    }
+}
+
+#[cfg(feature = "keymap")]
+fn bindings(terminal: &mut Terminal<TestBackend>) {
+    use rstui_keymap::{Action, Keymap, Keymaps};
+    let mut map = Keymap::new("Editor");
+    for _ in 0..10_000 {
+        map.bind_in("draft", Action::Custom("save"), &["ctrl+s", "g s"]);
+    }
+    let mut keys = Keymaps::from_maps(vec![map]);
+    let mut nav = InspectorState::default();
+    measure("Bindings", |i| {
+        keys.set_context(if i % 2 == 0 { Some("draft") } else { None });
+        nav.select(9_999 - i as u64);
+        terminal
+            .draw(|f| f.render_widget(Inspector::new(&[&keys], &nav), AREA))
+            .unwrap();
+    });
+}
+
+#[cfg(feature = "ai")]
+fn agents(terminal: &mut Terminal<TestBackend>) {
+    use rstui_ai::{AgentForest, AgentNode, PendingQueue, PendingTask, RunPhase, RunState};
+    use rstui_devtools::panels::RunPanel;
+    use rstui_widgets::Link;
+    let agents = AgentForest::new(
+        (0..100_000)
+            .map(|i| AgentNode::new(i, "Agent", RunPhase::Streaming))
+            .collect(),
+    )
+    .unwrap();
+    let mut run = RunState::default();
+    let worker = run.start().unwrap();
+    let mut queue = PendingQueue::default();
+    for _ in 0..10_000 {
+        queue
+            .push(
+                worker,
+                PendingTask::SignIn(Link::new("Example", "https://example.org")),
+            )
+            .unwrap();
+    }
+    let runs = [("History", &run)];
+    let mut nav = InspectorState::default();
+    for (i, name) in ["Agents", "Requests", "Runs"].into_iter().enumerate() {
+        nav.select_panel(i);
+        measure(name, |frame| {
+            let panels: &[&dyn InspectorPanel] = &[&agents, &queue, &RunPanel::new(&runs)];
+            let p = panels[i];
+            let index = p.len() - 1 - frame % p.len();
+            nav.select(p.key(index));
+            let inspector = Inspector::new(panels, &nav);
+            assert_eq!(inspector.selection().unwrap().row, index);
+            terminal.draw(|f| f.render_widget(inspector, AREA)).unwrap();
         });
     }
 }
