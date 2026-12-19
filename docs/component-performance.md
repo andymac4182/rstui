@@ -44,6 +44,13 @@ insertion and eviction at both ends of a 10,000-entry history, width
 changes, scrolling, labels for 10,000 rooms and the complete 400×120
 draw. The borrowed posts use storage reserved before the counter starts.
 
+The [conditional form check](../scripts/components/conditional.rs) changes
+the visibility of 10,000 required controls, restores focus, validates,
+submits and draws a 400×120 form. It also moves and deletes 5,000 fields
+from a 10,000-field cycle of validation dependencies and verifies rejection
+of a late result. Both paths check allocation calls and bytes from the
+first edit, after building the form.
+
 The [editable grid](../scripts/components/data_table_states.rs) includes
 checkboxes, switches and an open selection list with four options.
 Two rows mix styled spans and borrowed values. On this fixture the

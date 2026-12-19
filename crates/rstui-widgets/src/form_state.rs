@@ -32,6 +32,7 @@ pub struct FieldMeta {
     needs_validation: bool,
     requires_check: bool,
     queued: bool,
+    active: bool,
 }
 impl FieldMeta {
     /// Stable field ID independent of its current position.
@@ -48,6 +49,12 @@ impl FieldMeta {
     #[must_use]
     pub fn group(&self) -> Option<u64> {
         self.group
+    }
+    /// Whether this field participates in navigation and submission.
+    /// Inactive conditional fields retain their edits but have no live validation.
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.active
     }
     /// The field has been blurred or submission attempted.
     #[must_use]
@@ -78,7 +85,7 @@ impl FieldMeta {
         self.validating = None;
         self.due = None;
         self.error = None;
-        self.needs_validation = self.requires_check;
+        self.needs_validation = self.active && self.requires_check;
     }
     fn checked(&mut self, result: Result<(), String>) {
         self.requires_check = true;
@@ -170,6 +177,7 @@ impl FormState {
             needs_validation: false,
             requires_check: false,
             queued: false,
+            active: true,
         });
         self.was_edited();
         true
@@ -206,9 +214,12 @@ impl FormState {
     fn field_mut(&mut self, id: u64) -> Option<&mut FieldMeta> {
         self.fields.get_mut(*self.positions.get(&id)?)
     }
-    fn reindex(&mut self, from: usize) {
-        for (i, f) in self.fields.iter().enumerate().skip(from) {
-            self.positions.insert(f.id, i);
+    fn reindex_range(&mut self, range: std::ops::Range<usize>) {
+        for i in range {
+            *self
+                .positions
+                .get_mut(&self.fields[i].id)
+                .expect("registered field") = i;
         }
     }
     fn was_edited(&mut self) {
@@ -226,7 +237,7 @@ impl FormState {
         }
         let field = self.fields.remove(i);
         self.fields.insert(pos, field);
-        self.reindex(i.min(pos));
+        self.reindex_range(i.min(pos)..i.max(pos) + 1);
         self.was_edited();
         self.structure_dirty = true;
         true
@@ -239,7 +250,7 @@ impl FormState {
         self.invalidate_linked(id);
         self.fields.remove(i);
         self.positions.remove(&id);
-        self.reindex(i);
+        self.reindex_range(i..self.fields.len());
         if self.focus == Some(id) {
             self.focus = self
                 .fields
@@ -277,19 +288,28 @@ impl FormState {
         {
             return false;
         }
+        // Invalidating one field can visit every linked record. Reserve
+        // during schema changes so the first edit after linking is cheap.
+        self.affected.reserve(self.fields.len());
         self.links.entry(input).or_default().push(dependent);
         true
     }
     fn invalidate_linked(&mut self, input: u64) {
-        if !self.links.contains_key(&input) {
-            return;
+        if self.links.contains_key(&input) {
+            self.queue_dependents(self.positions[&input]);
+            self.invalidate_queued();
         }
-        // Each link is visited at most once. Clear the marks through the
-        // work list to avoid a full schema scan on an unrelated edit.
-        let index = self.positions[&input];
-        self.affected.clear();
-        self.affected.push(index);
-        self.fields[index].queued = true;
+    }
+    fn queue_dependents(&mut self, index: usize) {
+        let field = &mut self.fields[index];
+        if !field.queued {
+            self.affected.push(index);
+            field.queued = true;
+        }
+    }
+    fn invalidate_queued(&mut self) {
+        // Scan shared dependencies only once, even when a whole section
+        // becomes hidden. The same work list clears the traversal marks.
         let mut next = 0;
         while next < self.affected.len() {
             let id = self.fields[self.affected[next]].id;
@@ -307,7 +327,7 @@ impl FormState {
                 }
             }
         }
-        for &index in &self.affected {
+        for index in self.affected.drain(..) {
             self.fields[index].queued = false;
         }
     }
@@ -342,40 +362,116 @@ impl FormState {
     /// Move all fields with this group ID to a contiguous block starting
     /// at `position` in the resulting field order. Retain tickets and focus.
     pub fn move_group(&mut self, group: u64, position: usize) -> bool {
-        let n = self.group(group).count();
-        if n == 0 {
+        let selected = |f: &FieldMeta| f.group == Some(group);
+        let Some(first) = self.fields.iter().position(selected) else {
             return false;
-        }
-        let at = position.min(self.fields.len() - n);
-        if self.fields[at..at + n]
+        };
+        let last = self
+            .fields
             .iter()
-            .all(|f| f.group == Some(group))
-        {
-            return false;
-        }
-        // Pack selected fields at the front while preserving the order of
-        // both partitions, then rotate them into the requested position.
-        let mut target = 0;
-        for i in 0..self.fields.len() {
-            if self.fields[i].group == Some(group) {
-                self.fields[target..=i].rotate_right(1);
-                target += 1;
+            .rposition(selected)
+            .expect("selected field");
+        let n = self.fields[first..=last]
+            .iter()
+            .filter(|f| selected(f))
+            .count();
+        let at = position.min(self.fields.len() - n);
+        if last - first + 1 == n {
+            // A contiguous record moves with one rotation. Most form
+            // builders take this path and only moved positions change.
+            if first == at {
+                return false;
+            }
+            let range = first.min(at)..first.max(at) + n;
+            if at < first {
+                self.fields[range.clone()].rotate_right(n);
+            } else {
+                self.fields[range.clone()].rotate_left(n);
+            }
+            self.reindex_range(range);
+        } else {
+            // An earlier per-field move may have split the record. Store
+            // each destination directly in the existing ID index, then
+            // apply the permutation in place. Preserve both relative orders.
+            let range = first.min(at)..(last + 1).max(at + n);
+            let mut target = at;
+            let mut other = range.start;
+            for field in &self.fields[range.clone()] {
+                let slot = self.positions.get_mut(&field.id).expect("registered field");
+                if selected(field) {
+                    *slot = target;
+                    target += 1;
+                } else {
+                    if other == at {
+                        other += n;
+                    }
+                    *slot = other;
+                    other += 1;
+                }
+            }
+            for i in range {
+                loop {
+                    let destination = self.positions[&self.fields[i].id];
+                    if i == destination {
+                        break;
+                    }
+                    self.fields.swap(i, destination);
+                }
             }
         }
-        self.fields[..at + n].rotate_left(n);
-        self.reindex(0);
         self.structure_dirty = true;
         self.was_edited();
         true
     }
     /// Remove a repeated group, moving focus to a surviving neighbour.
+    /// Pending checks reached from several removed fields are invalidated
+    /// in one traversal, including chains through other removed fields.
     pub fn remove_group(&mut self, group: u64) -> usize {
-        let mut count = 0;
-        while let Some(i) = self.fields.iter().position(|f| f.group == Some(group)) {
-            self.remove(self.fields[i].id);
-            count += 1;
+        let Some(first) = self.fields.iter().position(|f| f.group == Some(group)) else {
+            return 0;
+        };
+        if !self.links.is_empty() {
+            for i in first..self.fields.len() {
+                let f = &self.fields[i];
+                if f.group == Some(group) && self.links.contains_key(&f.id) {
+                    self.queue_dependents(i);
+                }
+            }
+            self.invalidate_queued();
         }
-        count
+        let before = self.fields.len();
+        let mut focus_at = None;
+        let mut kept = 0;
+        self.fields.retain(|field| {
+            if field.group != Some(group) {
+                kept += 1;
+                true
+            } else {
+                if self.focus == Some(field.id) {
+                    focus_at = Some(kept);
+                }
+                self.positions.remove(&field.id);
+                false
+            }
+        });
+        self.reindex_range(first..kept);
+        if let Some(i) = focus_at {
+            self.focus = self
+                .fields
+                .get(i)
+                .or_else(|| self.fields.last())
+                .map(FieldMeta::id);
+        }
+        self.links.retain(|source, edges| {
+            if !self.positions.contains_key(source) {
+                return false;
+            }
+            edges.retain(|id| self.positions.contains_key(id));
+            !edges.is_empty()
+        });
+        self.structure_dirty = true;
+        self.was_edited();
+        before - kept
     }
     /// Record a value edit. Pass whether it differs from the saved value.
     /// This invalidates outstanding checks for this field and all reachable dependents.
@@ -470,10 +566,10 @@ impl FormState {
     pub fn first_error(&self) -> Option<u64> {
         self.fields.iter().find(|f| f.error.is_some()).map(|f| f.id)
     }
-    /// Whether a value or the order of the form differs from its saved state.
+    /// Whether an active value or the order of the form differs from its saved state.
     #[must_use]
     pub fn dirty(&self) -> bool {
-        self.structure_dirty || self.fields.iter().any(|f| f.dirty)
+        self.structure_dirty || self.fields.iter().any(|f| f.active && f.dirty)
     }
     /// Whether a submission is in flight.
     #[must_use]
@@ -516,14 +612,19 @@ impl FormState {
             return Err(SubmitBlocked::Busy);
         }
         for f in &mut self.fields {
-            f.touched = true
+            f.touched = f.active;
         }
         self.ready()?;
+        Ok(self.start_submission())
+    }
+    // Both callers have rejected concurrent saves, checked every active
+    // field and revealed all feedback.
+    fn start_submission(&mut self) -> Submission {
         let ticket = Submission(RequestId::next());
         self.submitting = Some(ticket.clone());
         self.edited_during_save = false;
         self.submit_error = None;
-        Ok(ticket)
+        ticket
     }
     /// Accept a write result once. Edits made during the write stay dirty.
     pub fn finish_submit(&mut self, job: &Submission, result: Result<(), String>) -> bool {

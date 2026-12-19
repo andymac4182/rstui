@@ -80,3 +80,93 @@ fn callbacks_cannot_cross_forms_or_survive_reset() {
     assert!(!a.finish_validation(&first, Ok(())));
     assert_eq!(a.ready(), Err(SubmitBlocked::Pending(42)));
 }
+
+#[test]
+fn repeated_group_moves_and_removals_match_a_stable_reference() {
+    let mut seed = 0x724fu32;
+    let mut pick = |max: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed as usize % max
+    };
+    for count in 1..64 {
+        let mut state = FormState::new();
+        let mut fields = Vec::new();
+        for i in 0..count {
+            let group = pick(6) as u64;
+            let id = (i as u64) * 173 + 1;
+            assert!(state.append(group, id, "row"));
+            fields.push((id, group));
+        }
+        let mut focus = Some(fields[pick(count)].0);
+        state.focus(focus.unwrap());
+        for action in 0..106 {
+            let group = pick(8) as u64;
+            let previous = fields.clone();
+            if action >= 100 {
+                let mut reference = FormState::new();
+                for &(id, g) in &fields {
+                    reference.append(g, id, "row");
+                }
+                if let Some(id) = focus {
+                    reference.focus(id);
+                }
+                for &(id, g) in &fields {
+                    if g == group {
+                        reference.remove(id);
+                    }
+                }
+                fields.retain(|&(_, g)| g != group);
+                assert_eq!(state.remove_group(group), previous.len() - fields.len());
+                focus = reference.focused();
+            } else if action % 3 == 0 {
+                let src = pick(count);
+                let dst = pick(count);
+                let item = fields.remove(src);
+                fields.insert(dst, item);
+                assert_eq!(state.move_to(item.0, dst), src != dst);
+            } else {
+                let pos = pick(count + 20);
+                let moved: Vec<_> = previous
+                    .iter()
+                    .copied()
+                    .filter(|&(_, g)| g == group)
+                    .collect();
+                fields.retain(|&(_, g)| g != group);
+                let pos = pos.min(fields.len());
+                fields.splice(pos..pos, moved);
+                assert_eq!(state.move_group(group, pos), fields != previous);
+            }
+            assert_eq!(state.focused(), focus);
+            assert_eq!(state.fields().len(), fields.len());
+            for (i, &(id, g)) in fields.iter().enumerate() {
+                assert_eq!(state.position(id), Some(i));
+                assert_eq!(state.fields()[i].id(), id);
+                assert_eq!(state.fields()[i].group(), Some(g));
+            }
+        }
+    }
+}
+
+#[test]
+fn removing_a_group_rejects_late_checks_but_keeps_unrelated_tickets() {
+    let mut form = FormState::new();
+    for (id, group) in [(1, 7), (2, 1), (3, 7), (4, 1), (5, 2), (6, 1)] {
+        form.append(group, id, "value");
+    }
+    for (input, target) in [(1, 3), (3, 1), (3, 4), (4, 5)] {
+        assert!(form.link(input, target));
+    }
+    form.focus(3);
+    let original = form.start_validation(3).unwrap();
+    let dependent = form.start_validation(5).unwrap();
+    let retained = form.start_validation(2).unwrap();
+    assert!(form.move_group(7, 2));
+    assert_eq!(form.focused(), Some(3));
+    assert_eq!(form.remove_group(7), 2);
+    assert_eq!(form.focused(), Some(5));
+    assert!(!form.finish_validation(&dependent, Ok(())));
+    assert!(form.finish_validation(&retained, Ok(())));
+    form.append(8, 3, "fresh");
+    assert!(!form.finish_validation(&original, Ok(())));
+    assert!(form.link(3, 4));
+}

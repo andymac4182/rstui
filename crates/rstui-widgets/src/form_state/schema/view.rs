@@ -86,7 +86,12 @@ impl<'a> GeneratedForm<'a> {
         };
         let mut top = self.top.min(range.len() - count);
         if self.focused && count > 0 {
-            if let Some(target) = self.form.focused_index().filter(|i| range.contains(i)) {
+            if let Some(target) = self
+                .form
+                .focused_index()
+                .map(|i| self.form.position(i))
+                .filter(|i| range.contains(i))
+            {
                 let focus = target - range.start;
                 top = top.min(focus).max((focus + 1).saturating_sub(count));
             }
@@ -98,7 +103,7 @@ impl<'a> GeneratedForm<'a> {
         let width = area.right().saturating_sub(area.x);
         let label = self.label.min(width / 2);
         (0..count).map(move |n| {
-            let i = start + n;
+            let i = self.form.item_index(start + n);
             let y = area.y + n as u16 * stride;
             let control = Rect::new(area.x + label, y, width - label, 1);
             (
@@ -124,7 +129,7 @@ impl<'a> GeneratedForm<'a> {
         }
         let (start, count, stride) = self.window(area);
         let i = usize::from((pos.y - area.y) / stride);
-        (i < count).then(|| self.form.items[start + i].spec.id)
+        (i < count).then(|| self.form.items[self.form.item_index(start + i)].spec.id)
     }
 }
 impl Widget for GeneratedForm<'_> {

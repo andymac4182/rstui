@@ -1158,6 +1158,12 @@ requests with `take_due` and deliver responses with `finish_validation`.
 Resolve `FormAction::Blocked(SubmitBlocked::Pending(id))` by scheduling
 a still-needed check. Failed validations focus the relevant field.
 
+Use [conditional fields](widgets/forms-and-data.md#conditional-fields) to
+show options only when a preceding toggle or choice enables them. The
+model keeps hidden drafts for reopening, ignores their errors and skips
+empty steps. Use `values()` to iterate the active fields across steps.
+A direct `value(id)` lookup can still return a hidden draft.
+
 Use `integer` and `checked` for typed reads. `value` and `values` provide
 raw strings, including masked content. Masking affects the rendered text
 only. Map the fields that belong in the saved document explicitly.
@@ -1225,6 +1231,10 @@ Register stable field IDs on [FormState](widgets/forms-and-data.md#fieldfeedback
 Use `append(group, id, label)` to add several controls to one repeatable
 record. `move_group` keeps the field order inside the record and preserves
 the focused ID. `remove_group` moves focus to a surviving neighbour.
+If an individual edit has split a record, moving the group packs its
+fields together. Removing a group invalidates outstanding linked checks
+in one traversal, even when the links form a cycle. Both operations reuse
+the existing index and preserve the relative order of other fields.
 
 When the start date changes, a previously checked end date may be invalid.
 Call `form.link(start, end)` once at setup. On edit, invalidate the old

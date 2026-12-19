@@ -53,7 +53,7 @@ def main():
     parser.add_argument("--size", action="append", help="COLSxROWS. Repeat for multiple grids.")
     parser.add_argument("--basic", action="store_true", help="skip --hot and --split for older comparison builds")
     suite = parser.add_mutually_exclusive_group()
-    suite.add_argument("--input", action="store_true", help="count keyboard dispatch and request completion without drawing")
+    suite.add_argument("--input", action="store_true", help="count keyboard dispatch, form edits and request completion without drawing")
     suite.add_argument("--telemetry", action="store_true", help="measure ingestion, live sampling and the linked plot/table")
     suite.add_argument("--source", action="store_true", help="count full editor, highlighted code and A2UI preview draws")
     suite.add_argument("--strips", action="store_true", help="count sparkline, stat panel, tab strip, agenda, radar and dot plot instructions including buffer reset")
@@ -144,7 +144,7 @@ def main():
             workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
                          for pattern in ("paragraph", "labels", "wrapped", "log")]
         if args.input:
-            workloads = [("input_cpu", [case]) for case in ("quit", "arrow", "unbound", "sequence", "inactive", "reply")]
+            workloads = [("input_cpu", [case]) for case in ("quit", "arrow", "unbound", "sequence", "inactive", "reply", "groups", "submit")]
         unit = "batch" if args.input else "frame"
         for name, flags in workloads:
             label = " ".join(flags if specialized else [name, *flags[1:]])

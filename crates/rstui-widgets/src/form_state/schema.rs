@@ -15,6 +15,7 @@
 //! # Ok::<(),rstui_widgets::SchemaError>(())
 //! ```
 
+mod conditions;
 mod view;
 pub use view::{FieldPlacement, GeneratedForm};
 
@@ -58,6 +59,12 @@ impl FieldKind {
 
 type Validator = fn(&str) -> Result<(), &'static str>;
 
+#[derive(Clone, Copy)]
+enum Condition {
+    Toggle(bool),
+    Choice(usize),
+}
+
 /// Build the schema once. Step numbers define order and need not be consecutive.
 /// A validator returns a static message or success. Use asynchronous validation
 /// for checks that cannot run synchronously in the reducer.
@@ -71,6 +78,7 @@ pub struct FieldSpec {
     initial: String,
     hint: String,
     matches: Option<u64>,
+    condition: Option<(u64, Condition)>,
     validate: Option<Validator>,
     remote: bool,
 }
@@ -88,6 +96,7 @@ impl FieldSpec {
             initial: String::new(),
             hint: String::new(),
             matches: None,
+            condition: None,
             validate: None,
             remote: false,
         }
@@ -98,6 +107,24 @@ impl FieldSpec {
         self.step = number;
         self
     }
+    /// Show this field only while an earlier toggle is active and has
+    /// the specified value. Conditions can be nested across wizard steps.
+    /// Each call to `when_toggle` or [`Self::when_choice`] replaces the
+    /// previous condition on this field.
+    #[must_use]
+    pub fn when_toggle(mut self, input: u64, checked: bool) -> Self {
+        self.condition = Some((input, Condition::Toggle(checked)));
+        self
+    }
+
+    /// Show this field when an earlier choice is active and has the given
+    /// zero-based selection. An empty choice hides its dependents.
+    #[must_use]
+    pub fn when_choice(mut self, input: u64, selected: usize) -> Self {
+        self.condition = Some((input, Condition::Choice(selected)));
+        self
+    }
+
     /// Require a nonblank value or a checked toggle.
     #[must_use]
     pub fn required(mut self) -> Self {
@@ -187,6 +214,10 @@ struct Item {
     edit: TextEdit,
     submitted: String,
     choice: Option<usize>,
+    controls_visibility: bool,
+    // Resolved once for conditional items. Never used without a condition.
+    controller: usize,
+    included: bool,
 }
 
 impl Item {
@@ -223,6 +254,8 @@ fn choices_valid(values: &[String]) -> bool {
 pub struct FormModel {
     state: FormState,
     items: Vec<Item>,
+    // Active display position -> item index. Flat forms have no extra index.
+    order: Option<Vec<usize>>,
     step: usize,
 }
 
@@ -254,6 +287,9 @@ impl FormModel {
                     edit: TextEdit::from_value(value),
                     choice,
                     spec,
+                    controls_visibility: false,
+                    controller: 0,
+                    included: false,
                 }
             })
             .collect();
@@ -292,7 +328,14 @@ impl FormModel {
             }
         }
         let step = items.first().map_or(0, |item| item.spec.step);
-        Ok(Self { items, state, step })
+        let mut form = Self {
+            items,
+            state,
+            step,
+            order: None,
+        };
+        form.prepare_conditions()?;
+        Ok(form)
     }
     /// Borrow the current feedback, focus and dirty flags.
     #[must_use]
@@ -305,8 +348,8 @@ impl FormModel {
         self.step
     }
     fn visible(&self) -> Range<usize> {
-        self.items.partition_point(|i| i.spec.step < self.step)
-            ..self.items.partition_point(|i| i.spec.step <= self.step)
+        self.position(self.items.partition_point(|i| i.spec.step < self.step))
+            ..self.position(self.items.partition_point(|i| i.spec.step <= self.step))
     }
     /// Lookup the raw value, including an unfinished numeric edit.
     #[must_use]
@@ -353,12 +396,14 @@ impl FormModel {
         let item = &self.items[*self.state.positions.get(&id)?];
         matches!(item.spec.kind, FieldKind::Toggle).then(|| item.edit.value() == "true")
     }
-    /// Raw form values, including masked values. Filter private fields
+    /// Active raw values on every step, including masked values. Read a hidden
+    /// draft explicitly with [`Self::value`]. Filter private fields
     /// before sending a payload to a logger or persistent store.
     pub fn values(&self) -> impl Iterator<Item = (u64, &str)> + '_ {
-        self.items
-            .iter()
-            .map(|item| (item.spec.id, item.edit.value()))
+        (0..self.active_count()).map(|position| {
+            let item = &self.items[self.item_index(position)];
+            (item.spec.id, item.edit.value())
+        })
     }
     /// Restore the last saved values and cancel delayed jobs.
     pub fn reset(&mut self) {
@@ -369,6 +414,7 @@ impl FormModel {
             item.edit.insert_str(&item.spec.initial);
             item.choice = Item::selected(&item.spec.kind, &item.spec.initial);
         }
+        self.refresh_conditions();
     }
     /// Accept raw text, including temporarily invalid numbers. Choices
     /// and toggles require legal labels. Returns true on a value change.
@@ -400,6 +446,9 @@ impl FormModel {
         let item = &self.items[i];
         self.state
             .changed(item.spec.id, item.edit.value() != item.spec.initial);
+        if item.controls_visibility {
+            self.refresh_conditions();
+        }
         self.check(i);
     }
     fn local_error(&self, i: usize) -> Option<&'static str> {
@@ -413,7 +462,7 @@ impl FormModel {
         }
         if spec
             .matches
-            .is_some_and(|other| self.value(other) != Some(text))
+            .is_some_and(|other| self.active(other) && self.value(other) != Some(text))
         {
             return Some("Values do not match");
         }
@@ -466,7 +515,7 @@ impl FormModel {
         let Some(&i) = self.state.positions.get(&id) else {
             return false;
         };
-        if !self.items[i].spec.remote {
+        if !self.items[i].spec.remote || !self.state.fields[i].active {
             return false;
         }
         self.state.fields[i].invalidate();
@@ -490,6 +539,9 @@ impl FormModel {
         let Some(&i) = self.state.positions.get(&id) else {
             return false;
         };
+        if !self.state.fields[i].active {
+            return false;
+        }
         if let Some(old) = self.focused_index() {
             self.check(old);
         }
@@ -500,21 +552,24 @@ impl FormModel {
         self.state.positions.get(&self.state.focused()?).copied()
     }
     fn validate_range(&mut self, range: Range<usize>) -> Result<(), SubmitBlocked> {
-        for i in range.clone() {
+        let mut invalid = None;
+        let mut pending = None;
+        // Check every active item for feedback. Errors take precedence
+        // over pending checks, in the same order as FormState::ready.
+        for pos in self.position(range.start)..self.position(range.end) {
+            let i = self.item_index(pos);
             self.check(i);
-            self.state.fields[i].touched = true;
+            let field = &mut self.state.fields[i];
+            field.touched = true;
+            if field.error.is_some() {
+                invalid.get_or_insert(field.id);
+            } else if field.needs_validation {
+                pending.get_or_insert(field.id);
+            }
         }
-        let fields = &self.state.fields[range];
-        let failure = fields
-            .iter()
-            .find(|m| m.error.is_some())
-            .map(|m| (m.id, SubmitBlocked::Invalid(m.id)))
-            .or_else(|| {
-                fields
-                    .iter()
-                    .find(|m| m.needs_validation)
-                    .map(|m| (m.id, SubmitBlocked::Pending(m.id)))
-            });
+        let failure = invalid
+            .map(|id| (id, SubmitBlocked::Invalid(id)))
+            .or_else(|| pending.map(|id| (id, SubmitBlocked::Pending(id))));
         if let Some((id, blocked)) = failure {
             self.focus(id);
             return Err(blocked);
@@ -533,6 +588,9 @@ impl FormModel {
         let Some(&i) = self.state.positions.get(&id) else {
             return false;
         };
+        if !self.state.fields[i].active {
+            return false;
+        }
         self.check(i);
         let meta = &mut self.state.fields[i];
         if meta.needs_validation() || meta.validating() || meta.error.is_some() {
@@ -552,8 +610,8 @@ impl FormModel {
     /// last step. A failed or pending check moves focus to the blocker.
     pub fn advance(&mut self) -> Result<bool, SubmitBlocked> {
         let range = self.visible();
-        let next = range.end;
-        self.validate_range(range)?;
+        let next = self.item_index(range.end);
+        self.validate_range(self.item_index(range.start)..next)?;
         let Some(item) = self.items.get(next) else {
             return Ok(false);
         };
@@ -564,9 +622,9 @@ impl FormModel {
         let Some(i) = self.visible().start.checked_sub(1) else {
             return false;
         };
-        let step = self.items[i].spec.step;
+        let step = self.items[self.item_index(i)].spec.step;
         let first = self.items.partition_point(|it| it.spec.step < step);
-        self.focus(self.items[first].spec.id)
+        self.focus(self.items[self.item_index(self.position(first))].spec.id)
     }
     /// Run local checks on all steps before issuing a submission ticket.
     pub fn begin_submit(&mut self) -> Result<Submission, SubmitBlocked> {
@@ -574,10 +632,15 @@ impl FormModel {
             return Err(SubmitBlocked::Busy);
         }
         self.validate()?;
-        let ticket = self.state.begin_submit()?;
-        for item in &mut self.items {
-            item.submitted.clear();
-            item.submitted.push_str(item.edit.value());
+        let ticket = self.state.start_submission();
+        for (meta, item) in self.state.fields.iter().zip(&mut self.items) {
+            // Visibility can change while the write is in progress.
+            // Save the membership along with the value of each included item.
+            item.included = meta.active;
+            if item.included {
+                item.submitted.clear();
+                item.submitted.push_str(item.edit.value());
+            }
         }
         Ok(ticket)
     }
@@ -589,7 +652,9 @@ impl FormModel {
         }
         if self.state.submit_error().is_none() {
             for (meta, item) in self.state.fields.iter_mut().zip(&mut self.items) {
-                std::mem::swap(&mut item.spec.initial, &mut item.submitted);
+                if item.included {
+                    std::mem::swap(&mut item.spec.initial, &mut item.submitted);
+                }
                 meta.dirty = item.edit.value() != item.spec.initial;
             }
         }
@@ -605,10 +670,11 @@ impl FormModel {
             return FormAction::Ignored;
         };
         let id = self.items[i].spec.id;
+        let position = self.position(i);
         let range = self.visible();
         match key {
-            BackTab if i > range.start => {
-                self.focus(self.items[i - 1].spec.id);
+            BackTab if position > range.start => {
+                self.focus(self.items[self.item_index(position - 1)].spec.id);
                 return FormAction::Moved;
             }
             BackTab => {
@@ -618,8 +684,8 @@ impl FormModel {
                     FormAction::Ignored
                 };
             }
-            Tab if i + 1 < range.end => {
-                self.focus(self.items[i + 1].spec.id);
+            Tab if position + 1 < range.end => {
+                self.focus(self.items[self.item_index(position + 1)].spec.id);
                 return FormAction::Moved;
             }
             Enter | Tab => {

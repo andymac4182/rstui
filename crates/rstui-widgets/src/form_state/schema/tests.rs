@@ -165,3 +165,270 @@ fn generated_controls_follow_focus_clip_and_mask() {
     assert_eq!(view.fields(area).next().unwrap().id, 200);
     assert_eq!(view.fields(area).count(), 120);
 }
+
+#[test]
+fn hidden_branches_skip_feedback_focus_and_submission_but_preserve_drafts() {
+    let mut form = FormModel::new([
+        FieldSpec::new(70, "Network", FieldKind::Toggle),
+        FieldSpec::new(10, "Protocol", FieldKind::choices(["Local", "Remote"]))
+            .when_toggle(70, true)
+            .initial("Local"),
+        FieldSpec::new(42, "Address", FieldKind::Text)
+            .required()
+            .when_choice(10, 1),
+        FieldSpec::new(80, "Folder", FieldKind::Text).when_choice(10, 0),
+        FieldSpec::new(90, "Offline", FieldKind::Toggle).when_toggle(70, false),
+        FieldSpec::new(20, "Footer", FieldKind::Text),
+    ])
+    .unwrap();
+    let ids = |model: &FormModel| model.values().map(|(id, _)| id).collect::<Vec<_>>();
+    assert_eq!(ids(&form), [70, 90, 20]);
+    assert_eq!(form.active_count(), 3);
+    assert!(!form.active(100));
+    assert!(!form.focus(10));
+    assert!(!form.reject(10, "irrelevant"));
+    assert!(form.validate().is_ok());
+    assert_eq!(form.key(KeyCode::Char(' ')), FormAction::Edited(70));
+    assert_eq!(ids(&form), [70, 10, 80, 20]);
+    assert!(form.focus(80));
+    assert!(form.set(10, "Remote"));
+    assert_eq!(form.state().focused(), Some(10));
+    assert_eq!(ids(&form), [70, 10, 42, 20]);
+    assert_eq!(form.validate(), Err(SubmitBlocked::Invalid(42)));
+    assert!(form.state().field(42).unwrap().touched());
+    assert!(form.set(70, "false"));
+    assert_eq!(form.state().focused(), Some(70));
+    assert_eq!(form.state().first_error(), None);
+    assert!(!form.state().field(42).unwrap().touched());
+    assert!(form.set(42, "draft"));
+    assert!(!form.state().dirty());
+    assert_eq!(form.state().ready(), Err(SubmitBlocked::Pending(90)));
+    assert!(form.validate().is_ok());
+    assert!(form.state().ready().is_ok());
+    let ticket = form.begin_submit().unwrap();
+    assert!(form.finish_submit(&ticket, Ok(())));
+    assert!(form.set(70, "true"));
+    assert_eq!(form.value(42), Some("draft"));
+    assert!(form.state().field(42).unwrap().dirty());
+    form.reset();
+    assert_eq!(ids(&form), [70, 90, 20]);
+    assert_eq!(form.value(42), Some(""));
+    assert_eq!(form.value(10), Some("Local"));
+}
+
+#[test]
+fn a_closed_step_cancels_jobs_and_does_not_capture_navigation() {
+    let mut form = FormModel::new([
+        FieldSpec::new(1, "Server", FieldKind::Toggle),
+        FieldSpec::new(2, "Region", FieldKind::Text)
+            .remote()
+            .step(3)
+            .when_toggle(1, true),
+        FieldSpec::new(3, "Account", FieldKind::Text).step(7),
+        FieldSpec::new(4, "Notes", FieldKind::Text)
+            .step(7)
+            .when_toggle(1, true),
+        FieldSpec::new(5, "Finish", FieldKind::Text).step(7),
+    ])
+    .unwrap();
+    let now = Instant::now();
+    assert!(!form.schedule(2, now));
+    assert_eq!(form.key(KeyCode::Tab), FormAction::Step(7));
+    assert_eq!(form.state().focused(), Some(3));
+    assert_eq!(form.key(KeyCode::Tab), FormAction::Moved);
+    assert_eq!(form.state().focused(), Some(5));
+    assert_eq!(form.key(KeyCode::BackTab), FormAction::Moved);
+    assert_eq!(form.key(KeyCode::BackTab), FormAction::Step(0));
+    assert!(form.set(1, "true"));
+    assert_eq!(form.key(KeyCode::Enter), FormAction::Step(3));
+    assert!(form.schedule(2, now));
+    let stale = form.take_due(now).unwrap();
+    assert!(form.set(1, "false"));
+    assert_eq!(form.step(), 0);
+    assert_eq!(form.state().focused(), Some(1));
+    assert!(form.validate().is_ok());
+    assert!(form.set(1, "true"));
+    assert!(!form.finish_validation(&stale, Ok(())));
+    assert_eq!(form.validate(), Err(SubmitBlocked::Pending(2)));
+    assert!(form.schedule(2, now));
+    assert!(form.set(1, "false"));
+    assert!(form.take_due(now).is_none());
+    assert!(form.state().next_deadline().is_none());
+    assert!(form.validate().is_ok());
+}
+
+#[test]
+fn hidden_matching_source_invalidates_the_other_rule_and_inflight_save_is_stable() {
+    let mut form = FormModel::new([
+        FieldSpec::new(1, "Use secret", FieldKind::Toggle).initial("true"),
+        FieldSpec::new(2, "Source", FieldKind::Masked).when_toggle(1, true),
+        FieldSpec::new(3, "Copy", FieldKind::Masked).matches(2),
+    ])
+    .unwrap();
+    form.set(2, "one");
+    assert_eq!(form.validate(), Err(SubmitBlocked::Invalid(3)));
+    form.set(1, "false");
+    assert!(form.validate().is_ok());
+    form.set(1, "true");
+    assert_eq!(form.validate(), Err(SubmitBlocked::Invalid(3)));
+    form.set(3, "one");
+    let ticket = form.begin_submit().unwrap();
+    form.set(1, "false");
+    form.set(2, "two");
+    assert!(form.finish_submit(&ticket, Ok(())));
+    assert!(form.state().dirty());
+    form.reset();
+    assert_eq!(form.value(1), Some("true"));
+    assert_eq!(form.value(2), Some("one"));
+    assert!(form.active(2));
+    assert!(form.validate().is_ok());
+}
+
+#[test]
+fn reject_unknown_later_and_ill_typed_controllers() {
+    for field in [
+        FieldSpec::new(3, "Dependent", FieldKind::Text).when_toggle(0, true),
+        FieldSpec::new(3, "Dependent", FieldKind::Text).when_toggle(3, false),
+        FieldSpec::new(3, "Dependent", FieldKind::Text).when_choice(2, 2),
+        FieldSpec::new(3, "Dependent", FieldKind::Text).when_choice(1, 0),
+        FieldSpec::new(3, "Dependent", FieldKind::Text).when_toggle(2, true),
+        FieldSpec::new(3, "Dependent", FieldKind::Text).when_toggle(4, true),
+    ] {
+        assert!(matches!(
+            FormModel::new([
+                FieldSpec::new(1, "Toggle", FieldKind::Toggle),
+                FieldSpec::new(2, "Choice", FieldKind::choices(["A", "B"])),
+                field,
+                FieldSpec::new(4, "Later", FieldKind::Toggle)
+            ]),
+            Err(SchemaError::Dependency(3))
+        ));
+    }
+}
+
+#[test]
+fn hidden_controls_are_absent_from_large_scrolled_windows_and_hit_tests() {
+    let mut form = FormModel::new(
+        std::iter::once(FieldSpec::new(0, "Show all", FieldKind::Toggle)).chain((1..=10_000).map(
+            |i| {
+                let field = FieldSpec::new(i, "Record", FieldKind::Text);
+                if i % 2 == 0 {
+                    field
+                } else {
+                    field.when_toggle(0, true)
+                }
+            },
+        )),
+    )
+    .unwrap();
+    let area = Rect::new(7, 5, 400, 120);
+    for show_all in [false, true, false] {
+        form.set(0, if show_all { "true" } else { "false" });
+        assert!(form.focus(10_000));
+        let view = GeneratedForm::new(&form);
+        let visible: Vec<_> = view.fields(area).collect();
+        assert_eq!(visible.len(), 60);
+        assert_eq!(visible.last().unwrap().id, 10_000);
+        for (index, field) in visible.iter().enumerate() {
+            let stride = if show_all { 1 } else { 2 };
+            assert_eq!(field.id, 10_000 - (59 - index as u64) * stride);
+            assert_eq!(
+                view.hit_test(area, Position::new(field.label.x, field.label.y)),
+                Some(field.id)
+            );
+            assert_eq!(
+                view.hit_test(area, Position::new(field.feedback.x, field.feedback.y)),
+                Some(field.id)
+            );
+        }
+        assert_eq!(form.key(KeyCode::BackTab), FormAction::Moved);
+        assert_eq!(
+            form.state().focused(),
+            Some(if show_all { 9_999 } else { 9_998 })
+        );
+    }
+}
+
+#[test]
+fn nested_visibility_is_iterative_and_reopens_with_stable_focus() {
+    let count = 20_000;
+    let mut form = FormModel::new((0..count).map(|i| {
+        let field = FieldSpec::new(i, "Section", FieldKind::Toggle).initial("true");
+        if i == 0 {
+            field
+        } else {
+            field.when_toggle(i - 1, true)
+        }
+    }))
+    .unwrap();
+    assert!(form.focus(count - 1));
+    assert!(form.set(1, "false"));
+    assert_eq!(form.active_count(), 2);
+    assert_eq!(form.state().focused(), Some(1));
+    assert!(form.set(0, "false"));
+    assert_eq!(form.state().focused(), Some(0));
+    assert_eq!(form.active_count(), 1);
+    assert!(form.set(0, "true"));
+    assert_eq!(form.active_count(), 2);
+    assert!(form.set(1, "true"));
+    assert_eq!(form.active_count(), count as usize);
+}
+
+#[test]
+fn a_section_of_linked_fields_invalidates_transitive_jobs_once() {
+    let n = 10_000;
+    let mut form = FormModel::new(
+        std::iter::once(FieldSpec::new(0, "Checks", FieldKind::Toggle).initial("true"))
+            .chain(
+                (1..=n)
+                    .map(|i| FieldSpec::new(i, "Dependent", FieldKind::Text).when_toggle(0, true)),
+            )
+            .chain([FieldSpec::new(n + 1, "Remote", FieldKind::Text).remote()]),
+    )
+    .unwrap();
+    for i in 1..=n {
+        assert!(form.link(i, i + 1));
+    }
+    assert!(form.link(n, 1));
+    let now = Instant::now();
+    assert!(form.schedule(n + 1, now));
+    let job = form.take_due(now).unwrap();
+    form.set(0, "false");
+    assert!(!form.finish_validation(&job, Ok(())));
+    assert_eq!(form.validate(), Err(SubmitBlocked::Pending(n + 1)));
+    assert!(form.schedule(n + 1, now));
+    let job = form.take_due(now).unwrap();
+    assert!(form.finish_validation(&job, Ok(())));
+    assert!(form.validate().is_ok());
+    form.set(0, "true");
+    assert_eq!(form.validate(), Err(SubmitBlocked::Pending(n + 1)));
+    assert!(form.state.affected.is_empty());
+    assert!(form.state.fields.iter().all(|f| !f.queued));
+}
+
+#[test]
+fn an_in_flight_save_keeps_its_original_membership_and_values() {
+    let mut form = FormModel::new([
+        FieldSpec::new(1, "Show", FieldKind::Toggle),
+        FieldSpec::new(2, "Draft", FieldKind::Text)
+            .when_toggle(1, true)
+            .initial("before"),
+    ])
+    .unwrap();
+    form.set(1, "true");
+    form.set(2, "submitted");
+    let first = form.begin_submit().unwrap();
+    form.set(1, "false");
+    form.set(2, "draft");
+    assert!(form.finish_submit(&first, Ok(())));
+    assert!(form.state().dirty());
+    let next = form.begin_submit().unwrap();
+    form.set(1, "true");
+    assert!(form.finish_submit(&next, Ok(())));
+    assert!(form.state().field(2).unwrap().dirty());
+    assert_eq!(form.value(2), Some("draft"));
+    form.reset();
+    assert!(!form.active(2));
+    assert_eq!(form.value(2), Some("submitted"));
+    assert!(!form.state().dirty());
+}

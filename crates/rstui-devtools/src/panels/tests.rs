@@ -33,6 +33,25 @@ fn form_hides_text_but_tracks_a_field_after_edits_and_moves() {
 }
 
 #[test]
+fn hidden_form_branches_are_identifiable_without_revealing_their_drafts() {
+    use rstui_widgets::{FieldKind, FieldSpec, FormModel};
+    let mut model = FormModel::new([
+        FieldSpec::new(8, "Use a proxy", FieldKind::Toggle),
+        FieldSpec::new(9, "Server", FieldKind::Text)
+            .initial("private draft")
+            .when_toggle(8, true),
+    ])
+    .unwrap();
+    let text = draw(&FormPanel::new(model.state()), 9);
+    assert!(text.contains("hidden") && text.contains("Active"));
+    assert!(!text.contains("private draft"));
+    model.set(8, "true");
+    let text = draw(&FormPanel::new(model.state()), 9);
+    assert!(!text.contains("hidden"));
+    assert!(!text.contains("private draft"));
+}
+
+#[test]
 fn table_reports_stale_projection_without_requesting_any_cell() {
     struct Source(u64);
     impl CellSource for Source {

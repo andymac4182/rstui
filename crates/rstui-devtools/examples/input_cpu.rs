@@ -1,4 +1,4 @@
-//! Isolate dispatch and completion handling from terminal drawing.
+//! Isolate dispatch, form state and request completion from terminal drawing.
 //! Run `python3 scripts/bench-cpu.py --input` on macOS, or run the
 //! example with one workload name for portable timing and allocation checks.
 //! Use `setup` to report allocations during configuration separately.
@@ -40,6 +40,35 @@ fn measure(mut batch: impl FnMut(usize)) {
     checkpoint("finish");
     assert_eq!((delta.allocs, delta.bytes), (0, 0));
     println!("1000 batches in {elapsed:?}, 0 allocations");
+}
+
+fn groups() {
+    let mut state = rstui_widgets::FormState::new();
+    for i in 0..2_000 {
+        assert!(state.append(i / 1_000, i, ""));
+    }
+    measure(|i| {
+        let to = if i % 2 == 0 { 1_000 } else { 0 };
+        assert!(state.move_group(0, to));
+        assert_eq!(state.fields()[to].id(), 0);
+        assert_eq!(state.fields()[to + 999].id(), 999);
+        black_box(&state);
+    });
+}
+
+fn submit() {
+    use rstui_widgets::{FieldKind, FieldSpec, FormModel};
+    let mut form = FormModel::new((0..10_000).map(|id| {
+        FieldSpec::new(id, "Flag", FieldKind::Toggle)
+            .required()
+            .initial("true")
+    }))
+    .unwrap();
+    measure(|_| {
+        let ticket = form.begin_submit().unwrap();
+        assert!(form.finish_submit(&ticket, Ok(())));
+        black_box(&form);
+    });
 }
 
 fn requests() {
@@ -134,6 +163,12 @@ fn main() {
     if mode == "setup" {
         return setup();
     }
+    if mode == "groups" {
+        return groups();
+    }
+    if mode == "submit" {
+        return submit();
+    }
     if mode == "reply" {
         return requests();
     }
@@ -185,6 +220,6 @@ fn main() {
             let up = KeyEvent::from_code(KeyCode::Up);
             measure(|i| assert_eq!(maps.dispatch(black_box(&up), i as u64), Dispatch::Fall))
         }
-        _ => panic!("expected quit, arrow, sequence, inactive, unbound or reply"),
+        _ => panic!("expected quit, arrow, sequence, inactive, unbound, groups, submit or reply"),
     }
 }

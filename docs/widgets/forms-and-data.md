@@ -638,6 +638,43 @@ let controls = view.fields(area);
 
 **Demo** `cargo run -p rstui-widgets --example generated_form_demo`
 
+### Conditional fields
+
+A toggle or single choice can reveal dependent fields. Reference an
+earlier controller by ID. The order is by wizard step, then declaration.
+A controller must have the expected kind, and a choice index must be
+within its list. Invalid conditions fail at construction.
+
+```rust
+let mut form = FormModel::new([
+    FieldSpec::new(1, "Use a server", FieldKind::Toggle),
+    FieldSpec::new(2, "Protocol", FieldKind::choices(["Socket", "HTTP"]))
+        .when_toggle(1, true).step(1),
+    FieldSpec::new(3, "URL", FieldKind::Text)
+        .when_choice(2, 1).required().step(1),
+    FieldSpec::new(4, "Display name", FieldKind::Text).step(2),
+])?;
+form.set(1, "true");
+form.set(2, "HTTP");
+assert!(form.active(3));
+```
+
+Hiding a controller hides all its dependents. Tab, BackTab, hit testing
+and the visible window follow the active fields. Empty wizard steps are
+skipped. If a programmatic change closes the focused section, focus
+returns to the nearest active controller.
+
+Hidden fields keep local drafts, drop validation errors and cancel
+pending checks. They require fresh checks on reopening. `form.values()`
+yields active fields from every step, while `form.value(id)` can read a
+hidden draft. A successful submission updates the saved baseline only
+for the fields active when it started. Reset restores that baseline.
+
+Use `form.active_count()` for the number of participating controls. The
+inspector still shows hidden field IDs and their local dirty flags.
+Conditional forms reserve a display index at construction. Only edits to
+controllers rebuild the index. Drawing and hit testing use the same index.
+
 ---
 
 ## ResourceView

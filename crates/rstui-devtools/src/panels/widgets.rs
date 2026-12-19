@@ -193,7 +193,9 @@ impl InspectorPanel for FormPanel<'_> {
             " "
         };
         row.write(format_args!("{marker}#{} ", f.id()));
-        let (color, status) = if f.validating() {
+        let (color, status) = if !f.active() {
+            (Color::DarkGray, "hidden")
+        } else if f.validating() {
             (Color::Cyan, "checking")
         } else if f.error().is_some() {
             (Color::Red, "invalid")
@@ -219,6 +221,7 @@ impl InspectorPanel for FormPanel<'_> {
             fields.field("Group", group);
         }
         fields.field("Focused", self.form.focused() == Some(f.id()));
+        fields.field("Active", f.active());
         fields.field("Touched", f.touched());
         fields.field("Dirty", f.dirty());
         fields.field("Validating", f.validating());

@@ -231,6 +231,28 @@ also sends 100,000 events, including nested focus, missing keys and
 recovery from unfinished commands. See [large profiles](keymaps.md#large-profiles)
 for index construction and lookup costs.
 
+#### Reordering and submitting forms
+
+The `groups` workload moves one of two 1,000-field records from first to
+last and back, checking both ends of the moved group. The `submit` workload
+validates and submits a 10,000-toggle form, then accepts the result.
+Both are included in `--input` and check for zero allocations.
+
+On the same M1 Pro, five alternating trials of the two driver functions
+against `b1f88e2` and the conditional form implementation gave these
+median instructions per operation, including the result checks.
+
+| Operation | Before | After | Reduction |
+|---|---:|---:|---:|
+| Move a record | 10,187,472 | 368,802 | 96.4% |
+| Validate, submit and accept | 1,398,178 | 1,370,361 | 2.0% |
+
+A contiguous record now moves in one rotation. A scattered group uses
+the existing ID index to record destinations and moves fields in place.
+Removal compacts the field array once and traverses shared validation
+dependencies once. The [allocation probe](../scripts/components/conditional.rs)
+also checks scattered fields and cyclic dependencies.
+
 #### Profile construction and preference changes
 
 ```sh
