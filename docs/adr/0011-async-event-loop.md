@@ -61,7 +61,7 @@ feature**, superseding ADR 0009's sync-loop `run_async`:
   are a separate `select!` arm, not a poll-timeout overload. It must be
   cancel-safe (a `select!` drops the losing future).
 - Redefine `run_async` as an `async fn` that `tokio::select!`s, `biased`
-  (input → results → ticks, so input never starves), over: the
+  with a rotating first choice (input → results → ticks) over the
   `AsyncEventSource`, a `tokio::sync::mpsc` of command results fed by a
   new `TokioCommandExecutor`, and a `tokio::time::interval` armed when
   `tick_rate()` is `Some` (missed ticks coalesce via

@@ -146,6 +146,52 @@ deadline. OS scheduling, slow reducers, a cold document parse and terminal
 I/O can all reduce the delivered rate. Use the [frame benchmarks](benchmarking.md#frame-budgets)
 to measure rendering cost and terminal throughput separately.
 
+### Observe input, worker results and ticks
+
+The async loop initially gives input priority when several sources are
+ready. After each batch it checks the next source first, cycling through
+input, command results and ticks. Each input or result batch ends at
+1,024 items or 500 µs. Individual reducers still run to completion.
+The rotation prevents a stream of ready pointer events from blocking a
+completed query or a due tick. It also gives input a turn when a worker
+keeps sending results.
+
+Use `run_with_observer`, `run_threaded_with_observer`,
+`run_pooled_with_observer` or `run_async_with_observer` in
+`rstui_runtime`. The final argument is a mutable observer. The callback
+runs after each batch, including a skipped repaint or a final command
+that quits. The first paint during initialization precedes observation.
+
+```rust
+use rstui_runtime::{FrameCause, FrameMetrics, FrameObserver};
+
+#[derive(Default)]
+struct Counts {
+    replies: u64,
+    paints: u64,
+}
+
+impl FrameObserver for Counts {
+    fn on_frame(&mut self, m: &FrameMetrics) {
+        self.paints += u64::from(m.produced);
+    }
+
+    fn on_batch(&mut self, cause: FrameCause, m: &FrameMetrics) {
+        if let FrameCause::Commands(n) = cause {
+            self.replies += u64::from(n);
+        }
+        self.on_frame(m);
+    }
+}
+```
+
+Implement just `on_frame` when the cause does not matter. Overriding
+`on_batch` takes over delivery. It receives a count without retaining
+payloads. Only input sets `events_coalesced` and `input_latency`. A skipped
+paint has zero view and flush time. Idle waits are excluded from totals.
+An observer can borrow a local meter. When spawning the async loop on
+a multi-threaded runtime, use a Send observer.
+
 ## The `Harness`: deterministic, TTY-free
 
 ```rust

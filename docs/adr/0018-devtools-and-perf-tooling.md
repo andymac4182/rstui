@@ -107,6 +107,11 @@ deterministically testable headless. The phase timestamps are read with
 `Instant::now()` only when an observer is present, so the zero-observer
 path keeps its current cost.
 
+The observer now covers command completions and the async loop.
+`FrameObserver::on_batch` adds a cause and defaults to forwarding
+`on_frame`. The scheduling clock still bounds bursts when instrumentation
+is off. See the [loop contract](../runtime.md#observe-input-worker-results-and-ticks).
+
 ### 4. `cargo xtask perf` — the repeatable review, not a gate
 
 A new `cargo xtask perf` subcommand (dispatched exactly like

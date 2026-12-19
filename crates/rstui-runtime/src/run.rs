@@ -540,17 +540,90 @@ pub struct FrameMetrics {
     pub input_latency: Duration,
 }
 
-/// A caller-supplied per-iteration observer (ADR 0018 §3).
+/// What woke the event loop. Counts include the first message in a batch.
+/// No app payload or terminal input is retained.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum FrameCause {
+    /// Terminal input. The synchronous loop may also fold in a due tick.
+    Input(u32),
+    /// A batch from the worker pool, a background command or an async timer.
+    Commands(u32),
+    /// The application's periodic tick.
+    Tick,
+}
+
+/// A caller-supplied observer for input, command and tick batches (ADR 0018).
 ///
-/// Installed via [`run_with_observer`] / the `*_with_observer` entrypoints
-/// (or read off [`Harness`](crate::Harness) headlessly). It is handed a
-/// by-value [`FrameMetrics`] and **retains no widget state** — the
-/// ADR-0012 caller-owned seam, not a retained tree. The zero-observer
-/// path (`run`/`run_threaded`/`run_pooled`) is byte-identical and pays no
-/// timing cost.
+/// Pass one to [`run_with_observer`] or the other observed entry points.
+/// The observer receives phase timings even for skipped repaints. Setup
+/// and the initial render precede observation. The ordinary entry points
+/// collect no extra timing data.
 pub trait FrameObserver {
-    /// Called once per event-loop iteration that rendered.
+    /// Called once per batch, including skipped repaints.
     fn on_frame(&mut self, metrics: &FrameMetrics);
+
+    /// Override to distinguish worker completions from input and ticks.
+    /// The default implementation calls [`Self::on_frame`].
+    fn on_batch(&mut self, cause: FrameCause, metrics: &FrameMetrics) {
+        let _ = cause;
+        self.on_frame(metrics);
+    }
+}
+
+/// Keep observer state on the stack. The ordinary async path specializes
+/// the generic with no observer so its future retains the same Send bounds.
+struct Frames<'a, O: ?Sized> {
+    observer: Option<&'a mut O>,
+    next: u64,
+}
+
+impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
+    fn new(observer: Option<&'a mut O>) -> Self {
+        Self { observer, next: 0 }
+    }
+
+    fn finish<A: App, B: Backend>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        app: &A,
+        start: Instant,
+        cause: FrameCause,
+        produced: bool,
+    ) -> Result<(), B::Error> {
+        let Some(observer) = self.observer.as_deref_mut() else {
+            return if produced {
+                render(terminal, app)
+            } else {
+                Ok(())
+            };
+        };
+        let (view, flush) = if produced {
+            render_timed(terminal, app)?
+        } else {
+            (Duration::ZERO, Duration::ZERO)
+        };
+        let total = start.elapsed();
+        let (events_coalesced, input_latency) = match cause {
+            FrameCause::Input(n) => (n, total),
+            _ => (0, Duration::ZERO),
+        };
+        observer.on_batch(
+            cause,
+            &FrameMetrics {
+                frame: self.next,
+                logic: total.saturating_sub(view + flush),
+                view,
+                flush,
+                total,
+                produced,
+                events_coalesced,
+                input_latency,
+            },
+        );
+        self.next = self.next.wrapping_add(1);
+        Ok(())
+    }
 }
 
 /// Runs `app` to completion on a real terminal with **inline** commands,
@@ -754,6 +827,62 @@ where
     )
 }
 
+// Rotate which of the three sources wins a tie. A burst is already
+// coalesced below, so a continuously ready source gets at most one
+// batch before the others are checked. Keep a deterministic first pick.
+#[cfg(feature = "async")]
+#[derive(Clone, Copy)]
+enum Priority {
+    Input,
+    Command,
+    Tick,
+}
+
+#[cfg(feature = "async")]
+enum Wake<M, E> {
+    Input(Result<Option<rstui_core::Event>, E>),
+    Command(M),
+    Tick,
+}
+
+#[cfg(feature = "async")]
+async fn wait_for_work<S: AsyncEventSource, M>(
+    priority: Priority,
+    events: &mut S,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<M>,
+    ticker: &mut Option<tokio::time::Interval>,
+) -> Wake<M, S::Error> {
+    let input = events.next_event();
+    let result = rx.recv();
+    let tick = async {
+        if let Some(timer) = ticker {
+            timer.tick().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    match priority {
+        Priority::Input => tokio::select! {
+            biased;
+            event = input => Wake::Input(event),
+            Some(message) = result => Wake::Command(message),
+            () = tick => Wake::Tick,
+        },
+        Priority::Command => tokio::select! {
+            biased;
+            Some(message) = result => Wake::Command(message),
+            () = tick => Wake::Tick,
+            event = input => Wake::Input(event),
+        },
+        Priority::Tick => tokio::select! {
+            biased;
+            () = tick => Wake::Tick,
+            event = input => Wake::Input(event),
+            Some(message) = result => Wake::Command(message),
+        },
+    }
+}
+
 /// The **async event loop**: drives `app` over an [`AsyncEventSource`] with a
 /// `tokio::select!` over input, command results, and ticks. Available only
 /// with the `async` cargo feature; **must be awaited inside a tokio runtime**.
@@ -773,9 +902,9 @@ where
 ///   [`tick_rate`](App::tick_rate) is `Some`, mapped through
 ///   [`on_tick`](App::on_tick).
 ///
-/// The `select!` is `biased` (input first, then results, then ticks) so input
-/// never starves under load — the deterministic priority the sync loops also
-/// intend. Critically, the **reducer is unchanged**: every arm calls the same
+/// The first tie goes to input. Subsequent batches rotate priority between
+/// input, command completions and ticks, so even a continuously ready
+/// source yields to the others. Every arm calls the same
 /// sync `step`/`settle`/`render`, so the headless [`Harness`](crate::Harness)
 /// (which drives that same `settle`) remains the exact deterministic test of
 /// app logic; only effect/IO multiplexing is async. The loop stops on
@@ -794,7 +923,7 @@ where
 /// [`AsyncEventSource::next_event`] fails.
 #[cfg(feature = "async")]
 pub async fn run_async<A, B, S>(
-    mut app: A,
+    app: A,
     backend: B,
     events: &mut S,
 ) -> Result<A, RunError<B::Error, S::Error>>
@@ -804,6 +933,49 @@ where
     B: Backend,
     S: AsyncEventSource,
 {
+    run_async_core::<_, _, _, dyn FrameObserver + Send>(app, backend, events, None).await
+}
+
+/// Runs the async loop with input, tick and background result observations.
+/// An observer can borrow the same meter as the view when both run on the
+/// local task. A Send observer also works on a multi-threaded executor.
+///
+/// # Errors
+///
+/// Identical to [`run_async`].
+#[cfg(feature = "async")]
+pub async fn run_async_with_observer<A, B, S, O>(
+    app: A,
+    backend: B,
+    events: &mut S,
+    observer: &mut O,
+) -> Result<A, RunError<B::Error, S::Error>>
+where
+    A: App,
+    A::Message: Send + 'static,
+    B: Backend,
+    S: AsyncEventSource,
+    O: FrameObserver + ?Sized,
+{
+    run_async_core(app, backend, events, Some(observer)).await
+}
+
+#[cfg(feature = "async")]
+async fn run_async_core<A, B, S, O>(
+    mut app: A,
+    backend: B,
+    events: &mut S,
+    observer: Option<&mut O>,
+) -> Result<A, RunError<B::Error, S::Error>>
+where
+    A: App,
+    A::Message: Send + 'static,
+    B: Backend,
+    S: AsyncEventSource,
+    O: FrameObserver + ?Sized,
+{
+    let mut frames = Frames::new(observer);
+    let mut priority = Priority::Input;
     let mut terminal = Terminal::new(backend).map_err(RunError::Backend)?;
 
     // The command-result channel the loop `select!`s on. `Handle::current()`
@@ -842,12 +1014,10 @@ where
             last_rate = rate;
         }
 
-        tokio::select! {
-            // Input first so a flood of results/ticks never starves keys.
-            biased;
-
-            event = events.next_event() => match event {
+        match wait_for_work(priority, events, &mut rx, &mut ticker).await {
+            Wake::Input(event) => match event {
                 Ok(Some(event)) => {
+                    priority = Priority::Command;
                     let batch_start = Instant::now();
                     // A resize repaints even with no modeled message
                     // (`view` re-reads `frame.area()`); a no-op flood does
@@ -855,8 +1025,8 @@ where
                     let mut changed = matches!(event, rstui_core::Event::Resize(_));
                     let (mut outcome, produced) = handle_input(&mut app, event, &mut exec);
                     changed |= produced;
-                    // Coalesce a burst the same way the sync loop does, but
-                    // with no real clock: a `biased` inner `select!` tries the
+                    // Coalesce a burst the same way the sync loop does.
+                    // A `biased` inner `select!` tries the
                     // next event first and falls through to a *ready* future
                     // the instant input would block — draining exactly what is
                     // buffered, then one repaint with the latest state. So a
@@ -867,10 +1037,14 @@ where
                     // contract), so dropping the losing future never loses an
                     // event.
                     let mut coalesced = 0usize;
-                    while outcome == Settled::Running
-                        && coalesced < COALESCE_LIMIT
-                        && batch_start.elapsed() < COALESCE_TIME_BUDGET
-                    {
+                    let mut at_limit = false;
+                    while outcome == Settled::Running {
+                        if coalesced + 1 >= COALESCE_LIMIT
+                            || batch_start.elapsed() >= COALESCE_TIME_BUDGET
+                        {
+                            at_limit = true;
+                            break;
+                        }
                         tokio::select! {
                             biased;
                             more = events.next_event() => match more {
@@ -898,8 +1072,18 @@ where
                     // any-motion mouse-move reports): rendering once per
                     // such burst is the RT-01 saturation that froze the UI
                     // during mouse movement. State is always exact.
-                    if changed {
-                        render(&mut terminal, &app).map_err(RunError::Backend)?;
+                    frames
+                        .finish(
+                            &mut terminal,
+                            &app,
+                            batch_start,
+                            FrameCause::Input((coalesced + 1) as u32),
+                            changed,
+                        )
+                        .map_err(RunError::Backend)?;
+                    // A custom always-ready source may not use tokio's cooperative budget.
+                    if running && at_limit {
+                        tokio::task::yield_now().await;
                     }
                 }
                 // Single, unambiguous meaning (unlike sync `poll_event`):
@@ -908,16 +1092,19 @@ where
                 Err(error) => return Err(RunError::Input(error)),
             },
 
-            Some(message) = rx.recv() => {
+            Wake::Command(message) => {
+                priority = Priority::Tick;
+                // This clock bounds result batching even without an observer.
+                let start = Instant::now();
                 let mut outcome = step(&mut app, message, &mut exec);
-                // Coalesce a result burst (a fan-out of parallel commands all
-                // completing): fold every result already queued, then repaint
-                // **once** — the same zero-backlog rule Slice 15 applies to
-                // input, and what the sync `run_core` already does by draining
-                // its channel before one render. `try_recv` is non-blocking,
-                // so it stops the instant the queue is empty.
+                // Fold a ready burst up to the same half-frame budget
+                // as input. A single slow reducer can still overrun it.
                 let mut coalesced = 0usize;
-                while outcome == Settled::Running && coalesced < COALESCE_LIMIT {
+                while outcome == Settled::Running
+                    && coalesced + 1 < COALESCE_LIMIT
+                    && !rx.is_empty()
+                    && start.elapsed() < COALESCE_TIME_BUDGET
+                {
                     match rx.try_recv() {
                         Ok(next) => {
                             outcome = step(&mut app, next, &mut exec);
@@ -929,26 +1116,31 @@ where
                 if outcome == Settled::Quit {
                     running = false;
                 }
-                render(&mut terminal, &app).map_err(RunError::Backend)?;
+                frames
+                    .finish(
+                        &mut terminal,
+                        &app,
+                        start,
+                        FrameCause::Commands((coalesced + 1) as u32),
+                        true,
+                    )
+                    .map_err(RunError::Backend)?;
             }
-
-            // An inline future that is `pending()` (never fires) when there is
-            // no ticker, so no `if`-guard / `unwrap` is needed and the arm is
-            // simply inert while the app declares no tick rate.
-            () = async {
-                match ticker.as_mut() {
-                    Some(interval) => {
-                        interval.tick().await;
-                    }
-                    None => std::future::pending::<()>().await,
-                }
-            } => {
+            Wake::Tick => {
+                priority = Priority::Input;
+                let start = frames.observer.as_ref().map(|_| Instant::now());
                 if let Some(message) = app.on_tick() {
                     if step(&mut app, message, &mut exec) == Settled::Quit {
                         running = false;
                     }
                 }
-                render(&mut terminal, &app).map_err(RunError::Backend)?;
+                if let Some(start) = start {
+                    frames
+                        .finish(&mut terminal, &app, start, FrameCause::Tick, true)
+                        .map_err(RunError::Backend)?;
+                } else {
+                    render(&mut terminal, &app).map_err(RunError::Backend)?;
+                }
             }
         }
     }
@@ -980,7 +1172,7 @@ fn run_core<A, B, S>(
     events: &mut S,
     exec: &mut dyn CommandExecutor<A::Message>,
     results: Option<&Receiver<thread::Result<A::Message>>>,
-    mut observer: Option<&mut dyn FrameObserver>,
+    observer: Option<&mut dyn FrameObserver>,
 ) -> Result<A, RunError<B::Error, S::Error>>
 where
     A: App,
@@ -988,10 +1180,7 @@ where
     S: EventSource,
 {
     let mut terminal = Terminal::new(backend).map_err(RunError::Backend)?;
-    // ADR 0018 §3: monotonic observed-frame index; only touched on the
-    // observed path (`observer.is_some()`), so the default loop is
-    // byte-identical and pays no timing cost.
-    let mut frame_no: u64 = 0;
+    let mut frames = Frames::new(observer);
 
     // Mirror `Harness::new`: run `init`, settle its command, render the first
     // frame — so the screen is meaningful before the first input and an
@@ -1036,8 +1225,16 @@ where
                     break;
                 }
             }
-            if count > 0 {
-                render(&mut terminal, &app).map_err(RunError::Backend)?;
+            if let Some(start) = started {
+                frames
+                    .finish(
+                        &mut terminal,
+                        &app,
+                        start,
+                        FrameCause::Commands(count as u32),
+                        true,
+                    )
+                    .map_err(RunError::Backend)?;
             }
             if !running {
                 break;
@@ -1125,47 +1322,15 @@ where
                 // the UI during mouse movement (RT-01). State is always
                 // exact — every event was still folded — so a skipped
                 // repaint is never observable.
-                if changed {
-                    if let Some(obs) = observer.as_deref_mut() {
-                        let (view, flush) =
-                            render_timed(&mut terminal, &app).map_err(RunError::Backend)?;
-                        let total = batch_start.elapsed();
-                        obs.on_frame(&FrameMetrics {
-                            frame: frame_no,
-                            logic: total.saturating_sub(view + flush),
-                            view,
-                            flush,
-                            total,
-                            produced: true,
-                            events_coalesced: u32::try_from(coalesced)
-                                .unwrap_or(u32::MAX)
-                                .saturating_add(1),
-                            input_latency: total,
-                        });
-                        frame_no += 1;
-                    } else {
-                        render(&mut terminal, &app).map_err(RunError::Backend)?;
-                    }
-                } else if let Some(obs) = observer.as_deref_mut() {
-                    // RT-01: a no-op coalesced flood skipped the repaint.
-                    // Still report the iteration so the overlay can *show*
-                    // the skip working (high `events_coalesced`,
-                    // `produced: false`, zero `view`/`flush`).
-                    let total = batch_start.elapsed();
-                    obs.on_frame(&FrameMetrics {
-                        frame: frame_no,
-                        logic: total,
-                        view: Duration::ZERO,
-                        flush: Duration::ZERO,
-                        total,
-                        produced: false,
-                        events_coalesced: u32::try_from(coalesced)
-                            .unwrap_or(u32::MAX)
-                            .saturating_add(1),
-                        input_latency: total,
-                    });
-                    frame_no += 1;
-                }
+                frames
+                    .finish(
+                        &mut terminal,
+                        &app,
+                        batch_start,
+                        FrameCause::Input((coalesced + 1) as u32),
+                        changed,
+                    )
+                    .map_err(RunError::Backend)?;
             }
             None => match &mut ticker {
                 Some((period, deadline)) => {
@@ -1175,31 +1340,15 @@ where
                     if results.is_some() && now < *deadline {
                         continue;
                     }
-                    let tick_t0 = observer.as_ref().map(|_| now);
                     *deadline = advance_tick(*deadline, now, *period);
                     if let Some(message) = app.on_tick() {
                         if step(&mut app, message, exec) == Settled::Quit {
                             running = false;
                         }
                     }
-                    if let Some(obs) = observer.as_deref_mut() {
-                        let (view, flush) =
-                            render_timed(&mut terminal, &app).map_err(RunError::Backend)?;
-                        let total = tick_t0.map(|t| t.elapsed()).unwrap_or_default();
-                        obs.on_frame(&FrameMetrics {
-                            frame: frame_no,
-                            logic: total.saturating_sub(view + flush),
-                            view,
-                            flush,
-                            total,
-                            produced: true,
-                            events_coalesced: 0,
-                            input_latency: Duration::ZERO,
-                        });
-                        frame_no += 1;
-                    } else {
-                        render(&mut terminal, &app).map_err(RunError::Backend)?;
-                    }
+                    frames
+                        .finish(&mut terminal, &app, now, FrameCause::Tick, true)
+                        .map_err(RunError::Backend)?;
                 }
                 // An unbounded wait returning None is end-of-input.
                 // A timed wait can expire just to dispatch a due command.
@@ -1214,6 +1363,9 @@ where
 
     Ok(app)
 }
+
+#[cfg(test)]
+mod observation;
 
 #[cfg(test)]
 mod tests {
