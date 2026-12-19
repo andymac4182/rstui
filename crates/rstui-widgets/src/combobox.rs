@@ -11,11 +11,15 @@
 //! Combobox::new(&state).render(buf.area(), &mut buf);
 //! ```
 
+use crate::request_id::RequestId;
 use crate::{CheckState, Input, Paragraph};
 use rstui_core::{
     Alignment, Buffer, Color, KeyCode, Modifier, Position, Rect, Style, TextEdit, Widget,
 };
-use std::{borrow::Cow, collections::HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 /// A stable choice shared by single- and multiple-selection pickers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,12 +73,21 @@ pub enum ComboAction {
     Dismiss,
 }
 
+/// A ticket identifying a single option request. A later search, replacement
+/// or request invalidates it, even if the search text returns to its old value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChoiceRequest(RequestId);
+
 /// Caller-owned options and query projection. Input edits update the filtered
 /// index. The view borrows only intersecting options. Remote mode leaves
 /// ordering and filtering to the server.
 #[derive(Debug)]
 pub struct ComboState<'a> {
     options: Vec<Choice<'a>>,
+    positions: HashMap<u64, usize>,
+    order: Vec<u64>,
+    retained: HashMap<u64, Cow<'a, str>>,
+    pending: Option<ChoiceRequest>,
     query: TextEdit,
     matches: Vec<usize>,
     highlight: Option<usize>,
@@ -91,6 +104,10 @@ impl<'a> ComboState<'a> {
     pub fn new(options: impl IntoIterator<Item = Choice<'a>>) -> Self {
         let mut state = Self {
             options: Vec::new(),
+            positions: HashMap::new(),
+            order: Vec::new(),
+            retained: HashMap::new(),
+            pending: None,
             query: TextEdit::new(),
             matches: Vec::new(),
             highlight: None,
@@ -111,6 +128,8 @@ impl<'a> ComboState<'a> {
         if !yes && self.selected.len() > 1 {
             let first = self.selected.iter().min().copied();
             self.selected.retain(|id| Some(*id) == first);
+            self.order.retain(|id| Some(*id) == first);
+            self.retained.retain(|&id, _| Some(id) == first);
         }
         self
     }
@@ -125,22 +144,69 @@ impl<'a> ComboState<'a> {
     /// pages. A pending or error message is cleared by successful results.
     pub fn replace(&mut self, options: impl IntoIterator<Item = Choice<'a>>) {
         let highlighted = self.highlighted().map(|o| o.id);
-        self.options.clear();
-        let mut seen = HashSet::new();
-        self.options
-            .extend(options.into_iter().filter(|o| seen.insert(o.id)));
+        // Move selected labels into the off-page cache without cloning.
+        for option in self.options.drain(..) {
+            if self.selected.contains(&option.id) {
+                self.retained.insert(option.id, option.label);
+            }
+        }
+        self.positions.clear();
+        for option in options {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.positions.entry(option.id)
+            {
+                entry.insert(self.options.len());
+                self.retained.remove(&option.id);
+                self.options.push(option);
+            }
+        }
+        self.pending = None;
         self.loading = false;
         self.error = None;
         self.refilter(highlighted);
     }
+    /// Begin a remote search. Return this ticket with the worker response.
+    pub fn request(&mut self) -> ChoiceRequest {
+        self.loading();
+        let ticket = ChoiceRequest(RequestId::next());
+        self.pending = Some(ticket);
+        ticket
+    }
+    /// Accept results once, only for the latest outstanding request.
+    pub fn receive(
+        &mut self,
+        ticket: ChoiceRequest,
+        options: impl IntoIterator<Item = Choice<'a>>,
+    ) -> bool {
+        if self.pending != Some(ticket) {
+            return false;
+        }
+        self.replace(options);
+        true
+    }
+    /// Report a failure only if the request is still current.
+    pub fn reject(&mut self, ticket: ChoiceRequest, error: impl Into<String>) -> bool {
+        if self.pending != Some(ticket) {
+            return false;
+        }
+        self.fail(error);
+        true
+    }
+    /// Invalidate an outstanding request and hide the loading indicator.
+    pub fn cancel(&mut self) {
+        self.pending = None;
+        self.loading = false;
+    }
     /// Show loading feedback. Existing results stay readable.
     pub fn loading(&mut self) {
+        self.pending = None;
         self.loading = true;
         self.error = None
     }
     /// Retain available choices and mark a failed load.
     pub fn fail(&mut self, error: impl Into<String>) {
         self.loading = false;
+        self.pending = None;
         self.error = Some(error.into())
     }
     /// Current search text.
@@ -150,6 +216,8 @@ impl<'a> ComboState<'a> {
     }
     /// Set the filter. ASCII comparisons ignore case.
     pub fn search(&mut self, text: impl Into<String>) {
+        self.cancel();
+        self.error = None;
         self.query.set_value(text);
         self.refilter(None)
     }
@@ -212,23 +280,50 @@ impl<'a> ComboState<'a> {
     pub fn selected(&self) -> &HashSet<u64> {
         &self.selected
     }
+    /// Stable selection order for keyboard navigation and tags.
+    #[must_use]
+    pub fn selected_ids(&self) -> &[u64] {
+        &self.order
+    }
+    /// Label for a loaded choice or a selected choice on a previous page.
+    #[must_use]
+    pub fn label(&self, id: u64) -> Option<&str> {
+        self.positions
+            .get(&id)
+            .map(|&i| self.options[i].label.as_ref())
+            .or_else(|| self.retained.get(&id).map(|v| v.as_ref()))
+    }
+    fn select_id(&mut self, id: u64) {
+        if self.selected.insert(id) {
+            self.order.push(id);
+        }
+    }
     /// Restore a selection, including choices not in the current remote page.
     pub fn set_selected(&mut self, ids: impl IntoIterator<Item = u64>) {
         self.selected.clear();
+        self.order.clear();
         for id in ids {
-            self.selected.insert(id);
+            self.select_id(id);
             if !self.multiple {
                 break;
             }
         }
+        self.retained.retain(|id, _| self.selected.contains(id));
     }
     /// Remove a selected chip or tag.
     pub fn remove(&mut self, id: u64) -> bool {
-        self.selected.remove(&id)
+        if !self.selected.remove(&id) {
+            return false;
+        }
+        self.order.retain(|&key| key != id);
+        self.retained.remove(&id);
+        true
     }
     /// Remove all committed values. The search and highlight are retained.
     pub fn clear_selection(&mut self) {
         self.selected.clear();
+        self.order.clear();
+        self.retained.clear();
     }
     /// Aggregate the check state of enabled, matching choices.
     #[must_use]
@@ -251,11 +346,14 @@ impl<'a> ComboState<'a> {
         for i in 0..self.len() {
             if let Some(id) = self.option(i).filter(|o| !o.disabled).map(|o| o.id) {
                 if checked {
-                    self.selected.insert(id);
+                    self.select_id(id);
                 } else {
                     self.selected.remove(&id);
                 }
             }
+        }
+        if !checked {
+            self.order.retain(|id| self.selected.contains(id));
         }
     }
     fn enabled(&self, i: usize) -> bool {
@@ -280,15 +378,15 @@ impl<'a> ComboState<'a> {
         let id = o.id;
         self.highlight = Some(index);
         let selected = if self.multiple {
-            if self.selected.remove(&id) {
+            if self.remove(id) {
                 false
             } else {
-                self.selected.insert(id);
+                self.select_id(id);
                 true
             }
         } else {
-            self.selected.clear();
-            self.selected.insert(id);
+            self.clear_selection();
+            self.select_id(id);
             true
         };
         ComboAction::Selected(id, selected)
@@ -349,6 +447,8 @@ impl<'a> ComboState<'a> {
             }
             _ => return ComboAction::Ignored,
         }
+        self.cancel();
+        self.error = None;
         self.refilter(None);
         ComboAction::Search
     }
@@ -545,5 +645,55 @@ mod tests {
         assert!(s.selected().contains(&5));
         s.choose(0);
         assert_eq!(s.selected(), &HashSet::from([4]));
+    }
+}
+
+#[cfg(test)]
+mod requests {
+    use super::*;
+    use crate::{FilterBar, FilterHit};
+    #[test]
+    fn stale_results_cannot_replace_newer_choices_or_lose_selected_labels() {
+        let mut state = ComboState::new([
+            Choice::new(1, "one".to_owned()),
+            Choice::new(2, "two"),
+            Choice::new(2, "ignored"),
+        ])
+        .multiple(true)
+        .remote(true);
+        state.set_selected([2, 1, 2, 99]);
+        assert_eq!(state.selected_ids(), [2, 1, 99]);
+        assert_eq!(state.label(2), Some("two"));
+        let old = state.request();
+        state.key(KeyCode::Char('t'), 6);
+        assert!(!state.receive(old, [Choice::new(3, "stale")]));
+        let later = state.request();
+        let fresh = state.request();
+        assert!(!state.reject(later, "late"));
+        assert!(state.receive(fresh, [Choice::new(2, "two*"), Choice::new(3, "three")]));
+        assert!(!state.receive(fresh, []));
+        assert_eq!(state.label(1), Some("one"));
+        assert_eq!(state.label(2), Some("two*"));
+        let area = Rect::new(0, 0, 40, 1);
+        let strip = FilterBar::choices(&state);
+        let mut buf = Buffer::empty(area);
+        strip.render(area, &mut buf);
+        assert_eq!(
+            strip.hit_test(area, Position::new(5, 0)),
+            Some(FilterHit::Remove(0))
+        );
+        assert_eq!(buf.get(Position::new(7, 0)).unwrap().symbol, 'o');
+        state.select_visible(false);
+        assert_eq!(state.selected_ids(), [1, 99]);
+        assert!(state.remove(1));
+        assert!(state.label(1).is_none());
+        let job = state.request();
+        state.cancel();
+        assert!(!state.reject(job, "late"));
+        let mut state = state.multiple(false);
+        state.choose(1);
+        assert_eq!(state.selected_ids(), [3]);
+        state.clear_selection();
+        assert!(state.selected_ids().is_empty());
     }
 }

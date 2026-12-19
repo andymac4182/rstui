@@ -13,8 +13,9 @@
 //! ```
 
 use crate::Paragraph;
+use crate::request_id::RequestId;
 use rstui_core::{Alignment, Buffer, Color, Modifier, Position, Rect, Style, Widget};
-use std::{fmt, sync::Arc};
+use std::{fmt, time::Instant};
 
 /// State of a field. Keep the actual typed value in your model.
 #[derive(Debug)]
@@ -25,7 +26,8 @@ pub struct FieldMeta {
     touched: bool,
     dirty: bool,
     error: Option<String>,
-    validating: Option<Arc<()>>,
+    validating: Option<RequestId>,
+    due: Option<Instant>,
     needs_validation: bool,
     requires_check: bool,
 }
@@ -58,7 +60,7 @@ impl FieldMeta {
     /// A validation response is pending.
     #[must_use]
     pub fn validating(&self) -> bool {
-        self.validating.is_some()
+        self.validating.is_some() || self.due.is_some()
     }
     /// Validation was requested or a previously checked value changed.
     #[must_use]
@@ -72,12 +74,14 @@ impl FieldMeta {
     }
     fn invalidate(&mut self) {
         self.validating = None;
+        self.due = None;
         self.error = None;
         self.needs_validation = self.requires_check;
     }
     fn checked(&mut self, result: Result<(), String>) {
         self.requires_check = true;
         self.validating = None;
+        self.due = None;
         self.needs_validation = false;
         self.error = result.err();
     }
@@ -87,7 +91,7 @@ impl FieldMeta {
 #[derive(Debug, Clone)]
 pub struct Validation {
     field: u64,
-    identity: Arc<()>,
+    identity: RequestId,
 }
 impl Validation {
     /// Field being checked.
@@ -99,7 +103,7 @@ impl Validation {
 
 /// Corresponds to a single accepted submission.
 #[derive(Debug, Clone)]
-pub struct Submission(Arc<()>);
+pub struct Submission(RequestId);
 
 /// Why an attempted submission did not start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +133,8 @@ impl std::error::Error for SubmitBlocked {}
 pub struct FormState {
     fields: Vec<FieldMeta>,
     links: Vec<(u64, u64)>,
+    affected: Vec<u64>,
+    focus: Option<u64>,
     submitting: Option<Submission>,
     edited_during_save: bool,
     structure_dirty: bool,
@@ -147,6 +153,7 @@ impl FormState {
         if self.field(id).is_some() {
             return false;
         }
+        self.focus.get_or_insert(id);
         self.fields.push(FieldMeta {
             id,
             label: label.into(),
@@ -155,6 +162,7 @@ impl FormState {
             dirty: false,
             error: None,
             validating: None,
+            due: None,
             needs_validation: false,
             requires_check: false,
         });
@@ -213,6 +221,13 @@ impl FormState {
             return false;
         };
         self.fields.remove(i);
+        if self.focus == Some(id) {
+            self.focus = self
+                .fields
+                .get(i)
+                .or_else(|| self.fields.last())
+                .map(FieldMeta::id);
+        }
         self.invalidate_linked(id);
         self.links.retain(|&(a, b)| a != id && b != id);
         self.structure_dirty = true;
@@ -241,16 +256,92 @@ impl FormState {
         true
     }
     fn invalidate_linked(&mut self, input: u64) {
-        for &(source, dependent) in &self.links {
-            if source == input {
-                if let Some(f) = self.fields.iter_mut().find(|f| f.id == dependent) {
-                    f.invalidate()
+        if self.links.is_empty() {
+            return;
+        }
+        self.affected.clear();
+        self.affected.push(input);
+        let mut next = 0;
+        while next < self.affected.len() {
+            let key = self.affected[next];
+            next += 1;
+            for &(source, dependent) in &self.links {
+                if source == key && !self.affected.contains(&dependent) {
+                    if let Some(f) = self.fields.iter_mut().find(|f| f.id == dependent) {
+                        f.invalidate();
+                        self.affected.push(dependent);
+                    }
                 }
             }
         }
     }
+    /// The currently focused field, if there are any fields.
+    #[must_use]
+    pub fn focused(&self) -> Option<u64> {
+        self.focus
+    }
+    /// Focus an existing field by stable ID, touching the previous one.
+    pub fn focus(&mut self, id: u64) -> bool {
+        if self.field(id).is_none() {
+            return false;
+        }
+        if let Some(old) = self.focus.replace(id) {
+            if old != id {
+                self.touch(old);
+            }
+        }
+        true
+    }
+    /// Move focus in display order. Returns false at a boundary so focus
+    /// can leave the form.
+    pub fn move_focus(&mut self, by: isize) -> bool {
+        let Some(i) = self.fields.iter().position(|f| Some(f.id) == self.focus) else {
+            return false;
+        };
+        let Some(next) = i.checked_add_signed(by).and_then(|i| self.fields.get(i)) else {
+            return false;
+        };
+        self.focus(next.id)
+    }
+    /// Move all fields with this group ID to a contiguous block starting
+    /// at `position` in the resulting field order. Retain tickets and focus.
+    pub fn move_group(&mut self, group: u64, position: usize) -> bool {
+        let n = self.group(group).count();
+        if n == 0 {
+            return false;
+        }
+        let at = position.min(self.fields.len() - n);
+        if self.fields[at..at + n]
+            .iter()
+            .all(|f| f.group == Some(group))
+        {
+            return false;
+        }
+        // Pack selected fields at the front while preserving the order of
+        // both partitions, then rotate them into the requested position.
+        let mut target = 0;
+        for i in 0..self.fields.len() {
+            if self.fields[i].group == Some(group) {
+                self.fields[target..=i].rotate_right(1);
+                target += 1;
+            }
+        }
+        self.fields[..at + n].rotate_left(n);
+        self.structure_dirty = true;
+        self.was_edited();
+        true
+    }
+    /// Remove a repeated group, moving focus to a surviving neighbour.
+    pub fn remove_group(&mut self, group: u64) -> usize {
+        let mut count = 0;
+        while let Some(i) = self.fields.iter().position(|f| f.group == Some(group)) {
+            self.remove(self.fields[i].id);
+            count += 1;
+        }
+        count
+    }
     /// Record a value edit. Pass whether it differs from the saved value.
-    /// This invalidates outstanding checks for this field and its direct dependents.
+    /// This invalidates outstanding checks for this field and all reachable dependents.
     pub fn changed(&mut self, id: u64, dirty: bool) -> bool {
         let Some(f) = self.field_mut(id) else {
             return false;
@@ -275,13 +366,47 @@ impl FormState {
         f.checked(result);
         true
     }
+    /// Replace this field's pending or active check with a deadline.
+    /// Subsequent edits cancel it. Dispatch jobs returned by [`Self::take_due`].
+    pub fn schedule_validation(&mut self, id: u64, deadline: Instant) -> bool {
+        let Some(f) = self.field_mut(id) else {
+            return false;
+        };
+        f.requires_check = true;
+        f.invalidate();
+        f.due = Some(deadline);
+        true
+    }
+    /// Earliest pending check, suitable for scheduling a single timer.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.fields.iter().filter_map(|f| f.due).min()
+    }
+    /// Start one scheduled check. Call until no more jobs are ready.
+    pub fn take_due(&mut self, now: Instant) -> Option<Validation> {
+        let id = self
+            .fields
+            .iter()
+            .find(|f| f.due.is_some_and(|t| t <= now))?
+            .id;
+        self.start_validation(id)
+    }
+    /// Cancel an outstanding request and keep the field pending revalidation.
+    pub fn cancel_validation(&mut self, id: u64) -> bool {
+        let Some(f) = self.field_mut(id).filter(|f| f.validating()) else {
+            return false;
+        };
+        f.invalidate();
+        true
+    }
     /// Start a new check for this version of the field.
     pub fn start_validation(&mut self, id: u64) -> Option<Validation> {
         let f = self.field_mut(id)?;
-        let identity = Arc::new(());
+        let identity = RequestId::next();
         f.requires_check = true;
         f.needs_validation = true;
-        f.validating = Some(identity.clone());
+        f.validating = Some(identity);
+        f.due = None;
         f.error = None;
         Some(Validation {
             field: id,
@@ -296,7 +421,7 @@ impl FormState {
         if !f
             .validating
             .as_ref()
-            .is_some_and(|token| Arc::ptr_eq(token, &job.identity))
+            .is_some_and(|token| *token == job.identity)
         {
             return false;
         }
@@ -323,6 +448,31 @@ impl FormState {
     pub fn submit_error(&self) -> Option<&str> {
         self.submit_error.as_deref()
     }
+    /// Inspect eligibility without marking any fields touched.
+    pub fn ready(&self) -> Result<(), SubmitBlocked> {
+        if self.submitting() {
+            return Err(SubmitBlocked::Busy);
+        }
+        if let Some(id) = self.first_error() {
+            return Err(SubmitBlocked::Invalid(id));
+        }
+        if let Some(field) = self.fields.iter().find(|f| f.needs_validation) {
+            return Err(SubmitBlocked::Pending(field.id));
+        }
+        Ok(())
+    }
+    /// Forget pending work, errors and edit flags. Keep the registered
+    /// structure and links. Restore actual values in the owning model.
+    pub fn reset(&mut self) {
+        self.submitting = None;
+        self.edited_during_save = false;
+        self.mark_clean();
+        self.focus = self.fields.first().map(FieldMeta::id);
+        for f in &mut self.fields {
+            f.touched = false;
+            f.invalidate();
+        }
+    }
     /// Reveal all feedback. Reject pending or invalid input and concurrent saves.
     pub fn begin_submit(&mut self) -> Result<Submission, SubmitBlocked> {
         if self.submitting() {
@@ -331,13 +481,8 @@ impl FormState {
         for f in &mut self.fields {
             f.touched = true
         }
-        if let Some(id) = self.first_error() {
-            return Err(SubmitBlocked::Invalid(id));
-        }
-        if let Some(f) = self.fields.iter().find(|f| f.needs_validation) {
-            return Err(SubmitBlocked::Pending(f.id));
-        }
-        let ticket = Submission(Arc::new(()));
+        self.ready()?;
+        let ticket = Submission(RequestId::next());
         self.submitting = Some(ticket.clone());
         self.edited_during_save = false;
         self.submit_error = None;
@@ -345,11 +490,7 @@ impl FormState {
     }
     /// Accept a write result once. Edits made during the write stay dirty.
     pub fn finish_submit(&mut self, job: &Submission, result: Result<(), String>) -> bool {
-        if !self
-            .submitting
-            .as_ref()
-            .is_some_and(|s| Arc::ptr_eq(&s.0, &job.0))
-        {
+        if !self.submitting.as_ref().is_some_and(|s| s.0 == job.0) {
             return false;
         }
         self.submitting = None;
@@ -512,3 +653,6 @@ mod tests {
         assert!(!f.dirty() && !f.submitting());
     }
 }
+
+#[cfg(test)]
+mod interactions;

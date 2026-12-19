@@ -12,9 +12,36 @@
 
 use rstui_core::{Buffer, Color, KeyCode, Modifier, Position, Rect, Style, Widget};
 
+/// What happens when a handle reaches a neighbour.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Crossing {
+    /// Stop at the neighbouring value. Coincident handles are allowed.
+    #[default]
+    Clamp,
+    /// Change order, following the moved handle as it crosses its neighbours.
+    Swap,
+    /// Move every crossed neighbour along with the active handle.
+    Push,
+}
+/// Optional caption beneath a marked value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RangeTick<'a> {
+    /// Value to mark. Ticks outside the scale are ignored.
+    pub value: i64,
+    /// Caption, clipped at the edge. Earlier ticks win overlapping labels.
+    pub label: &'a str,
+}
+impl<'a> RangeTick<'a> {
+    /// Mark a value on the track.
+    #[must_use]
+    pub fn new(value: i64, label: &'a str) -> Self {
+        Self { value, label }
+    }
+}
+
 /// Ordered thumbs with inclusive integer bounds. Use two handles for a
 /// min/max filter, or a larger fixed array for multiple breakpoints.
-/// Coincident handles are permitted. A handle cannot cross its neighbors.
+/// Coincident handles are permitted. Handles stop at their neighbours by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RangeState<const N: usize = 2> {
     min: i64,
@@ -22,6 +49,7 @@ pub struct RangeState<const N: usize = 2> {
     step: u64,
     values: [i64; N],
     active: usize,
+    crossing: Crossing,
 }
 impl<const N: usize> RangeState<N> {
     /// Sort and clamp the initial values, with one-unit steps.
@@ -38,7 +66,14 @@ impl<const N: usize> RangeState<N> {
             step: 1,
             values,
             active: 0,
+            crossing: Crossing::Clamp,
         }
+    }
+    /// Choose how moving a handle affects its neighbours.
+    #[must_use]
+    pub fn crossing(mut self, policy: Crossing) -> Self {
+        self.crossing = policy;
+        self
     }
     /// Snap handles to increments from the minimum. Both end points
     /// remain reachable. A zero step becomes one.
@@ -85,13 +120,37 @@ impl<const N: usize> RangeState<N> {
     /// Move the selected handle to a value, respecting the step and neighbors.
     pub fn set(&mut self, value: i64) -> bool {
         let Some(i) = self.active() else { return false };
-        let left = if i == 0 { self.min } else { self.values[i - 1] };
-        let right = self.values.get(i + 1).copied().unwrap_or(self.max);
-        let next = self.snap(i128::from(value)).clamp(left, right);
+        let mut next = self.snap(i128::from(value));
+        if self.crossing == Crossing::Clamp {
+            let left = if i == 0 { self.min } else { self.values[i - 1] };
+            let right = self.values.get(i + 1).copied().unwrap_or(self.max);
+            next = next.clamp(left, right);
+        }
         if next == self.values[i] {
             return false;
         }
         self.values[i] = next;
+        match self.crossing {
+            Crossing::Clamp => {}
+            Crossing::Swap => {
+                while self.active > 0 && self.values[self.active - 1] > next {
+                    self.values.swap(self.active, self.active - 1);
+                    self.active -= 1;
+                }
+                while self.active + 1 < N && self.values[self.active + 1] < next {
+                    self.values.swap(self.active, self.active + 1);
+                    self.active += 1;
+                }
+            }
+            Crossing::Push => {
+                for v in self.values[..i].iter_mut().rev().take_while(|v| **v > next) {
+                    *v = next;
+                }
+                for v in self.values[i + 1..].iter_mut().take_while(|v| **v < next) {
+                    *v = next;
+                }
+            }
+        }
         true
     }
     /// Move the active handle by a signed number of steps.
@@ -184,6 +243,9 @@ pub struct RangeSlider<'a, const N: usize = 2> {
     track: Style,
     fill: Style,
     active: Style,
+    ticks: &'a [RangeTick<'a>],
+    tick_style: Style,
+    segments: &'a [Style],
 }
 impl<'a, const N: usize> RangeSlider<'a, N> {
     /// Borrow values and active handle from the caller.
@@ -191,10 +253,28 @@ impl<'a, const N: usize> RangeSlider<'a, N> {
     pub fn new(state: &'a RangeState<N>) -> Self {
         Self {
             state,
+            ticks: &[],
+            tick_style: Style::new(),
+            segments: &[],
             track: Style::new().fg(Color::DarkGray),
             fill: Style::new().fg(Color::Cyan),
             active: Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
         }
+    }
+    /// Mark values on the track and caption them on a second row if
+    /// available. Supply ticks in ascending order. Handles cover marks.
+    #[must_use]
+    pub fn ticks(mut self, ticks: &'a [RangeTick<'a>], style: Style) -> Self {
+        self.ticks = ticks;
+        self.tick_style = style;
+        self
+    }
+    /// Style the spans between consecutive handles, starting at the left.
+    /// Missing styles use the fill color.
+    #[must_use]
+    pub fn segments(mut self, styles: &'a [Style]) -> Self {
+        self.segments = styles;
+        self
     }
     /// Override track, selected region and active thumb colors.
     #[must_use]
@@ -207,20 +287,62 @@ impl<'a, const N: usize> RangeSlider<'a, N> {
 }
 impl<const N: usize> Widget for RangeSlider<'_, N> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        if area.is_empty() || N == 0 {
+        if area.intersection(buf.area()).is_empty() || N == 0 {
             return;
         }
         let width = area.right() - area.x;
         let position = |i| area.x + self.state.offset(self.state.values[i], width);
         let first = position(0);
         let last = position(N - 1);
-        for x in area.x..area.right() {
-            let (ch, style) = if (first..=last).contains(&x) {
-                ('━', self.fill)
-            } else {
-                ('─', self.track)
-            };
-            buf.set_cell(Position::new(x, area.y), ch, style);
+        buf.paint_region(
+            Rect::new(area.x, area.y, first - area.x, 1),
+            '─',
+            self.track,
+        );
+        let mut left = first;
+        for i in 1..N {
+            let right = position(i);
+            let style = self
+                .segments
+                .get(i - 1)
+                .map_or(self.fill, |s| self.fill.patch(*s));
+            buf.paint_region(Rect::new(left, area.y, right - left, 1), '━', style);
+            left = right;
+        }
+        buf.paint_region(
+            Rect::new(last + 1, area.y, area.right() - last - 1, 1),
+            '─',
+            self.track,
+        );
+        let mut after = area.x;
+        for tick in self.ticks {
+            if !(self.state.min..=self.state.max).contains(&tick.value) {
+                continue;
+            }
+            let x = area.x + self.state.offset(tick.value, width);
+            buf.set_cell(Position::new(x, area.y), '┬', self.tick_style);
+            if area.bottom() - area.y < 2 || tick.label.is_empty() {
+                continue;
+            }
+            let size = tick.label.chars().take(usize::from(width)).count() as u16;
+            let start = x
+                .saturating_sub(size / 2)
+                .clamp(area.x, area.right() - size);
+            if start < after {
+                continue;
+            }
+            let line = Rect::new(start, area.y + 1, size, 1).intersection(buf.area());
+            if !line.is_empty() {
+                let cells = buf.row_slice_mut(line.y, line.x..line.right());
+                for (cell, ch) in cells
+                    .iter_mut()
+                    .zip(tick.label.chars().skip(usize::from(line.x - start)))
+                {
+                    cell.symbol = if ch.is_control() { ' ' } else { ch };
+                    cell.apply_style(self.tick_style);
+                }
+            }
+            after = start.saturating_add(size).saturating_add(1);
         }
         for i in 0..N {
             buf.set_cell(Position::new(position(i), area.y), '○', self.fill);
@@ -236,6 +358,54 @@ impl<const N: usize> Widget for RangeSlider<'_, N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn crossing_tracks_the_moved_thumb_or_pushes_its_neighbours() {
+        let mut swap = RangeState::new(0, 100, [10, 20, 30]).crossing(Crossing::Swap);
+        assert!(swap.set(45));
+        assert_eq!(swap.values(), &[20, 30, 45]);
+        assert_eq!(swap.active(), Some(2));
+        assert!(swap.set(5));
+        assert_eq!(swap.values(), &[5, 20, 30]);
+        assert_eq!(swap.active(), Some(0));
+        let mut push = swap.crossing(Crossing::Push);
+        assert!(push.set(25));
+        assert_eq!(push.values(), &[25, 25, 30]);
+        push.select(2);
+        push.set(0);
+        assert_eq!(push.values(), &[0, 0, 0]);
+    }
+
+    #[test]
+    fn labelled_segments_clip_and_keep_handles_on_top() {
+        let s = RangeState::new(0, 10, [0, 4, 10]);
+        let ticks = [
+            RangeTick::new(0, "min"),
+            RangeTick::new(1, "close"),
+            RangeTick::new(5, "5"),
+            RangeTick::new(10, "max"),
+        ];
+        let colors = [Style::new().fg(Color::Green), Style::new().fg(Color::Red)];
+        let widget = RangeSlider::new(&s)
+            .ticks(&ticks, Style::new())
+            .segments(&colors);
+        let area = Rect::new(3, 4, 11, 2);
+        let mut buf = Buffer::empty(area);
+        widget.render(area, &mut buf);
+        let line = |y| {
+            buf.row_slice(y, 3..14)
+                .iter()
+                .map(|c| c.symbol)
+                .collect::<String>()
+        };
+        assert_eq!(line(4), "●┬━━○┬━━━━○");
+        assert_eq!(line(5), "min  5  max");
+        assert_eq!(buf.get(Position::new(5, 4)).unwrap().fg, Color::Green);
+        assert_eq!(buf.get(Position::new(12, 4)).unwrap().fg, Color::Red);
+        let mut clip = Buffer::empty(Rect::new(4, 5, 2, 1));
+        widget.render(area, &mut clip);
+        assert_eq!(clip.cells()[0].symbol, 'i');
+        widget.render(Rect::new(u16::MAX, 0, 20, 2), &mut clip);
+    }
     #[test]
     fn coincident_thumbs_and_uneven_steps() {
         let mut s = RangeState::new(0, 10, [10, 0, 10]).step(3);

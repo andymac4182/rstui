@@ -120,7 +120,8 @@ fn main() {
         for required, probe in [("src/message_feed.rs", "timeline"),
                                 ("examples/sheet_demo.rs", "sheet"),
                                 ("examples/filter_bar_demo.rs", "filters"),
-                                ("examples/tree_table_demo.rs", "tree_rows")]:
+                                ("examples/tree_table_demo.rs", "tree_rows"),
+                                ("src/request_id.rs", "form_inputs")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

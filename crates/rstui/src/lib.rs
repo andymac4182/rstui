@@ -70,17 +70,17 @@ pub mod prelude {
     pub use crate::runtime::{App, Cmd, Harness};
     pub use crate::widgets::{
         AxisWindow, Block, Borders, Button, CellEdit, CellEdits, CellKey, CellSource, CellValue,
-        Channel, ChannelList, ChannelStyle, CheckState, Checkbox, Choice, Column, ComboAction,
-        ComboState, Combobox, EditError, EditableCells, ErrorSummary, FacetIndex, FacetMenu,
-        FacetSelection, FacetValue, Facets, FeedEntry, FeedHistory, FeedHit, FeedStyle,
-        FieldFeedback, FilterBar, FilterHit, FilterStyle, Form, FormState, Input, LaneLayout, List,
-        ListItem, Markdown, MarkdownDocument, MessageFeed, MessageRow, NumberField, NumberInput,
-        PageAction, PageControls, PageState, Paragraph, PasteError, Pin, Predicate, RangeSlider,
-        RangeState, RenderCache, ResourcePhase, ResourceStatus, Row, RowLink, RowOutline, RowScope,
-        SearchMode, SortDirection, SortKey, Table, TableControls, TableEditor, TableLayout,
-        TableModel, TablePaste, TableQuery, TableTarget, TableTree, Tabs, TreeError, TreeMarker,
-        TreeRows, TreeSource, VirtualGrid, VirtualList, VirtualMasonry, VirtualTable, Wrap,
-        fuzzy_rank,
+        Channel, ChannelList, ChannelStyle, CheckState, Checkbox, Choice, ChoiceRequest, Column,
+        ComboAction, ComboState, Combobox, Crossing, EditError, EditableCells, ErrorSummary,
+        FacetIndex, FacetMenu, FacetSelection, FacetValue, Facets, FeedEntry, FeedHistory, FeedHit,
+        FeedStyle, FieldFeedback, FilterBar, FilterHit, FilterStyle, Form, FormState, Input,
+        LaneLayout, List, ListItem, Markdown, MarkdownDocument, MessageFeed, MessageRow,
+        NumberField, NumberInput, PageAction, PageControls, PageState, Paragraph, PasteError, Pin,
+        Predicate, RangeSlider, RangeState, RangeTick, RenderCache, ResourcePhase, ResourceStatus,
+        Row, RowLink, RowOutline, RowScope, SearchMode, SortDirection, SortKey, Table,
+        TableControls, TableEditor, TableLayout, TableModel, TablePaste, TableQuery, TableTarget,
+        TableTree, Tabs, TreeError, TreeMarker, TreeRows, TreeSource, VirtualGrid, VirtualList,
+        VirtualMasonry, VirtualTable, Wrap, fuzzy_rank,
     };
 }
 

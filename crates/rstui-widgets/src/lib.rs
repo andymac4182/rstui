@@ -428,6 +428,7 @@ pub mod radio;
 pub mod range_slider;
 mod raster_cache;
 pub mod render_cache;
+mod request_id;
 pub mod resource_status;
 pub mod sankey;
 pub mod scatter_plot;
@@ -475,7 +476,7 @@ pub use calendar::Calendar;
 pub use canvas::{Canvas, CanvasLine, Context, Marker, Painter, Points, Rectangle, Shape};
 pub use card::Card;
 pub use checkbox::{CheckState, Checkbox};
-pub use combobox::{Choice, ComboAction, ComboState, Combobox};
+pub use combobox::{Choice, ChoiceRequest, ComboAction, ComboState, Combobox};
 pub use command_palette::CommandPalette;
 pub use data_table::{
     CellField, CellSelectState, DataColumn, DataRow, DataTable, DataTableHit, DataTableState,
@@ -499,7 +500,7 @@ pub use markdown_cache::MarkdownCache;
 pub use menu::{Menu, MenuItem};
 pub use number_input::{NumberError, NumberField, NumberInput};
 pub use projection_cache::ProjectionCache;
-pub use range_slider::{RangeSlider, RangeState};
+pub use range_slider::{Crossing, RangeSlider, RangeState, RangeTick};
 pub use resource_status::{ResourcePhase, ResourceStatus};
 // The Mermaid AST types (`Direction`, `Node`, `Edge`, `EdgeKind`, `Shape`,
 // `MermaidGraph`) are intentionally reached via `mermaid::` rather than

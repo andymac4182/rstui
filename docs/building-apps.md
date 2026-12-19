@@ -747,6 +747,38 @@ use `hit_test` against the same rectangle used to render, then handle
 `FeedHit::Older`, `Retry` or `Latest` in the reducer. Capture the application
 key from `get(index)` before scheduling work. The index can change on eviction.
 
+## Schedule dependent field checks
+
+Register stable field IDs on [FormState](widgets/forms-and-data.md#fieldfeedback).
+Use `append(group, id, label)` to add several controls to one repeatable
+record. `move_group` keeps the field order inside the record and preserves
+the focused ID. `remove_group` moves focus to a surviving neighbour.
+
+When the start date changes, a previously checked end date may be invalid.
+Call `form.link(start, end)` once at setup. On edit, invalidate the old
+response before scheduling another check.
+
+```rust
+form.changed(start, true);
+form.schedule_validation(end, now + Duration::from_millis(150));
+```
+
+Set one timer for `form.next_deadline()`. Drain `form.take_due(now)`
+when it fires and carry each returned ticket into the worker response.
+`form.finish_validation(&ticket, result)` accepts only the active job.
+A changed dependency cancels delayed and active checks transitively.
+`ready()` reports the first submission blocker without revealing errors.
+`reset()` cancels outstanding replies and clears edit flags. Restore the
+values themselves in the application model.
+
+For [remote choices](widgets/forms-and-data.md#combobox), send a
+`combo.request()` ticket with the search text, then call
+`combo.receive(ticket, choices)` or `combo.reject(ticket, error)`.
+On a `FilterHit::Remove(index)` from `FilterBar::choices(&combo)`,
+resolve the stable ID through `combo.selected_ids().get(index)` and
+call `combo.remove(id)`. This also works for selected items from earlier
+pages.
+
 ## Navigation and scheduling
 
 [`RouteStack`](../crates/rstui-data/src/route.rs) keeps a bounded history

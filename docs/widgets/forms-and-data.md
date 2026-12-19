@@ -346,7 +346,7 @@ to restore the display order with either JSON files or SQLite.
 Search local choices or present remote matches in a single or multiple selection list.
 
 - **Companion types** `Choice`, `ComboState`, `ComboAction` (`Ignored`, `Search`, `Moved`, `Selected`, `Dismiss`), `CheckState`
-- **State model** The reducer owns the query, highlight, viewport and selected IDs in `ComboState`. In remote mode, load results on `Search`, then call `replace` or `fail`. Disabled choices stay out of group selection.
+- **State model** The reducer owns the query, highlight, viewport and selected IDs in `ComboState`. In remote mode, call `request` on `Search` and return its ticket to `receive` or `reject`. A new query discards outstanding replies. Use `FilterBar::choices` for removable tags in selection order, including previously selected labels from other pages. Disabled choices stay out of group selection.
 
 ```rust
 Choice::new(id: u64, label: impl Into<Cow<'a, str>>).detail(impl Into<Cow<'a, str>>).disabled(bool)
@@ -354,6 +354,11 @@ ComboState::new(impl IntoIterator<Item = Choice<'a>>).multiple(bool).remote(bool
 .key(KeyCode, height: usize) -> ComboAction
 .choose(index: usize) -> ComboAction
 .checked() -> CheckState
+.request() -> ChoiceRequest
+.receive(ticket, options) -> bool
+.reject(ticket, error) -> bool
+.selected_ids() -> &[u64]
+FilterBar::choices(&ComboState).window(top, focus)
 Combobox::new(&ComboState)
 .placeholder(&str) .empty(&str) .highlight_style(Style) .focused(bool)
 .hit(area: Rect, pos: Position) -> Option<usize>
@@ -393,7 +398,7 @@ ErrorSummary::new(&FormState)
 Show a field hint, validation progress or error next to its control.
 
 - **Companion types** `FormState`, `FieldMeta`, `Validation`
-- **State model** The application stores field values and registers stable IDs in `FormState`. Use `append` for repeatable groups and `link` for dependencies. Call `changed` on edits. Finishing an obsolete validation leaves the field untouched.
+- **State model** The application stores field values and registers stable IDs in `FormState`. Use `append`, `move_group` and `remove_group` for repeatable groups. A `link` invalidates the entire chain of dependent checks. Each linked field is visited once per change, including in cycles. Call `changed` on edits. Finishing an obsolete validation leaves the field untouched.
 
 ```rust
 FormState::new()
@@ -401,6 +406,9 @@ FormState::new()
 .append(group: u64, id: u64, label: impl Into<String>) -> bool
 .link(input: u64, dependent: u64) -> bool
 .changed(id: u64, dirty: bool) -> bool
+.schedule_validation(id, deadline) -> bool
+.next_deadline() -> Option<Instant>
+.take_due(now) -> Option<Validation>
 .start_validation(id: u64) -> Option<Validation>
 .finish_validation(&Validation, Result<(), String>) -> bool
 FieldFeedback::new(&FieldMeta).hint(&str)
@@ -439,16 +447,17 @@ NumberInput::new(&NumberField).focused(bool).invalid_style(Style)
 
 Select one or more ordered integer endpoints on a horizontal track.
 
-- **Companion types** `RangeState<N>` with two handles by default
-- **State model** The reducer owns the handles, step and active index. Use `press` to pick a handle and `value_at` to map a drag back to the same scale.
+- **Companion types** `RangeState<N>` with two handles by default, `RangeTick`, `Crossing`
+- **State model** The reducer owns the handles, step and active index. Use `press` to pick a handle and `value_at` to map a drag back to the same scale. `Crossing::Clamp` stops at a neighbour, `Swap` follows the moved thumb past it and `Push` moves it too. Supply ticks in ascending order and reserve a second row for their captions.
 
 ```rust
-RangeState::new(min: i64, max: i64, values: [i64; N]).step(u64)
+RangeState::new(min: i64, max: i64, values: [i64; N]).step(u64).crossing(Crossing)
 .key(KeyCode) -> bool
 .press(area: Rect, pos: Position) -> bool
 .value_at(area: Rect, x: u16) -> i64
 .set(value: i64) -> bool
 RangeSlider::new(&RangeState<N>).styles(track: Style, fill: Style, active: Style)
+.ticks(&[RangeTick], style).segments(&[Style])
 ```
 
 **Demo** `cargo run -p rstui-widgets --example range_slider_demo`

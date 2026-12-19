@@ -107,6 +107,7 @@ pub enum FilterHit {
 
 #[derive(Clone, Copy)]
 enum Rules<'a> {
+    Choices(&'a crate::ComboState<'a>),
     Filter(&'a [(u64, Predicate<'a>)]),
     Group(&'a [u64]),
     Sort(&'a [SortKey]),
@@ -116,7 +117,7 @@ enum Rules<'a> {
 /// close targets are calculated during the same layout pass as drawing.
 #[derive(Clone, Copy)]
 pub struct FilterBar<'a> {
-    columns: &'a Columns,
+    columns: Option<&'a Columns>,
     rules: Rules<'a>,
     offset: usize,
     focus: Option<usize>,
@@ -176,8 +177,20 @@ impl<'a> FilterBar<'a> {
     #[must_use]
     pub fn new(columns: &'a Columns, filters: &'a [(u64, Predicate<'a>)]) -> Self {
         Self {
-            columns,
+            columns: Some(columns),
             rules: Rules::Filter(filters),
+            offset: 0,
+            focus: None,
+            style: FilterStyle::default(),
+        }
+    }
+    /// Removable tags in selection order. Resolve hits through
+    /// [`ComboState::selected_ids`](crate::ComboState::selected_ids).
+    #[must_use]
+    pub fn choices(state: &'a crate::ComboState<'a>) -> Self {
+        Self {
+            columns: None,
+            rules: Rules::Choices(state),
             offset: 0,
             focus: None,
             style: FilterStyle::default(),
@@ -230,6 +243,7 @@ impl<'a> FilterBar<'a> {
             return None;
         }
         let len = match self.rules {
+            Rules::Choices(v) => v.selected_ids().len(),
             Rules::Filter(v) => v.len(),
             Rules::Group(v) => v.len(),
             Rules::Sort(v) => v.len(),
@@ -246,6 +260,7 @@ impl<'a> FilterBar<'a> {
             }
             let start = part.x;
             let key = match self.rules {
+                Rules::Choices(v) => v.selected_ids()[index],
                 Rules::Filter(v) => v[index].0,
                 Rules::Group(v) => v[index],
                 Rules::Sort(v) => v[index].column,
@@ -256,22 +271,26 @@ impl<'a> FilterBar<'a> {
             } else {
                 self.style.normal
             };
-            if !matches!(self.rules, Rules::Filter(_)) {
+            if matches!(self.rules, Rules::Group(_) | Rules::Sort(_)) {
                 part.text(InlineText::<24>::new(format_args!("{}. ", index + 1)).as_str());
             }
-            let col = self
-                .columns
-                .position(key)
-                .and_then(|i| self.columns.at(i))
-                .or_else(|| self.columns.all().iter().find(|c| c.id == key));
-            if let Some(c) = col {
-                part.text(&c.label);
+            let text = match self.rules {
+                Rules::Choices(v) => v.label(key),
+                _ => self.columns.and_then(|cols| {
+                    cols.position(key)
+                        .and_then(|i| cols.at(i))
+                        .or_else(|| cols.all().iter().find(|c| c.id == key))
+                        .map(|c| c.label.as_str())
+                }),
+            };
+            if let Some(text) = text.filter(|s| !s.is_empty()) {
+                part.text(text);
             } else {
                 part.text(InlineText::<24>::new(format_args!("#{key}")).as_str());
             }
             match self.rules {
                 Rules::Filter(v) => part.rule(v[index].1),
-                Rules::Group(_) => {}
+                Rules::Choices(_) | Rules::Group(_) => {}
                 Rules::Sort(v) => part.text(if v[index].direction == SortDirection::Ascending {
                     " ↑"
                 } else {
