@@ -23,13 +23,14 @@
 //!
 //! - every **non-last** message with a stable non-empty
 //!   [`id`](crate::model::UiMessage::id) is measured **once** per
-//!   `(id, fingerprint, width)` and reused forever;
+//!   width and content. Height-only slots check a fingerprint. Prepared
+//!   slots compare the stored role and parts directly.
 //! - the **last** (still-streaming) message is **never cached** — the
 //!   widget re-measures it fresh every frame, so the output is
 //!   **byte-identical** to the no-cache path;
 //! - a message with an empty `id` is never cached (no stable key) — also
 //!   re-measured fresh;
-//! - a cache miss (no slot / different width / changed fingerprint)
+//! - a cache miss (no slot, different width or changed content)
 //!   recomputes **exactly** [`Message::height`](crate::message::Message::height)'s
 //!   formula, so a hit and a miss return the same number.
 //!
@@ -55,14 +56,15 @@ struct Slot {
     fp: u64,
     /// The width the height was measured at.
     width: u16,
-    /// `Message::height(width)` for the message at that width.
-    height: u16,
+    /// `Message::row_count(width)` for the message at that width.
+    height: usize,
     live: bool,
     prepared: Option<Box<Prepared>>,
 }
 
 #[derive(Debug, Clone)]
 struct Prepared {
+    role: crate::model::Role,
     parts: Vec<UiPart>,
     rows: Vec<rstui_core::Line<'static>>,
 }
@@ -70,11 +72,10 @@ struct Prepared {
 impl Slot {
     fn matches(&self, message: &UiMessage, width: u16) -> bool {
         self.width == width
-            && self.fp == fingerprint(message)
-            && self
-                .prepared
-                .as_ref()
-                .is_none_or(|p| p.parts == message.parts)
+            && match self.prepared.as_ref() {
+                Some(prepared) => prepared.role == message.role && prepared.parts == message.parts,
+                None => self.fp == fingerprint(message),
+            }
     }
 }
 
@@ -101,15 +102,15 @@ fn fingerprint(message: &UiMessage) -> u64 {
     sink.0.finish()
 }
 
-/// `Message::height`'s exact formula, factored so a cache miss and
+/// `Message::row_count`'s exact formula, factored so a cache miss and
 /// [`sync`](ConversationCache::sync) compute byte-identical heights.
 #[must_use]
-pub(crate) fn measure_height(message: &UiMessage, width: u16) -> u16 {
+pub(crate) fn measure_height(message: &UiMessage, width: u16) -> usize {
     if width == 0 {
         return 1;
     }
     let body_rows = with_body(message, |body| Markdown::new(body).line_count(width));
-    u16::try_from(1 + body_rows).unwrap_or(u16::MAX)
+    body_rows.saturating_add(1)
 }
 
 /// The caller-owned per-message height memo a
@@ -150,8 +151,7 @@ pub(crate) fn measure_height(message: &UiMessage, width: u16) -> u16 {
 /// ```
 #[derive(Debug, Default, Clone)]
 pub struct ConversationCache {
-    /// `id` → its memoized measurement. `HashMap` so the per-frame
-    /// per-message read the widget does is O(1), not O(history).
+    /// Index by ID, then verify content without searching the history.
     slots: HashMap<String, Slot>,
 }
 
@@ -199,13 +199,14 @@ impl ConversationCache {
             }
             let prepared = prepare.then(|| {
                 Box::new(Prepared {
+                    role: message.role,
                     parts: message.parts.clone(),
                     rows: with_body(message, |body| Markdown::new(body).lines(width)),
                 })
             });
             let height = prepared.as_ref().map_or_else(
                 || measure_height(message, width),
-                |p| u16::try_from(1 + p.rows.len()).unwrap_or(u16::MAX),
+                |p| p.rows.len().saturating_add(1),
             );
             self.slots.insert(
                 message.id.clone(),
@@ -239,6 +240,13 @@ impl ConversationCache {
     /// `Message::height`'s formula, so a hit and a miss never disagree).
     #[must_use]
     pub fn height(&self, message: &UiMessage, width: u16) -> Option<u16> {
+        self.row_count(message, width)
+            .map(|n| u16::try_from(n).unwrap_or(u16::MAX))
+    }
+
+    /// Memoized logical height without terminal coordinate truncation.
+    #[must_use]
+    pub fn row_count(&self, message: &UiMessage, width: u16) -> Option<usize> {
         if message.id.is_empty() {
             return None;
         }

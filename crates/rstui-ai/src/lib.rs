@@ -137,6 +137,6 @@ pub use suggestion::{SuggestionIntent, Suggestions};
 pub use task::{Task, TaskItem};
 pub use terminal_view::TerminalView;
 pub use test_results::{Summary, TestCase, TestResults, TestStatus, TestSuite};
-pub use tool::Tool;
+pub use tool::{Tool, ToolDocument};
 pub use transcript::Transcript;
 pub use web_console::{ConsoleLevel, ConsoleLog, WebConsole};

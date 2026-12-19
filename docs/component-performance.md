@@ -82,6 +82,10 @@ borrowed labels in each of 100 frames. It measures drawing and reusing
 the text storage after two warmup frames. Larger sets use the same
 bounded scratch pool as other charts.
 
+The [prepared card check](../scripts/components/prepared_cards.rs)
+scrolls 2,000 turns and a long tool result, selects individual messages
+and scrolls Markdown. It starts on the first draw without a shared cache.
+
 The [prepared diagram check](../scripts/components/diagram_layers.rs)
 renders Mermaid, JSON Canvas, Structurizr and AI diagram layers into moving
 400×120 windows without a shared render cache. It measures from the first

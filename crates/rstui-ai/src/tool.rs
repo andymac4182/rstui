@@ -56,6 +56,16 @@ use rstui_widgets::{BadgeLevel, Block, Borders, Markdown, Spinner};
 
 use crate::model::{ToolState, ToolUiPart};
 
+mod document;
+pub use document::ToolDocument;
+
+#[derive(Debug, Clone, Copy)]
+enum Body<'a> {
+    Format,
+    Empty,
+    Prepared(&'a rstui_widgets::MarkdownDocument),
+}
+
 /// The status [`BadgeLevel`] ai-elements paints for a [`ToolState`].
 ///
 /// Mirrors the `tool.tsx` `statusIcons` accents: pending is neutral,
@@ -122,6 +132,8 @@ pub struct Tool<'a> {
     part: &'a ToolUiPart,
     title: Option<&'a str>,
     open: bool,
+    body: Body<'a>,
+    scroll: usize,
     tick: u64,
     style: Style,
     caption_style: Style,
@@ -137,11 +149,21 @@ impl<'a> Tool<'a> {
             part,
             title: None,
             open: false,
+            body: Body::Format,
+            scroll: 0,
             tick: 0,
             style: Style::new(),
             caption_style: Style::new().fg(Color::DarkGray),
             error_style: Style::new().fg(Color::Red),
         }
+    }
+
+    /// Skip wrapped body rows without scrolling the header. This takes a
+    /// full `usize` offset even for outputs longer than 65,535 rows.
+    #[must_use]
+    pub fn scroll_rows(mut self, offset: usize) -> Self {
+        self.scroll = offset;
+        self
     }
 
     /// Overrides the header label (ai-elements `ToolHeader title`); the
@@ -290,6 +312,30 @@ fn pretty_json(doc: &mut Vec<u8>, value: &serde_json::Value) {
     }
 }
 
+fn body_text<'a>(part: &ToolUiPart, doc: &'a mut Vec<u8>) -> &'a str {
+    doc.clear();
+    if let Some(input) = &part.input {
+        doc.extend_from_slice(b"PARAMETERS\n\n```json\n");
+        pretty_json(doc, input);
+        doc.extend_from_slice(b"\n```\n");
+    }
+    match (&part.output, &part.error_text) {
+        (_, Some(err)) => {
+            doc.extend_from_slice(b"\nERROR\n\n");
+            doc.extend_from_slice(err.as_bytes());
+            doc.push(b'\n');
+        }
+        (Some(out), None) => {
+            doc.extend_from_slice(b"\nRESULT\n\n```json\n");
+            pretty_json(doc, out);
+            doc.extend_from_slice(b"\n```\n");
+        }
+        (None, None) => {}
+    }
+
+    std::str::from_utf8(doc).expect("JSON and captions are UTF-8")
+}
+
 impl Widget for Tool<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
@@ -305,7 +351,6 @@ impl Widget for Tool<'_> {
 
         // The header bar always draws (the collapsed affordance).
         if let Some(header) = self.header_rect(area) {
-            buf.set_style(header, base);
             self.draw_header(header, buf, base);
         }
 
@@ -313,44 +358,32 @@ impl Widget for Tool<'_> {
         let Some(body) = self.body_rect(area) else {
             return;
         };
-        buf.set_style(body, base);
 
-        // Build the body as a small markdown document of captioned code
-        // blocks; Markdown is the house renderer (do not reinvent it) and
-        // gives wrapping + a code-fence background for free.
-        rstui_widgets::RenderCache::with_scratch(|doc: &mut Vec<u8>| {
-            doc.clear();
-            if let Some(input) = &self.part.input {
-                doc.extend_from_slice(b"PARAMETERS\n\n```json\n");
-                pretty_json(doc, input);
-                doc.extend_from_slice(b"\n```\n");
-            }
-            match (&self.part.output, &self.part.error_text) {
-                (_, Some(err)) => {
-                    doc.extend_from_slice(b"\nERROR\n\n");
-                    doc.extend_from_slice(err.as_bytes());
-                    doc.push(b'\n');
+        let body_base = if self.part.error_text.is_some() {
+            base.patch(self.error_style)
+        } else {
+            base
+        };
+        match self.body {
+            Body::Empty => return,
+            Body::Prepared(document) => {
+                // The block already applied the base to the inner area.
+                if self.part.error_text.is_some() {
+                    buf.set_style(body, self.error_style);
                 }
-                (Some(out), None) => {
-                    doc.extend_from_slice(b"\nRESULT\n\n```json\n");
-                    pretty_json(doc, out);
-                    doc.extend_from_slice(b"\n```\n");
-                }
-                (None, None) => {}
-            }
-
-            if doc.is_empty() {
+                document.view(self.scroll).render(body, buf);
                 return;
             }
-            // The error body is tinted; otherwise the base. (Markdown styles
-            // code fences itself; the captions ride the body base.)
-            let body_base = if self.part.error_text.is_some() {
-                base.patch(self.error_style)
-            } else {
-                base
-            };
-            let text = std::str::from_utf8(doc).expect("JSON and captions are UTF-8");
-            Markdown::new(text).style(body_base).render(body, buf);
+            Body::Format => {}
+        }
+        rstui_widgets::RenderCache::with_scratch(|doc: &mut Vec<u8>| {
+            let text = body_text(self.part, doc);
+            if !text.is_empty() {
+                Markdown::new(text)
+                    .style(body_base)
+                    .scroll_rows(self.scroll)
+                    .render(body, buf);
+            }
             if doc.capacity() > 1024 * 1024 {
                 *doc = Vec::new();
             }
@@ -537,5 +570,82 @@ mod tests {
         pretty_json(&mut doc, &value);
         let obj = std::str::from_utf8(&doc).unwrap();
         assert!(obj.contains("\"a\": 1"), "pretty object was {obj:?}");
+    }
+
+    #[test]
+    fn prepared_tool_rows_match_fresh_output_and_header_at_every_scroll_position() {
+        use rstui_core::Cell;
+        let inputs = [
+            part(ToolState::OutputAvailable),
+            ToolUiPart {
+                output: Some(json!({"items":[true,false,{"title":"日本語"}]})),
+                ..part(ToolState::InputAvailable)
+            },
+            ToolUiPart {
+                error_text: Some("**Rejected**\n\n### Try again\nDetails [link](example)".into()),
+                ..part(ToolState::OutputError)
+            },
+            ToolUiPart {
+                input: None,
+                output: None,
+                ..part(ToolState::InputStreaming)
+            },
+        ];
+        for part in &inputs {
+            let mut doc = ToolDocument::new(part, 0);
+            for width in [0, 1, 2, 3, 8, 21, 63, 21] {
+                doc.reflow(width);
+                let area = Rect::new(4, 5, width, 9);
+                if width <= 2 {
+                    assert_eq!(doc.line_count(), 0);
+                }
+                let max = doc.max_scroll(area);
+                assert_eq!(max, doc.line_count().saturating_sub(6));
+                for scroll in (0..=max).chain([usize::MAX]) {
+                    for open in [true, false] {
+                        let draw = |widget: Tool<'_>| {
+                            let mut seed = Cell::new('~');
+                            seed.apply_style(
+                                Style::new().fg(Color::Cyan).add_modifier(Modifier::ITALIC),
+                            );
+                            let mut buf = Buffer::filled(Rect::new(5, 6, 50, 12), seed);
+                            let widget = widget
+                                .open(open)
+                                .scroll_rows(scroll)
+                                .tick(13)
+                                .title("Build")
+                                .style(Style::new().bg(Color::Red))
+                                .error_style(
+                                    Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+                                );
+                            widget.render(area, &mut buf);
+                            buf
+                        };
+                        let raw = draw(Tool::new(part));
+                        let prepared = draw(doc.view());
+                        assert_eq!(raw.cells(), prepared.cells(), "{width} {scroll} {open}");
+                    }
+                }
+            }
+            assert!(matches!(doc.into_part(), std::borrow::Cow::Borrowed(_)));
+        }
+    }
+
+    #[test]
+    fn a_prepared_card_keeps_its_header_while_scrolling_beyond_65535_rows() {
+        let mut p = part(ToolState::OutputAvailable);
+        p.input = None;
+        p.output = Some(json!(format!("{}last entry", "item\n".repeat(65_789))));
+        let doc = ToolDocument::from_owned(p, 40);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 12));
+        let end = doc.max_scroll(buf.area());
+        assert!(end > 65_535, "last offset {end}");
+        doc.view()
+            .open(true)
+            .scroll_rows(end)
+            .render(buf.area(), &mut buf);
+        assert!(dump(&buf, 40, 12).contains("last entry"));
+        assert!(row(&buf, 1, 40).contains("search"));
+        assert!(matches!(doc.into_part(), std::borrow::Cow::Owned(_)));
     }
 }

@@ -63,6 +63,15 @@ impl Transcript {
     pub fn messages(&self) -> &[UiMessage] {
         &self.messages
     }
+    /// Borrow a single prepared turn with its role header. This works
+    /// for the last turn and for messages without stable IDs. At any
+    /// other width the widget falls back to measuring and wrapping the
+    /// current contents. Call [`Self::resize`] before drawing to retain
+    /// the allocation-free path.
+    #[must_use]
+    pub fn message(&self, index: usize) -> Option<Message<'_>> {
+        Some(Message::new(self.messages.get(index)?).prepared(self.width, &self.rows[index]))
+    }
     /// Prepared content width.
     #[must_use]
     pub fn width(&self) -> u16 {
@@ -274,5 +283,89 @@ mod tests {
         assert!(!Conversation::new(t.messages(), &sc).is_at_bottom(area));
         t.push(turn("arrived"), &mut sc, 5);
         assert_eq!(sc.offset(), 65535);
+    }
+
+    #[test]
+    fn single_turn_view_handles_idless_last_messages_and_fallback_widths() {
+        let mut msg = turn("**before**\n\n- short\n- after\n\n`sample`");
+        msg.id.clear();
+        let mut history = Transcript::new(vec![turn("one"), msg], 20);
+        assert!(history.message(2).is_none());
+        let mut sc = ScrollState::new();
+        for edit in [false, true] {
+            if edit {
+                history.replace(1, turn("a different **value**\n\n次の行"), &mut sc, 3);
+            }
+            for width in [20, 12, 1, 0, 35] {
+                for scroll in [0, 1, 2, 5, usize::MAX] {
+                    let area = Rect::new(4, 5, width, 4);
+                    let mut prepared = Buffer::filled(area, Cell::new('~'));
+                    let mut fresh = prepared.clone();
+                    let style = Style::new()
+                        .fg(Color::Green)
+                        .bg(Color::Red)
+                        .add_modifier(Modifier::ITALIC);
+                    let a = history.message(1).unwrap().style(style).scroll_rows(scroll);
+                    let b = Message::new(&history.messages()[1])
+                        .style(style)
+                        .scroll_rows(scroll);
+                    assert_eq!(a.row_count(width), b.row_count(width));
+                    assert_eq!(a.height(width), b.height(width));
+                    a.render(area, &mut prepared);
+                    b.render(area, &mut fresh);
+                    assert_eq!(prepared, fresh);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_turn_longer_than_terminal_coordinates_in_every_cache_mode() {
+        use crate::ConversationCache;
+        let message = turn(&format!("```\n{}last\n```", "a\n".repeat(65540)));
+        let mut history = Transcript::new(vec![message, turn("after")], 23);
+        let n = history.message(0).unwrap().row_count(23);
+        assert!(n > 65_535);
+        let first = &history.messages()[0];
+        let mut sc = ScrollState::new();
+        let area = Rect::new(0, 0, 23, 6);
+        sc.set_offset(n - 4);
+        let mut reference = Buffer::empty(area);
+        history.view(&sc).render(area, &mut reference);
+        assert_eq!(history.message(0).unwrap().height(23), u16::MAX);
+        let mut cache = ConversationCache::default();
+        for mode in 0..3 {
+            if mode == 1 {
+                cache.sync(history.messages(), 23);
+            }
+            if mode == 2 {
+                cache.sync_rows(history.messages(), 23);
+            }
+            let view = Conversation::new(history.messages(), &sc).cache(&cache);
+            assert_eq!(view.content_len(23), history.content_len());
+            if mode != 0 {
+                assert_eq!(cache.row_count(first, 23), Some(n));
+                assert_eq!(cache.height(first, 23), Some(u16::MAX));
+            }
+            let mut actual = Buffer::empty(area);
+            view.render(area, &mut actual);
+            assert_eq!(reference, actual);
+        }
+        let mut actual = Buffer::empty(area);
+        history
+            .message(0)
+            .unwrap()
+            .scroll_rows(n - 5)
+            .render(area, &mut actual);
+        for y in 0..4 {
+            for x in 0..23 {
+                assert_eq!(
+                    actual.get(Position::new(x, y + 1)),
+                    reference.get(Position::new(x, y))
+                );
+            }
+        }
+        history.replace(0, turn("first"), &mut sc, 6);
+        assert_eq!(history.message(0).unwrap().row_count(23), 2);
     }
 }

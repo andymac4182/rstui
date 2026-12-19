@@ -491,3 +491,38 @@ offset view used for rendering. The result is an index into
 uses link node IDs as labels and URLs as destinations. Overlapping nodes
 can leave several visible rectangles for one link. The application
 decides whether and how to follow any destination.
+
+## Scroll a prepared conversation or tool result
+
+Keep a [Transcript](../crates/rstui-ai/src/transcript.rs) in the reducer.
+Pass its borrowed `view(&scroll)` to the main window. To show just the
+selected message in a second pane at the same width, ask for
+`message(index)`. This uses the exact prepared turn even for the last
+streaming message and repeated or absent message IDs. Its `scroll_rows`
+offset applies to the message body. The role stays at the top.
+
+```rust
+use rstui_ai::{ToolDocument, Transcript};
+use rstui_core::Frame;
+
+fn detail(frame: &mut Frame<'_>, chat: &Transcript, selected: usize, top: usize) {
+    if let Some(turn) = chat.message(selected) {
+        frame.render_widget(turn.scroll_rows(top), frame.area());
+    }
+}
+
+fn output(frame: &mut Frame<'_>, result: &ToolDocument<'_>, top: usize) {
+    let offset = top.min(result.max_scroll(frame.area()));
+    frame.render_widget(result.view().open(true).scroll_rows(offset), frame.area());
+}
+```
+
+Build `ToolDocument::new(&part, width)` when the result arrives. Use
+`ToolDocument::from_owned(part, width)` for an owned record. Supply the
+outer width, including borders. On resize call `reflow` with the new
+width. Changing the open state, title, tick or offset reuses the prepared
+body. Replace the document when the content changes.
+
+For a separate list of messages, `ConversationCache::sync_rows` updates
+completed turns with nonempty IDs. Use `Message::row_count` for
+long messages. Older height methods saturate at 65,535 terminal rows.

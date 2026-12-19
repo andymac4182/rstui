@@ -177,9 +177,7 @@ impl<'a> Conversation<'a> {
             .saturating_sub(1)
             .saturating_mul(usize::from(TURN_GAP));
         self.messages.iter().fold(gaps, |total, m| {
-            total.saturating_add(usize::from(
-                Message::new(m).cache_opt(self.cache).height(width),
-            ))
+            total.saturating_add(Message::new(m).cache_opt(self.cache).row_count(width))
         })
     }
 
@@ -250,7 +248,7 @@ impl Widget for Conversation<'_> {
             if start >= view_bottom {
                 break;
             }
-            let h = Message::new(message).cache_opt(self.cache).height(width) as usize;
+            let h = Message::new(message).cache_opt(self.cache).row_count(width);
             let end = start.saturating_add(h);
             next = end.saturating_add(usize::from(TURN_GAP));
             if end <= view_top {
@@ -272,7 +270,7 @@ impl Widget for Conversation<'_> {
                 turn.render(turn_area, buf);
             } else {
                 // Row zero is the role. The remaining offset is in body rows.
-                turn.draw_body(turn_area, buf, clip_top as u16 - 1);
+                turn.draw_body(turn_area, buf, clip_top - 1);
             }
         }
     }

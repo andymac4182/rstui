@@ -96,3 +96,6 @@ PendingActions::new(&queue).offset(first).detail_rows(rows)
 ```
 
 **Demo** `cargo run -p rstui-ai --example pending_actions_demo`
+
+For a transcript, detail pane or long tool output, see
+[scroll a prepared conversation or tool result](../agent-ui.md#scroll-a-prepared-conversation-or-tool-result).

@@ -154,6 +154,13 @@ pub(crate) fn with_body<R>(message: &UiMessage, draw: impl FnOnce(&str) -> R) ->
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Body<'a> {
+    Raw,
+    Cached(&'a ConversationCache),
+    Prepared(u16, &'a [Line<'static>]),
+}
+
 /// One chat turn rendered as a pure projection of a borrowed
 /// [`UiMessage`]: a role line then the body parts.
 ///
@@ -176,7 +183,8 @@ pub(crate) fn with_body<R>(message: &UiMessage, draw: impl FnOnce(&str) -> R) ->
 pub struct Message<'a> {
     message: &'a UiMessage,
     style: Style,
-    cache: Option<&'a ConversationCache>,
+    body: Body<'a>,
+    scroll: usize,
 }
 
 impl<'a> Message<'a> {
@@ -186,7 +194,8 @@ impl<'a> Message<'a> {
         Self {
             message,
             style: Style::new(),
-            cache: None,
+            body: Body::Raw,
+            scroll: 0,
         }
     }
 
@@ -204,7 +213,7 @@ impl<'a> Message<'a> {
     /// same number, so a cached turn renders byte-identically.
     #[must_use]
     pub fn cache(mut self, cache: &'a ConversationCache) -> Self {
-        self.cache = Some(cache);
+        self.body = Body::Cached(cache);
         self
     }
 
@@ -213,7 +222,7 @@ impl<'a> Message<'a> {
     /// own optional cache through without re-branching at each call site).
     #[must_use]
     pub(crate) fn cache_opt(mut self, cache: Option<&'a ConversationCache>) -> Self {
-        self.cache = cache;
+        self.body = cache.map_or(Body::Raw, Body::Cached);
         self
     }
 
@@ -225,33 +234,54 @@ impl<'a> Message<'a> {
     /// window turns. `width == 0` yields `1` (just the role line);
     /// saturates at [`u16::MAX`].
     ///
-    /// With a [`cache`](Self::cache) attached this is an O(1) memoized
-    /// read on a hit (the common, non-streaming case); a miss falls back
-    /// to the same fresh measurement, so the result is identical either
-    /// way. Without a cache it is always the fresh measurement (the
-    /// pre-cache behavior, unchanged).
+    /// A [`cache`](Self::cache) hit checks the content and skips layout.
+    /// A message borrowed from [`crate::Transcript`] reads the stored
+    /// height in constant time at the prepared width.
     #[must_use]
     pub fn height(&self, width: u16) -> u16 {
-        if let Some(cache) = self.cache {
-            if let Some(h) = cache.height(self.message, width) {
-                return h;
-            }
-        }
-        measure_height(self.message, width)
+        u16::try_from(self.row_count(width)).unwrap_or(u16::MAX)
     }
 
-    /// The role line [`Line`]: `▸ You` / `▸ Assistant` / `▸ System`,
-    /// accented per [`Role`].
-    pub(crate) fn draw_body(&self, area: Rect, buf: &mut Buffer, scroll: u16) {
-        if let Some(rows) = self.cache.and_then(|c| c.rows(self.message, area.width)) {
-            for (y, line) in (area.top()..area.bottom()).zip(rows.iter().skip(scroll as usize)) {
+    /// Logical row count, including the role line. Use this for
+    /// scrolling through turns taller than 65,535 rows.
+    #[must_use]
+    pub fn row_count(&self, width: u16) -> usize {
+        match self.body {
+            Body::Prepared(w, rows) if w == width => rows.len().saturating_add(1),
+            Body::Cached(cache) => cache
+                .row_count(self.message, width)
+                .unwrap_or_else(|| measure_height(self.message, width)),
+            _ => measure_height(self.message, width),
+        }
+    }
+
+    /// Skip wrapped body rows while keeping the role visible.
+    #[must_use]
+    pub fn scroll_rows(mut self, offset: usize) -> Self {
+        self.scroll = offset;
+        self
+    }
+
+    pub(crate) fn prepared(mut self, width: u16, rows: &'a [Line<'static>]) -> Self {
+        self.body = Body::Prepared(width, rows);
+        self
+    }
+
+    pub(crate) fn draw_body(&self, area: Rect, buf: &mut Buffer, scroll: usize) {
+        let prepared = match self.body {
+            Body::Prepared(w, rows) if w == area.width => Some(rows),
+            Body::Cached(cache) => cache.rows(self.message, area.width),
+            _ => None,
+        };
+        if let Some(rows) = prepared {
+            for (y, line) in (area.top()..area.bottom()).zip(rows.iter().skip(scroll)) {
                 line.render_with_style(Rect::new(area.x, y, area.width, 1), buf, self.style);
             }
         } else {
             with_body(self.message, |body| {
                 Markdown::new(body)
                     .style(self.style)
-                    .scroll(scroll)
+                    .scroll_rows(scroll)
                     .render(area, buf);
             });
         }
@@ -292,7 +322,7 @@ impl Widget for Message<'_> {
             area.width,
             area.height.saturating_sub(1),
         );
-        self.draw_body(body, buf, 0);
+        self.draw_body(body, buf, self.scroll);
     }
 }
 
