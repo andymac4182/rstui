@@ -82,23 +82,7 @@ use crate::syntax::SyntaxStyles;
 use rstui_core::Style;
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
 
-/// Which of the [`SyntaxStyles`] buckets a capture name maps to, or
-/// `None` for an uncoloured capture.
-#[derive(Clone, Copy)]
-enum Bucket {
-    Keyword,
-    String,
-    Number,
-    Comment,
-    Function,
-    Type,
-    Constant,
-    Variable,
-    Operator,
-    Punctuation,
-    Attribute,
-    Namespace,
-}
+use crate::SyntaxKind as Bucket;
 
 /// `true` if `name` is exactly `key`, or is `key` followed by a `.` (a more
 /// specific sub-capture like `keyword.control`).
@@ -229,24 +213,6 @@ fn bucket_for(name: &str) -> Option<Bucket> {
     None
 }
 
-/// The concrete [`Style`] for a bucket, from the caller's theme.
-fn style_for(bucket: Bucket, styles: &SyntaxStyles) -> Style {
-    match bucket {
-        Bucket::Keyword => styles.keyword,
-        Bucket::String => styles.string,
-        Bucket::Number => styles.number,
-        Bucket::Comment => styles.comment,
-        Bucket::Function => styles.function,
-        Bucket::Type => styles.type_,
-        Bucket::Constant => styles.constant,
-        Bucket::Variable => styles.variable,
-        Bucket::Operator => styles.operator,
-        Bucket::Punctuation => styles.punctuation,
-        Bucket::Attribute => styles.attribute,
-        Bucket::Namespace => styles.namespace,
-    }
-}
-
 /// Builds the flattened per-character [`Style`] overlay for `src` (the
 /// document tree-sitter parsed — rows joined by `'\n'`) from `tree` using
 /// `query`'s highlight captures, painting each captured byte range with its
@@ -266,9 +232,18 @@ pub(crate) fn highlight(
     query: &Query,
     styles: &SyntaxStyles,
 ) -> Vec<Style> {
-    // One Style slot per char, indexed by char position.
+    classify(src, tree, query, |kind| kind.style(styles))
+}
+
+pub(super) fn classify<T: Copy + Default>(
+    src: &str,
+    tree: &Tree,
+    query: &Query,
+    mut emit: impl FnMut(Bucket) -> T,
+) -> Vec<T> {
+    // One slot per char, indexed by char position.
     let char_count = src.chars().count();
-    let mut overlay = vec![Style::new(); char_count];
+    let mut overlay = vec![T::default(); char_count];
     if char_count == 0 {
         return overlay;
     }
@@ -303,7 +278,7 @@ pub(crate) fn highlight(
             let eb = node.end_byte().min(src.len());
             let s = byte_to_char[sb];
             let e = byte_to_char[eb];
-            let st = style_for(bucket, styles);
+            let st = emit(bucket);
             for slot in overlay.iter_mut().take(e).skip(s) {
                 *slot = st;
             }

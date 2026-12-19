@@ -296,6 +296,16 @@ impl Analyzer {
         }
     }
 
+    /// Return one theme-independent syntax category per source character,
+    /// including newlines. Missing grammars produce plain text.
+    #[must_use]
+    pub fn tokens(&self) -> Vec<crate::SyntaxKind> {
+        match (&self.tree, &self.highlights) {
+            (Some(tree), Some(q)) => highlight::classify(&self.src, tree, q, |kind| kind),
+            _ => vec![crate::SyntaxKind::Plain; self.src.chars().count()],
+        }
+    }
+
     /// The symbol [`Outline`] for the current source, from the parse tree's
     /// `tags.scm` definition captures — the **exact**
     /// [`crate::Outline`] shape Tier-0 produces, so it is a drop-in

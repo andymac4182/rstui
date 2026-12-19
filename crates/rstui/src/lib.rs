@@ -48,6 +48,11 @@ pub use table_settings::TableSettings;
 /// Frequently used building blocks. The complete API is also available
 /// through the individual module re-exports.
 pub mod prelude {
+    #[cfg(feature = "code")]
+    pub use crate::code::{
+        CodeBlock, CodeDocument, CodeHit, CopyCode, Language, LexState, LineLexer, SemanticSpan,
+        SyntaxKind, SyntaxStyles, line_tokens,
+    };
     pub use crate::core::{
         Alignment, Buffer, Cell, Color, Constraint, Direction, Event, FocusId, FocusRing, Frame,
         KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Layout, Line, Margin, Modifier, MouseButton,

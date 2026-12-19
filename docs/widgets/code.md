@@ -100,3 +100,27 @@ Next: [Core set](core-set.md) · [Rich rendering](rich-rendering.md) ·
 [Forms & data](forms-and-data.md) ·
 [Navigation & layout](navigation-and-layout.md) ·
 [Overlays & control](overlays-and-control.md)
+
+---
+
+## CodeBlock
+
+![CodeBlock demo](media/code_block_demo.gif)
+
+A read-only source panel with a language and file caption, line numbers, horizontal and vertical scrolling, a focused range and a copy target. Prepare a `CodeDocument` once, then switch syntax colors or add line and character marks independently.
+
+- **Companion types** `CodeDocument`, `SyntaxKind`, `SemanticSpan`, `CodeHit`, `CopyCode`, `LineLexer`, `SyntaxStyles` and `rstui_widgets::TextMarks`
+- **State model** The app keeps the document, annotations and viewport. `hit_test` returns the original source location and `copy_text` borrows exact input text, including CRLF and tabs.
+
+```rust
+CodeDocument::from_file(path, source)
+CodeDocument::new(source).parsed(TsLanguage::Rust)
+doc.embedded(characters, language)
+doc.apply([SemanticSpan::new(characters, SyntaxKind::Type)])
+CodeBlock::new(&doc).file(name).syntax(&palette).scroll(row, column)
+    .focus(lines).marks(&annotations)
+view.hit_test(area, position) -> Option<CodeHit>
+view.copy_text(area, CopyCode::Visible) -> &str
+```
+
+**Demo** `cargo run -p rstui-code --example code_block_demo`

@@ -81,8 +81,10 @@ def prepare(source, folder, repeats):
     modules.append((HERE / "fixtures.rs").read_text())
     if (crates / "rstui-widgets/src/virtual_view.rs").exists():
         extra = (HERE / "extra.rs").read_text()
-        if (crates / "rstui-widgets/src/virtual_table/spans.rs").exists():
-            extra = extra.replace("// EXTRA_TABLE_STATES", (HERE / "sheet_states.rs").read_text())
+        states = [HERE / (path.stem.removesuffix("_demo") + "_states.rs")
+                  for path in sorted(crates.glob("*/examples/*_demo.rs"))]
+        extra = extra.replace("// EXTRA_WIDGET_STATES",
+                              "\n".join(p.read_text() for p in states if p.exists()))
         modules.append(extra)
         runs.append('("additional-states", additional_states as fn()),')
     modules.append((HERE / "prepared.rs").read_text())
@@ -124,7 +126,8 @@ fn main() {
                                 ("src/request_id.rs", "form_inputs"),
                                 ("examples/generated_form_demo.rs", "schema"),
                                 ("examples/document_outline_demo.rs", "outline"),
-                                ("examples/example_tabs_demo.rs", "examples")]:
+                                ("examples/example_tabs_demo.rs", "examples"),
+                                ("../rstui-code/examples/code_block_demo.rs", "code_block")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

@@ -524,17 +524,84 @@ fn keywords_for(lang: Language) -> &'static [&'static str] {
 
 /// Whether `word` is a keyword under `lang` (binary search; the set is
 /// sorted). `Unknown` is exactly the legacy `is_keyword` decision.
-fn is_keyword(word: &str, lang: Language) -> bool {
-    keywords_for(lang).binary_search(&word).is_ok()
+fn is_keyword(word: &[char], lang: Language) -> bool {
+    keywords_for(lang)
+        .binary_search_by(|keyword| keyword.chars().cmp(word.iter().copied()))
+        .is_ok()
 }
 
 // ---------------------------------------------------------------------------
 // The overlay
 // ---------------------------------------------------------------------------
 
+/// A semantic category that remains independent of the active theme.
+/// One slot corresponds to one Unicode scalar in the original source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SyntaxKind {
+    /// Unstyled source.
+    #[default]
+    Plain,
+    /// Language keyword.
+    Keyword,
+    /// String or character literal.
+    String,
+    /// Numeric literal.
+    Number,
+    /// Comment or documentation.
+    Comment,
+    /// Function or method.
+    Function,
+    /// Type or class.
+    Type,
+    /// Named constant or enum variant.
+    Constant,
+    /// Identifier, field or parameter.
+    Variable,
+    /// Operator.
+    Operator,
+    /// Bracket or delimiter.
+    Punctuation,
+    /// Attribute or decorator.
+    Attribute,
+    /// Namespace or module.
+    Namespace,
+}
+
+impl SyntaxKind {
+    /// Look up this category in an active syntax theme.
+    #[must_use]
+    pub fn style(self, styles: &SyntaxStyles) -> Style {
+        match self {
+            Self::Keyword => styles.keyword,
+            Self::String => styles.string,
+            Self::Number => styles.number,
+            Self::Comment => styles.comment,
+            Self::Function => styles.function,
+            Self::Type => styles.type_,
+            Self::Constant => styles.constant,
+            Self::Variable => styles.variable,
+            Self::Operator => styles.operator,
+            Self::Punctuation => styles.punctuation,
+            Self::Attribute => styles.attribute,
+            Self::Namespace => styles.namespace,
+
+            Self::Plain => Style::new(),
+        }
+    }
+}
+
+// The same lexer can emit display patches for editors or compact token
+// categories for read-only views that support changing themes at runtime.
+struct Palette<T> {
+    keyword: T,
+    string: T,
+    number: T,
+    comment: T,
+}
+
 /// Sets the syntax overlay for char positions `start..end` (clamped to the
 /// slice) to `style`. The legacy `diff.rs` `paint`, verbatim.
-fn paint(overlay: &mut [Style], start: usize, end: usize, style: Style) {
+fn paint<T: Copy>(overlay: &mut [T], start: usize, end: usize, style: T) {
     for slot in overlay.iter_mut().take(end).skip(start) {
         *slot = style;
     }
@@ -564,20 +631,106 @@ pub fn line_overlay(
     styles: &SyntaxStyles,
     state_in: LexState,
 ) -> (Vec<Style>, LexState) {
-    if lang == Language::Unknown {
-        // The byte-identical legacy path. `state_in` is deliberately
-        // ignored and no state is ever carried out.
-        return (unknown_overlay(content, styles), LexState::default());
+    lex(
+        content,
+        lang,
+        &Palette {
+            keyword: styles.keyword,
+            string: styles.string,
+            number: styles.number,
+            comment: styles.comment,
+        },
+        state_in,
+    )
+}
+
+/// Classify a source line without tying the result to a theme. Carry the
+/// returned lexer state into the following line of a contiguous document.
+#[must_use]
+pub fn line_tokens(content: &str, lang: Language, state: LexState) -> (Vec<SyntaxKind>, LexState) {
+    lex(content, lang, &TOKENS, state)
+}
+
+const TOKENS: Palette<SyntaxKind> = Palette {
+    keyword: SyntaxKind::Keyword,
+    string: SyntaxKind::String,
+    number: SyntaxKind::Number,
+    comment: SyntaxKind::Comment,
+};
+
+/// Reuse the working buffers for streaming lexical classification.
+/// Carry the returned state between adjacent lines. The token slice
+/// remains valid until the next call.
+#[derive(Debug, Default)]
+pub struct LineLexer {
+    chars: Vec<char>,
+    kinds: Vec<SyntaxKind>,
+}
+
+impl LineLexer {
+    /// Reserve capacity in source characters.
+    #[must_use]
+    pub fn with_capacity(characters: usize) -> Self {
+        Self {
+            chars: Vec::with_capacity(characters),
+            kinds: Vec::with_capacity(characters),
+        }
     }
-    language_overlay(content, lang, styles, state_in)
+    /// Return the classifications and the state for the next line.
+    pub fn tokens(
+        &mut self,
+        line: &str,
+        language: Language,
+        state: LexState,
+    ) -> (&[SyntaxKind], LexState) {
+        self.chars.clear();
+        self.chars.extend(line.chars());
+        self.kinds.clear();
+        self.kinds.resize(self.chars.len(), SyntaxKind::Plain);
+        let next = classify(&self.chars, language, &mut self.kinds, state);
+        (&self.kinds, next)
+    }
+}
+
+pub(crate) fn classify(
+    chars: &[char],
+    lang: Language,
+    out: &mut [SyntaxKind],
+    state: LexState,
+) -> LexState {
+    lex_into(chars, lang, &TOKENS, state, out)
+}
+
+fn lex<T: Copy + Default>(
+    content: &str,
+    lang: Language,
+    styles: &Palette<T>,
+    state: LexState,
+) -> (Vec<T>, LexState) {
+    let chars: Vec<char> = content.chars().collect();
+    let mut overlay = vec![T::default(); chars.len()];
+    let next = lex_into(&chars, lang, styles, state, &mut overlay);
+    (overlay, next)
+}
+
+fn lex_into<T: Copy>(
+    chars: &[char],
+    lang: Language,
+    styles: &Palette<T>,
+    state: LexState,
+    overlay: &mut [T],
+) -> LexState {
+    if lang == Language::Unknown {
+        unknown_overlay(chars, styles, overlay);
+        return LexState::default();
+    }
+    language_overlay(chars, lang, styles, state, overlay)
 }
 
 /// The original `diff.rs` `syntax_overlay`, transcribed verbatim (only the
 /// caller-supplied [`SyntaxStyles`] replaces the inline `DiffTheme` fields).
 /// Single line, no carried state — a diff row is one line.
-fn unknown_overlay(content: &str, styles: &SyntaxStyles) -> Vec<Style> {
-    let chars: Vec<char> = content.chars().collect();
-    let mut overlay = vec![Style::new(); chars.len()];
+fn unknown_overlay<T: Copy>(chars: &[char], styles: &Palette<T>, overlay: &mut [T]) {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -587,7 +740,7 @@ fn unknown_overlay(content: &str, styles: &SyntaxStyles) -> Vec<Style> {
             || (c == '-' && chars.get(i + 1) == Some(&'-'))
             || c == '#'
         {
-            paint(&mut overlay, i, chars.len(), styles.comment);
+            paint(overlay, i, chars.len(), styles.comment);
             break;
         }
 
@@ -601,7 +754,7 @@ fn unknown_overlay(content: &str, styles: &SyntaxStyles) -> Vec<Style> {
                 }
                 j += 1;
             }
-            paint(&mut overlay, i, j, styles.comment);
+            paint(overlay, i, j, styles.comment);
             i = j;
             continue;
         }
@@ -624,7 +777,7 @@ fn unknown_overlay(content: &str, styles: &SyntaxStyles) -> Vec<Style> {
                 j += 1;
             }
             let end = j.min(chars.len());
-            paint(&mut overlay, i, end, styles.string);
+            paint(overlay, i, end, styles.string);
             i = end;
             continue;
         }
@@ -649,7 +802,7 @@ fn unknown_overlay(content: &str, styles: &SyntaxStyles) -> Vec<Style> {
                 }
                 j += 1;
             }
-            paint(&mut overlay, i, j, styles.number);
+            paint(overlay, i, j, styles.number);
             i = j;
             continue;
         }
@@ -662,9 +815,9 @@ fn unknown_overlay(content: &str, styles: &SyntaxStyles) -> Vec<Style> {
             while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
                 j += 1;
             }
-            let word: String = chars[start..j].iter().collect();
-            if is_keyword(&word, Language::Unknown) {
-                paint(&mut overlay, start, j, styles.keyword);
+            let word = &chars[start..j];
+            if is_keyword(word, Language::Unknown) {
+                paint(overlay, start, j, styles.keyword);
             }
             i = j;
             continue;
@@ -672,7 +825,6 @@ fn unknown_overlay(content: &str, styles: &SyntaxStyles) -> Vec<Style> {
 
         i += 1;
     }
-    overlay
 }
 
 /// Per-language lexical config: line-comment leaders, whether `/* */` block
@@ -682,7 +834,7 @@ fn unknown_overlay(content: &str, styles: &SyntaxStyles) -> Vec<Style> {
 struct LangSpec {
     /// Leaders that start a line comment (e.g. `["//"]`, `["#"]`). Each is
     /// 1–2 chars.
-    line_comments: &'static [&'static str],
+    line_comments: &'static [&'static [char]],
     /// `/* … */` block comments apply (carried via [`LexState`]).
     block_comments: bool,
     /// Quote chars that open a string. `'` is included only where it really
@@ -704,7 +856,7 @@ fn spec_for(lang: Language) -> LangSpec {
     match lang {
         Language::Unknown => unreachable!("Unknown uses unknown_overlay"),
         Language::Rust => LangSpec {
-            line_comments: &["//"],
+            line_comments: &[&['/', '/']],
             block_comments: true,
             string_delims: &['"', '\''],
             backtick_raw: false,
@@ -714,7 +866,7 @@ fn spec_for(lang: Language) -> LangSpec {
             has_numbers: true,
         },
         Language::Python => LangSpec {
-            line_comments: &["#"],
+            line_comments: &[&['#']],
             block_comments: false,
             string_delims: &['"', '\''],
             backtick_raw: false,
@@ -724,7 +876,7 @@ fn spec_for(lang: Language) -> LangSpec {
             has_numbers: true,
         },
         Language::Go => LangSpec {
-            line_comments: &["//"],
+            line_comments: &[&['/', '/']],
             block_comments: true,
             string_delims: &['"', '`'],
             backtick_raw: true,
@@ -734,7 +886,7 @@ fn spec_for(lang: Language) -> LangSpec {
             has_numbers: true,
         },
         Language::JavaScript | Language::TypeScript => LangSpec {
-            line_comments: &["//"],
+            line_comments: &[&['/', '/']],
             block_comments: true,
             string_delims: &['"', '\'', '`'],
             backtick_raw: true,
@@ -744,7 +896,7 @@ fn spec_for(lang: Language) -> LangSpec {
             has_numbers: true,
         },
         Language::C => LangSpec {
-            line_comments: &["//"],
+            line_comments: &[&['/', '/']],
             block_comments: true,
             string_delims: &['"', '\''],
             backtick_raw: false,
@@ -754,7 +906,7 @@ fn spec_for(lang: Language) -> LangSpec {
             has_numbers: true,
         },
         Language::Shell => LangSpec {
-            line_comments: &["#"],
+            line_comments: &[&['#']],
             block_comments: false,
             string_delims: &['"', '\''],
             backtick_raw: false,
@@ -786,26 +938,23 @@ fn spec_for(lang: Language) -> LangSpec {
     }
 }
 
-/// Does a line comment start at `chars[i]`? Returns the leader length so the
-/// caller can paint from `i`.
+/// Does a line comment start at the current character?
 fn line_comment_at(chars: &[char], i: usize, spec: &LangSpec) -> bool {
-    spec.line_comments.iter().any(|lead| {
-        let lead: Vec<char> = lead.chars().collect();
-        chars[i..].len() >= lead.len() && chars[i..i + lead.len()] == lead[..]
-    })
+    spec.line_comments
+        .iter()
+        .any(|lead| chars[i..].starts_with(lead))
 }
 
 /// The language-aware scanner. Carries C-family `/* */` block comments and
 /// Python triple-quoted strings across contiguous lines via `state`.
-fn language_overlay(
-    content: &str,
+fn language_overlay<T: Copy>(
+    chars: &[char],
     lang: Language,
-    styles: &SyntaxStyles,
+    styles: &Palette<T>,
     mut state: LexState,
-) -> (Vec<Style>, LexState) {
+    overlay: &mut [T],
+) -> LexState {
     let spec = spec_for(lang);
-    let chars: Vec<char> = content.chars().collect();
-    let mut overlay = vec![Style::new(); chars.len()];
     let mut i = 0;
 
     // --- Continuations from the previous line --------------------------
@@ -822,13 +971,13 @@ fn language_overlay(
             }
             j += 1;
         }
-        paint(&mut overlay, 0, j, styles.comment);
+        paint(overlay, 0, j, styles.comment);
         i = j;
     } else if let Some((delim, kind)) = state.in_string {
         // A multi-line string (Python triple, or — defensively — a carried
         // raw/escapable string) that opened earlier.
-        let j = scan_string_body(&chars, 0, delim, kind);
-        paint(&mut overlay, 0, j.end, styles.string);
+        let j = scan_string_body(chars, 0, delim, kind);
+        paint(overlay, 0, j.end, styles.string);
         if j.closed {
             state.in_string = None;
         }
@@ -841,8 +990,8 @@ fn language_overlay(
         let c = chars[i];
 
         // Line comment to end of line.
-        if line_comment_at(&chars, i, &spec) {
-            paint(&mut overlay, i, chars.len(), styles.comment);
+        if line_comment_at(chars, i, &spec) {
+            paint(overlay, i, chars.len(), styles.comment);
             break;
         }
 
@@ -858,7 +1007,7 @@ fn language_overlay(
                 }
                 j += 1;
             }
-            paint(&mut overlay, i, j, styles.comment);
+            paint(overlay, i, j, styles.comment);
             if !closed {
                 state.in_block_comment = true;
             }
@@ -874,7 +1023,7 @@ fn language_overlay(
         if spec.rust_raw
             && c == 'r'
             && matches!(chars.get(i + 1), Some('"' | '#'))
-            && !prev_is_ident(&chars, i)
+            && !prev_is_ident(chars, i)
         {
             let mut k = i + 1;
             let mut hashes = 0;
@@ -888,23 +1037,23 @@ fn language_overlay(
                     if j >= chars.len() {
                         break;
                     }
-                    if chars[j] == '"' && closing_hashes_match(&chars, j + 1, hashes) {
+                    if chars[j] == '"' && closing_hashes_match(chars, j + 1, hashes) {
                         j += 1 + hashes;
                         break;
                     }
                     j += 1;
                 }
                 let end = j.min(chars.len());
-                paint(&mut overlay, i, end, styles.string);
+                paint(overlay, i, end, styles.string);
                 i = end;
                 continue;
             }
         }
 
         // Python triple-quoted string `"""…"""` / `'''…'''` (multi-line).
-        if spec.python_triple && (c == '"' || c == '\'') && is_triple(&chars, i, c) {
-            let body = scan_string_body(&chars, i + 3, c, StringKind::Triple);
-            paint(&mut overlay, i, body.end, styles.string);
+        if spec.python_triple && (c == '"' || c == '\'') && is_triple(chars, i, c) {
+            let body = scan_string_body(chars, i + 3, c, StringKind::Triple);
+            paint(overlay, i, body.end, styles.string);
             if !body.closed {
                 state.in_string = Some((c, StringKind::Triple));
             }
@@ -919,8 +1068,8 @@ fn language_overlay(
             } else {
                 StringKind::Escapable
             };
-            let body = scan_string_body(&chars, i + 1, c, kind);
-            paint(&mut overlay, i, body.end, styles.string);
+            let body = scan_string_body(chars, i + 1, c, kind);
+            paint(overlay, i, body.end, styles.string);
             // A raw backtick (Go / JS template) may legally span lines.
             if !body.closed && kind == StringKind::Raw {
                 state.in_string = Some((c, kind));
@@ -945,7 +1094,7 @@ fn language_overlay(
                 }
                 j += 1;
             }
-            paint(&mut overlay, i, j, styles.number);
+            paint(overlay, i, j, styles.number);
             i = j;
             continue;
         }
@@ -958,9 +1107,9 @@ fn language_overlay(
                 j += 1;
             }
             if spec.has_keywords {
-                let word: String = chars[start..j].iter().collect();
-                if is_keyword(&word, lang) {
-                    paint(&mut overlay, start, j, styles.keyword);
+                let word = &chars[start..j];
+                if is_keyword(word, lang) {
+                    paint(overlay, start, j, styles.keyword);
                 }
             }
             i = j;
@@ -970,7 +1119,7 @@ fn language_overlay(
         i += 1;
     }
 
-    (overlay, state)
+    state
 }
 
 /// Outcome of scanning a string body that started at `from`.

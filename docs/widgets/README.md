@@ -41,7 +41,7 @@ caller-owned state it projects — this is the part that matters most), the
 |--------|---------|-----------|
 | **Core set** | Block, Paragraph, List, Tabs, Gauge, Scrollbar, Spinner, FpsCounter, Table, Checkbox, Button, Radio, Input, Modal, StatusBar, Toast, Tree, Select | [core-set.md](core-set.md) |
 | **Rich rendering** | Markdown, Link, Mermaid, Structurizr, JsonCanvas, Extmark, DocumentView, DocumentOutline, ExampleTabs | [rich-rendering.md](rich-rendering.md) |
-| **Code** | Editor, Diff, LineNumberGutter | [code.md](code.md) |
+| **Code** | Editor, Diff, LineNumberGutter, CodeBlock | [code.md](code.md) |
 | **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable, FacetMenu, FilterBar, GeneratedForm | [forms-and-data.md](forms-and-data.md) |
 | **Calendar app** | MonthView, WeekView, DayView, AgendaView, YearView, TimePicker, EventCard, EventEditor, DateNavigator | [calendar-app.md](calendar-app.md) |
 | **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination, PageControls | [navigation-and-layout.md](navigation-and-layout.md) |
@@ -73,6 +73,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [Card](navigation-and-layout.md#card) | nav/layout | `card_demo` |
 | [ChannelList](overlays-and-control.md#channellist) | overlays | `channel_list_demo` |
 | [Checkbox](core-set.md#checkbox) | core | `checkbox_demo` |
+| [CodeBlock](code.md#codeblock) | code | `code_block_demo` |
 | [ColumnMenu](forms-and-data.md#columnmenu) | forms/data | `column_menu_demo` |
 | [Combobox](forms-and-data.md#combobox) | forms/data | `combobox_demo` |
 | [CommandPalette](navigation-and-layout.md#commandpalette) | nav/layout | `command_palette_demo` |

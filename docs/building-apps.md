@@ -242,6 +242,40 @@ decoder for structured metadata. Keep the last complete document on
 screen while loading a replacement. Rebuild the index when additional
 input completes a fence or a footnote definition.
 
+## Review source with semantic highlighting
+
+Enable `rstui/code` or use `rstui-code` directly. Run
+`cargo run -p rstui-code --example code_block_demo` for a review pane.
+
+```rust
+use rstui_code::{CodeBlock, CodeDocument, CodeHit, CopyCode, SyntaxKind, SemanticSpan};
+use rstui_core::{Position, Rect};
+
+let mut doc = CodeDocument::from_file("queue.rs", "fn next() {}\r\n");
+doc.apply([SemanticSpan::new(3..7, SyntaxKind::Function)]);
+let area = Rect::new(0, 0, 80, 10);
+let pane = CodeBlock::new(&doc).file("queue.rs").focus(0..1);
+if pane.hit_test(area, Position::new(79, 0)) == Some(CodeHit::Copy) {
+    assert_eq!(pane.copy_text(area, CopyCode::Focus), "fn next() {}\r\n");
+}
+```
+
+`CodeDocument::from_file` runs the lexical scanner at load time. With a
+compiled grammar, `CodeDocument::new(source).parsed(TsLanguage::Rust)`
+runs tree-sitter instead. For embedded languages, call `doc.embedded(range,
+language)` before applying external spans. All source offsets count Unicode
+scalars, including both characters in a CRLF. Lines and columns start at
+zero. Convert byte and UTF-16 offsets from external tools first.
+
+Use `syntax(&palette)`, `focus(rows)` and `marks(&annotations)` for the
+three styling passes. Horizontal and vertical scrolling, changing palettes,
+looking up a pointer target and borrowing text to copy do not parse the source.
+The app chooses the clipboard backend. For streaming lines, use a
+`LineLexer::with_capacity(max_line_characters)` and pass its returned
+`LexState` to the next call. Consume the borrowed token slice before reusing
+the lexer. Owning a document, decoding, parsing and growing storage can
+allocate.
+
 ## Use your own inbox data
 
 ```sh

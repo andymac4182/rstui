@@ -52,7 +52,7 @@ fn additional_states() {
             .offsets(400_000, 35)
             .pinned_rows(1, 1)
     );
-    // EXTRA_TABLE_STATES
+    // EXTRA_WIDGET_STATES
     paint!(rstui_widgets::ColumnMenu::new(&table.columns).window(5, Some(6)));
 
     let mut search = rstui_widgets::ComboState::new(

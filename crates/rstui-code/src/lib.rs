@@ -22,6 +22,7 @@
 //! scroll, the syntax overlay, the selection, the symbol list — is always
 //! caller-owned data the widget only *reads* per cell.
 //!
+//! - [`code_block`]: [`CodeBlock`] displays [`CodeDocument`] with a selectable syntax theme, annotations, focus ranges and copy targets.
 //! - [`editor`]: [`Editor`] — a multi-line text-entry widget, the
 //!   [`Input`](rstui_widgets::Input) dual for documents; a pure projection of
 //!   a borrowed caller-owned [`TextArea`](rstui_core::TextArea) model plus
@@ -77,6 +78,7 @@
 //! ```
 
 pub mod changeset;
+pub mod code_block;
 pub mod diff;
 pub mod diff_syntax_cache;
 pub mod editor;
@@ -86,10 +88,13 @@ pub mod syntax;
 pub mod treesitter;
 
 pub use changeset::{Changeset, DiffFile, FileStatus, HunkRef};
+pub use code_block::{CodeBlock, CodeDocument, CodeHit, CopyCode, SemanticSpan};
 pub use diff::{Diff, DiffCache, DiffLayout, DiffTheme};
 pub use diff_syntax_cache::DiffSyntaxCache;
 pub use editor::Editor;
 pub use line_number_gutter::LineNumberGutter;
 pub use outline::{Outline, Symbol, SymbolKind};
-pub use syntax::{Language, LexState, SyntaxStyles, line_overlay};
+pub use syntax::{
+    Language, LexState, LineLexer, SyntaxKind, SyntaxStyles, line_overlay, line_tokens,
+};
 pub use treesitter::{Analyzer, TsLanguage};
