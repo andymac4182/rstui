@@ -50,6 +50,10 @@ impl FormModel {
             });
             let field = &mut self.state.fields[i];
             if field.active != active {
+                if field.dirty {
+                    self.state.dirty_active =
+                        self.state.dirty_active - usize::from(field.active) + usize::from(active);
+                }
                 field.active = active;
                 field.invalidate();
                 field.touched = false;

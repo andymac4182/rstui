@@ -670,11 +670,13 @@ impl FormModel {
             return false;
         }
         if self.state.submit_error().is_none() {
+            self.state.dirty_active = 0;
             for (meta, item) in self.state.fields.iter_mut().zip(&mut self.items) {
                 if item.included {
                     std::mem::swap(&mut item.spec.initial, &mut item.submitted);
                 }
                 meta.dirty = item.edit.value() != item.spec.initial;
+                self.state.dirty_active += usize::from(meta.active && meta.dirty);
             }
         }
         true

@@ -148,6 +148,8 @@ pub struct FormState {
     submitting: Option<Submission>,
     edited_during_save: bool,
     structure_dirty: bool,
+    // Active fields only. Hidden drafts can reappear when a condition changes.
+    dirty_active: usize,
     submit_error: Option<String>,
 }
 
@@ -248,7 +250,8 @@ impl FormState {
             return false;
         };
         self.invalidate_linked(id);
-        self.fields.remove(i);
+        let removed = self.fields.remove(i);
+        self.dirty_active -= usize::from(removed.active && removed.dirty);
         self.positions.remove(&id);
         self.reindex_range(i..self.fields.len());
         if self.focus == Some(id) {
@@ -450,6 +453,7 @@ impl FormState {
                 if self.focus == Some(field.id) {
                     focus_at = Some(kept);
                 }
+                self.dirty_active -= usize::from(field.active && field.dirty);
                 self.positions.remove(&field.id);
                 false
             }
@@ -476,9 +480,13 @@ impl FormState {
     /// Record a value edit. Pass whether it differs from the saved value.
     /// This invalidates outstanding checks for this field and all reachable dependents.
     pub fn changed(&mut self, id: u64, dirty: bool) -> bool {
-        let Some(f) = self.field_mut(id) else {
+        let Some(i) = self.position(id) else {
             return false;
         };
+        let f = &mut self.fields[i];
+        if f.active {
+            self.dirty_active = self.dirty_active - usize::from(f.dirty) + usize::from(dirty);
+        }
         f.dirty = dirty;
         f.invalidate();
         self.invalidate_linked(id);
@@ -569,7 +577,7 @@ impl FormState {
     /// Whether an active value or the order of the form differs from its saved state.
     #[must_use]
     pub fn dirty(&self) -> bool {
-        self.structure_dirty || self.fields.iter().any(|f| f.active && f.dirty)
+        self.structure_dirty || self.dirty_active != 0
     }
     /// Whether a submission is in flight.
     #[must_use]
@@ -641,6 +649,7 @@ impl FormState {
     /// Establish the current values and structure as the saved baseline.
     pub fn mark_clean(&mut self) {
         self.structure_dirty = false;
+        self.dirty_active = 0;
         self.submit_error = None;
         for f in &mut self.fields {
             f.dirty = false;

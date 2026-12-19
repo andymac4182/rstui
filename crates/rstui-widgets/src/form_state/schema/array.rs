@@ -63,6 +63,8 @@ pub struct FormArray {
     rows: HashMap<u64, Row>,
     order: Vec<u64>,
     selected: usize,
+    order_dirty: bool,
+    dirty_items: usize,
     baseline: Vec<u64>,
     submitted: Vec<u64>,
     saving: Option<Submission>,
@@ -92,6 +94,7 @@ impl FormArray {
             model.push(id, label, fields)?;
         }
         model.baseline.clone_from(&model.order);
+        model.order_dirty = false;
         for row in model.rows.values_mut() {
             row.saved = true
         }
@@ -207,6 +210,7 @@ impl FormArray {
             },
         );
         self.order.insert(index, id);
+        self.order_dirty = true;
         // Both vectors can become the next write buffer after a swap.
         for buf in [&mut self.baseline, &mut self.submitted] {
             buf.reserve(self.order.len().saturating_sub(buf.len()));
@@ -238,6 +242,9 @@ impl FormArray {
                 self.selected = new;
             }
         }
+        // A move can undo a previous move. Only compare the whole
+        // sequence when this item returned to its original position.
+        self.order_dirty = self.baseline.get(new) != Some(&id) || self.order != self.baseline;
         true
     }
     /// Delete an item, selecting its successor or the previous last item.
@@ -248,10 +255,12 @@ impl FormArray {
             return false;
         };
         self.order.remove(i);
+        self.order_dirty = self.order != self.baseline;
         if self.selected > i || self.selected == self.len() {
             self.selected = self.selected.saturating_sub(1);
         }
         let row = self.rows.get_mut(&id).unwrap();
+        self.dirty_items -= usize::from(row.form.state.dirty());
         if row.saved || row.ticket.is_some() {
             row.active = false;
         } else {
@@ -260,9 +269,21 @@ impl FormArray {
         true
     }
 
+    // A key event and a programmatic edit can both hide dirty fields or
+    // restore a saved value. Count the resulting editor once either way.
+    fn change<T>(&mut self, id: u64, apply: impl FnOnce(&mut FormModel) -> T) -> Option<T> {
+        let model = self.edit(id)?;
+        let before = model.state.dirty();
+        let result = apply(model);
+        let after = model.state.dirty();
+        self.dirty_items = self.dirty_items - usize::from(before) + usize::from(after);
+        Some(result)
+    }
+
     /// Edit one field in a live row.
     pub fn set(&mut self, id: u64, field: u64, value: &str) -> bool {
-        self.edit(id).is_some_and(|form| form.set(field, value))
+        self.change(id, |form| form.set(field, value))
+            .unwrap_or(false)
     }
     /// Page Up and Page Down switch rows. Remaining keys go to the
     /// selected form. On [FormAction::Submit] call [Self::begin_submit]
@@ -274,7 +295,7 @@ impl FormArray {
         let next = match key {
             KeyCode::PageUp => self.selected.saturating_sub(1),
             KeyCode::PageDown => (self.selected + 1).min(self.len() - 1),
-            _ => return self.edit(id).unwrap().key(key),
+            _ => return self.change(id, |form| form.key(key)).unwrap(),
         };
         if next == self.selected {
             return FormAction::Ignored;
@@ -312,10 +333,10 @@ impl FormArray {
     pub fn reject(&mut self, id: u64, field: u64, message: &'static str) -> bool {
         self.edit(id).is_some_and(|m| m.reject(field, message)) && self.focus(id, None)
     }
-    /// Compare both active ordering and field edits against the last save.
+    /// Check order and active values against the last save in constant time.
     #[must_use]
     pub fn dirty(&self) -> bool {
-        self.order != self.baseline || self.items().any(|(_, _, form)| form.state().dirty())
+        self.order_dirty || self.dirty_items != 0
     }
     /// Whether a save is awaiting a response.
     #[must_use]
@@ -370,6 +391,7 @@ impl FormArray {
         self.saving = None;
         self.error = result.err();
         let success = self.error.is_none();
+        self.dirty_items = 0;
         self.rows.retain(|_, row| {
             if success {
                 row.saved = row.ticket.is_some();
@@ -385,10 +407,12 @@ impl FormArray {
                     row.form.state.edited_during_save = false;
                 }
             }
+            self.dirty_items += usize::from(row.active && row.form.state.dirty());
             row.active || row.saved
         });
         if success {
             std::mem::swap(&mut self.baseline, &mut self.submitted);
+            self.order_dirty = self.order != self.baseline;
         }
         self.submitted.clear();
         true
@@ -402,6 +426,8 @@ impl FormArray {
         self.saving = None;
         self.error = None;
         self.order.clone_from(&self.baseline);
+        self.order_dirty = false;
+        self.dirty_items = 0;
         self.submitted.clear();
         self.rows.retain(|_, row| {
             if row.saved {

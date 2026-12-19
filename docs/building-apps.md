@@ -1279,7 +1279,10 @@ person can add, move and remove entire groups of fields. Each record has
 a stable ID. Reuse the same local field IDs in each editor. The list can
 also mix schemas. Use `FormArray::from_rows` to load the saved state,
 or `new` for an empty list. Only a window of labels and the current editor
-are rendered.
+are rendered. Both `targets.dirty()` and `FormState::dirty()` run in
+constant time, so status bars can check them on every frame. A hidden
+draft participates again when its controls become visible. Moving,
+inserting and removing records can still shift their display order.
 
 ```rust
 use rstui::prelude::*;

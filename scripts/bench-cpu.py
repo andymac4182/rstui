@@ -144,7 +144,7 @@ def main():
             workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
                          for pattern in ("paragraph", "labels", "wrapped", "log")]
         if args.input:
-            workloads = [("input_cpu", [case]) for case in ("quit", "arrow", "unbound", "sequence", "inactive", "reply", "groups", "submit")]
+            workloads = [("input_cpu", [case]) for case in ("quit", "arrow", "unbound", "sequence", "inactive", "reply", "groups", "edits", "submit")]
         unit = "batch" if args.input else "frame"
         for name, flags in workloads:
             label = " ".join(flags if specialized else [name, *flags[1:]])

@@ -20,6 +20,10 @@ fn array_steady_updates() {
         let pos = i * 89 % 10_000;
         rows.select(pos);
         let chosen = rows.selected().unwrap();
+        rows.set(chosen, 1, "true");
+        assert!(rows.dirty());
+        rows.set(chosen, 1, "false");
+        assert!(!rows.dirty());
         rows.set(chosen, 1, if i % 2 == 0 { "true" } else { "false" });
         rows.move_to(chosen, (pos + 8) % 10_000);
         let view = RepeatableForm::new(&rows);
@@ -29,6 +33,9 @@ fn array_steady_updates() {
         screen.reset();
         view.render(area, &mut screen);
         std::hint::black_box(&screen);
+        assert!(rows.move_to(chosen,pos));
+        rows.set(chosen, 1, "false");
+        assert!(!rows.dirty());
     };
     let start = snapshot();
     for i in 0..100 {

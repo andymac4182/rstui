@@ -56,6 +56,24 @@ fn groups() {
     });
 }
 
+fn edits() {
+    use rstui_widgets::{FieldKind, FieldSpec, FormArray, FormModel};
+    let flag = |id| FieldSpec::new(id, "Flag", FieldKind::Toggle);
+    let mut form = FormModel::new((0..10_000).map(flag)).unwrap();
+    let mut records =
+        FormArray::from_rows((0..10_000).map(|id| (id, "Target", [flag(1)]))).unwrap();
+    measure(|i| {
+        let id = (i as u64 * 379) % 10_000;
+        for (value, expected) in [("true", true), ("false", false)] {
+            assert!(form.set(id, value));
+            assert!(records.set(id, 1, value));
+            assert_eq!(form.state().dirty(), expected);
+            assert_eq!(records.dirty(), expected);
+        }
+        black_box((&form, &records));
+    });
+}
+
 fn submit() {
     use rstui_widgets::{FieldKind, FieldSpec, FormModel};
     let mut form = FormModel::new((0..10_000).map(|id| {
@@ -166,6 +184,9 @@ fn main() {
     if mode == "groups" {
         return groups();
     }
+    if mode == "edits" {
+        return edits();
+    }
     if mode == "submit" {
         return submit();
     }
@@ -220,6 +241,8 @@ fn main() {
             let up = KeyEvent::from_code(KeyCode::Up);
             measure(|i| assert_eq!(maps.dispatch(black_box(&up), i as u64), Dispatch::Fall))
         }
-        _ => panic!("expected quit, arrow, sequence, inactive, unbound, groups, submit or reply"),
+        _ => panic!(
+            "expected quit, arrow, sequence, inactive, unbound, groups, edits, submit or reply"
+        ),
     }
 }

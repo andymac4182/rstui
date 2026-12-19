@@ -253,6 +253,25 @@ Removal compacts the field array once and traverses shared validation
 dependencies once. The [allocation probe](../scripts/components/conditional.rs)
 also checks scattered fields and cyclic dependencies.
 
+#### Checking unsaved edits
+
+The `edits` case in `python3 scripts/bench-cpu.py --input --runs 7` toggles
+a field and restores it in both a 10,000-field form and a 10,000-record
+array. It checks the unsaved state after each change. The updated
+implementation counts active edited fields and records as they change.
+Order comparisons happen during structural changes or a successful save.
+
+Seven alternating M1 Pro runs using the same benchmark body on `fef911e`
+and the incremental version measured median instruction counts of
+2,568,394 and 4,020 per batch, respectively. Both used zero allocations.
+A separate 400×120 release probe selected a record, toggled and restored
+its conditional field, checked the two dirty flags, hit-tested and drew
+the list and editor into a reset buffer. Median mean time across seven
+1,200-draw runs went from 482.7 to 33.8 µs and median p99 from 1,307.3
+to 90.7 µs. This excludes terminal output. The [allocation
+check](../scripts/components/array_steady.rs) adds a move and undo to
+the interaction.
+
 #### Profile construction and preference changes
 
 ```sh

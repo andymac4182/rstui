@@ -277,6 +277,11 @@ fn generated_edits_and_late_replies_follow_a_value_copy_reference() {
             _ => {}
         }
         assert_eq!(form.submitting(), pending.is_some());
+        assert_eq!(form.order_dirty, form.order != form.baseline);
+        assert_eq!(
+            form.dirty_items,
+            form.items().filter(|(_, _, row)| row.state.dirty()).count()
+        );
         assert_eq!(form.dirty(), live != saved, "at edit {id}");
         assert_eq!(form.selected().is_none(), live.is_empty());
         assert!(
@@ -285,4 +290,79 @@ fn generated_edits_and_late_replies_follow_a_value_copy_reference() {
                 .eq(live.iter().copied())
         );
     }
+}
+
+#[test]
+fn keyboard_toggles_hidden_drafts_and_old_save_replies_update_the_count() {
+    let mut a = FormArray::from_rows((0..3).map(|id| {
+        (
+            id,
+            "Target",
+            [
+                FieldSpec::new(1, "Alert", FieldKind::Toggle),
+                FieldSpec::new(2, "Room", FieldKind::Text).when_toggle(1, true),
+            ],
+        )
+    }))
+    .unwrap();
+    // Hidden drafts are retained, but do not mark a pristine row.
+    assert!(a.set(1, 2, "#support"));
+    assert!(!a.dirty());
+    assert!(a.focus(1, Some(1)));
+    a.key(KeyCode::Char(' '));
+    assert!(a.dirty());
+    assert_eq!(a.dirty_items, 1);
+    a.key(KeyCode::Char(' '));
+    assert!(!a.dirty());
+    // The submitted toggle becomes clean even though the editor
+    // changed again before the response arrived.
+    a.key(KeyCode::Char(' '));
+    let saved = a.begin_submit().unwrap();
+    a.set(1, 2, "#other");
+    a.set(2, 1, "true");
+    assert!(a.finish_submit(&saved, Ok(())));
+    assert_eq!(a.dirty_items, 2);
+    a.set(2, 1, "false");
+    a.set(1, 2, "#support");
+    assert!(!a.dirty());
+    // Hiding a dirty value and showing it again must restore its flag.
+    a.set(1, 2, "#draft");
+    a.set(1, 1, "false");
+    assert_eq!(a.item(1).unwrap().state.dirty_active, 1);
+    a.set(1, 1, "true");
+    assert_eq!(a.item(1).unwrap().state.dirty_active, 1);
+    a.reset();
+    assert!(!a.dirty());
+    assert!(a.move_to(1, 0));
+    assert!(a.move_to(1, 1));
+    assert!(!a.dirty());
+    a.push(9, "Temporary", fields("draft")).unwrap();
+    a.set(9, 2, "true");
+    assert!(a.remove(9));
+    assert!(!a.dirty());
+}
+
+#[test]
+fn edits_count_only_live_members_of_reordered_groups() {
+    let mut f = crate::FormState::new();
+    for i in 0..100 {
+        f.append(i % 3, i, "field");
+    }
+    f.mark_clean();
+    for i in 0..100 {
+        f.changed(i, true);
+        f.changed(i, true);
+    }
+    assert_eq!(f.dirty_active, 100);
+    f.move_group(2, 0);
+    assert_eq!(f.remove_group(1), 33);
+    f.remove(2);
+    assert_eq!(f.dirty_active, 66);
+    for i in 0..100 {
+        f.changed(i, false);
+    }
+    assert_eq!(f.dirty_active, 0);
+    assert!(f.dirty());
+    f.reset();
+    assert!(!f.dirty());
 }
