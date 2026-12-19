@@ -45,7 +45,7 @@ const USAGE: &str = "\
 Usage: cargo xtask <TASK>
 
 Tasks:
-  new DIR [tally|inbox|history|traffic]
+  new DIR [tally|settings|inbox|history|traffic]
                Create a standalone app from a tested example in a new
                directory. Defaults to tally. See docs/building-apps.md.
   ci [--full]  Run every project gate (fmt, lint-names, clippy, doc, test)

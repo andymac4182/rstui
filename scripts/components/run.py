@@ -121,7 +121,8 @@ fn main() {
                                 ("examples/sheet_demo.rs", "sheet"),
                                 ("examples/filter_bar_demo.rs", "filters"),
                                 ("examples/tree_table_demo.rs", "tree_rows"),
-                                ("src/request_id.rs", "form_inputs")]:
+                                ("src/request_id.rs", "form_inputs"),
+                                ("examples/generated_form_demo.rs", "schema")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

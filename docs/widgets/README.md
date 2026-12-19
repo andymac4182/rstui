@@ -42,7 +42,7 @@ caller-owned state it projects — this is the part that matters most), the
 | **Core set** | Block, Paragraph, List, Tabs, Gauge, Scrollbar, Spinner, FpsCounter, Table, Checkbox, Button, Radio, Input, Modal, StatusBar, Toast, Tree, Select | [core-set.md](core-set.md) |
 | **Rich rendering** | Markdown, Link, Mermaid, Structurizr, JsonCanvas, Extmark, DocumentView | [rich-rendering.md](rich-rendering.md) |
 | **Code** | Editor, Diff, LineNumberGutter | [code.md](code.md) |
-| **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable, FacetMenu, FilterBar | [forms-and-data.md](forms-and-data.md) |
+| **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable, FacetMenu, FilterBar, GeneratedForm | [forms-and-data.md](forms-and-data.md) |
 | **Calendar app** | MonthView, WeekView, DayView, AgendaView, YearView, TimePicker, EventCard, EventEditor, DateNavigator | [calendar-app.md](calendar-app.md) |
 | **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination, PageControls | [navigation-and-layout.md](navigation-and-layout.md) |
 | **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed | [overlays-and-control.md](overlays-and-control.md) |
@@ -100,6 +100,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [Funnel](charts.md#funnel) | charts | `funnel_demo` |
 | [Gantt](charts.md#gantt) | charts | `gantt_demo` |
 | [Gauge](core-set.md#gauge) | core | `gauge_demo` |
+| [GeneratedForm](forms-and-data.md#generatedform) | forms/data | `generated_form_demo` |
 | [Grid](overlays-and-control.md#grid) | overlays | `grid_demo` |
 | [Heatmap](observability.md#heatmap) | observability | `heatmap_demo` |
 | [HelpOverlay](overlays-and-control.md#helpoverlay) | overlays | `help_overlay_demo` |

@@ -15,6 +15,7 @@
 use crate::Paragraph;
 use crate::request_id::RequestId;
 use rstui_core::{Alignment, Buffer, Color, Modifier, Position, Rect, Style, Widget};
+use std::collections::HashMap;
 use std::{fmt, time::Instant};
 
 /// State of a field. Keep the actual typed value in your model.
@@ -25,11 +26,12 @@ pub struct FieldMeta {
     group: Option<u64>,
     touched: bool,
     dirty: bool,
-    error: Option<String>,
+    error: Option<std::borrow::Cow<'static, str>>,
     validating: Option<RequestId>,
     due: Option<Instant>,
     needs_validation: bool,
     requires_check: bool,
+    queued: bool,
 }
 impl FieldMeta {
     /// Stable field ID independent of its current position.
@@ -83,7 +85,7 @@ impl FieldMeta {
         self.validating = None;
         self.due = None;
         self.needs_validation = false;
-        self.error = result.err();
+        self.error = result.err().map(std::borrow::Cow::Owned);
     }
 }
 
@@ -132,8 +134,9 @@ impl std::error::Error for SubmitBlocked {}
 #[derive(Debug, Default)]
 pub struct FormState {
     fields: Vec<FieldMeta>,
-    links: Vec<(u64, u64)>,
-    affected: Vec<u64>,
+    positions: HashMap<u64, usize>,
+    links: HashMap<u64, Vec<u64>>,
+    affected: Vec<usize>,
     focus: Option<u64>,
     submitting: Option<Submission>,
     edited_during_save: bool,
@@ -153,6 +156,7 @@ impl FormState {
         if self.field(id).is_some() {
             return false;
         }
+        self.positions.insert(id, self.fields.len());
         self.focus.get_or_insert(id);
         self.fields.push(FieldMeta {
             id,
@@ -165,6 +169,7 @@ impl FormState {
             due: None,
             needs_validation: false,
             requires_check: false,
+            queued: false,
         });
         self.was_edited();
         true
@@ -191,10 +196,15 @@ impl FormState {
     /// Look up metadata by stable identity.
     #[must_use]
     pub fn field(&self, id: u64) -> Option<&FieldMeta> {
-        self.fields.iter().find(|f| f.id == id)
+        self.fields.get(*self.positions.get(&id)?)
     }
     fn field_mut(&mut self, id: u64) -> Option<&mut FieldMeta> {
-        self.fields.iter_mut().find(|f| f.id == id)
+        self.fields.get_mut(*self.positions.get(&id)?)
+    }
+    fn reindex(&mut self, from: usize) {
+        for (i, f) in self.fields.iter().enumerate().skip(from) {
+            self.positions.insert(f.id, i);
+        }
     }
     fn was_edited(&mut self) {
         self.edited_during_save |= self.submitting.is_some();
@@ -202,7 +212,7 @@ impl FormState {
     }
     /// Move one field in display order. Links and tickets are preserved.
     pub fn move_to(&mut self, id: u64, position: usize) -> bool {
-        let Some(i) = self.fields.iter().position(|f| f.id == id) else {
+        let Some(i) = self.positions.get(&id).copied() else {
             return false;
         };
         let pos = position.min(self.fields.len() - 1);
@@ -211,16 +221,20 @@ impl FormState {
         }
         let field = self.fields.remove(i);
         self.fields.insert(pos, field);
+        self.reindex(i.min(pos));
         self.was_edited();
         self.structure_dirty = true;
         true
     }
     /// Remove a field, invalidate dependents and drop its links.
     pub fn remove(&mut self, id: u64) -> bool {
-        let Some(i) = self.fields.iter().position(|f| f.id == id) else {
+        let Some(i) = self.positions.get(&id).copied() else {
             return false;
         };
+        self.invalidate_linked(id);
         self.fields.remove(i);
+        self.positions.remove(&id);
+        self.reindex(i);
         if self.focus == Some(id) {
             self.focus = self
                 .fields
@@ -228,8 +242,11 @@ impl FormState {
                 .or_else(|| self.fields.last())
                 .map(FieldMeta::id);
         }
-        self.invalidate_linked(id);
-        self.links.retain(|&(a, b)| a != id && b != id);
+        self.links.remove(&id);
+        self.links.retain(|_, edges| {
+            edges.retain(|&target| target != id);
+            !edges.is_empty()
+        });
         self.structure_dirty = true;
         self.was_edited();
         true
@@ -247,32 +264,46 @@ impl FormState {
     pub fn link(&mut self, input: u64, dependent: u64) -> bool {
         if input == dependent
             || self.field(input).is_none()
-            || self.links.contains(&(input, dependent))
+            || self
+                .links
+                .get(&input)
+                .is_some_and(|v| v.contains(&dependent))
             || !self.require_validation(dependent)
         {
             return false;
         }
-        self.links.push((input, dependent));
+        self.links.entry(input).or_default().push(dependent);
         true
     }
     fn invalidate_linked(&mut self, input: u64) {
-        if self.links.is_empty() {
+        if !self.links.contains_key(&input) {
             return;
         }
+        // Each link is visited at most once. Clear the marks through the
+        // work list to avoid a full schema scan on an unrelated edit.
+        let index = self.positions[&input];
         self.affected.clear();
-        self.affected.push(input);
+        self.affected.push(index);
+        self.fields[index].queued = true;
         let mut next = 0;
         while next < self.affected.len() {
-            let key = self.affected[next];
+            let id = self.fields[self.affected[next]].id;
             next += 1;
-            for &(source, dependent) in &self.links {
-                if source == key && !self.affected.contains(&dependent) {
-                    if let Some(f) = self.fields.iter_mut().find(|f| f.id == dependent) {
-                        f.invalidate();
-                        self.affected.push(dependent);
-                    }
+            let Some(targets) = self.links.get(&id) else {
+                continue;
+            };
+            for target in targets {
+                let i = self.positions[target];
+                let f = &mut self.fields[i];
+                if !f.queued {
+                    f.queued = true;
+                    f.invalidate();
+                    self.affected.push(i);
                 }
             }
+        }
+        for &index in &self.affected {
+            self.fields[index].queued = false;
         }
     }
     /// The currently focused field, if there are any fields.
@@ -295,7 +326,7 @@ impl FormState {
     /// Move focus in display order. Returns false at a boundary so focus
     /// can leave the form.
     pub fn move_focus(&mut self, by: isize) -> bool {
-        let Some(i) = self.fields.iter().position(|f| Some(f.id) == self.focus) else {
+        let Some(i) = self.focus.and_then(|id| self.positions.get(&id).copied()) else {
             return false;
         };
         let Some(next) = i.checked_add_signed(by).and_then(|i| self.fields.get(i)) else {
@@ -327,6 +358,7 @@ impl FormState {
             }
         }
         self.fields[..at + n].rotate_left(n);
+        self.reindex(0);
         self.structure_dirty = true;
         self.was_edited();
         true
@@ -656,3 +688,8 @@ mod tests {
 
 #[cfg(test)]
 mod interactions;
+
+mod schema;
+pub use schema::{
+    FieldKind, FieldPlacement, FieldSpec, FormAction, FormModel, GeneratedForm, SchemaError,
+};

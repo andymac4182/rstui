@@ -63,3 +63,7 @@ required-features = ["sqlite"]
 name = "apps"
 harness = false
 required-features = ["data"]
+
+[[example]]
+name = "settings"
+required-features = ["data"]

@@ -66,6 +66,7 @@
 //! - [`Combobox`] supports search and multiple selection in [`ComboState`].
 //! - [`FormState`] links fields and validates async replies by ticket.
 //!   [`FieldFeedback`] and [`ErrorSummary`] display the results.
+//!   [`GeneratedForm`] displays [`FieldSpec`] definitions from [`FormModel`].
 //! - [`NumberInput`] edits a bounded integer and [`RangeSlider`] shows
 //!   one or more ordered handles.
 //! - [`ResourceStatus`] displays pending work and recovery hints.
@@ -488,7 +489,8 @@ pub use divider::{Divider, DividerOrientation};
 pub use extmark::Extmark;
 pub use form::{Form, FormField};
 pub use form_state::{
-    ErrorSummary, FieldFeedback, FieldMeta, FormState, Submission, SubmitBlocked, Validation,
+    ErrorSummary, FieldFeedback, FieldKind, FieldMeta, FieldPlacement, FieldSpec, FormAction,
+    FormModel, FormState, GeneratedForm, SchemaError, Submission, SubmitBlocked, Validation,
 };
 pub use fps::{FpsCounter, FpsMeter};
 pub use gauge::Gauge;

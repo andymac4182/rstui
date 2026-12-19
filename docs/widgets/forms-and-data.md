@@ -606,3 +606,26 @@ let sorts = FilterBar::sorting(&model.columns, rules.sorts());
 ```
 
 **Demo** `cargo run -p rstui-widgets --example filter_bar_demo`
+
+---
+
+## GeneratedForm
+
+![GeneratedForm demo](media/generated_form_demo.gif)
+
+Generate editable text, masked inputs, choices, bounded integers and checkboxes from a set of field definitions. The form visits visible controls on the current wizard step and keeps the active field on screen.
+
+- **Companion types** `FieldSpec`, `FieldKind`, `FormModel`, `FormAction`, `FieldPlacement`, `SchemaError`.
+- **State model** Keep the model in the reducer. Forward key events to `model.key`, use `focus` to resolve pointer or summary hits, and respond to `FormAction::Submit` with `begin_submit`. See [the runnable wizard](../building-apps.md#generate-a-settings-wizard).
+
+```rust
+let form = FormModel::new([
+    FieldSpec::new(1, "Team", FieldKind::Text).required(),
+    FieldSpec::new(2, "Notify", FieldKind::Toggle).step(1),
+])?;
+let view = GeneratedForm::new(&form).label_width(12).compact(false);
+let field_id = view.hit_test(area, pointer);
+let controls = view.fields(area);
+```
+
+**Demo** `cargo run -p rstui-widgets --example generated_form_demo`

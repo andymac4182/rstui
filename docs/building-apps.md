@@ -25,6 +25,7 @@ Private notes stay in the reading pane and editor.
 | Start here | What it demonstrates |
 |---|---|
 | [Tally](../crates/rstui/examples/tally.rs) | One persisted value, edits during a write, retry and graceful exit |
+| [Settings](../crates/rstui/examples/settings.rs) | A generated wizard with local validation, typed values and JSON saves |
 | [Inbox](../crates/rstui/examples/inbox/main.rs) | Loading, selection by ID, virtual table, search, validation and optimistic writes |
 | [History](../crates/rstui/examples/history/main.rs) | SQLite message storage, background loads, bounded paging, composing and retry |
 | [Traffic](../crates/rstui/examples/traffic/main.rs) | Nested group totals, scrolling and saved table layouts |
@@ -47,6 +48,7 @@ cargo run --release
 | Starter | Example command from the checkout | Included |
 |---|---|---|
 | `tally` (default) | `cargo xtask new ../my-counter` | Smallest app, JSON state and graceful quit |
+| `settings` | `cargo xtask new ../my-preferences settings` | A two-step form with local storage and background saves |
 | `inbox` | `cargo xtask new ../my-inbox inbox` | Load, filter, edit, refresh and use offline cache. Enable `http` or `sqlite` in the new project as needed. |
 | `traffic` | `cargo xtask new ../my-report traffic` | A grouped 10,000-row report with persistent column preferences |
 | `history` | `cargo xtask new ../my-history history` | SQLite storage, stable pagination and composer |
@@ -746,6 +748,39 @@ Scroll with `scroll_by` and resume following with `latest`. For mouse input,
 use `hit_test` against the same rectangle used to render, then handle
 `FeedHit::Older`, `Retry` or `Latest` in the reducer. Capture the application
 key from `get(index)` before scheduling work. The index can change on eviction.
+
+## Generate a settings wizard
+
+```sh
+cargo run --release -p rstui --example settings -- /tmp/rstui-settings.json
+```
+
+Edit the channel, press Tab to change visibility with the arrow keys,
+then Enter for the next step. Enter on the last step saves the settings.
+Shift-Tab moves back, F2 restores the last saved snapshot and Esc exits.
+Unsaved edits require a second Esc to discard.
+
+The [example](../crates/rstui/examples/settings.rs) loads typed JSON data
+into a [generated form](widgets/forms-and-data.md#generatedform) and writes
+validated settings in a background command. The reducer can continue editing
+during a save. A successful response sets the baseline to the submitted
+values and preserves later edits. A failed response leaves the form editable.
+
+Build `FieldSpec` definitions once. Group them by `step`, use `required`
+or `validate` for local checks, and `matches` to compare with another field.
+A remote rule needs `remote()` on the definition and a call to
+`model.schedule(field_id, deadline)` when a check is desired. Start
+requests with `take_due` and deliver responses with `finish_validation`.
+Resolve `FormAction::Blocked(SubmitBlocked::Pending(id))` by scheduling
+a still-needed check. Failed validations focus the relevant field.
+
+Use `integer` and `checked` for typed reads. `value` and `values` provide
+raw strings, including masked content. Masking affects the rendered text
+only. Map the fields that belong in the saved document explicitly.
+The example uses four public settings. Initial construction, larger input
+strings and serialization can allocate. Rendering borrows existing controls
+and feedback. Render `ErrorSummary::new(model.state())` alongside a compact
+form to include validation messages.
 
 ## Schedule dependent field checks
 

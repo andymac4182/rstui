@@ -88,6 +88,7 @@ rstui-widgets,FpsCounter,0
 rstui-widgets,Funnel,0
 rstui-widgets,Gantt,0
 rstui-widgets,Gauge,0
+rstui-widgets,GeneratedForm,0
 rstui-widgets,Grid,0
 rstui-widgets,Heatmap,0
 rstui-widgets,HelpOverlay,0

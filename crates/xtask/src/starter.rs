@@ -7,7 +7,7 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "cargo xtask new DIR [tally|inbox|history|traffic]";
+const USAGE: &str = "cargo xtask new DIR [tally|settings|inbox|history|traffic]";
 
 pub(super) fn run(root: &Path, args: &[String]) -> ExitCode {
     let (target, template) = match args {
@@ -56,6 +56,9 @@ fn dependency_dir(from: &Path, to: &Path) -> PathBuf {
 fn create(root: &Path, dir: &Path, template: &str) -> io::Result<()> {
     let instructions = match template {
         "tally" => "Press + or - to edit the counter. Press q to save and quit.",
+        "settings" => {
+            "Edit the channel and press Enter for the next step. Use Tab and Shift-Tab to change focus. Press Enter to save, F2 to reset or Esc to quit."
+        }
         "inbox" => {
             "Press g to jump to a channel, Space to star it and n to edit a note. Press q to quit.\nUse `cargo run --release --features sqlite -- --sqlite` for a SQLite state file."
         }
@@ -93,7 +96,11 @@ fn create(root: &Path, dir: &Path, template: &str) -> io::Result<()> {
         .ok_or_else(|| invalid("dependency path must be printable UTF-8"))?
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
-    let msrv = env!("CARGO_PKG_RUST_VERSION");
+    let msrv = if template == "history" {
+        "1.89"
+    } else {
+        env!("CARGO_PKG_RUST_VERSION")
+    };
     let mut manifest = format!(
         "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"{msrv}\"\npublish = false\n\n[workspace]\n\n[dependencies]\nrstui = {{ path = \"{path}\""
     );
@@ -104,7 +111,7 @@ fn create(root: &Path, dir: &Path, template: &str) -> io::Result<()> {
     if template != "tally" {
         manifest.push_str("serde = { version = \"1\", features = [\"derive\"] }\n");
     }
-    if matches!(template, "tally" | "traffic") {
+    if matches!(template, "tally" | "settings" | "traffic") {
         manifest.push_str("\n[dev-dependencies]\n");
     }
     manifest.push_str("tempfile = \"3.27\"\n");
@@ -115,8 +122,11 @@ fn create(root: &Path, dir: &Path, template: &str) -> io::Result<()> {
     // checkout file cannot leave a partially generated project.
     let examples = library.join("examples");
     let mut files = Vec::new();
-    if template == "tally" {
-        files.push(("main.rs".into(), fs::read(examples.join("tally.rs"))?));
+    if matches!(template, "tally" | "settings") {
+        files.push((
+            "main.rs".into(),
+            fs::read(examples.join(format!("{template}.rs")))?,
+        ));
     } else {
         for entry in fs::read_dir(examples.join(template))? {
             let entry = entry?;
@@ -160,15 +170,20 @@ mod tests {
         let root = crate::workspace_root();
         let temp = std::env::temp_dir().join(format!("rstui-starters-{}", std::process::id()));
         fs::create_dir(&temp).unwrap();
-        for kind in ["tally", "inbox", "history", "traffic"] {
+        for kind in ["tally", "settings", "inbox", "history", "traffic"] {
             let target = temp.join(kind);
             create(&root, &target, kind).unwrap();
             let manifest = fs::read_to_string(target.join("Cargo.toml")).unwrap();
-            assert!(manifest.contains(env!("CARGO_PKG_RUST_VERSION")));
+            let expected = if kind == "history" {
+                "1.89"
+            } else {
+                env!("CARGO_PKG_RUST_VERSION")
+            };
+            assert!(manifest.contains(&format!("rust-version = \"{expected}\"")));
             assert!(manifest.contains("rstui = { path = "));
             assert!(target.join("src/main.rs").is_file());
             assert!(target.join("README.md").is_file());
-            if kind != "tally" {
+            if !matches!(kind, "tally" | "settings") {
                 assert!(target.join("src/tests.rs").is_file());
             }
         }
