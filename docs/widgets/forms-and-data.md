@@ -650,3 +650,24 @@ pane.key(event)
 ```
 
 **Demo** `cargo run -p rstui-widgets --example resource_view_demo`
+
+---
+
+## SyncStatus
+
+![SyncStatus demo](media/sync_status_demo.gif)
+
+Show pending changes, a save or delivery failure, backoff or a conflict. One row fits a compact summary and complete buttons. Three rows also show a borrowed explanation and give actions their own line. See the [durable queue example](../building-apps.md#inspect-offline-delivery-and-conflicts).
+
+- **Companion types** `SyncPhase` and `SyncAction`. The facade maps `SyncQueue` through `rstui::sync_status`.
+- **State model** The reducer owns requests, discard permits and retry deadlines. Only the confirmation screen recognizes **y**. Enter and key repeats never authorize discarding an edit.
+
+```rust
+SyncStatus::new(phase: SyncPhase, pending: usize)
+.attempts(u32).detail(&str).focus(Option<SyncAction>)
+.styles(normal: Style, accent: Style, button: Style)
+.key(KeyEvent) -> Option<SyncAction>
+.hit_test(Rect, Position) -> Option<SyncAction>
+```
+
+**Demo** `cargo run -p rstui-widgets --example sync_status_demo`

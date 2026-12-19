@@ -77,3 +77,7 @@ required-features = ["data", "keymap"]
 [[example]]
 name = "queries"
 required-features = ["data"]
+
+[[example]]
+name = "sync"
+required-features = ["data"]

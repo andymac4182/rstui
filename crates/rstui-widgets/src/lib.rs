@@ -69,6 +69,7 @@
 //!   [`GeneratedForm`] displays [`FieldSpec`] definitions from [`FormModel`].
 //! - [`NumberInput`] edits a bounded integer and [`RangeSlider`] shows
 //!   one or more ordered handles.
+//! - [`SyncStatus`] shows pending offline edits, backoff and conflict decisions.
 //! - [`ResourceStatus`] displays pending work and recovery hints. [`ResourceView`] keeps stale content visible and exposes retry actions.
 //! - [`ExampleTabs`] selects chapters or files within [`MarkdownExamples`].
 //! - [`DocumentOutline`] follows the active heading and supports jumps by pointer.
@@ -452,6 +453,7 @@ pub mod status_bar;
 pub mod stepper;
 pub mod structurizr;
 pub mod switch;
+pub mod sync_status;
 pub mod table;
 pub mod tabs;
 pub mod time_picker;
@@ -513,6 +515,7 @@ pub use projection_cache::ProjectionCache;
 pub use range_slider::{Crossing, RangeSlider, RangeState, RangeTick};
 pub use resource_status::{ResourcePhase, ResourceStatus};
 pub use resource_view::{ResourceAction, ResourceView};
+pub use sync_status::{SyncAction, SyncPhase, SyncStatus};
 // The Mermaid AST types (`Direction`, `Node`, `Edge`, `EdgeKind`, `Shape`,
 // `MermaidGraph`) are intentionally reached via `mermaid::` rather than
 // re-exported at the crate root: `Direction`/`Node`/`Edge` are generic enough

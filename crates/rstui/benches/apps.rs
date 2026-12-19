@@ -164,6 +164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let dir = tempfile::tempdir()?;
+    sync_checks(dir.path())?;
     traffic_checks(dir.path())?;
     let json = Document::json(JsonFile::new(dir.path().join("prefs.json"), 1));
     let check = |name: &str, storage| {
@@ -519,4 +520,51 @@ fn live_checks() {
         "{ORDERS} orders, {BATCH} transactional edits and 120 matches, {:.2} µs/tick",
         elapsed.as_secs_f64() * 1e6 / TICKS as f64
     );
+}
+
+fn sync_checks(path: &std::path::Path) -> Result<(), DataError> {
+    let file = Document::json(JsonFile::new(path.join("retained.json"), 1));
+    let mut queue = SyncQueue::<u64, u64, &str>::load(&file, 8, Retry::default())?;
+    let now = std::time::Instant::now();
+    queue.enqueue(7, 1).unwrap();
+    let Some(SyncWork::Save(job)) = queue.poll(now) else {
+        unreachable!()
+    };
+    queue.apply::<()>(SyncReply::Saved(job.write()), now)?;
+    let mut terminal = rstui::core::Terminal::new(rstui::core::TestBackend::new(400, 120)).unwrap();
+    let mut attempt = || {
+        let Some(SyncWork::Deliver(job)) = queue.poll(now) else {
+            unreachable!()
+        };
+        let error = SyncFailure::Conflict("The note was edited on another device.");
+        let result = job.finish(Err::<(), _>(error));
+        assert_eq!(
+            queue.apply(SyncReply::Delivered(result), now).unwrap(),
+            SyncOutcome::Failed
+        );
+        let panel = sync_status(&queue, now, queue.failure().unwrap().detail());
+        terminal
+            .draw(|f| {
+                let r = f.area();
+                assert_eq!(
+                    panel.hit_test(r, Position::new(0, 2)),
+                    Some(SyncAction::Retry)
+                );
+                f.render_widget(panel, r);
+            })
+            .unwrap();
+        let permit = queue.request_discard().unwrap();
+        assert!(queue.cancel_discard(permit));
+        assert!(queue.retry());
+    };
+    attempt();
+    measure(
+        "1,000 delivery conflicts, confirmations, retries and full-screen status draws",
+        &mut || {
+            for _ in 0..1000 {
+                attempt();
+            }
+        },
+    );
+    Ok(())
 }

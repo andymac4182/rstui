@@ -45,6 +45,10 @@ mod shortcut_settings;
 #[cfg(all(feature = "data", feature = "keymap"))]
 pub use shortcut_settings::{ShortcutSettings, ShortcutSettingsError};
 #[cfg(feature = "data")]
+mod sync_panel;
+#[cfg(feature = "data")]
+pub use sync_panel::sync_status;
+#[cfg(feature = "data")]
 mod table_settings;
 #[cfg(feature = "data")]
 pub use table_settings::TableSettings;
@@ -68,13 +72,14 @@ pub mod prelude {
     pub use crate::data::HttpClient;
     #[cfg(feature = "data")]
     pub use crate::data::{
-        AppDir, CachePolicy, Change, Collection, ConnectionState, Contact, ContactTicket,
-        DataError, DeliveryReply, DeliveryRequest, Derived, Document, DocumentRevision,
-        DurableOutbox, EditJournal, EnqueueError, Feed, FeedState, Fetch, GroupTotals, JoinByKey,
-        JsonFile, JsonLines, Location, Outbox, Page, PageChange, PageLoader, PageReply, PageShift,
-        PageTarget, Pages, Persisted, PrefetchQueue, Projection, QueryGraph, QueryGraphError,
-        QueryObserver, QueryStep, Reachability, Reply, ResourceCache, RouteStack, SaveReply,
-        SaveStatus, SecondaryIndex, SourceChange, Store, Subscription, Totals, WriteBatch,
+        AppDir, CachePolicy, Change, CheckpointFailure, Collection, ConnectionState, Contact,
+        ContactTicket, DataError, DeliveryReply, DeliveryRequest, Derived, DiscardPermit, Document,
+        DocumentRevision, DurableOutbox, EditJournal, EnqueueError, Feed, FeedState, Fetch,
+        GroupTotals, JoinByKey, JsonFile, JsonLines, Location, Outbox, Page, PageChange,
+        PageLoader, PageReply, PageShift, PageTarget, Pages, Persisted, PrefetchQueue, Projection,
+        QueryGraph, QueryGraphError, QueryObserver, QueryStep, Reachability, Reply, ResourceCache,
+        Retry, RouteStack, SaveReply, SaveStatus, SecondaryIndex, SourceChange, Store,
+        Subscription, SyncFailure, SyncOutcome, SyncQueue, SyncReply, SyncWork, Totals, WriteBatch,
     };
     #[cfg(feature = "sqlite")]
     pub use crate::data::{HistoryCursor, HistoryEntry, SqliteStore};
@@ -98,13 +103,13 @@ pub mod prelude {
         PageControls, PageState, Paragraph, PasteError, Pin, Predicate, RangeSlider, RangeState,
         RangeTick, RenderCache, ResourceAction, ResourcePhase, ResourceStatus, ResourceView, Row,
         RowLink, RowOutline, RowScope, SchemaError, SearchMode, SortDirection, SortKey, Submission,
-        SubmitBlocked, Table, TableControls, TableEditor, TableLayout, TableModel, TablePaste,
-        TableQuery, TableTarget, TableTree, Tabs, TextMark, TextMarks, TreeError, TreeMarker,
-        TreeRows, TreeSource, Validation, VirtualGrid, VirtualList, VirtualMasonry, VirtualTable,
-        WeekView, Wrap, fuzzy_rank,
+        SubmitBlocked, SyncAction, SyncPhase, SyncStatus, Table, TableControls, TableEditor,
+        TableLayout, TableModel, TablePaste, TableQuery, TableTarget, TableTree, Tabs, TextMark,
+        TextMarks, TreeError, TreeMarker, TreeRows, TreeSource, Validation, VirtualGrid,
+        VirtualList, VirtualMasonry, VirtualTable, WeekView, Wrap, fuzzy_rank,
     };
     #[cfg(feature = "data")]
-    pub use crate::{ReadingSession, TableSettings};
+    pub use crate::{ReadingSession, TableSettings, sync_status};
     #[cfg(all(feature = "data", feature = "keymap"))]
     pub use crate::{ShortcutSettings, ShortcutSettingsError};
 }

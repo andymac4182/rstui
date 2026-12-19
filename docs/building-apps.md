@@ -811,6 +811,49 @@ single atomic snapshot of application state and pending changes, embed
 [`Outbox`](../crates/rstui-data/src/outbox.rs) in your document and control
 the checkpoint sequence manually.
 
+### Inspect offline delivery and conflicts
+
+```sh
+cargo run -p rstui --example sync -- ./votes
+```
+
+The [example](../crates/rstui/examples/sync.rs) writes `pending.json` and
+`accepted.json` to that directory. It starts offline. Press **1** through
+**3** to queue votes, **q** to exit, then reopen it. Press **c** to make
+the next delivery report a conflict and **o** to connect to the local
+receiver. **r** retries, **d** asks about discarding the first vote, **n**
+keeps it and **y** confirms. The buttons accept clicks. A replay of the
+same operation and value leaves the peer's total unchanged.
+
+Use [`SyncQueue`](../crates/rstui-data/src/sync_queue.rs) for this policy
+instead of managing `DurableOutbox` jobs directly.
+
+1. Call `load` before rendering. Set service availability, then call
+   `poll(now)` in the reducer on startup, after changes and after replies.
+   It starts at most one job. Dispatch a returned `SyncWork` with
+   `work.command(send, Msg::Reply)`, or run the typed job on your executor.
+2. Apply the resulting `SyncReply` and schedule a timer for `deadline()`
+   when present. Classify delivery failures as `Transient`, `Conflict`
+   or `Rejected`. Only transient failures consume automatic retries.
+3. Build a [`SyncStatus`](widgets/forms-and-data.md#syncstatus) with
+   `sync_status(&queue, now, detail)`. Supply a safe, short explanation.
+   Map an action to `retry()` or `request_discard()`. Pass the returned
+   permit along with the user's decision. A stale permit cannot remove a
+   later operation. Poll after confirming so the decision is saved.
+4. Local write failures pause delivery. Check `checkpoint_failure()`.
+   For `Reload`, preserve the in-memory edits and reconcile the current
+   file separately. For `Retry`, address the error and call `retry()`.
+5. On quit, go offline and keep handling completions until `can_close()`.
+   Pending saved edits can resume after restart. In-flight requests require
+   a bounded timeout. `cancel_delivery()` releases the local attempt.
+   The remote operation can still complete.
+
+The queue persists edits and attempt counts. On restart, backoff timers,
+peer errors and pending confirmations reset. Use receiver-side idempotency
+and application-specific reconciliation. The example uses two single-writer
+JSON files and a simulated conflict. A production receiver owns its durable
+operation IDs, retention policy and concurrency rules.
+
 ## Group and save a table
 
 ```sh

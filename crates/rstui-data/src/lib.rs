@@ -31,6 +31,7 @@ pub mod sqlite;
 pub mod storage;
 pub mod store;
 pub mod subscription;
+pub mod sync_queue;
 
 pub use collection::{
     Change, Collection, EditJournal, GroupTotals, JoinByKey, Projection, SecondaryIndex, Totals,
@@ -63,3 +64,7 @@ pub use sqlite::{HistoryCursor, HistoryEntry, HistoryTail, HistoryWriter, Sqlite
 pub use storage::{DataError, JsonFile};
 pub use store::{Revision, Selector, Store};
 pub use subscription::{Derived, SourceChange, Subscription};
+
+pub use sync_queue::{
+    CheckpointFailure, DiscardPermit, SyncFailure, SyncOutcome, SyncQueue, SyncReply, SyncWork,
+};
