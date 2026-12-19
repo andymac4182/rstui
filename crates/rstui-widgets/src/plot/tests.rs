@@ -547,3 +547,77 @@ fn moving_bucket_boundaries_match_scanning_after_gaps_and_domain_changes() {
         assert_eq!(line.ids(), &expected, "observation {id}");
     }
 }
+
+#[test]
+fn swarms_hit_the_displayed_key_even_after_reordering_and_clipping() {
+    let mut layout = DotLayout::default();
+    for mode in [Dodge::Overlay, Dodge::Horizontal, Dodge::Vertical] {
+        let area = Rect::new(9, 4, 11, 9);
+        let plot = linear().layout(area);
+        layout.prepare(plot, (0..15).map(|i| PlotDot::new(i, 5., 5., 0)), mode);
+        match mode {
+            Dodge::Overlay => {
+                assert_eq!(layout.placed(), 15);
+                assert_eq!(layout.hit_test(plot.position(5., 5.).unwrap()), Some(14));
+            }
+            Dodge::Horizontal => assert_eq!((layout.placed(), layout.crowded()), (11, 4)),
+            Dodge::Vertical => assert_eq!((layout.placed(), layout.crowded()), (9, 6)),
+        }
+        let mut b = Buffer::empty(area);
+        plot.paint(&mut b, layer(PlotMark::Dots(&layout)));
+        for p in area.positions() {
+            assert_eq!(
+                layout.hit_test(p).is_some(),
+                b.get(p).unwrap().symbol == '█'
+            );
+        }
+        let crop = Rect::new(10, 5, 6, 3);
+        b.reset();
+        linear()
+            .layout(crop)
+            .paint(&mut b, layer(PlotMark::Dots(&layout)));
+        assert!(b.cells().iter().all(|c| c.symbol == ' '));
+    }
+    let area = Rect::new(65000, 65000, 36, 18);
+    let plot = linear().layout(area);
+    for r in [0, 1, 2, 5, 18, u16::MAX] {
+        layout.prepare(
+            plot,
+            [
+                PlotDot::new(2, 0., 10., r),
+                PlotDot::new(5, f64::NAN, 0., 1),
+            ],
+            Dodge::Overlay,
+        );
+        assert_eq!(layout.placed(), 1);
+        for p in area.positions() {
+            let d = u32::from(p.x - area.x).pow(2) + 4 * u32::from(p.y - area.y).pow(2);
+            assert_eq!(layout.hit_test(p), (d <= u32::from(r).pow(2)).then_some(2));
+        }
+    }
+}
+
+#[test]
+fn directional_segments_clip_heads_and_preserve_the_tail() {
+    let area = Rect::new(5, 1, 11, 11);
+    let plot = linear().layout(area);
+    let mut b = Buffer::empty(area);
+    let vectors = [
+        PlotVector::new((-10., 2.), (10., 2.)),
+        PlotVector::offset((3., 3.), (0., 6.)),
+        PlotVector::new((8., 6.), (15., 6.)),
+    ];
+    plot.paint(&mut b, layer(PlotMark::Arrows(&vectors)));
+    let glyph = |x, y| b.get(plot.position(x, y).unwrap()).unwrap().symbol;
+    assert_eq!(glyph(0., 2.), '·');
+    assert_eq!(glyph(10., 2.), '→');
+    assert_eq!(glyph(3., 9.), '↑');
+    assert_eq!(glyph(10., 6.), '·');
+    b.reset();
+    plot.paint(
+        &mut b,
+        layer(PlotMark::Ridge(&[(0., 0.), (5., 1.), (10., 0.)], 3., 5.)),
+    );
+    assert_eq!(b.get(plot.position(5., 8.).unwrap()).unwrap().symbol, '░');
+    assert_eq!(b.get(plot.position(5., 2.).unwrap()).unwrap().symbol, ' ');
+}

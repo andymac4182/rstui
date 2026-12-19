@@ -47,7 +47,7 @@ caller-owned state it projects — this is the part that matters most), the
 | **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination, PageControls, RouteOutlet | [navigation-and-layout.md](navigation-and-layout.md) |
 | **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed, ShortcutPreferences | [overlays-and-control.md](overlays-and-control.md) |
 | **Observability** | LineChart, Heatmap, Histogram, StatPanel, FlameGraph, TraceWaterfall, LogStream | [observability.md](observability.md) |
-| **Charts & visualization** | Canvas, ScatterPlot, PieChart, RadarChart, BoxPlot, ViolinChart, Candlestick, Waterfall, Funnel, BulletChart, Treemap, Sankey, Gantt, CalendarHeatmap, StackedBarChart, Plot, PlotLegend | [charts.md](charts.md) |
+| **Charts & visualization** | Canvas, ScatterPlot, PieChart, RadarChart, BoxPlot, ViolinChart, Candlestick, Waterfall, Funnel, BulletChart, Treemap, Sankey, Gantt, CalendarHeatmap, StackedBarChart, Plot, PlotLegend, WaffleChart | [charts.md](charts.md) |
 
 ## Alphabetical index
 
@@ -171,6 +171,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [VirtualList](overlays-and-control.md#virtuallist) | overlays | `virtual_list_demo` |
 | [VirtualMasonry](overlays-and-control.md#virtualmasonry) | overlays | `virtual_masonry_demo` |
 | [VirtualTable](forms-and-data.md#virtualtable) | forms/data | `virtual_table_demo` |
+| [WaffleChart](charts.md#wafflechart) | charts | `waffle_chart_demo` |
 | [Waterfall](charts.md#waterfall) | charts | `waterfall_demo` |
 | [WeekView](calendar-app.md#weekview) | calendar | `week_view_demo` |
 | [WhichKey](overlays-and-control.md#whichkey) | overlays | `which_key_demo` |

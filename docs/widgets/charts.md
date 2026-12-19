@@ -436,3 +436,43 @@ LegendItem::new(id: u64, label: &str, style: Style)
 ```
 
 **Demo** `cargo run -p rstui-widgets --example plot_legend_demo`
+
+---
+
+## WaffleChart
+
+![WaffleChart demo](media/waffle_chart_demo.gif)
+
+Compare shares of a whole on a grid. Fill from the bottom left using cumulative rounding so the tiles account for the full quantity. The default grid fits 100 units and shrinks for narrow panes.
+
+- **Companion types** `Slice` is shared with `PieChart`.
+- **State model** Pass the slice index from `hit_test` back to `selected`. Gaps and unused space return `None`. Use different symbols and a legend for monochrome displays.
+
+```rust
+WaffleChart::new(&[Slice])
+.grid(cols: u16, rows: u16) .gaps(on: bool)
+.symbols(&[char]) .selected(Option<usize>)
+.styles(base: Style, emphasis: Style)
+.hit_test(Rect, Position) -> Option<usize>
+```
+
+**Demo** `cargo run -p rstui-widgets --example waffle_chart_demo`
+
+### Swarm plots and vectors
+
+![Two groups of queue times with coincident observations separated](media/swarm_demo.gif)
+
+Call `DotLayout::prepare(plot.layout(area), points, Dodge::Vertical)` after
+a data, scale or size change. This keeps time on the horizontal axis and
+moves coincident observations up or down. Use `Dodge::Horizontal` for a
+vertical value axis, or `Dodge::Overlay` to draw overlapping bubbles.
+`PlotDot` includes a radius and stable ID. Inspect `crowded()` for points
+that could not fit. `hit_test` returns the visible ID even when dots overlap.
+A prepared layer skips drawing if its bounds or scales no longer match.
+
+Use `PlotMark::Dots(&layout)` in one layer and `PlotMark::Arrows(&vectors)`
+in another. Vectors can be drawn as plain `Segments` too. A clipped endpoint
+loses its arrowhead. For ridgelines, place one `Ridge(points, base, gain)`
+per group. The baseline and scaled heights share the plot's Y axis.
+
+**Demo** `cargo run -p rstui-widgets --example swarm_demo`

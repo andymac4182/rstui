@@ -16,3 +16,21 @@
         ];
         paint!(Plot::new(PlotScale::linear(0.,4095.),PlotScale::linear(0.,100.)).layers(&layers));
     }
+    // Variable radii, overdraw, projected vectors and ridges.
+    {
+        use rstui_widgets::{Dodge, DotLayout, Plot, PlotDot, PlotLayer, PlotMark, PlotScale, PlotVector};
+        use rstui_core::Style;
+        let chart=Plot::new(PlotScale::linear(0.,1023.),PlotScale::linear(0.,255.)).axes(false);
+        let mut cloud=DotLayout::default();
+        cloud.prepare(chart.layout(area),(0..8192).map(|i|{
+            PlotDot::new(i,((i*439)%1024) as f64,((i*57+i/1024*17)%256) as f64,(i%3) as u16)
+        }),Dodge::Overlay);
+        let vectors:Vec<_>=(0..128).map(|i|PlotVector::offset((f64::from(i*8),32.),(6.,22.))).collect();
+        let density:Vec<_>=(0..1024).map(|i|(f64::from(i),(f64::from(i)*0.024).sin()+1.)).collect();
+        let layers=[
+            PlotLayer::new(PlotMark::Ridge(&density,110.,34.),Style::new()),
+            PlotLayer::new(PlotMark::Dots(&cloud),Style::new()),
+            PlotLayer::new(PlotMark::Arrows(&vectors),Style::new()),
+        ];
+        paint!(chart.layers(&layers));
+    }

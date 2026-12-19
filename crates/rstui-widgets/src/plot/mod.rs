@@ -17,18 +17,20 @@
 //! assert_eq!(buf.get(peak).unwrap().symbol, '•');
 //! ```
 
+mod cloud;
 mod cursor;
 mod geometry;
 mod legend;
 mod marks;
 mod scale;
+pub use cloud::{Dodge, DotLayout, PlotDot};
 pub use cursor::{CrosshairStyle, PlotCursor};
 pub use legend::{LegendAction, LegendItem, PlotLegend};
 mod series;
 pub use series::{PlotSample, SampleError, SampledLine, TimeSeries};
 mod transform;
 pub use geometry::PlotArea;
-pub use marks::{BandPoint, PlotLayer, PlotMark};
+pub use marks::{BandPoint, PlotLayer, PlotMark, PlotVector};
 pub use scale::{PlotScale, ScaleKind};
 pub use transform::{AreaMode, AreaStack, StackError, TrendLine};
 

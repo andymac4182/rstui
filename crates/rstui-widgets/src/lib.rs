@@ -193,6 +193,7 @@
 //! - [`candlestick`]: [`Candlestick`]/[`Candle`] — an OHLC financial chart
 //!   with eighth-block sub-cell bodies and a price axis; a pure projection of
 //!   a caller-owned `&[Candle]`.
+//! - [`WaffleChart`] maps shares to a proportional grid of selectable tiles.
 //! - [`waterfall`]: [`Waterfall`]/[`WaterfallStep`]/[`WaterfallKind`]/[`WaterfallDirection`] —
 //!   a financial bridge: signed steps float from the running cumulative with
 //!   absolute totals and connectors; a pure projection of signed steps.
@@ -469,6 +470,7 @@ pub mod treemap;
 pub mod violin_chart;
 pub mod virtual_table;
 pub mod virtual_view;
+pub mod waffle_chart;
 pub mod waterfall;
 pub mod week_view;
 pub mod which_key;
@@ -587,9 +589,9 @@ pub use message_feed::{
 };
 pub use pie_chart::{PieChart, Slice};
 pub use plot::{
-    AreaMode, AreaStack, BandPoint, CrosshairStyle, LegendAction, LegendItem, Plot, PlotArea,
-    PlotCursor, PlotLayer, PlotLegend, PlotMark, PlotSample, PlotScale, PlotTick, SampleError,
-    SampledLine, ScaleKind, StackError, TimeSeries, TrendLine,
+    AreaMode, AreaStack, BandPoint, CrosshairStyle, Dodge, DotLayout, LegendAction, LegendItem,
+    Plot, PlotArea, PlotCursor, PlotDot, PlotLayer, PlotLegend, PlotMark, PlotSample, PlotScale,
+    PlotTick, PlotVector, SampleError, SampledLine, ScaleKind, StackError, TimeSeries, TrendLine,
 };
 pub use radar_chart::{RadarAxis, RadarChart, RadarSeries};
 pub use sankey::{Sankey, SankeyLink, SankeyNode};
@@ -607,6 +609,7 @@ pub use virtual_table::{
     TreeSource, VirtualTable, fuzzy_rank,
 };
 pub use virtual_view::{AxisWindow, LaneLayout, VirtualGrid, VirtualList, VirtualMasonry};
+pub use waffle_chart::WaffleChart;
 pub use waterfall::{Waterfall, WaterfallDirection, WaterfallKind, WaterfallStep};
 // The calendar-app widget family — a later additive export wave (the pattern
 // the observability and business-dashboard clusters use). Every view is a

@@ -20,6 +20,46 @@ impl BandPoint {
     }
 }
 
+/// A data-space segment, with the optional arrow pointing toward `end`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlotVector {
+    /// Tail of the segment.
+    pub start: (f64, f64),
+    /// Head of the segment.
+    pub end: (f64, f64),
+}
+impl PlotVector {
+    /// Create a segment between two data points.
+    #[must_use]
+    pub const fn new(start: (f64, f64), end: (f64, f64)) -> Self {
+        Self { start, end }
+    }
+    /// Create a vector from an origin and a displacement.
+    #[must_use]
+    pub fn offset(origin: (f64, f64), delta: (f64, f64)) -> Self {
+        Self::new(origin, (origin.0 + delta.0, origin.1 + delta.1))
+    }
+    fn head(a: Position, b: Position) -> char {
+        let dx = i32::from(b.x) - i32::from(a.x);
+        let dy = 2 * (i32::from(b.y) - i32::from(a.y));
+        if dx == 0 && dy == 0 {
+            return '•';
+        }
+        if dx.abs() >= 2 * dy.abs() {
+            return if dx > 0 { '→' } else { '←' };
+        }
+        if dy.abs() >= 2 * dx.abs() {
+            return if dy > 0 { '↓' } else { '↑' };
+        }
+        match (dx > 0, dy > 0) {
+            (true, true) => '↘',
+            (true, false) => '↗',
+            (false, true) => '↙',
+            (false, false) => '↖',
+        }
+    }
+}
+
 /// Data geometry for one [`PlotLayer`]. Lines and areas follow slice order.
 /// Non-finite coordinates and invalid log values break the path.
 #[derive(Debug, Clone, Copy)]
@@ -28,6 +68,14 @@ pub enum PlotMark<'a> {
     Line(&'a [(f64, f64)]),
     /// Paint only sample locations.
     Points(&'a [(f64, f64)]),
+    /// Variable-radius or collision-resolved points from the same projection.
+    Dots(&'a super::DotLayout),
+    /// Independent clipped segments, e.g. edges in a graph.
+    Segments(&'a [PlotVector]),
+    /// Segments with directional arrowheads. A clipped head has no arrow.
+    Arrows(&'a [PlotVector]),
+    /// One density ridge. Y is `baseline + gain * observation`.
+    Ridge(&'a [(f64, f64)], f64, f64),
     /// Fill to a data-space baseline. Use a positive baseline on log axes.
     Area(&'a [(f64, f64)], f64),
     /// Fill between interpolated lower and upper bounds at each column.
@@ -64,7 +112,8 @@ impl<'a> PlotLayer<'a> {
             PlotMark::Line(_) | PlotMark::Points(_) => '•',
             PlotMark::RuleX(_) | PlotMark::ErrorBars(_) => '│',
             PlotMark::RuleY(_) => '─',
-            PlotMark::Area(..) | PlotMark::Band(_) => '░',
+            PlotMark::Area(..) | PlotMark::Band(_) | PlotMark::Ridge(..) => '░',
+            PlotMark::Segments(_) | PlotMark::Arrows(_) => '·',
             _ => '█',
         };
         Self {
@@ -114,6 +163,33 @@ impl PlotArea {
                     crate::stamp_label(buf, text, style, p.x, p.y, rect.right());
                 }
             }
+            PlotMark::Dots(layout) => layout.paint(self, buf, symbol, style),
+            PlotMark::Segments(segments) | PlotMark::Arrows(segments) => {
+                let project = |(x, y)| self.x.project(x).zip(self.y.project(y));
+                for line in segments {
+                    let (Some(a), Some(b)) = (project(line.start), project(line.end)) else {
+                        continue;
+                    };
+                    let Some((p, q)) = self.clip(a, b) else {
+                        continue;
+                    };
+                    draw_line(buf, p, q, symbol, style);
+                    if matches!(mark, PlotMark::Arrows(_))
+                        && (0.0..=1.0).contains(&b.0)
+                        && (0.0..=1.0).contains(&b.1)
+                    {
+                        buf.set_cell(q, PlotVector::head(p, q), style);
+                    }
+                }
+            }
+            PlotMark::Ridge(points, base, gain) => self.ribbon(
+                buf,
+                points
+                    .iter()
+                    .map(|&(x, v)| BandPoint::new(x, base, base + gain * v)),
+                symbol,
+                style,
+            ),
             PlotMark::Points(points) => {
                 for &(x, y) in points {
                     if let Some(pos) = self.position(x, y) {
