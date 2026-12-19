@@ -621,3 +621,54 @@ fn directional_segments_clip_heads_and_preserve_the_tail() {
     assert_eq!(b.get(plot.position(5., 8.).unwrap()).unwrap().symbol, '░');
     assert_eq!(b.get(plot.position(5., 2.).unwrap()).unwrap().symbol, ' ');
 }
+
+#[test]
+fn clipped_cloud_only_paints_the_cells_with_owners() {
+    let chart = linear();
+    let rect = Rect::new(4, 11, 130, 65);
+    let axes = chart.layout(rect);
+    for clip in [
+        rect,
+        Rect::new(7, 9, 17, 82),
+        Rect::new(29, 18, 103, 14),
+        Rect::new(74, 11, 1, 24),
+        Rect::new(150, 21, 3, 3),
+    ] {
+        for mode in [Dodge::Overlay, Dodge::Horizontal, Dodge::Vertical] {
+            let mut cloud = DotLayout::default();
+            cloud.prepare(
+                axes,
+                (0..450).map(|i| {
+                    PlotDot::new(
+                        i,
+                        (i * 13 % 163) as f64 / 16.,
+                        (i * 29 % 113) as f64 / 11.,
+                        (i % 4) as u16,
+                    )
+                }),
+                mode,
+            );
+            let mut cell = rstui_core::Cell::new('#');
+            cell.apply_style(
+                Style::new()
+                    .bg(Color::Blue)
+                    .fg(Color::Red)
+                    .add_modifier(Modifier::DIM),
+            );
+            let style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+            let mut buf = Buffer::filled(clip, cell);
+            cloud.paint(axes, &mut buf, '·', style);
+            for y in clip.y..clip.bottom() {
+                for x in clip.x..clip.right() {
+                    let pos = Position::new(x, y);
+                    let mut expected = cell;
+                    if cloud.hit_test(pos).is_some() {
+                        expected.symbol = '·';
+                        expected.apply_style(style);
+                    }
+                    assert_eq!(buf.get(pos), Some(&expected), "{clip:?} at {pos:?}");
+                }
+            }
+        }
+    }
+}

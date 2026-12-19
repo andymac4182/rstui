@@ -178,8 +178,38 @@ impl DotLayout {
         if self.area != Some(plot) {
             return;
         }
-        for &run in &self.runs {
-            buf.paint_region(run, symbol, style);
+        // Runs are already sorted by row and disjoint. Resolve one
+        // clipped slice per row, then patch the covered intervals without
+        // touching the gaps (which may contain earlier plot layers).
+        let clip = plot.rect.intersection(buf.area());
+        if clip.is_empty() {
+            return;
+        }
+        for row in self.runs.chunk_by(|a, b| a.y == b.y) {
+            let y = row[0].y;
+            if y < clip.y {
+                continue;
+            }
+            if y >= clip.bottom() {
+                break;
+            }
+            let left = clip.x.max(row[0].x);
+            let right = clip.right().min(row[row.len() - 1].right());
+            if left >= right {
+                continue;
+            }
+            let cells = buf.row_slice_mut(y, left..right);
+            for run in row {
+                let lo = run.x.max(left);
+                let hi = run.right().min(right);
+                if lo < hi {
+                    rstui_core::Cell::paint_slice(
+                        &mut cells[usize::from(lo - left)..usize::from(hi - left)],
+                        symbol,
+                        style,
+                    );
+                }
+            }
         }
     }
 }

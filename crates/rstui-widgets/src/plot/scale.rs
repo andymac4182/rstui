@@ -96,6 +96,7 @@ impl PlotScale {
     }
 
     // Preserve out-of-bounds endpoints for clipping crossing segments.
+    #[inline]
     pub(super) fn project(self, value: f64) -> Option<f64> {
         if !value.is_finite() {
             return None;

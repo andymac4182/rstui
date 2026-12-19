@@ -107,6 +107,7 @@ impl PlotArea {
         ))
     }
 }
+#[inline]
 pub(super) fn range(a: f64, b: f64, len: u16) -> Option<(u16, u16)> {
     let last = f64::from(len.checked_sub(1)?);
     let lo = a.min(b).max(0.);

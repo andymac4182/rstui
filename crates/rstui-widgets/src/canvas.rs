@@ -143,27 +143,38 @@ impl Shape for CanvasLine {
             painter.ribbon(x1, y1, x2, y2);
             return;
         }
-        let (mut x1, mut y1) = (x1 as i64, y1 as i64);
-        let (x2, y2) = (x2 as i64, y2 as i64);
-        let dx = (x2 - x1).abs();
-        let dy = -(y2 - y1).abs();
-        let sx = if x1 < x2 { 1 } else { -1 };
-        let sy = if y1 < y2 { 1 } else { -1 };
-        let mut err = dx + dy;
-        loop {
-            painter.paint_pixel(x1 as usize, y1 as usize, self.color);
-            if x1 == x2 && y1 == y2 {
-                break;
-            }
-            let e2 = 2 * err;
-            if e2 >= dy {
-                err += dy;
-                x1 += sx;
-            }
-            if e2 <= dx {
-                err += dx;
-                y1 += sy;
-            }
+        if painter.marker == Marker::Braille {
+            painter.braille_line(x1, y1, x2, y2, self.color);
+            return;
+        }
+        raster_line(x1, y1, x2, y2, |x, y| painter.paint_pixel(x, y, self.color));
+    }
+}
+
+/// Walk the exact same pixels for every marker. Integer ties go in the
+/// direction of the second endpoint, including for reversed segments.
+#[inline]
+fn raster_line(x1: usize, y1: usize, x2: usize, y2: usize, mut visit: impl FnMut(usize, usize)) {
+    let (mut x1, mut y1) = (x1 as i64, y1 as i64);
+    let (x2, y2) = (x2 as i64, y2 as i64);
+    let dx = (x2 - x1).abs();
+    let dy = -(y2 - y1).abs();
+    let sx = if x1 < x2 { 1 } else { -1 };
+    let sy = if y1 < y2 { 1 } else { -1 };
+    let mut err = dx + dy;
+    loop {
+        visit(x1 as usize, y1 as usize);
+        if x1 == x2 && y1 == y2 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x1 += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y1 += sy;
         }
     }
 }
@@ -356,8 +367,60 @@ impl Painter<'_> {
         }
     }
 
+    /// Both coordinates are monotone along a line. All the dots for one
+    /// cell arrive together, so we can do one clipped lookup, one ownership
+    /// check and one glyph write per cell. Earlier dots always win the color
+    /// tie, even when the path goes from right to left or from bottom to top.
+    fn braille_line(&mut self, x1: usize, y1: usize, x2: usize, y2: usize, color: Color) {
+        if self.visible.is_empty() {
+            return;
+        }
+        let (mut cx, mut cy) = (x1 / 2, y1 / 4);
+        let mut dots = 0;
+        let mut before = u32::MAX;
+        raster_line(x1, y1, x2, y2, |x, y| {
+            if x / 2 != cx || y / 4 != cy {
+                self.braille_cell(cx, cy, dots, before, color);
+                (cx, cy) = (x / 2, y / 4);
+                dots = 0;
+                before = u32::MAX;
+            }
+            dots |= BRAILLE[y % 4][x % 2];
+            // The sets of dots earlier in screen order are nested.
+            before &= EARLIER[y % 4][x % 2];
+        });
+        self.braille_cell(cx, cy, dots, before, color);
+    }
+
+    #[inline]
+    fn braille_cell(&mut self, x: usize, y: usize, dots: u32, before: u32, color: Color) {
+        let pos = Position::new(self.inner.x + x as u16, self.inner.y + y as u16);
+        let Some(cell) = self.buf.get_mut(pos) else {
+            return;
+        };
+        let index = usize::from(pos.y - self.visible.y) * usize::from(self.visible.width)
+            + usize::from(pos.x - self.visible.x);
+        let touched = &mut self.touched[index / 64];
+        let bit = 1u64 << (index % 64);
+        let old = if *touched & bit == 0 {
+            *touched |= bit;
+            0
+        } else {
+            cell.symbol as u32 - BRAILLE_BASE
+        };
+        if old & before == 0 {
+            cell.apply_style(self.background.fg(color));
+        }
+        cell.symbol = char::from_u32(BRAILLE_BASE + (old | dots)).unwrap_or(' ');
+    }
+
     fn paint_coloured(&mut self, px: usize, py: usize, color: Color) {
         if px >= self.width || py >= self.height {
+            return;
+        }
+        if self.marker == Marker::Braille {
+            let (y, x) = (py % 4, px % 2);
+            self.braille_cell(px / 2, py / 4, BRAILLE[y][x], EARLIER[y][x], color);
             return;
         }
         let (dx, dy) = self.marker.density();
@@ -372,20 +435,6 @@ impl Painter<'_> {
             + usize::from(pos.x - self.visible.x);
         let bit = 1u64 << (index % 64);
         match self.marker {
-            Marker::Braille => {
-                let touched = &mut self.touched[index / 64];
-                let old = if *touched & bit == 0 {
-                    *touched |= bit;
-                    0
-                } else {
-                    cell.symbol as u32 - BRAILLE_BASE
-                };
-                let (y, x) = (py % 4, px % 2);
-                if old & EARLIER[y][x] == 0 {
-                    cell.apply_style(self.background.fg(color));
-                }
-                cell.symbol = char::from_u32(BRAILLE_BASE + (old | BRAILLE[y][x])).unwrap_or(' ');
-            }
             Marker::HalfBlock if py % 2 == 1 => {
                 self.lower[index] = Some(color);
             }
@@ -905,6 +954,76 @@ mod tests {
                     buf
                 };
                 assert_eq!(paint(true), paint(false));
+            }
+        }
+    }
+
+    #[test]
+    fn braille_lines_match_individual_dots_with_overdraw_layers_and_clipping() {
+        for (w, h) in [(1, 1), (2, 9), (13, 3), (64, 8), (41, 17), (91, 47)] {
+            let area = Rect::new(4, 7, w, h);
+            let xmax = usize::from(w) * 2 - 1;
+            let ymax = usize::from(h) * 4 - 1;
+            for clip in [
+                area,
+                Rect::new(5, 10, 51, 14),
+                Rect::new(0, 0, 8, 12),
+                Rect::new(0, 0, 1, 1),
+            ] {
+                for batch in 0..12 {
+                    let draw = |by_line: bool| {
+                        let mut buf = Buffer::filled(clip, rstui_core::Cell::new('.'));
+                        let mut seed = (batch as u64) + 1;
+                        let mut pick = |max: usize| {
+                            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                            (seed >> 32) as usize % (max + 1)
+                        };
+                        Canvas::default()
+                            .marker(Marker::Braille)
+                            .background(
+                                Style::new()
+                                    .bg(Color::Blue)
+                                    .add_modifier(rstui_core::Modifier::BOLD),
+                            )
+                            .x_bounds([0., xmax as f64])
+                            .y_bounds([0., ymax as f64])
+                            .paint(|ctx| {
+                                for n in 0..75 {
+                                    let (x, y) = (pick(xmax), pick(ymax));
+                                    let (x2, y2) = match n % 7 {
+                                        0 => (x, y),
+                                        1 => (x, pick(ymax)),
+                                        2 => (pick(xmax), y),
+                                        _ => (pick(xmax), pick(ymax)),
+                                    };
+                                    let color = Color::Indexed(n % 13);
+                                    if by_line {
+                                        ctx.draw(&CanvasLine {
+                                            x1: x as f64,
+                                            y1: (ymax - y) as f64,
+                                            x2: x2 as f64,
+                                            y2: (ymax - y2) as f64,
+                                            color,
+                                        });
+                                    } else {
+                                        raster_line(x, y, x2, y2, |xx, yy| {
+                                            ctx.painter.paint_pixel(xx, yy, color)
+                                        });
+                                    }
+                                    if n % 27 == 11 {
+                                        ctx.layer();
+                                    }
+                                    ctx.painter.paint_pixel(x, y, Color::Red);
+                                }
+                            })
+                            .render(area, &mut buf);
+                        buf
+                    };
+                    let (expected, actual) = (draw(false), draw(true));
+                    for (i, (a, b)) in expected.cells().iter().zip(actual.cells()).enumerate() {
+                        assert_eq!(a, b, "batch {batch}, {area:?} within {clip:?}, cell {i}");
+                    }
+                }
             }
         }
     }

@@ -413,6 +413,30 @@ surfaces. Building the geometry is an update cost outside this measurement.
 | Hex bins at three-column pitch | 1,592,349 | 632,575 | 60.3% |
 | 10,000-node sunburst | 2,216,961 | 822,296 | 62.9% |
 
+#### Line, point and area coverage
+
+After `514be12` the same M1 Pro ran five trials of 1,000 frames at
+400×120 for each workload. `--strips` includes the radar and cloud cases.
+`--plots` includes the last three cases. Each trial includes clearing
+the buffer. Projection and collision handling for the cloud happen before
+the draw. The cloud case also paints 128 arrows and a 1,024-point ridge.
+
+| Median instructions per frame | Before | After | Reduction |
+|---|---:|---:|---:|
+| Five-axis radar, four rings and two series | 1,491,633 | 859,279 | 42.4% |
+| 8,192 dots with variable radii | 1,861,578 | 1,035,535 | 44.4% |
+| Filled area | 1,433,987 | 1,306,018 | 8.9% |
+| Ribbon | 1,188,426 | 1,062,906 | 10.6% |
+| Combined area, ribbon, line and rules | 3,164,631 | 2,909,155 | 8.1% |
+
+[Braille lines](../crates/rstui-widgets/src/canvas.rs) group consecutive
+dots in a cell while retaining screen-order color priority. A prepared
+[dot layout](../crates/rstui-widgets/src/plot/cloud.rs) clips a single slice
+per visible row and preserves gaps between runs. Ribbons reuse projected
+columns across adjacent segments. The [plot tests](../crates/rstui-widgets/src/plot/tests.rs)
+cross-check cells against hit tests and compare filled bands with a
+per-column reference.
+
 ### Moving service graph
 
 ```sh

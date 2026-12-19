@@ -325,26 +325,30 @@ impl PlotArea {
     ) {
         let r = self.rect;
         let last = f64::from(r.width - 1);
-        let mut previous: Option<BandPoint> = None;
+        let mut previous: Option<(BandPoint, Option<u16>)> = None;
         // Adjacent observations commonly cover the same column. Union
         // overlapping row runs before touching the buffer. Keep disjoint
         // spans separate so an input gap never invents a filled row.
-        let mut pending: Option<Rect> = None;
+        // Relative top and exclusive end fit in u16. Only translate and
+        // clip when a column is complete, keeping duplicate points cheap.
+        let mut pending: Option<(u16, u16, u16)> = None;
+        let mut paint = |(col, top, end): (u16, u16, u16)| {
+            buf.paint_region(Rect::new(r.x + col, r.y + top, 1, end - top), symbol, style);
+        };
         let mut fill = |col: u16, low: f64, high: f64| {
             let Some((top, bottom)) = range(1. - low, 1. - high, r.height) else {
                 return;
             };
-            let run = Rect::new(r.x + col, r.y + top, 1, bottom - top + 1);
-            if let Some(last) = pending.as_mut() {
-                if last.x == run.x && last.y <= run.bottom() && run.y <= last.bottom() {
-                    let end = last.bottom().max(run.bottom());
-                    last.y = last.y.min(run.y);
-                    last.height = end - last.y;
+            let end = bottom + 1;
+            if let Some((x, a, b)) = pending.as_mut() {
+                if *x == col && *a <= end && top <= *b {
+                    *a = (*a).min(top);
+                    *b = (*b).max(end);
                     return;
                 }
-                buf.paint_region(*last, symbol, style);
+                paint((*x, *a, *b));
             }
-            pending = Some(run);
+            pending = Some((col, top, end));
         };
         for p in points {
             let (Some(x), Some(low), Some(high)) = (
@@ -356,13 +360,21 @@ impl PlotArea {
                 continue;
             };
             let b = BandPoint::new(x, low, high);
-            let Some(a) = previous.replace(b) else {
-                if (0.0..=1.0).contains(&x) {
-                    fill((x * last).round() as u16, low, high);
+            // Dense streams have several samples per column. A visible
+            // endpoint is both the end of this segment and the beginning
+            // of the next one. Round it once, before clipping any crossing.
+            let column = (0.0..=1.0).contains(&x).then(|| (x * last).round() as u16);
+            let Some((a, start)) = previous.replace((b, column)) else {
+                if let Some(col) = column {
+                    fill(col, low, high);
                 }
                 continue;
             };
-            let Some((left, right)) = range(a.x, b.x, r.width) else {
+            let (left, right) = if let (Some(p), Some(q)) = (start, column) {
+                (p.min(q), p.max(q))
+            } else if let Some(range) = range(a.x, b.x, r.width) {
+                range
+            } else {
                 continue;
             };
             let dx = b.x - a.x;
@@ -396,12 +408,12 @@ impl PlotArea {
                 );
             }
             // A sub-cell peak may sit between column centers.
-            if (0.0..=1.0).contains(&x) {
-                fill((x * last).round() as u16, low, high);
+            if let Some(col) = column {
+                fill(col, low, high);
             }
         }
         if let Some(run) = pending {
-            buf.paint_region(run, symbol, style);
+            paint(run);
         }
     }
 }

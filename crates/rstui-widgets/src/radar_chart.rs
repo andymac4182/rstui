@@ -258,10 +258,18 @@ impl Widget for RadarChart<'_> {
         // The unit angle of axis `i`, clockwise from straight up. Returned as a
         // `(dx, dy)` direction in data space where +y is up (canvas convention).
         let tau = std::f64::consts::TAU;
-        let dir = |i: usize| -> (f64, f64) {
+        let direction = |i: usize| -> (f64, f64) {
             let a = (i as f64) * tau / (n as f64);
             (a.sin(), a.cos())
         };
+
+        // Spokes, rings, labels and each series use the same directions.
+        // Reuse them for common sizes without bounding the number of axes.
+        let mut axes_xy = [(0., 0.); 32];
+        for (i, xy) in axes_xy.iter_mut().take(n).enumerate() {
+            *xy = direction(i);
+        }
+        let dir = |i| axes_xy.get(i).copied().unwrap_or_else(|| direction(i));
 
         // The plot works in a centred unit square `[-1, 1]²`; the canvas
         // y-bounds are pre-divided by CELL_ASPECT so the rings read round on a
