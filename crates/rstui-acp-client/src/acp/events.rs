@@ -13,6 +13,28 @@ pub enum AcpEvent {
     /// A session was created (`session/new`) — its id, so the client can
     /// remember it for `/resume`.
     SessionStarted(String),
+    /// Server-side sessions available in the active directory.
+    RemoteSessions(Vec<RemoteSession>),
+    /// Text for an ACP v2 message. A final snapshot can replace prior deltas.
+    Fragment {
+        /// Opaque message identity scoped to this turn.
+        id: Arc<str>,
+        /// A snapshot or a text chunk.
+        text: String,
+        /// Render as reasoning when true.
+        thought: bool,
+        /// Replace prior content for this message instead of appending.
+        replace: bool,
+    },
+    /// A session-scoped form or URL requested by the agent.
+    Elicitation {
+        /// Local ticket for this request.
+        id: u64,
+        /// The agent's explanation.
+        message: String,
+        /// Validated URL or form descriptor.
+        prompt: Elicitation,
+    },
     /// A completed session/load. No partial replay is exposed on error.
     SessionRestored {
         /// The session all subsequent commands will target.
@@ -82,6 +104,8 @@ pub enum AcpEvent {
         /// Total context-window size in tokens (`0` if unknown).
         size: u64,
     },
+    /// The agent reset its usage data.
+    UsageCleared,
     /// The current turn finished; carries the ACP stop reason, debug-rendered.
     TurnEnded(String),
     /// The agent wants authorization. Single-flight: the driver waits for the
@@ -180,6 +204,10 @@ pub enum ToolStatus {
     InProgress,
     /// Finished successfully.
     Completed,
+    /// Waiting for an external action.
+    Paused,
+    /// Cancelled by the agent or client.
+    Cancelled,
     /// Failed with an error.
     Failed,
 }
@@ -192,6 +220,8 @@ impl ToolStatus {
             "in_progress" => Self::InProgress,
             "completed" => Self::Completed,
             "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            "paused" => Self::Paused,
             _ => Self::Pending,
         }
     }
@@ -253,6 +283,8 @@ pub enum TodoStatus {
     Pending,
     /// Currently being worked on.
     InProgress,
+    /// Removed from the active plan.
+    Cancelled,
     /// Finished.
     Completed,
 }
@@ -264,6 +296,7 @@ impl TodoStatus {
         match s {
             "in_progress" => Self::InProgress,
             "completed" => Self::Completed,
+            "cancelled" => Self::Cancelled,
             _ => Self::Pending,
         }
     }
@@ -369,6 +402,15 @@ pub enum DriverCmd {
     SetMode(String),
     /// Resume a prior session (`session/load`) by its id.
     LoadSession(String),
+    /// Ask a v2 agent for its recent sessions.
+    ListSessions,
+    /// Respond to a specific `elicitation/create`.
+    Review {
+        /// Local ticket from [`AcpEvent::Elicitation`].
+        id: u64,
+        /// The user's decision.
+        choice: Review,
+    },
     /// Authenticate with the chosen auth method id (ACP `authenticate`),
     /// then the driver retries `session/new`.
     Authenticate(String),
@@ -413,5 +455,64 @@ impl DriverHandle {
     /// through [`AcpEvent::Disconnected`]).
     pub fn send(&self, cmd: DriverCmd) {
         let _ = self.cmd_tx.send(cmd);
+    }
+}
+
+/// Human-readable data from the agent's session list. Kept in memory.
+#[derive(Debug, Clone)]
+pub struct RemoteSession {
+    /// Opaque thread ID understood by this agent.
+    pub id: String,
+    /// Optional display name supplied by the agent.
+    pub title: Option<String>,
+}
+
+/// A session-scoped ACP v2 interaction. The caller decides whether to
+/// present the link or build a [`rstui::JsonForm`] from the schema.
+#[derive(Clone)]
+pub enum Elicitation {
+    /// JSON Schema with property definitions.
+    Form(serde_json::Value),
+    /// A link for an out-of-band interaction. No navigation is automatic.
+    Url {
+        /// Verified HTTPS origin shown before consenting.
+        origin: String,
+        /// Target for the user to open on approval.
+        url: String,
+    },
+}
+
+impl std::fmt::Debug for Elicitation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Form(_) => "Form",
+            Self::Url { .. } => "Url",
+        })
+    }
+}
+
+/// Answer to one specific elicitation. The driver matches the live ID.
+#[derive(Clone)]
+pub enum Review {
+    /// Validated answers to a form.
+    Answers(serde_json::Value),
+    /// The user agrees to open a URL. No claim about external completion.
+    AcceptUrl,
+    /// User declined to answer.
+    Decline,
+    /// Dismiss, for example because the originating turn stopped.
+    Cancel,
+    /// An unsupported schema or malformed URL.
+    Invalid,
+}
+impl std::fmt::Debug for Review {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Answers(_) => "Answers",
+            Self::AcceptUrl => "AcceptUrl",
+            Self::Decline => "Decline",
+            Self::Cancel => "Cancel",
+            Self::Invalid => "Invalid",
+        })
     }
 }

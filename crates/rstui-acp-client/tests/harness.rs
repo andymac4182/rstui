@@ -3034,3 +3034,120 @@ fn old_connection_events_cannot_answer_or_disconnect_a_replacement() {
     h.message(Msg::Acp(AcpEvent::PermissionsCleared));
     assert!(h.app().pending_permission().is_none());
 }
+
+#[test]
+fn preview_form_reviews_answers_before_submission_and_keeps_draft_untouched() {
+    use rstui_acp_client::acp::Elicitation;
+    let mut h = chatting(400, 120);
+    typ(&mut h, "draft");
+    key(&mut h, KeyCode::F(1));
+    let prompt = AcpEvent::Elicitation {
+        id: 8,
+        message: "Which build tag?".into(),
+        prompt: Elicitation::Form(serde_json::json!({
+            "type":"object", "properties":{"tag":{"type":"string","minLength":2}},"required":["tag"]
+        })),
+    };
+    h.message(Msg::Acp(prompt.clone()));
+    assert!(h.snapshot().contains("Which build tag?"));
+    h.message(Msg::Paste("paste unseen".into()));
+    key(&mut h, KeyCode::Enter);
+    assert!(h.snapshot().contains("Enter review"));
+    typ(&mut h, "v1");
+    key(&mut h, KeyCode::Enter);
+    assert!(h.snapshot().contains("Y send answers"));
+    typ(&mut h, "n2");
+    key(&mut h, KeyCode::Enter);
+    assert!(h.snapshot().contains("v12"));
+    typ(&mut h, "y");
+    assert!(!h.snapshot().contains("Which build tag?"));
+    assert!(h.app().help_visible());
+    assert_eq!(composer_text(&h), "draft");
+    assert!(h.app().transcript().iter().all(|e| !e.text.contains("v12")));
+    h.message(Msg::Acp(prompt));
+    ctrl_key(&mut h, 'd');
+    assert!(!h.snapshot().contains("Which build tag?"));
+    assert_eq!(composer_text(&h), "draft");
+}
+
+#[test]
+fn preview_url_needs_consent_and_is_dismissed_on_withdrawal() {
+    use rstui_acp_client::acp::Elicitation;
+    let mut h = chatting(100, 24);
+    let prompt = AcpEvent::Elicitation {
+        id: 9,
+        message: "Authorize access".into(),
+        prompt: Elicitation::Url {
+            origin: "https://example.invalid".into(),
+            url: "https://example.invalid/connection".into(),
+        },
+    };
+    h.message(Msg::Acp(prompt.clone()));
+    key(&mut h, KeyCode::Enter);
+    let s = h.snapshot();
+    assert!(s.contains("https://example.invalid") && !s.contains("/connection"));
+    h.message(Msg::Resize(Size::new(50, 10)));
+    typ(&mut h, "y");
+    h.message(Msg::Resize(Size::new(100, 24)));
+    assert!(!h.snapshot().contains("/connection"));
+    typ(&mut h, "y");
+    assert!(h.snapshot().contains("https://example.invalid/connection"));
+    h.message(Msg::Acp(AcpEvent::PermissionsCleared));
+    assert!(!h.snapshot().contains("Authorize access"));
+    h.message(Msg::Acp(prompt));
+    key(&mut h, KeyCode::Esc);
+    assert!(!h.snapshot().contains("Authorize access"));
+    assert!(composer_text(&h).is_empty());
+}
+
+#[test]
+fn preview_snapshots_replace_interleaved_fragments_by_identity() {
+    let mut h = chatting(100, 24);
+    let part = |id: &str, text: &str, replace: bool| {
+        Msg::Acp(AcpEvent::Fragment {
+            id: id.into(),
+            text: text.into(),
+            thought: id == "b",
+            replace,
+        })
+    };
+    h.message(part("a", "draft", false));
+    h.message(part("b", "thinking", false));
+    h.message(part("a", "final ", true));
+    h.message(part("a", "answer", false));
+    let entries = h.app().transcript();
+    assert_eq!(entries[entries.len() - 2].text, "final answer");
+    assert_eq!(entries.last().unwrap().text, "thinking");
+    h.message(Msg::Acp(AcpEvent::TurnEnded("idle".into())));
+    h.message(part("a", "new turn", false));
+    assert_eq!(h.app().transcript().last().unwrap().text, "new turn");
+    assert!(h.snapshot().contains("final answer"));
+}
+
+#[test]
+fn preview_picker_deduplicates_sessions_and_preserves_selected_id_on_refresh() {
+    use rstui_acp_client::acp::RemoteSession;
+    let mut h = chatting(100, 24);
+    let list = |ids: &[&str]| {
+        Msg::Acp(AcpEvent::RemoteSessions(
+            ids.iter()
+                .map(|id| RemoteSession {
+                    id: (*id).into(),
+                    title: Some(format!("Remote {id}")),
+                })
+                .collect(),
+        ))
+    };
+    h.message(Msg::Acp(AcpEvent::SessionStarted("local".into())));
+    h.message(list(&["local", "earlier"]));
+    typ(&mut h, "/resume");
+    key(&mut h, KeyCode::Enter);
+    assert_eq!(h.app().resume_sessions().len(), 2);
+    key(&mut h, KeyCode::Down);
+    h.message(list(&["other", "earlier", "local"]));
+    assert_eq!(
+        h.app().resume_sessions()[h.app().resume_sel()].id,
+        "earlier"
+    );
+    assert!(h.snapshot().contains("Remote earlier"));
+}

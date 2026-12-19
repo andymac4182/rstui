@@ -2,8 +2,10 @@
 //! `view`. No terminal, no tokio — every screen is reachable from a `Harness`
 //! test (ADR 0011's determinism mandate: the reducer never `await`s).
 
-use std::collections::BTreeMap;
+pub(crate) mod review;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use rstui_core::{
     Event, KeyCode, KeyEvent, KeyModifiers, Line, MouseButton, MouseEventKind, Position, Rect,
@@ -17,7 +19,7 @@ use crate::Config;
 use crate::acp::{
     AcpEvent, AuthOption, DriverCmd, DriverHandle, ModeOption, ModelOption, PermissionChoice,
     PermissionOption, TodoEntry, TodoStatus, ToolCallInfo, ToolKind, ToolStatus, WireDir,
-    spawn_driver,
+    spawn_with_protocol,
 };
 use crate::history::InputHistory;
 use crate::plugin::{FooterSegment, HostEvent, PluginAction, PluginEvent, PluginHost};
@@ -860,6 +862,10 @@ pub struct ChatApp {
     /// Persisted index of sessions this client started (`/resume`), and the
     /// picker overlay state.
     sessions: SessionStore,
+    resumable: Vec<SessionRef>,
+    remote_sessions: Vec<crate::acp::RemoteSession>,
+    fragments: HashMap<Arc<str>, usize>,
+    review: Option<review::Dialog>,
     resume_picker_open: bool,
     resume_sel: usize,
     /// Agent auth methods (ACP `authenticate`) + sign-in picker state. The
@@ -972,6 +978,10 @@ impl ChatApp {
             mode_picker_open: false,
             mode_sel: 0,
             sessions: SessionStore::load(),
+            resumable: Vec::new(),
+            remote_sessions: Vec::new(),
+            fragments: HashMap::new(),
+            review: None,
             resume_picker_open: false,
             resume_sel: 0,
             auth_methods: Vec::new(),
@@ -1313,13 +1323,38 @@ impl ChatApp {
     pub fn mode_sel(&self) -> usize {
         self.mode_sel
     }
-    /// The resumable sessions this client has started, newest first.
+    /// Sessions available to this agent in the current directory. Local
+    /// entries come first, followed by additional ACP v2 remote sessions.
     #[must_use]
-    pub fn resume_sessions(&self) -> Vec<SessionRef> {
+    pub fn resume_sessions(&self) -> &[SessionRef] {
+        &self.resumable
+    }
+    pub(crate) fn resume_title(&self, id: &str) -> Option<&str> {
+        self.remote_sessions
+            .iter()
+            .find(|s| s.id == id)?
+            .title
+            .as_deref()
+    }
+    fn refresh_sessions(&mut self) {
+        let selected = self.resumable.get(self.resume_sel).map(|s| &s.id);
         let cwd = self.cwd.to_string_lossy();
         let mut sessions = self.sessions.newest_first();
         sessions.retain(|s| s.agent == self.agent_label && s.cwd == cwd);
-        sessions
+        for remote in &self.remote_sessions {
+            if !sessions.iter().any(|s| s.id == remote.id) {
+                sessions.push(SessionRef {
+                    id: remote.id.clone(),
+                    agent: self.agent_label.clone(),
+                    cwd: cwd.to_string(),
+                    when: 0,
+                });
+            }
+        }
+        self.resume_sel = selected
+            .and_then(|id| sessions.iter().position(|s| &s.id == id))
+            .unwrap_or_default();
+        self.resumable = sessions;
     }
     /// Whether the `/resume` picker overlay is open.
     #[must_use]
@@ -1441,7 +1476,11 @@ impl ChatApp {
     /// `true` while there is unfinished todo work.
     #[must_use]
     pub fn has_open_todos(&self) -> bool {
-        !self.todos.is_empty() && self.todos.iter().any(|t| t.status != TodoStatus::Completed)
+        !self.todos.is_empty()
+            && self
+                .todos
+                .iter()
+                .any(|t| matches!(t.status, TodoStatus::InProgress | TodoStatus::Pending))
     }
     /// `true` when a plugin contributes sidebar content (panel/status keys),
     /// so the sidebar is worth showing even before any todos exist.
@@ -1568,7 +1607,7 @@ impl ChatApp {
             self.screen,
             &self.agent_label,
             self.streaming,
-            self.pending_permission.is_some(),
+            self.pending_permission.is_some() || self.review.is_some(),
         );
         if title != self.last_title {
             crate::title::set(&title);
@@ -1751,7 +1790,15 @@ impl ChatApp {
             }
         }
         self.transcript.drain(0..drop);
-        if self.transcript.first().map(|e| e.text.as_str()) != Some(SENTINEL) {
+        let insert = self.transcript.first().map(|e| e.text.as_str()) != Some(SENTINEL);
+        self.fragments.retain(|_, index| {
+            if *index < drop {
+                return false;
+            }
+            *index = *index - drop + usize::from(insert);
+            true
+        });
+        if insert {
             self.transcript.insert(
                 0,
                 Entry {
@@ -1791,10 +1838,15 @@ impl ChatApp {
         self.follow = true;
         self.scroll = 0;
         self.reset_session_state();
-        self.agent_label = command.clone();
+        self.agent_label = match self.config.protocol {
+            crate::acp::Protocol::V1 => command.clone(),
+            crate::acp::Protocol::V2Preview => format!("[ACP v2] {command}"),
+        };
+        self.remote_sessions.clear();
+        self.refresh_sessions();
         self.screen = Screen::Connecting;
         self.status_line = format!("connecting: {command}");
-        let handle = spawn_driver(command.clone(), self.cwd.clone());
+        let handle = spawn_with_protocol(command.clone(), self.cwd.clone(), self.config.protocol);
         self.driver = Some(handle.clone());
         if let Some(host) = &self.plugins {
             host.broadcast(&HostEvent::SessionStart { agent: command });
@@ -1873,6 +1925,7 @@ impl ChatApp {
             }
             "clear" => {
                 self.transcript.clear();
+                self.fragments.clear();
                 self.rich_docs.clear();
                 self.scroll = 0;
                 self.follow = true;
@@ -1957,6 +2010,11 @@ impl ChatApp {
                 Cmd::none()
             }
             "resume" => {
+                if self.config.protocol == crate::acp::Protocol::V2Preview {
+                    if let Some(driver) = &self.driver {
+                        driver.send(DriverCmd::ListSessions);
+                    }
+                }
                 if self.resume_sessions().is_empty() {
                     self.push_system("no saved sessions yet (a session is saved once it starts)");
                 } else {
@@ -2681,6 +2739,16 @@ impl ChatApp {
 
     /// Routes a key by the active overlay/screen. Returns the follow-up `Cmd`.
     fn on_key(&mut self, key: KeyEvent) -> Cmd<Msg> {
+        if self.review.is_some() || self.pending_permission.is_some() {
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+                return self.begin_quit();
+            }
+            return if self.review.is_some() {
+                self.review_key(key)
+            } else {
+                self.permission_key(key)
+            };
+        }
         // F2 pins/unpins the ACP wire console on any screen (the global
         // debug shortcut). It auto-shows while connecting regardless; pin
         // to keep watching after the session is ready, unpin to dismiss.
@@ -2756,9 +2824,6 @@ impl ChatApp {
         }
         if self.modal.is_some() {
             return self.modal_key(key);
-        }
-        if self.pending_permission.is_some() {
-            return self.permission_key(key);
         }
         if self.ask.is_some() {
             return self.ask_key(key);
@@ -3723,6 +3788,11 @@ impl App for ChatApp {
                 Cmd::none()
             }
             Msg::Key(key) => self.on_key(key),
+            Msg::Paste(_) | Msg::RichClick(_) | Msg::Scroll(_)
+                if self.review.is_some() || self.pending_permission.is_some() =>
+            {
+                Cmd::none()
+            }
             Msg::Paste(text) => {
                 if (self.screen == Screen::Chat || self.screen == Screen::Connecting)
                     && self.isearch.is_none()
@@ -3873,6 +3943,8 @@ impl ChatApp {
         self.resuming = false;
         self.streaming = false;
         self.pending_permission = None;
+        self.review = None;
+        self.fragments.clear();
         self.usage = None;
         self.agent_commands.clear();
         self.todos.clear();
@@ -3906,6 +3978,7 @@ impl ChatApp {
             }
             AcpEvent::SessionRestored { id, history } => {
                 self.transcript.clear();
+                self.fragments.clear();
                 self.rich_docs.clear();
                 self.reset_session_state();
                 self.scroll = 0;
@@ -3930,7 +4003,49 @@ impl ChatApp {
             }
             AcpEvent::UserText(text) => self.append_agent(Role::User, &text),
             AcpEvent::SettingsReset => self.reset_settings(),
-            AcpEvent::PermissionsCleared => self.pending_permission = None,
+            AcpEvent::PermissionsCleared => {
+                self.pending_permission = None;
+                self.review = None;
+            }
+            AcpEvent::Elicitation {
+                id,
+                message,
+                prompt,
+            } => self.request_review(id, message, prompt),
+            AcpEvent::RemoteSessions(sessions) => {
+                self.remote_sessions = sessions;
+                self.refresh_sessions();
+            }
+            AcpEvent::Fragment {
+                id,
+                text,
+                thought,
+                replace,
+            } => {
+                let role = if thought { Role::Thought } else { Role::Agent };
+                if let Some(&index) = self.fragments.get(&id) {
+                    let entry = &mut self.transcript[index];
+                    if replace {
+                        entry.text = text;
+                    } else {
+                        entry.text.push_str(&text);
+                    }
+                    entry.role = role;
+                    entry.md_cache = None;
+                } else {
+                    self.close_open_entry();
+                    self.transcript.push(Entry {
+                        role,
+                        text,
+                        open: true,
+                        md_cache: None,
+                        rich: None,
+                    });
+                    self.fragments.insert(id, self.transcript.len() - 1);
+                    self.follow = true;
+                    self.cap_transcript();
+                }
+            }
             AcpEvent::SessionStarted(id) => {
                 self.sessions.record(SessionRef {
                     id,
@@ -3939,6 +4054,7 @@ impl ChatApp {
                     when: unix_now(),
                 });
                 self.sessions.save();
+                self.refresh_sessions();
             }
             AcpEvent::AuthRequired(methods) => {
                 self.auth_methods = methods;
@@ -4091,11 +4207,14 @@ impl ChatApp {
                 self.current_mode = Some(id);
                 self.push_system(format!("mode → {name}"));
             }
+            AcpEvent::UsageCleared => self.usage = None,
             AcpEvent::Usage { used, size } => {
                 self.usage = Some((used, size));
             }
             AcpEvent::TurnEnded(reason) => {
                 self.pending_permission = None;
+                self.review = None;
+                self.fragments.clear();
                 self.close_open_entry();
                 // Re-scan the assembled agent message: a streamed,
                 // prose-wrapped UI document is detected here (per-chunk
@@ -4140,6 +4259,8 @@ impl ChatApp {
             }
             AcpEvent::Error(e) => {
                 self.pending_permission = None;
+                self.review = None;
+                self.fragments.clear();
                 self.streaming = false;
                 self.push_system(format!("error: {e}"));
                 self.toast(format!("error: {e}"));
@@ -4147,6 +4268,8 @@ impl ChatApp {
             AcpEvent::Disconnected(why) => {
                 self.resuming = false;
                 self.pending_permission = None;
+                self.review = None;
+                self.fragments.clear();
                 self.streaming = false;
                 self.driver = None;
                 self.screen = Screen::Picker;

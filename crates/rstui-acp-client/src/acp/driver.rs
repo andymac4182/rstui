@@ -1,7 +1,8 @@
-//! Run a multi-turn ACP v1 client over the agent's stdio. A single
+//! Run a multi-turn ACP client over the agent's stdio. A single
 //! connection forwards commands and streams notifications to the reducer.
 
 mod models;
+mod preview;
 mod routing;
 #[cfg(test)]
 mod session_test;
@@ -24,6 +25,17 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use super::events::{AcpEvent, DriverCmd, DriverHandle, PermissionOption, WireDir};
 
+/// Choose the wire protocol explicitly. The v2 preview changes prompt
+/// completion, session restore and elicitation semantics.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    /// Stable ACP v1.
+    #[default]
+    V1,
+    /// ACP v2 preview as implemented by the locked SDK.
+    V2Preview,
+}
+
 /// Spawns the driver for `command` (a `prog arg arg…` string) with `cwd` as
 /// the session working directory, returning the reducer-side handle.
 ///
@@ -33,6 +45,12 @@ use super::events::{AcpEvent, DriverCmd, DriverHandle, PermissionOption, WireDir
 /// UI as a disconnect the user can recover from by picking another agent.
 #[must_use]
 pub fn spawn_driver(command: String, cwd: PathBuf) -> DriverHandle {
+    spawn_with_protocol(command, cwd, Protocol::V1)
+}
+
+/// Start a connection using the supplied protocol version.
+#[must_use]
+pub fn spawn_with_protocol(command: String, cwd: PathBuf, protocol: Protocol) -> DriverHandle {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel::<DriverCmd>();
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<AcpEvent>();
     let handle = DriverHandle {
@@ -47,7 +65,7 @@ pub fn spawn_driver(command: String, cwd: PathBuf) -> DriverHandle {
     match tokio::runtime::Handle::try_current() {
         Ok(rt) => {
             rt.spawn(async move {
-                if let Err(err) = run(command, cwd, cmd_rx, ev_tx.clone()).await {
+                if let Err(err) = run(command, cwd, cmd_rx, ev_tx.clone(), protocol).await {
                     let _ = ev_tx.send(AcpEvent::Error(err));
                 }
                 let _ = ev_tx.send(AcpEvent::Disconnected("agent connection closed".to_owned()));
@@ -68,6 +86,7 @@ async fn run(
     cwd: PathBuf,
     cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DriverCmd>,
     ev_tx: std::sync::mpsc::Sender<AcpEvent>,
+    protocol: Protocol,
 ) -> Result<(), String> {
     let _ = ev_tx.send(AcpEvent::Status(format!("spawning `{command}`…")));
 
@@ -83,17 +102,8 @@ async fn run(
         .spawn()
         .map_err(|e| format!("failed to spawn `{program}`: {e}"))?;
 
-    // Tee the JSON-RPC stdio through the wire console (transparent: the
-    // bytes pass to/from the ACP SDK unchanged; a bounded copy is mirrored to
-    // the reducer for the live "agent stdio" overlay).
-    let child_stdin = super::wire::TeeWrite::new(
-        child.stdin.take().ok_or("agent stdin unavailable")?,
-        ev_tx.clone(),
-    );
-    let child_stdout = super::wire::TeeRead::new(
-        child.stdout.take().ok_or("agent stdout unavailable")?,
-        ev_tx.clone(),
-    );
+    let child_stdin = child.stdin.take().ok_or("agent stdin unavailable")?;
+    let child_stdout = child.stdout.take().ok_or("agent stdout unavailable")?;
     if let Some(stderr) = child.stderr.take() {
         let tx = ev_tx.clone();
         tokio::spawn(async move {
@@ -109,10 +119,26 @@ async fn run(
         });
     }
 
-    let transport =
-        agent_client_protocol::ByteStreams::new(child_stdin.compat_write(), child_stdout.compat());
-
-    let result = session(transport, &command, cwd, cmd_rx, ev_tx).await;
+    let result = match protocol {
+        Protocol::V1 => {
+            let write = super::wire::TeeWrite::new(child_stdin, ev_tx.clone());
+            let read = super::wire::TeeRead::new(child_stdout, ev_tx.clone());
+            let transport =
+                agent_client_protocol::ByteStreams::new(write.compat_write(), read.compat());
+            session(transport, &command, cwd, cmd_rx, ev_tx).await
+        }
+        Protocol::V2Preview => {
+            // Keep form answers and sign-in URLs out of the raw wire console.
+            let transport = agent_client_protocol::ByteStreams::new(
+                child_stdin.compat_write(),
+                child_stdout.compat(),
+            );
+            let limit = Duration::from_secs(connect_timeout_secs(
+                std::env::var("RSTUI_ACP_CONNECT_TIMEOUT").ok().as_deref(),
+            ));
+            preview::session(transport, cwd, cmd_rx, ev_tx, limit).await
+        }
+    };
     let _ = child.kill().await;
     result.map_err(|err| err.to_string())
 }
@@ -338,7 +364,9 @@ async fn session(
                         }
                     }
                     DriverCmd::Permission { id, choice } => route().answer(id, choice)?,
-                    DriverCmd::Authenticate(_) => {}
+                    DriverCmd::Authenticate(_)
+                    | DriverCmd::Review { .. }
+                    | DriverCmd::ListSessions => {}
                     DriverCmd::Shutdown => break,
                 }
             }
@@ -669,27 +697,41 @@ fn compact_input(value: Option<&serde_json::Value>) -> String {
     let Some(serde_json::Value::Object(map)) = value else {
         return String::new();
     };
-    let mut parts = Vec::new();
-    for (k, v) in map {
-        let rendered = match v {
-            serde_json::Value::String(s) => {
-                let s = s.replace('\n', " ");
-                if s.chars().count() > 40 {
-                    format!("{}…", s.chars().take(40).collect::<String>())
-                } else {
-                    s
+    use serde_json::Value;
+    use std::fmt::Write as _;
+    let mut output = String::new();
+    for (i, (name, value)) in map
+        .iter()
+        .filter(|(_, v)| matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_)))
+        .take(6)
+        .enumerate()
+    {
+        if i != 0 {
+            output.push_str(", ");
+        }
+        output.push_str(name);
+        output.push('=');
+        match value {
+            Value::String(value) => {
+                let mut chars = value.chars();
+                output.extend(
+                    chars
+                        .by_ref()
+                        .take(40)
+                        .map(|c| if c == '\n' { ' ' } else { c }),
+                );
+                if chars.next().is_some() {
+                    output.push('…');
                 }
             }
-            serde_json::Value::Number(n) => n.to_string(),
-            serde_json::Value::Bool(b) => b.to_string(),
-            _ => continue,
-        };
-        parts.push(format!("{k}={rendered}"));
-        if parts.len() >= 6 {
-            break;
+            Value::Number(n) => {
+                let _ = write!(output, "{n}");
+            }
+            Value::Bool(v) => output.push_str(if *v { "true" } else { "false" }),
+            _ => unreachable!(),
         }
     }
-    parts.join(", ")
+    output
 }
 
 /// Parses an ACP tool-call `content` array into renderable bodies, turning
@@ -729,23 +771,17 @@ fn tool_bodies(value: Option<&serde_json::Value>) -> Vec<super::events::ToolBody
 /// A minimal, deterministic line-wise unified diff (no LCS — full old block
 /// as deletions then the new block as additions; the UI colours `+`/`-`).
 fn render_diff(old: &str, new: &str) -> String {
-    if old.is_empty() {
-        return new
-            .lines()
-            .map(|l| format!("+{l}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+    let mut output = String::with_capacity(old.len().saturating_add(new.len()));
+    for (prefix, text) in [('-', old), ('+', new)] {
+        for line in text.lines() {
+            if !output.is_empty() {
+                output.push('\n');
+            }
+            output.push(prefix);
+            output.push_str(line);
+        }
     }
-    if new.is_empty() {
-        return old
-            .lines()
-            .map(|l| format!("-{l}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    let mut lines: Vec<String> = old.lines().map(|l| format!("-{l}")).collect();
-    lines.extend(new.lines().map(|l| format!("+{l}")));
-    lines.join("\n")
+    output
 }
 
 /// Splits an agent command into argv with POSIX-ish quoting: single quotes

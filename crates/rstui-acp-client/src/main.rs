@@ -43,8 +43,9 @@ async fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "rstui-acp-client — a full-screen ACP chat client\n\n\
-         USAGE:\n  rstui-acp-client [--profile <name> | --cmd <acp-command>] [--plugin <cmd>]…\n\n\
+         USAGE:\n  rstui-acp-client [--acp-v2] [--profile <name> | --cmd <acp-command>] [--plugin <cmd>]…\n\n\
          OPTIONS:\n\
+         \x20 --acp-v2         Use ACP v2 Preview for agents such as TanStack AI\n\
          \x20 --profile <name> Run a named recipe (command + plugins) from\n\
          \x20                  ~/.config/rstui/acp-client.agents\n\
          \x20 --cmd <cmd>      Custom ACP command to run & speak to over local\n\

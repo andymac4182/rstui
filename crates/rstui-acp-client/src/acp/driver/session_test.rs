@@ -185,7 +185,16 @@ fn config(category: &str, id: &str, value: &str) -> Value {
         "options":[{"name":"Alpha","value":"a"},{"name":"Beta","value":"b"}]})
 }
 
+mod v2;
+
 async fn exercise<F: std::future::Future<Output = ()>>(agent: impl FnOnce(Peer) -> F) {
+    exercise_protocol(Protocol::V1, agent).await;
+}
+
+async fn exercise_protocol<F: std::future::Future<Output = ()>>(
+    protocol: Protocol,
+    agent: impl FnOnce(Peer) -> F,
+) {
     let (server, client) = tokio::io::duplex(8192);
     let (reader, outgoing) = tokio::io::split(server);
     let (read, write) = tokio::io::split(client);
@@ -193,15 +202,14 @@ async fn exercise<F: std::future::Future<Output = ()>>(agent: impl FnOnce(Peer) 
     let (commands, rx) = tokio::sync::mpsc::unbounded_channel();
     let (events, replies) = std::sync::mpsc::channel();
     let client = async {
-        if let Err(err) = session(
-            transport,
-            "fixture",
-            std::env::temp_dir(),
-            rx,
-            events.clone(),
-        )
-        .await
-        {
+        let dir = std::env::temp_dir();
+        let result = match protocol {
+            Protocol::V1 => session(transport, "fixture", dir, rx, events.clone()).await,
+            Protocol::V2Preview => {
+                preview::session(transport, dir, rx, events.clone(), Duration::from_secs(3)).await
+            }
+        };
+        if let Err(err) = result {
             events.send(AcpEvent::Error(err.to_string())).unwrap();
         }
     };

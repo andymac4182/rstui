@@ -66,7 +66,10 @@ rstui-acp-plugin-sdk = { path = "../rstui-acp-plugin-sdk", version = "0.0.1" }
 
 # Use the official SDK's own v1 schema so the stdio transport and the
 # session types always agree. No MCP HTTP server/client is needed here.
-agent-client-protocol = { version = "5.9", features = ["unstable"] }
+agent-client-protocol = { version = "5.9", features = ["unstable","unstable_protocol_v2"] }
+# The v2 preview uses the same form adapter as a standalone application.
+rstui = { path = "../rstui", default-features = false, features = ["data"], version = "0.0.1" }
+url = "2.5"
 
 # tokio: `run_async` runs inside an ambient runtime, and the ACP driver owns
 # the agent child process + its stdio. Minimal feature set, all used.

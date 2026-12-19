@@ -49,6 +49,8 @@ use crate::input::TerminalEvents;
 /// terminal is taken over.
 #[derive(Debug, Clone, Default)]
 pub struct Config {
+    /// Stable ACP v1 by default. Select Preview explicitly for v2 agents.
+    pub protocol: acp::Protocol,
     /// An explicit **custom ACP command** to run for local-stdio
     /// communication — set by `--agent` / `--cmd` / `--command`, or the
     /// `RSTUI_ACP_AGENT` env var (see [`with_agent_env`](Self::with_agent_env)).
@@ -62,7 +64,7 @@ pub struct Config {
 }
 
 impl Config {
-    /// Parses the custom-command switch (`--agent` / `--cmd` / `--command`,
+    /// Parses the `--acp-v2` preview flag, the custom-command switch (`--agent` / `--cmd` / `--command`,
     /// all synonyms — the last one wins), `--profile <name>`, and
     /// `--plugin <cmd>` (repeatable). Both `--flag value` and the GNU
     /// `--flag=value` form are accepted; an empty/whitespace value is
@@ -81,6 +83,7 @@ impl Config {
                 None => (arg.as_str(), None),
             };
             match flag {
+                "--acp-v2" if inline.is_none() => cfg.protocol = acp::Protocol::V2Preview,
                 "--agent" | "--cmd" | "--command" => {
                     cfg.agent_command = inline
                         .or_else(|| it.next())

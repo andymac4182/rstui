@@ -23,11 +23,11 @@ mod events;
 mod richui;
 mod wire;
 
-pub use driver::spawn_driver;
+pub use driver::{Protocol, spawn_driver, spawn_with_protocol};
 pub use events::{
-    AcpEvent, AuthOption, DriverCmd, DriverHandle, ModeOption, ModelOption, PermissionChoice,
-    PermissionOption, TodoEntry, TodoStatus, ToolBody, ToolCallInfo, ToolCallPatch, ToolKind,
-    ToolStatus, WireDir,
+    AcpEvent, AuthOption, DriverCmd, DriverHandle, Elicitation, ModeOption, ModelOption,
+    PermissionChoice, PermissionOption, RemoteSession, Review, TodoEntry, TodoStatus, ToolBody,
+    ToolCallInfo, ToolCallPatch, ToolKind, ToolStatus, WireDir,
 };
 pub use richui::{
     MessageSegment, RichAction, RichDoc, RichUiFormat, RichUiPayload, click as rich_click,

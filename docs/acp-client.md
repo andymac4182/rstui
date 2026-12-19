@@ -27,7 +27,7 @@ owns only the terminal + async plumbing:
 | Module | Role | Async? |
 |--------|------|--------|
 | `app` | The rstui `App`: chat model, `update` reducer, pure `view`. Every screen reachable from a `Harness` test. | no |
-| `acp` | The ACP transport: a tokio task owning the agent child process, speaking ACP v1 JSON-RPC over stdio via `agent-client-protocol`, bridged to the reducer over channels. | yes |
+| `acp` | The ACP transport: a tokio task owning the agent child process, speaking ACP v1 or the opt-in v2 preview over stdio via `agent-client-protocol`, bridged to the reducer over channels. | yes |
 | `registry` | The ACP registry loader + the agent-picker model. | no |
 | `plugin` | The deny-by-default plugin extension layer (powerline footer, slash commands, ask-user overlay). | task |
 | `input` | The async terminal `AsyncEventSource`. | yes |
@@ -126,6 +126,72 @@ Opening a different agent invalidates replies from the old connection.
 Run `cargo test -p rstui-acp-client --lib acp::driver::session_test` to
 exercise both ends of a JSON-RPC connection over in-memory byte streams.
 These tests run without an external agent or a sign-in.
+
+## Connect a TanStack agent
+
+The [TanStack AI adapter](https://github.com/TanStack/ai/blob/main/docs/harness/acp.md)
+uses the [ACP v2 preview](https://agentclientprotocol.com/protocol/v2/initialization).
+Run the command below with your local stdio adapter. A lower negotiated
+version stops the handshake and prompts you to reconnect in default v1 mode.
+
+```sh
+cargo run --release -p rstui-acp-client -- --acp-v2 --cmd "node agent.mjs"
+```
+
+* **Restore a thread** with `/resume`. The client merges the local index
+  with up to 100 distinct sessions from the same working directory across
+  16 pages. It keeps your selection during a refresh. Successful
+  `session/resume` switches the active ID, clears the prior transcript and
+  closes the previous session. The agent retains the conversation context.
+  This preview displays new messages from that point. A failed resume
+  leaves the current session active.
+* **Follow a turn** as replies, thoughts, plan updates and tool results
+  arrive. The client associates chunks and final snapshots by message ID.
+  A prompt acknowledgement leaves the turn open until an idle update.
+  `/model` and `/mode` reflect the agent's select options.
+* **Review a question** in the
+  [elicitation](https://agentclientprotocol.com/protocol/v2/elicitation)
+  dialog. Tab moves between fields, the arrow keys change choices and
+  Space toggles a box. Enter validates the answers. Review them with Tab,
+  then use N to edit or Y to send. The client uses the same flat
+  [JSON forms](../crates/rstui/src/json_form/mod.rs) as the questionnaire
+  example. It returns an invalid-parameters error for unsupported forms.
+  Keep credentials and payment details out of forms.
+* **Review an external link** by checking the requesting agent and
+  canonical HTTPS origin first. Y reveals the link for you to open
+  manually. Enter acknowledges consent. This never launches a browser
+  or reports a successful login. Ctrl+D declines and Esc cancels either
+  type of request. The client accepts session-scoped questions during
+  active turns. Request-scoped and background questions are cancelled.
+
+The preview omits the raw protocol stream from the wire console. The
+composer, input history and plugins do not receive form edits. The agent
+can still log or echo what you send. Only run trusted commands. The
+preview covers text sessions with interactive requests. Agent authentication,
+provider management, remote file access and terminal execution are outside
+this client adapter.
+
+### Check interoperability locally
+
+Run the optional Node test to exercise the real agent transport with an
+in-memory host. It needs no model, accounts or API calls. Installation
+uses the npm registry. The test opens a session, restores an earlier
+thread, rejects a tool, answers a form, declines a sign-in link and checks
+the values that reach the resumed thread.
+
+```sh
+fixture="$(mktemp -d)"
+cp crates/rstui-acp-client/tests/fixtures/tanstack.mjs "$fixture/"
+npm install --prefix "$fixture" --no-audit --no-fund --ignore-scripts --save-exact \
+  @tanstack/ai-acp@1.2.2 @tanstack/ai@1.15.0 \
+  @tanstack/ai-harness@0.9.0 @tanstack/ai-sandbox@1.7.3
+RSTUI_TANSTACK_AGENT="$fixture/tanstack.mjs" \
+  cargo test -p rstui-acp-client --test preview -- --ignored
+```
+
+The regular Rust tests exercise both sides of a local byte stream,
+including request withdrawal, late updates, explicit null values,
+invalid links, failed session switches and protocol negotiation.
 
 ## Feature timeline
 

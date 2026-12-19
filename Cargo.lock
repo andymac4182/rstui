@@ -43,6 +43,7 @@ dependencies = [
  "serde_json",
  "serde_with",
  "strum",
+ "uuid",
 ]
 
 [[package]]
@@ -1527,6 +1528,7 @@ dependencies = [
  "agent-client-protocol",
  "crossterm",
  "futures",
+ "rstui",
  "rstui-acp-plugin-sdk",
  "rstui-core",
  "rstui-crossterm",
@@ -1539,6 +1541,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
+ "url",
 ]
 
 [[package]]

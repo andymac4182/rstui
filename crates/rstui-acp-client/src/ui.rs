@@ -61,9 +61,6 @@ pub fn render(app: &ChatApp, frame: &mut Frame<'_>) {
     } else if app.keymap_panel_open() {
         render_keymap_panel(app, frame, area);
     }
-    if let Some(perm) = app.pending_permission() {
-        render_permission(perm, frame, area);
-    }
     if let Some(ask) = app.ask() {
         render_ask(ask, frame, area);
     }
@@ -74,6 +71,12 @@ pub fn render(app: &ChatApp, frame: &mut Frame<'_>) {
         render_theme_picker(app, frame, area);
     }
     render_toasts(app, frame, area);
+    if let Some(perm) = app.pending_permission() {
+        render_permission(perm, frame, area);
+    }
+    if let Some(dialog) = app.review() {
+        render_review(app, dialog, frame, area);
+    }
 }
 
 /// The `/theme` picker — the reusable [`rstui_theme::ThemePicker`] in a
@@ -451,7 +454,11 @@ fn render_chat(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
 
     // Park the caret in the composer when it owns focus — at its real
     // wrapped, scrolled position so it tracks the box as it grows.
-    if app.pending_permission().is_none() && app.ask().is_none() && !app.help_visible() {
+    if app.review().is_none()
+        && app.pending_permission().is_none()
+        && app.ask().is_none()
+        && !app.help_visible()
+    {
         let (cx, cy) = composer_caret_pos(app.composer().lines(), app.composer().cursor(), cinner);
         frame.set_cursor_position(Position::new(cx, cy));
     }
@@ -596,6 +603,7 @@ fn render_sidebar(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
             let (glyph, color) = match todo.status {
                 crate::acp::TodoStatus::Completed => ("✓", Color::DarkGray),
                 crate::acp::TodoStatus::InProgress => ("•", Color::Yellow),
+                crate::acp::TodoStatus::Cancelled => ("×", Color::DarkGray),
                 crate::acp::TodoStatus::Pending => (" ", Color::Gray),
             };
             lines.push(Line::from(vec![
@@ -1090,6 +1098,8 @@ fn tool_status_style(
 ) -> (String, &'static str, Color) {
     use crate::acp::ToolStatus as S;
     match status {
+        S::Paused => ("Ⅱ".into(), "paused", Color::Yellow),
+        S::Cancelled => ("×".into(), "cancelled", Color::Gray),
         S::Pending => ("~".to_owned(), "pending", Color::Gray),
         S::InProgress => (
             SPINNER[spinner % SPINNER.len()].to_string(),
@@ -1196,47 +1206,176 @@ fn line_color(role: Role) -> Color {
     }
 }
 
+fn render_review(
+    app: &ChatApp,
+    dialog: &crate::app::review::Dialog,
+    frame: &mut Frame<'_>,
+    area: Rect,
+) {
+    use crate::app::review::Kind;
+    let theme = app.theme();
+    let (w, h, heading) = match &dialog.kind {
+        Kind::Form(form) => (
+            104,
+            (form
+                .model()
+                .state()
+                .fields()
+                .len()
+                .min(usize::from(area.height)) as u16)
+                .saturating_mul(2)
+                .saturating_add(11)
+                .max(13),
+            if dialog.reviewing {
+                " Review answers "
+            } else {
+                " Agent questionnaire "
+            },
+        ),
+        Kind::Link { origin, url } => {
+            let width = 104.max(origin.len().saturating_add(2).min(usize::from(area.width)) as u16);
+            let lines = url
+                .len()
+                .div_ceil(usize::from(area.width.min(width).saturating_sub(2).max(1)));
+            (
+                width,
+                if dialog.reviewing {
+                    12u16.saturating_add(lines.min(usize::from(area.height)) as u16)
+                } else {
+                    12
+                },
+                " External link ",
+            )
+        }
+    };
+    let rect = centered(area, w, h);
+    let block = Block::bordered()
+        .title_str(heading)
+        .border_style(theme.accent_text())
+        .style(theme.base());
+    let inner = block.inner(rect);
+    clear(frame, rect);
+    frame.render_widget(block, rect);
+    if !dialog.fits(Size::new(area.width, area.height)) {
+        wrap_line(
+            frame,
+            inner,
+            "Enlarge terminal to review · Esc cancel · Ctrl+D decline",
+            theme.base(),
+        );
+        return;
+    }
+    let [who, message, warning, body, how, cancel] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    let name = app.agent_command();
+    frame.buffer_mut().set_fmt(
+        Position::new(who.x, who.y),
+        who.width,
+        format_args!(
+            "Requested by {}",
+            if name.is_empty() {
+                "connected agent"
+            } else {
+                name
+            }
+        ),
+        theme.accent_text(),
+    );
+    wrap_line(frame, message, &dialog.message, theme.base());
+    let highlight = Style::new().fg(Color::Yellow);
+    let instructions = match &dialog.kind {
+        Kind::Form(form) => {
+            wrap_line(
+                frame,
+                warning,
+                "Keep passwords, payment details and tokens out of forms.",
+                highlight,
+            );
+            frame.render_widget(form.view().label_width(28), body);
+            if dialog.reviewing {
+                "Y send answers · N edit · Tab review fields"
+            } else {
+                "Tab next · ← → choose · Space toggle · Enter review"
+            }
+        }
+        Kind::Link { origin, url } => {
+            wrap_line(frame, warning, origin, highlight);
+            if dialog.reviewing {
+                wrap_line(frame, body, url, theme.base());
+                "Open the link yourself · Enter acknowledge"
+            } else {
+                wrap_line(
+                    frame,
+                    body,
+                    "Verify this destination. No browser will open automatically.",
+                    theme.base(),
+                );
+                "Y reveal link · N decline"
+            }
+        }
+    };
+    wrap_line(frame, how, instructions, theme.accent_text());
+    wrap_line(frame, cancel, "Ctrl+D decline · Esc cancel", theme.base());
+}
+
+fn wrap_line(frame: &mut Frame<'_>, area: Rect, text: &str, style: Style) {
+    Paragraph::render_runs(
+        std::iter::once((text, style)),
+        rstui_core::Alignment::Left,
+        Some(Wrap { trim: false }),
+        area,
+        frame.buffer_mut(),
+    );
+}
+
 fn render_permission(perm: &crate::app::PendingPermission, frame: &mut Frame<'_>, area: Rect) {
-    let h = (perm.options().len() as u16 + 6).min(area.height.saturating_sub(2));
-    let rect = centered(area, area.width.min(72), h.max(7));
+    let h = (perm.options().len().min(usize::from(area.height)) as u16).saturating_add(6);
+    let rect = centered(area, 72, h.max(7));
     let block = Block::bordered().title_str(" Permission requested ");
     let inner = block.inner(rect);
     clear(frame, rect);
     frame.render_widget(block, rect);
-
-    let [head, list_area, hint] = Layout::vertical([
+    let [head, rows, hint] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Fill(1),
         Constraint::Length(1),
     ])
     .areas(inner);
-
-    frame.render_widget(
-        Paragraph::new(Line::styled(
-            truncate(perm.title(), inner.width as usize),
-            Style::new().fg(Color::Yellow),
-        ))
-        .wrap(Wrap { trim: false }),
-        head,
-    );
-    let items: Vec<ListItem> = perm
+    wrap_line(frame, head, perm.title(), Style::new().fg(Color::Yellow));
+    let start = (perm.selected() + 1).saturating_sub(usize::from(rows.height));
+    for (i, option) in perm
         .options()
         .iter()
-        .map(|o| ListItem::new(Line::raw(o.label.clone())))
-        .collect();
-    frame.render_widget(
-        List::new(items)
-            .highlight_symbol("▸ ")
-            .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan))
-            .selected(Some(perm.selected())),
-        list_area,
-    );
-    frame.render_widget(
-        Paragraph::new(Line::styled(
-            "↑↓ choose · Enter approve · Esc decline",
-            Style::new().fg(Color::Gray),
-        )),
+        .skip(start)
+        .take(usize::from(rows.height))
+        .enumerate()
+    {
+        let selected = i + start == perm.selected();
+        let style = if selected {
+            Style::new().fg(Color::Black).bg(Color::Cyan)
+        } else {
+            Style::new()
+        };
+        let marker = if selected { "▸" } else { " " };
+        frame.buffer_mut().set_fmt(
+            Position::new(rows.x, rows.y + i as u16),
+            rows.width,
+            format_args!("{marker} {}", option.label),
+            style,
+        );
+    }
+    wrap_line(
+        frame,
         hint,
+        "↑↓ choose · Enter select · Esc decline",
+        Style::new().fg(Color::Gray),
     );
 }
 
@@ -1561,41 +1700,46 @@ fn render_mode_picker(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
-/// The `/resume` picker — the sessions this client has started, newest
-/// first; Enter asks the agent to `session/load` the chosen one. A pure
-/// projection of the persisted `SessionStore`.
+/// Only draw the visible slice of the merged local and remote index.
 fn render_resume_picker(app: &ChatApp, frame: &mut Frame<'_>, area: Rect) {
     let t = app.theme();
     let list = app.resume_sessions();
     let h = (list.len() as u16 + 4).clamp(7, area.height.saturating_sub(2).max(7));
     let rect = centered(area, area.width.min(90), h);
     let block = Block::bordered()
-        .title(" Resume (↑↓ select · Enter load · Esc cancel) ")
+        .title_str(" Resume (↑↓ select · Enter load · Esc cancel) ")
         .border_style(t.accent_text())
         .style(t.base());
     let inner = block.inner(rect);
     clear(frame, rect);
     frame.render_widget(block, rect);
 
-    let lines: Vec<Line> = list
+    let start = (app.resume_sel() + 1).saturating_sub(usize::from(inner.height));
+    for (i, session) in list
         .iter()
+        .skip(start)
+        .take(usize::from(inner.height))
         .enumerate()
-        .map(|(i, s)| {
-            let id_short: String = s.id.chars().take(8).collect();
-            let agent = if s.agent.is_empty() {
+    {
+        let style = if i + start == app.resume_sel() {
+            t.selection()
+        } else {
+            t.base()
+        };
+        let label = app.resume_title(&session.id).unwrap_or_else(|| {
+            if session.agent.is_empty() {
                 "agent"
             } else {
-                &s.agent
-            };
-            let label = format!(" {agent}  ·  {}  ·  #{id_short}", s.cwd);
-            if i == app.resume_sel() {
-                Line::styled(label, t.selection())
-            } else {
-                Line::styled(label, t.base())
+                &session.agent
             }
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        });
+        frame.buffer_mut().set_fmt(
+            Position::new(inner.x, inner.y + i as u16),
+            inner.width,
+            format_args!(" #{:.8}  ·  {}  ·  {}", session.id, label, session.cwd),
+            style,
+        );
+    }
 }
 
 /// The sign-in picker — the agent's ACP auth methods (Codex's "Sign in
@@ -1868,12 +2012,9 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 }
 
 fn fill(frame: &mut Frame<'_>, area: Rect, style: Style) {
-    let blank: String = " ".repeat(area.width as usize);
-    for row in 0..area.height {
-        frame
-            .buffer_mut()
-            .set_str(Position::new(area.x, area.y + row), &blank, style);
-    }
+    let mut cell = rstui_core::Cell::EMPTY;
+    cell.apply_style(style);
+    frame.buffer_mut().fill_region(area, cell);
 }
 
 fn clear(frame: &mut Frame<'_>, area: Rect) {
