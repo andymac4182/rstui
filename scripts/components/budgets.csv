@@ -122,6 +122,7 @@ rstui-widgets,Radio,0
 rstui-widgets,RangeSlider,0
 rstui-widgets,ResourceStatus,0
 rstui-widgets,ResourceView,0
+rstui-widgets,RouteOutlet,0
 rstui-widgets,Sankey,0
 rstui-widgets,ScatterPlot,0
 rstui-widgets,ScrollView,0

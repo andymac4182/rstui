@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         live_checks();
         return Ok(());
     }
+    navigation_checks();
     pace_checks();
     struct Actions(usize);
     impl App for Actions {
@@ -611,4 +612,44 @@ fn pace_checks() {
         },
     );
     assert_eq!(jobs.stats().coalesced, 990_000);
+}
+
+fn navigation_checks() {
+    use std::fmt::Write;
+    let mut router = Router::new(RouteStack::new(
+        Location::new(0u32, 0usize),
+        32.try_into().unwrap(),
+    ));
+    let mut link = RouteLink::default();
+    let mut out = String::with_capacity(96);
+    let mut roundtrip = || {
+        link.parse_into("/rooms/42?q=review%20%F0%9F%93%84&unread=true")
+            .unwrap();
+        let Some(["rooms", id]) = link.path() else {
+            panic!()
+        };
+        assert!(link.parameter::<bool>("unread").unwrap().unwrap());
+        out.clear();
+        write!(out, "{link}").unwrap();
+        std::hint::black_box(out.as_str());
+        let action = RouteAction::Push(Location::new(id.parse::<u32>().unwrap(), 72_000));
+        for a in [action, RouteAction::Back, RouteAction::Forward] {
+            let Navigation::Loading(ticket) = router.navigate(a, |_, _| Guard::Allow) else {
+                panic!()
+            };
+            assert!(router.commit(ticket));
+        }
+        assert_eq!(router.current().state, 72_000);
+    };
+    for _ in 0..64 {
+        roundtrip();
+    }
+    measure(
+        "10,000 local links, typed filters, push/back/forward and formatting",
+        &mut || {
+            for _ in 0..10_000 {
+                roundtrip();
+            }
+        },
+    );
 }

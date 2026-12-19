@@ -70,6 +70,7 @@
 //! - [`NumberInput`] edits a bounded integer and [`RangeSlider`] shows
 //!   one or more ordered handles.
 //! - [`SyncStatus`] shows pending offline edits, backoff and conflict decisions.
+//! - [`RouteOutlet`] reserves nested screen bodies and maps breadcrumb and tab actions.
 //! - [`ResourceStatus`] displays pending work and recovery hints. [`ResourceView`] keeps stale content visible and exposes retry actions.
 //! - [`ExampleTabs`] selects chapters or files within [`MarkdownExamples`].
 //! - [`DocumentOutline`] follows the active heading and supports jumps by pointer.
@@ -435,6 +436,7 @@ mod raster_cache;
 pub mod render_cache;
 pub mod resource_status;
 pub mod resource_view;
+pub mod route_outlet;
 pub mod sankey;
 pub mod scatter_plot;
 mod scratch;
@@ -515,6 +517,7 @@ pub use projection_cache::ProjectionCache;
 pub use range_slider::{Crossing, RangeSlider, RangeState, RangeTick};
 pub use resource_status::{ResourcePhase, ResourceStatus};
 pub use resource_view::{ResourceAction, ResourceView};
+pub use route_outlet::{RouteHit, RouteOutlet};
 pub use sync_status::{SyncAction, SyncPhase, SyncStatus};
 // The Mermaid AST types (`Direction`, `Node`, `Edge`, `EdgeKind`, `Shape`,
 // `MermaidGraph`) are intentionally reached via `mermaid::` rather than

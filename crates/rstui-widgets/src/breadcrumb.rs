@@ -6,10 +6,8 @@
 //! Like every rstui widget `Breadcrumb` is a **pure projection**: it renders
 //! the caller-owned `&[Line]` path it is handed plus an optional caller-owned
 //! [`selected`](Breadcrumb::selected) index, and reads nothing else. The path
-//! is ordinary application state the reducer owns (push a segment on navigate,
-//! pop on "up"); *which crumb a click maps to, and navigating to it,* are the
-//! reducer's job — the widget only ever reads, exactly the read-only-state
-//! rule [`List`](crate::List)/[`StatusBar`](crate::StatusBar) establish.
+//! is ordinary application state. Use [`Breadcrumb::crumb_at`] in the
+//! reducer to find the clicked label and decide where to navigate.
 //!
 //! # A leaf strip, like [`StatusBar`](crate::StatusBar)
 //!
@@ -33,8 +31,7 @@
 //! clipped at the right edge — the [`Gauge`](crate::Gauge) totality rule: an
 //! empty row, no segments, a one-cell row, and an out-of-range
 //! [`selected`](Breadcrumb::selected) (it falls back to emphasizing the last)
-//! are all safe clips/no-ops, never a panic. A click-target accessor and
-//! per-crumb icons are deliberately deferred additives, not smuggled in.
+//! are all safe clips/no-ops, never a panic. Use [`Breadcrumb::crumb_at`] to map a click to its visible segment.
 
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
@@ -185,6 +182,56 @@ impl<'a> Breadcrumb<'a> {
         self.emphasis_style = style;
         self
     }
+    // Both rendering and hit tests consume the same projection. Stop
+    // measuring at the first overflow, even for a very deep path.
+    fn visible(&self, width: u16) -> impl Iterator<Item = Option<usize>> {
+        let n = self.segments.len();
+        let w = usize::from(width);
+        let elided = n >= 3 && {
+            let mut used = n.saturating_sub(1).saturating_mul(3);
+            used > w
+                || self.segments.iter().any(|line| {
+                    let length = line
+                        .spans
+                        .iter()
+                        .flat_map(|s| s.content.chars())
+                        .take(w - used + 1)
+                        .count();
+                    used += length;
+                    used > w
+                })
+        };
+        (0..if elided { 3 } else { n }).map(move |i| match (elided, i) {
+            (true, 1) => None,
+            (true, 2) => Some(n - 1),
+            _ => Some(i),
+        })
+    }
+
+    /// Return the original segment index at a visible cell. Separators,
+    /// the elision marker and empty parts of the strip have no target.
+    #[must_use]
+    pub fn crumb_at(&self, area: Rect, pos: Position) -> Option<usize> {
+        if area.is_empty() || pos.y != area.y || pos.x < area.x || pos.x >= area.right() {
+            return None;
+        }
+        let mut col = usize::from(pos.x - area.x);
+        for part in self.visible(area.width) {
+            let size = part.map_or(1, |i| {
+                self.segments[i]
+                    .spans
+                    .iter()
+                    .flat_map(|s| s.content.chars())
+                    .take(col + 1)
+                    .count()
+            });
+            if col < size {
+                return part;
+            }
+            col = col.checked_sub(size + 3)?;
+        }
+        None
+    }
 }
 
 impl Widget for Breadcrumb<'_> {
@@ -210,75 +257,35 @@ impl Widget for Breadcrumb<'_> {
 
         // The joiner is the glyph space-padded: ` › ` — three columns.
         let joiner: [char; 3] = [' ', self.separator, ' '];
-        let joiner_w = joiner.len();
 
-        let segments_w: usize = self.segments.iter().map(Line::width).sum();
-        let full_w = segments_w + joiner_w * n.saturating_sub(1);
-
-        // Lay out the row. The middle elides to a single `…` only when the
-        // full path overflows *and* there is a middle to drop (≥ 3 segments);
-        // anything still too wide is clipped at the right edge below.
-        // Stamp the crumbs directly — no per-frame `Vec<Crumb>` scratch
-        // (W1-02). Two shapes: the full path, or the elided
-        // `seg0 › … › segN-1`. The stamp helpers return `false` (caller
-        // returns) on a right-edge clip, exactly the old `break 'row`.
         let sep_style = self.style.patch(self.separator_style);
         let mut x = left;
-        if full_w <= area.width as usize || n < 3 {
-            for i in 0..n {
-                if i > 0 && !bc_chars(buf, &mut x, row, right, joiner.into_iter(), sep_style) {
-                    return;
-                }
-                let emph = if i == emphasized {
-                    Some(self.emphasis_style)
-                } else {
-                    None
-                };
-                if !bc_segment(buf, &mut x, row, right, &self.segments[i], self.style, emph) {
-                    return;
-                }
+        for (i, segment) in self.visible(area.width).enumerate() {
+            if i > 0 && !bc_chars(buf, &mut x, row, right, joiner.into_iter(), sep_style) {
+                return;
             }
-        } else {
-            let emph0 = if emphasized == 0 {
-                Some(self.emphasis_style)
-            } else {
-                None
-            };
-            if !bc_segment(
-                buf,
-                &mut x,
-                row,
-                right,
-                &self.segments[0],
-                self.style,
-                emph0,
-            ) || !bc_chars(buf, &mut x, row, right, joiner.into_iter(), sep_style)
-                || !bc_chars(
+            let complete = match segment {
+                Some(index) => bc_segment(
+                    buf,
+                    &mut x,
+                    row,
+                    right,
+                    &self.segments[index],
+                    self.style,
+                    (index == emphasized).then_some(self.emphasis_style),
+                ),
+                None => bc_chars(
                     buf,
                     &mut x,
                     row,
                     right,
                     std::iter::once(ELLIPSIS),
                     sep_style,
-                )
-                || !bc_chars(buf, &mut x, row, right, joiner.into_iter(), sep_style)
-            {
+                ),
+            };
+            if !complete {
                 return;
             }
-            let emph_last = if emphasized == n - 1 {
-                Some(self.emphasis_style)
-            } else {
-                None
-            };
-            let _ = bc_segment(
-                buf,
-                &mut x,
-                row,
-                right,
-                &self.segments[n - 1],
-                self.style,
-                emph_last,
-            );
         }
     }
 }

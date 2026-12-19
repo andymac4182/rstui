@@ -87,6 +87,7 @@ emphasized and middle segments elide to `…` when space is tight.
 ```rust
 Breadcrumb::new(segments: &[Line])
 .selected(Option<usize>) .separator(char) .emphasis_style(Style)
+.crumb_at(area: Rect, pos: Position) -> Option<usize>
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example breadcrumb_demo`
@@ -239,3 +240,25 @@ let action = view.hit_test(area, pointer);
 ```
 
 **Demo** `cargo run -p rstui-widgets --example page_controls_demo`
+
+---
+
+## RouteOutlet
+
+![RouteOutlet demo](media/route_outlet_demo.gif)
+
+Reserve the body of a screen under a breadcrumb and a segmented switch. Nest another outlet or a `ResourceView` for loading, empty and error states. Empty header rows take no space.
+
+- **Companion types** `RouteHit`, `Tabs`, `Breadcrumb` and [typed navigation](../building-apps.md#open-a-link-and-guard-navigation).
+- **State model** Keep path labels, selection, history and focus in the reducer. Pointer actions return original label indices after clipping or elision.
+
+```rust
+RouteOutlet::new(path: &[Line], body: impl Widget)
+.sections(&[Line], active: usize)
+.styles(bar: Style, emphasis: Style, selection: Style)
+.content_area(Rect) -> Rect
+.hit_test(Rect, Position) -> Option<RouteHit>
+.key(KeyEvent) -> Option<RouteHit>
+```
+
+**Demo** `cargo run -p rstui-widgets --example route_outlet_demo`

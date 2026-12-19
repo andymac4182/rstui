@@ -14,6 +14,7 @@ pub mod feed;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod json_lines;
+pub mod link;
 pub mod observer;
 pub mod outbox;
 pub mod pacer;
@@ -26,6 +27,7 @@ pub mod query_graph;
 pub mod reachability;
 pub mod resource;
 pub mod route;
+pub mod router;
 pub mod schedule;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
@@ -43,6 +45,7 @@ pub use feed::{Drained, Feed, FeedState};
 #[cfg(feature = "http")]
 pub use http::HttpClient;
 pub use json_lines::JsonLines;
+pub use link::{LinkError, RouteLink};
 pub use observer::QueryObserver;
 pub use outbox::{DeliveryReply, DeliveryRequest, DurableOutbox, EnqueueError, Mutation, Outbox};
 pub use pacer::{Pace, PacedJob, Pacer, PacerStats, RetryState, WorkTicket};
@@ -58,6 +61,7 @@ pub use resource::{
     ResourceCache, Retry,
 };
 pub use route::{Location, RouteStack};
+pub use router::{Guard, Navigation, RouteAction, RouteTicket, Router};
 pub use schedule::{Batcher, Debounce, RateLimit};
 /// JSON types and codecs used by document migrations and request bodies.
 pub use serde_json as json;

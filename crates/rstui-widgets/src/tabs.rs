@@ -17,19 +17,18 @@
 //! [`List`](crate::List), on purpose: a developer composing both in one app
 //! moves the same "which index is highlighted" idiom between them unchanged.
 //!
-//! Unlike `List`'s full-width selection *bar*, `Tabs` highlights only the
-//! selected title's glyphs — the divider and the inter-title padding keep the
-//! base style. That is the ratatui-proven tab idiom (the selected label reads
-//! as emphasised text, e.g. bold/reversed, not a block fill) and the right
-//! divergence: a tab strip and a list row mean different things by "selected".
-//! Scrolling a long strip so the selected tab stays visible is the same
-//! deliberately-deferred stateful-widget question `List` flagged, and is not
-//! smuggled in here.
+//! By default the selected style affects title glyphs only. Choose
+//! [`Tabs::segmented`] to highlight the padding and keep the selected
+//! segment in view on narrow screens. [`Tabs::key`] and [`Tabs::tab_at`]
+//! return original indices for the reducer to handle.
 
 use std::borrow::Cow;
 
 use crate::block::Block;
-use rstui_core::{Buffer, Line, Position, Rect, Span, Style, Widget};
+use rstui_core::{
+    Buffer, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Line, Position, Rect, Span, Style,
+    Widget,
+};
 
 /// A one-row strip of titles with at most one [`selected`](Self::selected).
 ///
@@ -44,11 +43,8 @@ use rstui_core::{Buffer, Line, Position, Rect, Span, Style, Widget};
 /// [`style`](Self::style) also fills the strip row so a background spans it.
 /// On the [`selected`](Self::selected) tab
 /// [`highlight_style`](Self::highlight_style) is patched **last** over the
-/// title glyphs only — the padding and dividers keep the base style, so the
-/// selected label reads as emphasised text rather than a block bar (the
-/// deliberate divergence from [`List`](crate::List); see the [module
-/// docs](self)). A `selected` index outside the title range simply highlights
-/// nothing.
+/// title glyphs. [`Self::segmented`] includes both pads. The divider always
+/// keeps its own style. An out-of-range index selects nothing.
 ///
 /// # Example
 ///
@@ -72,6 +68,7 @@ pub struct Tabs<'a> {
     highlight_style: Style,
     divider: Span<'a>,
     selected: Option<usize>,
+    segments: bool,
 }
 
 impl Default for Tabs<'_> {
@@ -83,6 +80,7 @@ impl Default for Tabs<'_> {
             highlight_style: Style::new(),
             divider: Span::raw("│"),
             selected: None,
+            segments: false,
         }
     }
 }
@@ -112,6 +110,67 @@ impl<'a> Tabs<'a> {
             titles: Cow::Borrowed(titles),
             ..Self::default()
         }
+    }
+
+    /// A compact segmented switch. Highlight the selected segment including
+    /// its padding, and scroll the strip just enough to keep it visible.
+    /// Overrides made later with [`Self::highlight_style`] take precedence.
+    #[must_use]
+    pub fn segmented(titles: &'a [Line<'a>], selected: usize) -> Self {
+        Self {
+            segments: true,
+            selected: Some(selected),
+            highlight_style: Style::new().add_modifier(rstui_core::Modifier::REVERSED),
+            ..Self::from_slice(titles)
+        }
+    }
+    /// Map an unmodified arrow, Home or End to the intended selection. The
+    /// caller controls focus, activation and whether the transition is allowed.
+    #[must_use]
+    pub fn key(&self, event: KeyEvent) -> Option<usize> {
+        if event.modifiers != KeyModifiers::NONE || event.kind == KeyEventKind::Release {
+            return None;
+        }
+        let last = self.titles.len().checked_sub(1)?;
+        let active = self.selected.filter(|i| *i <= last);
+        match event.code {
+            KeyCode::Left => Some(active.map_or(last, |i| i.saturating_sub(1))),
+            KeyCode::Right => Some(active.map_or(0, |i| (i + 1).min(last))),
+            KeyCode::Home => Some(0),
+            KeyCode::End => Some(last),
+            _ => None,
+        }
+    }
+    fn first(&self, width: u16) -> usize {
+        let Some(mut i) = self
+            .selected
+            .filter(|&i| self.segments && i < self.titles.len() && i > 0)
+        else {
+            return 0;
+        };
+        let width = usize::from(width);
+        let divider = self.divider.content.chars().take(width).count();
+        let mut left = width;
+        let mut start = i;
+        loop {
+            let cells = self.titles[i]
+                .spans
+                .iter()
+                .flat_map(|s| s.content.chars())
+                .take(left)
+                .count()
+                + 2;
+            if cells > left {
+                break;
+            }
+            start = i;
+            if i == 0 || cells + divider >= left {
+                break;
+            }
+            left -= cells + divider;
+            i -= 1;
+        }
+        start
     }
 
     /// Frames the strip in `block`; titles render into [`block.inner`](Block::inner).
@@ -189,7 +248,8 @@ impl<'a> Tabs<'a> {
             .take(usize::from(inner.width))
             .count() as u16;
         let mut x = inner.left();
-        for (i, title) in self.titles.iter().enumerate() {
+        let first = self.first(inner.width);
+        for (i, title) in self.titles[first..].iter().enumerate() {
             if i > 0 {
                 x = x.saturating_add(div_w); // the divider belongs to no tab
             }
@@ -205,7 +265,7 @@ impl<'a> Tabs<'a> {
             let w = (title_cells as u16).saturating_add(2);
             let end = start.saturating_add(w).min(right);
             if pos.x >= start && pos.x < end {
-                return Some(i);
+                return Some(i + first);
             }
             x = end;
             if x >= right {
@@ -221,6 +281,8 @@ impl Widget for Tabs<'_> {
         if area.is_empty() {
             return;
         }
+        let inner = self.block.as_ref().map_or(area, |block| block.inner(area));
+        let first = self.first(inner.width);
         let Tabs {
             titles,
             block,
@@ -228,13 +290,10 @@ impl Widget for Tabs<'_> {
             highlight_style,
             divider,
             selected,
+            segments,
         } = self;
 
         // The block (if any) frames the strip and reserves the inner area.
-        let inner = match &block {
-            Some(b) => b.inner(area),
-            None => area,
-        };
         if let Some(b) = block {
             b.render(area, buf);
         }
@@ -265,17 +324,21 @@ impl Widget for Tabs<'_> {
             true
         };
 
-        'strip: for (i, title) in titles.iter().enumerate() {
+        'strip: for (i, title) in titles[first..].iter().enumerate() {
             // A divider sits between tabs only — not before the first.
             if i > 0 && !stamp(buf, &mut x, &divider.content, divider_style) {
                 break 'strip;
             }
-            // A space pads each side of every title (the readable default).
-            if !stamp(buf, &mut x, " ", style) {
+            let is_selected = selected == Some(first + i);
+            let pad = if segments && is_selected {
+                style.patch(highlight_style)
+            } else {
+                style
+            };
+            if !stamp(buf, &mut x, " ", pad) {
                 break 'strip;
             }
 
-            let is_selected = selected == Some(i);
             let line_base = style.patch(title.style);
             for span in &title.spans {
                 let mut span_style = line_base.patch(span.style);
@@ -288,7 +351,7 @@ impl Widget for Tabs<'_> {
                 }
             }
 
-            if !stamp(buf, &mut x, " ", style) {
+            if !stamp(buf, &mut x, " ", pad) {
                 break 'strip;
             }
         }

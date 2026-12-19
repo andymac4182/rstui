@@ -1174,6 +1174,51 @@ can still grow without bound. Use a [prefetch queue](#limit-work-during-fast-scr
 for speculative reads and a bounded feed for high-rate producers. A long-running job or retry delay occupies a worker. Keep queued
 jobs independent, and settle important writes before returning `Cmd::quit()`.
 
+### Open a link and guard navigation
+
+```bash
+cargo run -p rstui --example routes -- '/rooms/2?unread=true'
+```
+
+The [channel browser](../crates/rstui/examples/routes.rs) loads the
+selected room and preloads one adjacent room. Scroll down, Tab into the
+filter, press Home to show all messages and use 1–3 to visit another room.
+Use b and f to restore both scroll and focus. Press e to edit a temporary
+draft and Esc to return to navigation. Changing screens now asks for
+confirmation. The example discards a draft only after the new screen
+opens. Quit with q.
+
+Parse a [`RouteLink`](../crates/rstui-data/src/link.rs) once per input.
+Use an exact array pattern such as `Some(["rooms", id])` with `path()`.
+Read typed values with `parameter::<bool>("unread")`, validate allowed
+names and check that the channel exists. A missing value yields
+`Ok(None)`. Malformed escapes, duplicate decoded names, dot segments
+and embedded path separators fail parsing. Use `set` and `Display` to
+produce a canonical local link. Reuse the link and an output string in a
+busy reducer.
+
+1. Wrap the stack in a [`Router`](../crates/rstui-data/src/router.rs).
+   Call `navigate` with Push, Replace, Back or Forward. The guard receives
+   both screens and can capture shared context. Redirects pass through the
+   same guard up to 16 times.
+2. For `Navigation::Confirm`, show a `Modal`. Call `resume` with the
+   prompt ticket and updated guard context, or `cancel` to keep the
+   current screen. A confirmation cannot commit a load directly.
+3. For `Navigation::Loading`, request the target's data. A fresh cache
+   hit can commit immediately. Join pending requests by key, and check the
+   target and ticket again before applying a result. Cancel failed loads
+   and any pending navigation invalidated by edits or access changes.
+   A newer action invalidates prior tickets. Use the loader's cancellation
+   mechanism separately if a superseded read should stop.
+4. Commit on success. Persist only `history()`. Restore via `Router::new`
+   after validating saved routes and view state against current data.
+
+[`RouteOutlet`](widgets/navigation-and-layout.md#routeoutlet) shares its
+layout with click handling. Pass `content_area` to the body. The crumb and
+section indices returned by `hit_test` still identify the original labels
+after elision and scrolling. Route arrow keys to `key` while the switch
+has focus.
+
 ### Limit work as input changes
 
 Run `cargo run -p rstui --example pacer` to search three directories of

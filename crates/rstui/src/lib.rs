@@ -75,12 +75,13 @@ pub mod prelude {
         AppDir, Batcher, CachePolicy, Change, CheckpointFailure, Collection, ConnectionState,
         Contact, ContactTicket, DataError, Debounce, DeliveryReply, DeliveryRequest, Derived,
         DiscardPermit, Document, DocumentRevision, DurableOutbox, EditJournal, EnqueueError, Feed,
-        FeedState, Fetch, GroupTotals, JoinByKey, JsonFile, JsonLines, Location, Outbox, Pace,
-        PacedJob, Pacer, PacerStats, Page, PageChange, PageLoader, PageReply, PageShift,
-        PageTarget, Pages, Persisted, PrefetchQueue, Projection, QueryGraph, QueryGraphError,
-        QueryObserver, QueryStep, RateLimit, Reachability, Reply, ResourceCache, Retry, RetryState,
-        RouteStack, SaveReply, SaveStatus, SecondaryIndex, SourceChange, Store, Subscription,
-        SyncFailure, SyncOutcome, SyncQueue, SyncReply, SyncWork, Totals, WorkTicket, WriteBatch,
+        FeedState, Fetch, GroupTotals, Guard, JoinByKey, JsonFile, JsonLines, LinkError, Location,
+        Navigation, Outbox, Pace, PacedJob, Pacer, PacerStats, Page, PageChange, PageLoader,
+        PageReply, PageShift, PageTarget, Pages, Persisted, PrefetchQueue, Projection, QueryGraph,
+        QueryGraphError, QueryObserver, QueryStep, RateLimit, Reachability, Reply, ResourceCache,
+        Retry, RetryState, RouteAction, RouteLink, RouteStack, RouteTicket, Router, SaveReply,
+        SaveStatus, SecondaryIndex, SourceChange, Store, Subscription, SyncFailure, SyncOutcome,
+        SyncQueue, SyncReply, SyncWork, Totals, WorkTicket, WriteBatch,
     };
     #[cfg(feature = "sqlite")]
     pub use crate::data::{HistoryCursor, HistoryEntry, SqliteStore};
@@ -91,10 +92,10 @@ pub mod prelude {
     };
     pub use crate::runtime::{App, Cmd, Harness};
     pub use crate::widgets::{
-        AgendaIndex, AgendaView, AxisWindow, Block, Borders, Button, CalendarEvent, Callout,
-        CellEdit, CellEdits, CellKey, CellSource, CellValue, Channel, ChannelList, ChannelStyle,
-        CheckState, Checkbox, Choice, ChoiceRequest, Column, ComboAction, ComboState, Combobox,
-        Crossing, DayView, DocumentBlock, DocumentCursor, DocumentKind, DocumentOutline,
+        AgendaIndex, AgendaView, AxisWindow, Block, Borders, Breadcrumb, Button, CalendarEvent,
+        Callout, CellEdit, CellEdits, CellKey, CellSource, CellValue, Channel, ChannelList,
+        ChannelStyle, CheckState, Checkbox, Choice, ChoiceRequest, Column, ComboAction, ComboState,
+        Combobox, Crossing, DayView, DocumentBlock, DocumentCursor, DocumentKind, DocumentOutline,
         DocumentPosition, DocumentTask, EditError, EditableCells, ErrorSummary, ExampleHit,
         ExampleMode, ExampleTabs, FacetIndex, FacetMenu, FacetSelection, FacetValue, Facets,
         FeedEntry, FeedHistory, FeedHit, FeedStyle, FieldFeedback, FieldKind, FieldPlacement,
@@ -102,12 +103,13 @@ pub mod prelude {
         Frontmatter, GeneratedForm, Input, LaneLayout, List, ListItem, Markdown, MarkdownDocument,
         MarkdownExamples, MessageFeed, MessageRow, MonthView, NumberField, NumberInput, PageAction,
         PageControls, PageState, Paragraph, PasteError, Pin, Predicate, RangeSlider, RangeState,
-        RangeTick, RenderCache, ResourceAction, ResourcePhase, ResourceStatus, ResourceView, Row,
-        RowLink, RowOutline, RowScope, SchemaError, SearchMode, SortDirection, SortKey, Submission,
-        SubmitBlocked, SyncAction, SyncPhase, SyncStatus, Table, TableControls, TableEditor,
-        TableLayout, TableModel, TablePaste, TableQuery, TableTarget, TableTree, Tabs, TextMark,
-        TextMarks, TreeError, TreeMarker, TreeRows, TreeSource, Validation, VirtualGrid,
-        VirtualList, VirtualMasonry, VirtualTable, WeekView, Wrap, fuzzy_rank,
+        RangeTick, RenderCache, ResourceAction, ResourcePhase, ResourceStatus, ResourceView,
+        RouteHit, RouteOutlet, Row, RowLink, RowOutline, RowScope, SchemaError, SearchMode,
+        SortDirection, SortKey, Submission, SubmitBlocked, SyncAction, SyncPhase, SyncStatus,
+        Table, TableControls, TableEditor, TableLayout, TableModel, TablePaste, TableQuery,
+        TableTarget, TableTree, Tabs, TextMark, TextMarks, TreeError, TreeMarker, TreeRows,
+        TreeSource, Validation, VirtualGrid, VirtualList, VirtualMasonry, VirtualTable, WeekView,
+        Wrap, fuzzy_rank,
     };
     #[cfg(feature = "data")]
     pub use crate::{ReadingSession, TableSettings, render_work_status, sync_status};

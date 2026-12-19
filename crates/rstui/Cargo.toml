@@ -85,3 +85,7 @@ required-features = ["data"]
 [[example]]
 name = "pacer"
 required-features = ["data"]
+
+[[example]]
+name = "routes"
+required-features = ["data"]
