@@ -28,6 +28,7 @@ mod facets;
 mod groups;
 pub use facets::{FacetIndex, FacetMenu, FacetSelection, FacetValue, FilterStyle};
 mod model;
+mod paint;
 mod source;
 mod spans;
 mod tree;
@@ -281,6 +282,25 @@ impl Widget for VirtualTable<'_> {
         let spans = self
             .layout
             .map(|layout| (&layout.body, self.cols(area).intervals()));
+        // Store common screen widths on the stack. Wider grids use
+        // the same streaming path as rows with custom overlays.
+        let mut runs = [paint::ColumnRun::default(); 256];
+        let mut n = 0;
+        for col in cols.clone() {
+            if n == runs.len() {
+                n = 0;
+                break;
+            }
+            runs[n] = paint::ColumnRun {
+                index: col.index,
+                id: self.model.columns.visible_ids()[col.index],
+                start: area.x + col.offset as u16 - clip.x,
+                width: col.visible as u16,
+                skip: col.skipped as u16,
+            };
+            n += 1;
+        }
+        let runs = &runs[..n];
         let bounds = self.model.bounds();
         let active = self.model.active();
         for row in rows.visible_in(from, to) {
@@ -308,8 +328,10 @@ impl Widget for VirtualTable<'_> {
                     Style::new(),
                 );
             }
+            let mut merged = false;
             if let Some((spans, segments)) = spans {
                 for span in spans.visible(index, segments) {
+                    merged = true;
                     let owner = (span.rows.start, span.columns.start);
                     let Some(source_row) = self.model.source_row(owner.0) else {
                         continue;
@@ -364,22 +386,32 @@ impl Widget for VirtualTable<'_> {
                     }
                 }
             }
+            let row = paint::Row {
+                source: self.source,
+                row: src,
+                selected: bounds
+                    .as_ref()
+                    .and_then(|(rr, cc)| rr.contains(&index).then_some(cc)),
+                active: active.and_then(|(r, c)| (r == index).then_some(c)),
+                style,
+            };
+            if !merged
+                && self.tree_column.is_none()
+                && self.editor.is_none_or(|(key, _)| key.row != id)
+                && !runs.is_empty()
+            {
+                row.paint(buf.row_slice_mut(y, clip.x..clip.right()), runs);
+                continue;
+            }
             for col in cols.clone() {
-                if spans.is_some_and(|(spans, _)| spans.covering(index, col.index).is_some()) {
+                if merged
+                    && spans.is_some_and(|(spans, _)| spans.covering(index, col.index).is_some())
+                {
                     continue;
                 }
                 let column = self.model.columns.visible_ids()[col.index];
                 let rect = Rect::new(area.x + col.offset as u16, y, col.visible as u16, 1);
-                let mut patch = self.source.style(src, column);
-                if bounds
-                    .as_ref()
-                    .is_some_and(|(rr, cc)| rr.contains(&index) && cc.contains(&col.index))
-                {
-                    patch = patch.patch(style.range)
-                }
-                if active == Some((index, col.index)) {
-                    patch = patch.patch(style.active)
-                }
+                let patch = row.patch(column, col.index);
                 buf.set_style(rect, patch);
                 if let Some((_, edit)) = self
                     .editor
@@ -398,9 +430,11 @@ impl Widget for VirtualTable<'_> {
                         }
                     }
                 }
-                self.source
-                    .cell(src, column)
-                    .with_text(|s| label(buf, rect, s, skip, Style::new()));
+                paint::value(
+                    buf.row_slice_mut(y, rect.x..rect.right()),
+                    skip,
+                    self.source.cell(src, column),
+                );
             }
         }
     }

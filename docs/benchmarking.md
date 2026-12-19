@@ -274,6 +274,31 @@ while packing events. A tree of lane end times finds the first available lane
 in logarithmic time. The [parity tests](../crates/rstui-widgets/tests/calendar_layout.rs)
 check that the assigned lanes match a simple linear scan.
 
+### Virtual table instructions on a full screen
+
+```sh
+python3 scripts/bench-cpu.py --tables --size 400x120 --runs 5 --csv target/tables.csv
+```
+
+The [driver](../crates/rstui-bench/examples/chart_cpu.rs) paints a viewport
+near row 400,000 of a million-row source, with pinned edges and partial
+selection. It includes clearing the buffer. Each entry is median instructions
+per frame in five 1,000-frame runs on an M1 Pro. Both builds used the same
+driver, with the baseline renderer from `269997f`.
+
+| Table | Before | After | Fewer instructions |
+|---|---:|---:|---:|
+| Numeric | 3,901,192 | 1,037,434 | 73.4% |
+| Sheet with merged cells and editor | 3,983,562 | 1,112,302 | 72.1% |
+| Two-cell columns | 11,628,246 | 2,946,148 | 74.7% |
+| Text | 2,848,070 | 1,182,079 | 58.5% |
+
+Ordinary rows reuse up to 256 projected column positions on the stack.
+Wider windows, trees and rows with merged cells or a text editor use the
+general iterator. Integers write just the visible digits. Text checks at
+most a cell's visible prefix for an ASCII fast path. [Parity tests](../crates/rstui-widgets/src/virtual_table/tests.rs)
+compare styles, symbols, partial clips, selections and pins across both paths.
+
 ### Historical comparison with 4cca62c
 
 In a separate comparison, five runs alternated the order of the original

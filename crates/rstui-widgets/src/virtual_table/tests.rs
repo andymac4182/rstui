@@ -435,3 +435,66 @@ fn sparse_remote_windows_are_not_paged_twice() {
     assert!(cursor.previous());
     assert!(cursor.has_next());
 }
+
+#[test]
+fn projected_columns_match_streaming_draws_with_pins_and_partial_clips() {
+    struct Grid;
+    impl CellSource for Grid {
+        fn row_count(&self) -> usize {
+            1_000_000
+        }
+        fn cell(&self, row: usize, col: u64) -> CellValue<'_> {
+            match (row as u64 + col) % 6 {
+                0 => CellValue::Empty,
+                1 => CellValue::Integer(-((row as i64) * 31)),
+                2 => CellValue::Text("∑ λ猫\ntext"),
+                3 => CellValue::Number(-3.5),
+                4 => CellValue::Boolean(row % 2 == 0),
+                _ => CellValue::Date(3, "12 Aug"),
+            }
+        }
+        fn style(&self, row: usize, col: u64) -> Style {
+            match (row + col as usize) % 4 {
+                0 => Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD),
+                1 => Style::new()
+                    .bg(Color::Red)
+                    .remove_modifier(Modifier::ITALIC),
+                _ => Style::new(),
+            }
+        }
+    }
+    for width in [1, 3, 10] {
+        let mut table =
+            TableModel::new(&Grid, (0..500).map(|id| Column::new(id, "value", width))).unwrap();
+        table.columns.pin(0, Pin::Start);
+        table.columns.pin(499, Pin::End);
+        table.select(&Grid, 5301, 2, false);
+        table.select(&Grid, 5309, 25, true);
+        for size in [1, 12, 33, 400, 510, 516, 1100] {
+            let area = Rect::new(7, 4, size, 16);
+            for left in [0, 1, 10, 19, usize::MAX] {
+                for crop in [
+                    Rect::new(0, 0, size + 9, 23),
+                    Rect::new(13, 8, size / 2, 9),
+                    Rect::new(43, 11, 90, 11),
+                ] {
+                    let view = VirtualTable::new(&Grid, &table)
+                        .offsets(5300, left)
+                        .pinned_rows(1, 1)
+                        .gutter(CheckState::Mixed);
+                    let mut a = Buffer::empty(crop);
+                    a.paint_region(crop, 'x', Style::new().add_modifier(Modifier::ITALIC));
+                    let mut b = a.clone();
+                    view.render(area, &mut a);
+                    // Force general path. No source rows expose an outline.
+                    view.tree_column(0).render(area, &mut b);
+                    assert_eq!(
+                        a.cells(),
+                        b.cells(),
+                        "size {size}, width {width}, left {left}, {crop:?}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -51,6 +51,7 @@ def main():
     parser.add_argument("--bin-dir", type=Path, help="use already built release examples")
     parser.add_argument("--size", action="append", help="COLSxROWS. Repeat for multiple grids.")
     parser.add_argument("--basic", action="store_true", help="skip --hot and --split for older comparison builds")
+    parser.add_argument("--tables", action="store_true", help="count virtual table instructions including buffer reset")
     parser.add_argument("--calendar", action="store_true", help="count day, week and month drawing instructions including buffer reset")
     parser.add_argument("--charts", action="store_true", help="count chart drawing instructions including buffer reset")
     parser.add_argument("--draw", action="store_true", help="compare sparse and dense draws with memory and ANSI backends")
@@ -60,6 +61,8 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
+    if args.tables and (args.calendar or args.draw or args.charts or args.basic or args.terminal):
+        parser.error("--tables runs standalone")
     if args.calendar and (args.draw or args.charts or args.basic or args.terminal):
         parser.error("--calendar runs standalone")
     if args.draw and (args.charts or args.basic or args.terminal):
@@ -73,7 +76,7 @@ def main():
         cols, rows = map(int, grid.split("x"))
         if not (80 <= cols < 65535 and 24 <= rows < 65535 and cols * rows <= 1000000):
             parser.error("select a terminal grid of at least 80x24 and at most one million cells")
-    targets = ["-p", "rstui-bench", "--example", "chart_cpu"] if (args.charts or args.calendar) else [
+    targets = ["-p", "rstui-bench", "--example", "chart_cpu"] if (args.charts or args.calendar or args.tables) else [
         "-p", "rstui-kitchen-sink", "--examples"]
     if args.draw:
         targets = ["-p", "rstui-kitchen-sink", "--example", "draw_cpu"]
@@ -102,6 +105,8 @@ def main():
             workloads.append(("chat", ["--bench", "--hot"]))
         if not args.basic and int(grid.split("x")[0]) >= 180:
             workloads.append(("chat", ["--bench", "--split"]))
+        if args.tables:
+            workloads = [("chart_cpu", [case]) for case in ("table", "sheet", "narrow", "labels")]
         if args.calendar:
             workloads = [("chart_cpu", [case]) for case in ("day", "week", "month", "overlaps")]
         if args.charts:
@@ -111,7 +116,7 @@ def main():
             workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
                          for pattern in ("field", "frame", "dense")]
         for name, flags in workloads:
-            label = " ".join(flags if args.charts or args.draw or args.calendar else [name, *flags[1:]])
+            label = " ".join(flags if args.charts or args.draw or args.calendar or args.tables else [name, *flags[1:]])
             results = [measure(binaries[name], flags, grid) for _ in range(args.runs)]
             for index, result in enumerate(results, 1):
                 records.append([grid, label, index, 1000, *result])

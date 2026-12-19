@@ -1,9 +1,10 @@
-//! Repeated 400×120 chart and calendar renders, with optional counter checkpoints for
+//! Repeated 400×120 chart, table and calendar renders, with optional counter checkpoints for
 //! scripts/bench-cpu.py. Includes clearing, excludes terminal I/O and diff.
 use rstui_core::{Buffer, Color, Rect, Style, Widget};
 use rstui_widgets::{
-    Bullet, BulletChart, BulletChartDirection, CalendarEvent, DayView, MonthView, PieChart, Sankey,
-    SankeyLink, SankeyNode, Slice, WeekView,
+    Bullet, BulletChart, BulletChartDirection, CalendarEvent, CellSource, CellValue, CheckState,
+    Column, DayView, MonthView, PieChart, Pin, Sankey, SankeyLink, SankeyNode, Slice, TableEditor,
+    TableLayout, TableModel, VirtualTable, WeekView,
 };
 use std::{
     hint::black_box,
@@ -18,6 +19,22 @@ fn checkpoint(label: &str) {
         io::stdin().read_line(&mut String::new()).unwrap();
     }
 }
+struct Events {
+    labels: bool,
+}
+impl CellSource for Events {
+    fn row_count(&self) -> usize {
+        1_000_000
+    }
+    fn cell(&self, row: usize, column: u64) -> CellValue<'_> {
+        if self.labels || column == 0 {
+            CellValue::Text("notification")
+        } else {
+            CellValue::Integer((column + row as u64) as i64)
+        }
+    }
+}
+
 fn main() {
     rstui_widgets::RenderCache::new().scope(run);
 }
@@ -84,6 +101,31 @@ fn run() {
                 .with_span(540 + (n % 40) as u16, 720)
         })
         .collect();
+    let source = Events {
+        labels: mode == "labels",
+    };
+    let mut model = TableModel::new(
+        &source,
+        (0..if mode == "narrow" { 1024 } else { 100 })
+            .map(|id| Column::new(id, "Value", if mode == "narrow" { 2 } else { 10 })),
+    )
+    .unwrap();
+    model.columns.pin(0, Pin::Start);
+    model.select(&source, 400_002, 5, false);
+    model.select(&source, 400_015, 12, true);
+    let mut spans = TableLayout::default();
+    spans.header(0, 0..3, "Pinned and scrolling").unwrap();
+    spans.header(0, 3..100, "Counters").unwrap();
+    spans.merge(400_002..400_005, 5..9).unwrap();
+    spans.footer(0, 0..5, "Total").unwrap();
+    let mut edit = TableEditor::default();
+    let table = || {
+        VirtualTable::new(&source, &model)
+            .offsets(400_000, 35)
+            .pinned_rows(1, 1)
+    };
+    let sheet = || table().layout(&spans).gutter(CheckState::Mixed);
+    assert!(edit.begin(&sheet()));
     let mut draw = || {
         buf.reset();
         match mode.as_str() {
@@ -130,9 +172,9 @@ fn run() {
                 .today(Some(3))
                 .selected(Some(4))
                 .render(area, &mut buf),
-            _ => panic!(
-                "expected bullet, vertical, pie, donut, sankey, week, day, overlaps or month"
-            ),
+            "table" | "narrow" | "labels" => black_box(table()).render(area, &mut buf),
+            "sheet" => black_box(sheet().editor(&edit)).render(area, &mut buf),
+            _ => panic!("unknown chart, table or calendar workload: {mode}"),
         }
         black_box(&buf);
     };
