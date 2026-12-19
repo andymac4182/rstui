@@ -1,5 +1,6 @@
 crate,component,max_calls
 rstui-ai,AgentCard,0
+rstui-ai,AgentTree,0
 rstui-ai,Artifact,0
 rstui-ai,ChainOfThought,0
 rstui-ai,Checkpoint,0
@@ -17,6 +18,7 @@ rstui-ai,Message,0
 rstui-ai,MessageBranch,0
 rstui-ai,ModelSelector,0
 rstui-ai,PackageInfo,0
+rstui-ai,PendingActions,0
 rstui-ai,Plan,0
 rstui-ai,PromptInput,0
 rstui-ai,Reasoning,0

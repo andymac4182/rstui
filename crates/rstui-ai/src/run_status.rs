@@ -56,6 +56,16 @@ impl RunPhase {
             Self::Complete => "Complete",
         }
     }
+    pub(crate) fn tint(self) -> Color {
+        match self {
+            RunPhase::Idle | RunPhase::Stopped => Color::DarkGray,
+            RunPhase::Waiting | RunPhase::Disconnected | RunPhase::Paused => Color::Yellow,
+            RunPhase::Complete => Color::Green,
+            RunPhase::Failed => Color::Red,
+            RunPhase::Connecting | RunPhase::Streaming => Color::Cyan,
+        }
+    }
+
     fn live(self) -> bool {
         matches!(self, Self::Connecting | Self::Streaming | Self::Waiting)
     }
@@ -272,18 +282,14 @@ impl Widget for RunStatus<'_> {
         let body = actions.body;
         buf.set_style(Rect::new(area.x, area.y, area.width, 1), self.style);
         let phase = self.run.phase();
-        let tint = match phase {
-            RunPhase::Idle | RunPhase::Stopped => Color::DarkGray,
-            RunPhase::Waiting | RunPhase::Disconnected | RunPhase::Paused => Color::Yellow,
-            RunPhase::Complete => Color::Green,
-            RunPhase::Failed => Color::Red,
-            RunPhase::Connecting | RunPhase::Streaming => Color::Cyan,
-        };
         let mut at = body.position();
         let mut draw = |args: std::fmt::Arguments<'_>, style| {
             at = buf.set_fmt(at, body.right().saturating_sub(at.x), args, style);
         };
-        draw(format_args!("{}", phase.label()), self.style.fg(tint));
+        draw(
+            format_args!("{}", phase.label()),
+            self.style.fg(phase.tint()),
+        );
         if self.run.attempts() > 1 {
             draw(format_args!(" #{}", self.run.attempts()), self.style);
         }

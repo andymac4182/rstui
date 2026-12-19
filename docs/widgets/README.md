@@ -48,7 +48,7 @@ caller-owned state it projects — this is the part that matters most), the
 | **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed, ShortcutPreferences | [overlays-and-control.md](overlays-and-control.md) |
 | **Observability** | LineChart, Heatmap, Histogram, StatPanel, FlameGraph, TraceWaterfall, LogStream | [observability.md](observability.md) |
 | **Charts & visualization** | Canvas, ScatterPlot, PieChart, RadarChart, BoxPlot, ViolinChart, Candlestick, Waterfall, Funnel, BulletChart, Treemap, Sankey, Gantt, CalendarHeatmap, StackedBarChart, Plot, PlotLegend, WaffleChart, PolarPlot | [charts.md](charts.md) |
-| **Agent controls** | RunStatus, MediaCard | [agent-controls.md](agent-controls.md) |
+| **Agent controls** | RunStatus, MediaCard, AgentTree, PendingActions | [agent-controls.md](agent-controls.md) |
 
 ## Alphabetical index
 
@@ -56,6 +56,7 @@ caller-owned state it projects — this is the part that matters most), the
 |--------|--------|--------------|
 | [Accordion](navigation-and-layout.md#accordion) | nav/layout | `accordion_demo` |
 | [AgendaView](calendar-app.md#agendaview) | calendar | `agenda_view_demo` |
+| [AgentTree](agent-controls.md#agenttree) | agents | `agent_tree_demo` |
 | [Alert](forms-and-data.md#alert) | forms/data | `alert_demo` |
 | [Align](overlays-and-control.md#align) | overlays | `align_demo` |
 | [Avatar](overlays-and-control.md#avatar) | overlays | `avatar_demo` |
@@ -130,6 +131,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [PageControls](navigation-and-layout.md#pagecontrols) | nav/layout | `page_controls_demo` |
 | [Pagination](navigation-and-layout.md#pagination) | nav/layout | `pagination_demo` |
 | [Paragraph](core-set.md#paragraph) | core | `paragraph_demo` |
+| [PendingActions](agent-controls.md#pendingactions) | agents | `pending_actions_demo` |
 | [PieChart](charts.md#piechart) | charts | `pie_chart_demo` |
 | [Plot](charts.md#plot) | charts | `plot_demo` |
 | [PlotLegend](charts.md#plotlegend) | charts | `plot_legend_demo` |

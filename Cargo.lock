@@ -1573,6 +1573,7 @@ version = "0.0.1"
 dependencies = [
  "rstui-code",
  "rstui-core",
+ "rstui-crossterm",
  "rstui-runtime",
  "rstui-widgets",
  "serde",

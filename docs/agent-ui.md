@@ -94,6 +94,38 @@ Use `run.chat_status()` for the composer. Show `RunStatus::new(&run)` above
 it, and pass mouse events to `intent_at`. Keyboard controls can use
 `run.actions()` even when a pane is too narrow for a button.
 
+### Review several agents
+
+```sh
+cargo run --release -p rstui-ai --example agents
+```
+
+In this local example, use the arrow keys to select a worker and Enter
+to fetch older turns. Tab moves to the review queue. Use Y or N on a
+tool request, Enter to edit or submit a version and Enter on the demo
+account to simulate sign-in. Esc leaves editing, S stops the run, R
+resets and Q exits. Nothing is sent to an agent or browser.
+
+1. Build an [AgentForest](widgets/agent-controls.md#agenttree) from stable
+   IDs and parent IDs. Invalid replacements leave the previous tree
+   intact. Supply the first row from `reveal` to both draw and hit test.
+   Call `apply` on an intent. If it returns a request, carry the ticket
+   through a command. Prepend messages to that agent's transcript only
+   when `finish` accepts it. On stop, call `cancel_history` and cancel
+   the worker in the host.
+2. Push approvals, forms and sign-in links into a
+   [PendingQueue](widgets/agent-controls.md#pendingactions) with the run's
+   worker ID. Route navigation to `key`, and opt in to `action_key` only
+   while reviewing. Pass text input to the selected form when editing.
+   Call `decide` once for a tool or `submit` and `finish_submit` with a
+   form ticket. The queue checks item IDs even after cancellation or
+   reordering. Call `cancel_run` when the owner stops or is replaced.
+3. The app controls which request details the reviewer can inspect.
+   Check the destination and the owner before opening a link or sending a
+   reply. Call `signed_in` only after confirming success. The queue
+   displays labels and leaves tool payloads and link destinations out
+   of the list.
+
 ### Show attachments and audio
 
 [`MediaCard`](widgets/agent-controls.md#mediacard) displays transfer progress

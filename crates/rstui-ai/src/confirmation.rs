@@ -170,6 +170,11 @@ impl<'a> Confirmation<'a> {
         Some(Rect::new(x, approve.top(), w, 1))
     }
 
+    // A queue must show both decisions fully before offering either.
+    pub(crate) fn actions_fit(area: Rect) -> bool {
+        area.height >= 2 && usize::from(area.width) >= APPROVE.len() + 1 + DENY.len()
+    }
+
     /// Resolve a click on a visible action.
     #[must_use]
     pub fn intent_at(&self, position: Position, area: Rect) -> Option<ConfirmationIntent> {

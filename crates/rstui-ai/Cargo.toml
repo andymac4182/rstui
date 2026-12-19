@@ -42,3 +42,4 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 # Examples drive the widgets through the Elm runtime + headless Harness,
 # exactly like `rstui-widgets`' examples (acyclic dev-only edge).
 rstui-runtime = { path = "../rstui-runtime" }
+rstui-crossterm = { path = "../rstui-crossterm" }

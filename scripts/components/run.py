@@ -166,7 +166,8 @@ fn main() {
                                 ("examples/mesh_demo.rs", "mesh"),
                                 ("examples/network_demo.rs", "force"),
                                 ("../rstui-ai/tests/targets.rs", "ai_actions"),
-                                ("../rstui-ai/src/run_status.rs", "run_actions")]:
+                                ("../rstui-ai/src/run_status.rs", "run_actions"),
+                                ("../rstui-ai/src/agent_tree.rs", "agent_controls")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

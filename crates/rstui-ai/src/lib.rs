@@ -55,6 +55,7 @@ pub mod stream_markdown;
 
 mod action_row;
 pub mod agent_card;
+pub mod agent_tree;
 pub mod artifact;
 pub mod chain_of_thought;
 pub mod checkpoint;
@@ -71,6 +72,7 @@ pub mod media_card;
 pub mod message;
 pub mod model_selector;
 pub mod package_info;
+pub mod pending_actions;
 pub mod plan;
 pub mod prompt_input;
 pub mod reasoning;
@@ -99,6 +101,9 @@ pub use stream_markdown::{
 };
 
 pub use agent_card::{AgentCard, AgentDef, AgentTool};
+pub use agent_tree::{
+    AgentForest, AgentIntent, AgentNode, AgentTree, HistoryOutcome, HistoryRequest,
+};
 pub use artifact::{Artifact, ArtifactAction, ArtifactIntent};
 pub use chain_of_thought::{ChainOfThought, ChainStep, ChainStepStatus};
 pub use checkpoint::Checkpoint;
@@ -114,6 +119,9 @@ pub use media_card::{MediaAction, MediaCard, MediaKind, MediaTransfer};
 pub use message::{Message, MessageBranch, MessageBranchState};
 pub use model_selector::{Model, ModelSelector, ModelSelectorIntent};
 pub use package_info::{ChangeType, Package, PackageInfo};
+pub use pending_actions::{
+    PendingActions, PendingIntent, PendingItem, PendingQueue, PendingTask, ToolDecision,
+};
 pub use plan::Plan;
 pub use prompt_input::{Attachment, PromptInput, PromptInputIntent};
 pub use reasoning::Reasoning;
