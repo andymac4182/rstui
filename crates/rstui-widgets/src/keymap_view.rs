@@ -104,8 +104,7 @@ impl<'a> KeymapRow<'a> {
 ///
 /// Render it into the area it should occupy (a panel, a
 /// [`Drawer`](crate::Drawer) body, a [`Modal`](crate::Modal) — the caller
-/// places it). It paints an optional [`backdrop_style`](Self::backdrop_style)
-/// scrim, **clears** its box opaque (so it is usable floated, exactly like
+/// places it). It clears its box opaque (so it is usable floated, exactly like
 /// [`HelpOverlay`](crate::HelpOverlay)), draws the optional framing
 /// [`block`](Self::block), an optional [`header`](Self::header) line, the
 /// rows in aligned columns (cursor · label · optional id · keys), and an
@@ -290,12 +289,20 @@ impl<'a> KeymapView<'a> {
         self
     }
 
-    /// Sets the scrim [`Style`] patched over the whole area (opt-in dimming,
-    /// like [`HelpOverlay::backdrop_style`](crate::HelpOverlay::backdrop_style)).
+    /// Sets the scrim for [`Self::render_over`]. A regular widget draw
+    /// covers its entire area with the opaque table.
     #[must_use]
     pub fn backdrop_style(mut self, style: Style) -> Self {
         self.backdrop_style = style;
         self
+    }
+
+    /// Dim an outer region while drawing the table in a smaller panel.
+    /// Use the intersection of both rectangles for [`Self::hit`].
+    pub fn render_over(self, outer: Rect, panel: Rect, buf: &mut Buffer) {
+        let panel = outer.intersection(panel);
+        buf.set_style_around(outer, panel, self.backdrop_style);
+        self.render(panel, buf);
     }
 
     /// Sets the base [`Style`] of the label column.
@@ -440,17 +447,10 @@ impl Widget for KeymapView<'_> {
         if area.is_empty() {
             return;
         }
-        // 1. Scrim, then an opaque, styled box (the `HelpOverlay` idiom, so
-        //    the panel is safe floated over content too).
-        buf.set_style(area, self.backdrop_style);
-        buf.clear_region(area);
-        buf.set_style(area, self.style);
-
-        // 2. Optional frame; everything else goes into `inner`.
+        // The table covers the entire area, so a backdrop under it
+        // would be overwritten. Apply the opaque fill and frame once.
         let inner = self.inner(area);
-        if let Some(b) = &self.block {
-            b.render_ref(area, buf);
-        }
+        Block::opaque_panel(area, buf, self.style, self.block.as_ref());
         if inner.is_empty() {
             return;
         }
@@ -674,6 +674,34 @@ mod tests {
         // never bleed through (a cell is either blank or widget content).
         for p in buf.area().positions() {
             assert_ne!(buf.get(p).unwrap().symbol, '.');
+        }
+    }
+
+    #[test]
+    fn a_floating_table_dims_only_the_background_and_clips_to_its_outer_rect() {
+        let rows = rows();
+        let outer = Rect::new(5, 4, 60, 12);
+        let scrim = Style::new().fg(Color::DarkGray);
+        let widget = || {
+            KeymapView::new(&rows)
+                .block(Block::bordered())
+                .style(Style::new().bg(Color::Blue))
+                .backdrop_style(scrim)
+        };
+        let mut background = Buffer::empty(Rect::new(1, 1, 68, 18));
+        background.paint_region(background.area(), '.', Style::new().fg(Color::Yellow));
+        for panel in [
+            outer,
+            Rect::new(0, 0, 44, 9),
+            Rect::new(12, 6, 41, 8),
+            Rect::ZERO,
+        ] {
+            let mut actual = background.clone();
+            let mut expected = background.clone();
+            widget().render_over(outer, panel, &mut actual);
+            expected.set_style(outer, scrim);
+            widget().render(outer.intersection(panel), &mut expected);
+            assert_eq!(actual, expected);
         }
     }
 

@@ -253,28 +253,16 @@ impl Widget for HelpOverlay<'_> {
             return;
         }
 
-        // 1. The scrim over the whole overlay (a patch, default-empty no-op).
-        buf.set_style(area, self.backdrop_style);
-
-        // 2. The centred box; a zero-sized box leaves just the scrim — total.
         let dialog = self.area(area);
+        buf.set_style_around(area, dialog, self.backdrop_style);
         if dialog.is_empty() {
             return;
         }
-
-        // 3. Clear it opaque so background content cannot bleed through, then
-        //    colour it (the `Modal` opacity affordance — see the module docs).
-        buf.clear_region(dialog);
-        buf.set_style(dialog, self.style);
-
-        // 4. The optional frame; rows go into `inner`.
-        let inner = match &self.block {
-            Some(b) => b.inner(dialog),
-            None => dialog,
-        };
-        if let Some(b) = &self.block {
-            b.render_ref(dialog, buf);
-        }
+        let inner = self
+            .block
+            .as_ref()
+            .map_or(dialog, |block| block.inner(dialog));
+        Block::opaque_panel(dialog, buf, self.style, self.block.as_ref());
         if inner.is_empty() {
             return;
         }

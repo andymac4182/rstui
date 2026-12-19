@@ -384,16 +384,14 @@ impl Widget for Toast<'_> {
 
             // Opaque box (Modal's clear_region affordance), then the
             // accent-tinted, soft-wrapped body through Paragraph.
-            buf.clear_region(box_rect);
+            Block::opaque_panel(box_rect, buf, Style::new(), self.block.as_ref());
             let paragraph = Paragraph::from_lines(std::slice::from_ref(&message.body))
                 .wrap(TOAST_WRAP)
                 .style(self.style.patch(self.accent(message.level)));
-            let inner = if let Some(b) = &self.block {
-                b.render_ref(box_rect, buf);
-                b.inner(box_rect)
-            } else {
-                box_rect
-            };
+            let inner = self
+                .block
+                .as_ref()
+                .map_or(box_rect, |block| block.inner(box_rect));
             paragraph.render(inner, buf);
 
             if top_anchored {

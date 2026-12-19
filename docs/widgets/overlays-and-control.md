@@ -202,6 +202,11 @@ the reusable "see and remap your keys" panel. Engine-agnostic: any
 Used by the kitchen sink, acp-client and git-review settings panels;
 adapts straight from [`rstui-keymap`](../keymaps.md)'s `keys_for`.
 
+For a floating keymap, use `backdrop_style(dim).render_over(outer, panel, buf)`.
+The view dims only the surrounding cells. Pass `outer.intersection(panel)` to
+`hit` to keep the click target aligned when the panel is clipped. A regular
+widget draw covers its entire area with the opaque table.
+
 - **Companion types:** `KeymapRow`, `RowState` (`Normal`/`Selected`/`Capturing`/`Disabled`)
 - **State model:** pure projection of a caller-owned `&[KeymapRow]` + the
   reducer-owned selection / capture FSM.

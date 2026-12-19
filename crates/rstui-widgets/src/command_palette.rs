@@ -267,25 +267,16 @@ impl CommandPalette<'_> {
             return;
         }
 
-        // The scrim over the whole overlay (a patch; default-empty is a
-        // no-op), exactly as `Modal` dims its background.
-        buf.set_style(area, self.backdrop_style);
-
         let panel = self.area(area);
+        buf.set_style_around(area, panel, self.backdrop_style);
         if panel.is_empty() {
             return;
         }
-
-        // Opaque panel (the `Modal` `clear_region` affordance — see the
-        // module docs), then the optional frame.
-        buf.clear_region(panel);
-        let inner = match &self.block {
-            Some(b) => b.inner(panel),
-            None => panel,
-        };
-        if let Some(block) = self.block {
-            block.render(panel, buf);
-        }
+        let inner = self
+            .block
+            .as_ref()
+            .map_or(panel, |block| block.inner(panel));
+        Block::opaque_panel(panel, buf, Style::new(), self.block.as_ref());
         if inner.is_empty() {
             return;
         }

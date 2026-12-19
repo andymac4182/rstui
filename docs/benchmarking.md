@@ -263,6 +263,19 @@ streamed and memory output against a full comparison as the panels change.
 bytes per cell and one newline per row to avoid growth for arbitrary Unicode.
 The display formatter writes complete UTF-8 chunks in a fixed stack buffer.
 
+The full-screen keymap replaces every cell underneath it. It now fills
+and frames the table in one pass. A smaller help panel uses the same
+backdrop optimization as the modal. These additional `--draw` cases
+compare `9ca5100` with that change using the same grid and five-run
+method above.
+
+| Workload | Before | After | Reduction |
+|---|---:|---:|---:|
+| Keymap, memory | 1,036,594 | 505,155 | 51.3% |
+| Help, memory | 1,123,506 | 636,107 | 43.4% |
+| Keymap, ANSI sink | 1,384,132 | 852,959 | 38.4% |
+| Help, ANSI sink | 2,758,744 | 1,198,712 | 56.5% |
+
 ### Chart instructions on a full screen
 
 ```sh

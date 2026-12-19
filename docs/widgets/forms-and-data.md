@@ -253,6 +253,13 @@ cell** — text, checkbox, switch, a dropdown, or *any* widget via
 `cell_rect` — the spreadsheet pane to [`Table`](core-set.md#table)'s
 aligned rows.
 
+Boolean columns accept the same tokens across styled span boundaries and
+ignore surrounding Unicode whitespace. Edit a select field with
+`state.begin_edit(row, column)` and `dropdown.open(Some(option))`, then
+pass `.cell_select(&dropdown)` to the table. The list borrows the visible
+options. Preparing the option list and updating the projection happen in
+the reducer.
+
 - **Companion types:** `DataColumn`, `DataRow`, `DataTableState`,
   `CellField` (`Text`/`Checkbox`/`Switch`/`Select`), `CellSelectState`,
   `cell_truthy`, `VisualRow` (`Group`/`Data`), `DataTableHit`

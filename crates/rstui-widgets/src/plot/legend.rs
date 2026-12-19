@@ -174,8 +174,7 @@ impl Widget for PlotLegend<'_> {
         if area.is_empty() {
             return;
         }
-        buf.clear_region(area);
-        buf.set_style(area, self.style);
+        crate::Block::opaque_panel(area, buf, self.style, None);
         let start = self.offset(area);
         for (dy, item) in self.items[start..]
             .iter()

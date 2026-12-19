@@ -103,10 +103,14 @@ use rstui_core::{Buffer, Constraint, Line, Position, Rect, ScrollState, Style, T
 /// everything else (including empty) is `false`.
 #[must_use]
 pub fn cell_truthy(text: &str) -> bool {
-    matches!(
-        text.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "t" | "yes" | "y" | "x" | "on" | "✓" | "✔"
-    )
+    let word = text.trim();
+    matches!(word, "1" | "✓" | "✔")
+        || word.eq_ignore_ascii_case("true")
+        || word.eq_ignore_ascii_case("t")
+        || word.eq_ignore_ascii_case("yes")
+        || word.eq_ignore_ascii_case("y")
+        || word.eq_ignore_ascii_case("x")
+        || word.eq_ignore_ascii_case("on")
 }
 
 /// What control a [`DataColumn`]'s cells are — so a column can be plain
@@ -443,9 +447,41 @@ impl<'a> DataRow<'a> {
     #[must_use]
     pub fn cell_text(&self, column: usize) -> Option<Cow<'_, str>> {
         match &self.cells {
-            DataCells::Lines(v) => v.get(column).map(|l| Cow::Owned(line_text(l))),
+            DataCells::Lines(v) => v.get(column).map(|line| match line.spans.as_slice() {
+                [] => Cow::Borrowed(""),
+                [one] => Cow::Borrowed(one.content.as_ref()),
+                _ => Cow::Owned(line_text(line)),
+            }),
             DataCells::Text(v) => v.get(column).map(|c| Cow::Borrowed(c.as_ref())),
         }
+    }
+
+    // Boolean tokens are at most four bytes, but can cross arbitrarily
+    // many styled spans. Ignore surrounding Unicode whitespace, as trim()
+    // does on a plain cell, without building the concatenated value.
+    fn truthy(&self, column: usize) -> bool {
+        let Some(line) = self.cell(column) else {
+            return self
+                .cell_text(column)
+                .is_some_and(|text| cell_truthy(&text));
+        };
+        if let [one] = line.spans.as_slice() {
+            return cell_truthy(&one.content);
+        }
+        let mut token = [0; 4];
+        let mut n = 0;
+        let mut trailing = false;
+        for ch in line.spans.iter().flat_map(|span| span.content.chars()) {
+            if ch.is_whitespace() {
+                trailing = n > 0;
+                continue;
+            }
+            if trailing || n + ch.len_utf8() > token.len() {
+                return false;
+            }
+            n += ch.encode_utf8(&mut token[n..]).len();
+        }
+        cell_truthy(std::str::from_utf8(&token[..n]).expect("encoded whole characters"))
     }
 
     /// How many cells this row has (either representation).
@@ -1890,19 +1926,15 @@ impl Widget for DataTable<'_> {
                             // win folded into DT-OPT-3): a plain Text column
                             // no longer allocates a `String` per cell/frame.
                             Some(CellField::Checkbox) => {
-                                Checkbox::new("")
-                                    .checked(cell_truthy(
-                                        row.cell_text(ci).as_deref().unwrap_or_default(),
-                                    ))
+                                Checkbox::plain("")
+                                    .checked(row.truthy(ci))
                                     .focused(editing_here)
                                     .style(base)
                                     .render(cell_area, buf);
                             }
                             Some(CellField::Switch) => {
                                 Switch::new()
-                                    .on(cell_truthy(
-                                        row.cell_text(ci).as_deref().unwrap_or_default(),
-                                    ))
+                                    .on(row.truthy(ci))
                                     .focused(editing_here)
                                     .style(base)
                                     .render(cell_area, buf);
@@ -1965,11 +1997,17 @@ impl Widget for DataTable<'_> {
             let panel = self.dropdown_panel(area, es.field, es.options.len());
             if !panel.is_empty() {
                 buf.clear_region(panel);
-                List::new(es.options.iter().map(|c| Line::from(c.as_ref())))
+                List::default()
                     .selected(Some(es.state.highlight()))
                     .offset(es.state.offset())
                     .highlight_style(self.highlight_style)
-                    .render(panel, buf);
+                    .render_span_rows(
+                        panel,
+                        buf,
+                        es.options
+                            .iter()
+                            .map(|option| [rstui_core::Span::raw(option.as_ref())]),
+                    );
             }
         }
 
@@ -1981,9 +2019,8 @@ impl Widget for DataTable<'_> {
         if self.config {
             let panel = self.config_panel(area);
             if !panel.is_empty() {
-                buf.clear_region(panel);
                 let cbase = self.style.patch(self.group_style);
-                buf.set_style(panel, cbase);
+                Block::opaque_panel(panel, buf, cbase, None);
                 let tbase = cbase.patch(self.header_style);
                 let right = panel.right();
                 let last = panel.y.saturating_add(panel.height.saturating_sub(1));
@@ -2519,6 +2556,49 @@ mod tests {
         // The default is Text — the original behaviour, so every existing
         // text test still holds. This pins the non-breaking guarantee.
         assert_eq!(DataColumn::new("x").cell_field(), &CellField::Text);
+    }
+
+    #[test]
+    fn boolean_cells_match_trimmed_tokens_with_arbitrary_span_boundaries() {
+        use rstui_core::Span;
+        for text in [
+            "",
+            "  ",
+            "✔",
+            "✓",
+            "☑",
+            "\u{2003}yEs\u{a0}",
+            "1",
+            "x",
+            "TRUE",
+            " t ",
+            "Y",
+            " on ",
+            "n",
+            "  tr  ue",
+            "XX",
+            "✓  x",
+            "false",
+            "TRUE\0",
+            "\u{3000}✓\u{3000}",
+        ] {
+            let expected = matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "t" | "yes" | "y" | "x" | "on" | "✓" | "✔"
+            );
+            assert_eq!(cell_truthy(text), expected);
+            assert_eq!(DataRow::text([text]).truthy(0), expected);
+            for boundary in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
+                let (left, right) = text.split_at(boundary);
+                let row = DataRow::new([Line::from(vec![
+                    Span::raw(left),
+                    Span::raw(""),
+                    Span::raw(right),
+                ])]);
+                assert_eq!(row.truthy(0), expected, "{text:?} at {boundary}");
+                assert!(!row.truthy(1));
+            }
+        }
     }
 
     #[test]

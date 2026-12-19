@@ -390,13 +390,11 @@ impl Widget for TimePicker<'_> {
         // module docs for why this is NOT a Modal), then render the visible rows
         // wholesale so its scrolling, highlight bar, and totality are
         // inherited rather than re-implemented.
-        buf.clear_region(panel);
-        let inner = if let Some(b) = &self.block {
-            b.render_ref(panel, buf);
-            b.inner(panel)
-        } else {
-            panel
-        };
+        Block::opaque_panel(panel, buf, Style::new(), self.block.as_ref());
+        let inner = self
+            .block
+            .as_ref()
+            .map_or(panel, |block| block.inner(panel));
         for (i, idx) in (self.offset..self.count())
             .take(usize::from(inner.height))
             .enumerate()

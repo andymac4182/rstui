@@ -195,26 +195,17 @@ impl Widget for WhichKey<'_> {
         if area.is_empty() || self.rows.is_empty() {
             return;
         }
-        buf.set_style(area, self.backdrop_style);
-
         let dialog = self.area(area);
+        buf.set_style_around(area, dialog, self.backdrop_style);
         if dialog.is_empty() {
             return;
         }
-        buf.clear_region(dialog);
-        buf.set_style(dialog, self.style);
-
-        let inner = match &self.block {
-            Some(b) => b.inner(dialog),
-            None => dialog,
-        };
-        if let Some(b) = self.block.take() {
-            match &self.title {
-                Some(title) => b.title_ref(title),
-                None => b.title_str(" ⟨leader⟩ "),
-            }
-            .render(dialog, buf);
-        }
+        let block = self.block.take().map(|block| match &self.title {
+            Some(title) => block.title_ref(title),
+            None => block.title_str(" ⟨leader⟩ "),
+        });
+        let inner = block.as_ref().map_or(dialog, |block| block.inner(dialog));
+        Block::opaque_panel(dialog, buf, self.style, block.as_ref());
         if inner.is_empty() {
             return;
         }

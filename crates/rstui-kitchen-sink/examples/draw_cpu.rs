@@ -4,7 +4,7 @@ use rstui_core::{
     Backend, Color, Constraint, Modifier, Position, Rect, Size, Style, Terminal, TestBackend,
 };
 use rstui_crossterm::CrosstermBackend;
-use rstui_widgets::{Block, Drawer, Modal};
+use rstui_widgets::{Block, Drawer, HelpEntry, HelpOverlay, KeymapRow, KeymapView, Modal};
 use std::{
     hint::black_box,
     io::{self, Write},
@@ -25,15 +25,50 @@ enum Pattern {
     Dense,
     Drawer,
     Modal,
+    Help,
+    Keymap,
 }
 fn run<B: Backend>(backend: B, pattern: Pattern) {
     let mut terminal = Terminal::new(backend).unwrap();
+    let rows = [
+        KeymapRow::new("Search", ["Ctrl", "K"]),
+        KeymapRow::new("Help", ["?"]),
+    ];
+    let entries = [
+        HelpEntry::new(["Ctrl", "K"], "Search"),
+        HelpEntry::new(["?"], "Toggle help"),
+    ];
     let mut draw = |i: u16| {
         let frame = terminal
             .draw(|frame| {
                 let area = frame.area();
                 match pattern {
                     Pattern::Field => (),
+                    Pattern::Help | Pattern::Keymap => {
+                        frame.render_widget(Block::bordered().title_str(" Workspace "), area);
+                        let block = Block::bordered().title_str(" Shortcuts ");
+                        let dim = Style::new().bg(Color::DarkGray);
+                        let panel = Style::new().bg(Color::Blue).fg(Color::White);
+                        if matches!(pattern, Pattern::Help) {
+                            frame.render_widget(
+                                HelpOverlay::new(&entries)
+                                    .block(block)
+                                    .style(panel)
+                                    .width(Constraint::Percentage(60))
+                                    .height(Constraint::Percentage(70))
+                                    .backdrop_style(dim),
+                                area,
+                            );
+                        } else {
+                            frame.render_widget(
+                                KeymapView::new(&rows)
+                                    .block(block)
+                                    .style(panel)
+                                    .backdrop_style(dim),
+                                area,
+                            );
+                        }
+                    }
                     Pattern::Framed => {
                         frame.render_widget(Block::bordered().title_str(" Search "), area)
                     }
@@ -145,8 +180,10 @@ fn main() {
         Some("dense") => Pattern::Dense,
         Some("drawer") => Pattern::Drawer,
         Some("modal") => Pattern::Modal,
+        Some("keymap") => Pattern::Keymap,
+        Some("help") => Pattern::Help,
         Some("snapshot") => return snapshot(size),
-        _ => panic!("expected field, frame, dense, drawer, modal or snapshot"),
+        _ => panic!("expected field, frame, dense, drawer, modal, keymap, help or snapshot"),
     };
     if args.any(|a| a == "--ansi") {
         run(
