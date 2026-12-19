@@ -2,12 +2,11 @@
 //! connection forwards commands and streams notifications to the reducer.
 
 mod models;
+mod routing;
 #[cfg(test)]
 mod session_test;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,20 +14,15 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AuthMethodId, AuthenticateRequest, ClientCapabilities, ContentBlock, ContentChunk,
     InitializeRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionId, SessionModeId, SessionNotification, SessionUpdate,
+    RequestPermissionRequest, SessionConfigOptionValue, SessionConfigValueId, SessionId,
+    SessionModeId, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
     SetSessionModeRequest, TextContent,
 };
 use agent_client_protocol::{Agent, Client, v1::ConnectionTo};
 use tokio::io::AsyncBufReadExt;
-use tokio::sync::oneshot;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use super::events::{
-    AcpEvent, DriverCmd, DriverHandle, PermissionChoice, PermissionOption, WireDir,
-};
-
-type PermMap = Arc<Mutex<HashMap<u64, oneshot::Sender<PermissionChoice>>>>;
+use super::events::{AcpEvent, DriverCmd, DriverHandle, PermissionOption, WireDir};
 
 /// Spawns the driver for `command` (a `prog arg arg…` string) with `cwd` as
 /// the session working directory, returning the reducer-side handle.
@@ -130,14 +124,10 @@ async fn session(
     mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DriverCmd>,
     ev_tx: std::sync::mpsc::Sender<AcpEvent>,
 ) -> agent_client_protocol::Result<()> {
-    let perm_map: PermMap = Arc::new(Mutex::new(HashMap::new()));
-    let perm_ids = Arc::new(AtomicU64::new(1));
-
-    let notif_tx = ev_tx.clone();
-    let perm_tx = ev_tx.clone();
-    let perm_map_handler = perm_map.clone();
-    let perm_ids_handler = perm_ids.clone();
-    let loop_tx = ev_tx.clone();
+    let routes = Arc::new(Mutex::new(routing::Routing::new(ev_tx.clone())));
+    let notifications = routes.clone();
+    let permissions = routes.clone();
+    let loop_tx = ev_tx;
 
     // A non-ACP / stdout-polluting custom command would otherwise hang the
     // JSON-RPC handshake forever (no reply ever parses). Bound it so the
@@ -163,30 +153,20 @@ async fn session(
         .v1()
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
-                for event in summarize_update(&notification) {
-                    let _ = notif_tx.send(event);
-                }
+                notifications
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .update(notification);
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, _connection| {
-                let id = perm_ids_handler.fetch_add(1, Ordering::Relaxed);
-                let (title, options) = describe_permission(&request);
-                let (tx, rx) = oneshot::channel::<PermissionChoice>();
-                if let Ok(mut map) = perm_map_handler.lock() {
-                    map.insert(id, tx);
-                }
-                let _ = perm_tx.send(AcpEvent::Permission { id, title, options });
-                let choice = rx.await.unwrap_or(PermissionChoice::Cancelled);
-                let outcome = match choice {
-                    PermissionChoice::Selected(option_id) => RequestPermissionOutcome::Selected(
-                        SelectedPermissionOutcome::new(option_id),
-                    ),
-                    PermissionChoice::Cancelled => RequestPermissionOutcome::Cancelled,
-                };
-                responder.respond(RequestPermissionResponse::new(outcome))
+                permissions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .request(request, responder)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -210,6 +190,13 @@ async fn session(
                     return Ok(());
                 }
             };
+            if init.protocol_version != ProtocolVersion::V1 {
+                let _ = loop_tx.send(AcpEvent::Error(format!(
+                    "unsupported ACP version {:?} (requested v1)",
+                    init.protocol_version
+                )));
+                return Ok(());
+            }
             let _ = loop_tx.send(AcpEvent::Connected(format!("{:?}", init.agent_info)));
 
             // Create the session, running the ACP `authenticate` handshake
@@ -284,127 +271,145 @@ async fn session(
                     }
                 }
             };
-            let models::Session {
-                response,
-                config_id,
-                models,
-            } = models::decode(new_session)?;
-            let session_id = response.session_id;
-            let mode_state = response.modes;
-            let _ = loop_tx.send(AcpEvent::Status("session ready".to_owned()));
-            // Remember this session id so `/resume` can ask the agent to
-            // `session/load` it on a later run.
-            let _ = loop_tx.send(AcpEvent::SessionStarted(session_id.0.to_string()));
-            // Surface the agent's session modes (if any) so `/mode` can
-            // offer them — how Codex's plan/approval modes reach the client.
-            if let Some(ms) = mode_state {
-                let _ = loop_tx.send(AcpEvent::Modes {
-                    current: ms.current_mode_id.0.to_string(),
-                    available: ms
-                        .available_modes
-                        .iter()
-                        .map(|m| super::events::ModeOption {
-                            id: m.id.0.to_string(),
-                            name: m.name.clone(),
-                            description: m.description.clone().unwrap_or_default(),
-                        })
-                        .collect(),
-                });
-            }
-            if let Some(models) = models {
-                let _ = loop_tx.send(models);
-            }
+            let session = models::decode(new_session, None)?;
+            let route = || {
+                routes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
+            route().activate(session);
+            let can_load = init.agent_capabilities.load_session;
 
             while let Some(cmd) = cmd_rx.recv().await {
+                let sid = route().current();
                 match cmd {
                     DriverCmd::Prompt(text) => {
-                        let conn = connection.clone();
-                        let sid = session_id.clone();
-                        let done_tx = loop_tx.clone();
-                        tokio::spawn(async move {
-                            let request = PromptRequest::new(
-                                sid,
-                                vec![ContentBlock::Text(TextContent::new(text))],
-                            );
-                            match conn.send_request(request).block_task().await {
-                                Ok(resp) => {
-                                    let _ = done_tx.send(AcpEvent::TurnEnded(format!(
-                                        "{:?}",
-                                        resp.stop_reason
-                                    )));
-                                }
-                                Err(err) => {
-                                    let _ = done_tx.send(AcpEvent::Error(err.to_string()));
-                                }
-                            }
-                        });
+                        if !route().begin() {
+                            continue;
+                        }
+                        let done = routes.clone();
+                        let request = PromptRequest::new(
+                            sid,
+                            vec![ContentBlock::Text(TextContent::new(text))],
+                        );
+                        // Install the callback before publishing. The SDK keeps
+                        // response order with preceding and following updates.
+                        connection.prepare_request(request).on_receiving_result(
+                            move |result| async move {
+                                let event = match result {
+                                    Ok(resp) => {
+                                        AcpEvent::TurnEnded(format!("{:?}", resp.stop_reason))
+                                    }
+                                    Err(err) => AcpEvent::Error(err.to_string()),
+                                };
+                                done.lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .finish(event);
+                                Ok(())
+                            },
+                        )?;
                     }
                     DriverCmd::Cancel => {
-                        let _ = connection.send_notification(
-                            agent_client_protocol::v1::schema::CancelNotification::new(
-                                session_id.clone(),
-                            ),
-                        );
-                    }
-                    DriverCmd::SetModel(model_id) => {
-                        let event = match models::select(
-                            &connection,
-                            &session_id,
-                            config_id.as_ref(),
-                            &model_id,
-                        )
-                        .await
-                        {
-                            Ok(()) => AcpEvent::ModelSelected(model_id),
-                            Err(err) => AcpEvent::Error(err.to_string()),
-                        };
-                        let _ = loop_tx.send(event);
-                    }
-                    DriverCmd::SetMode(mode_id) => {
-                        let req = SetSessionModeRequest::new(
-                            session_id.clone(),
-                            SessionModeId::new(mode_id.clone()),
-                        );
-                        match connection.send_request(req).block_task().await {
-                            Ok(_) => {
-                                let _ = loop_tx.send(AcpEvent::ModeChanged(mode_id));
-                            }
-                            Err(err) => {
-                                let _ = loop_tx.send(AcpEvent::Error(err.to_string()));
-                            }
+                        if route().cancel() {
+                            connection.send_notification(
+                                agent_client_protocol::v1::schema::CancelNotification::new(sid),
+                            )?;
                         }
                     }
-                    DriverCmd::LoadSession(sid) => {
-                        // The agent replays the prior conversation as session/update
-                        // notifications, which flow into the transcript
-                        // through the existing notification path.
-                        let req = LoadSessionRequest::new(SessionId::new(sid.clone()), cwd.clone());
-                        match connection.send_request(req).block_task().await {
-                            Ok(_) => {
-                                let _ = loop_tx
-                                    .send(AcpEvent::Status(format!("resumed session {sid}")));
-                            }
-                            Err(err) => {
-                                let _ = loop_tx.send(AcpEvent::Error(err.to_string()));
-                            }
+                    DriverCmd::SetModel(value) => select(&connection, &routes, true, value)?,
+                    DriverCmd::SetMode(value) => select(&connection, &routes, false, value)?,
+                    DriverCmd::LoadSession(id) => {
+                        let id = SessionId::new(id);
+                        if !route().load(&id, can_load) {
+                            continue;
+                        }
+                        let request = agent_client_protocol::UntypedMessage::new(
+                            "session/load",
+                            LoadSessionRequest::new(id.clone(), cwd.clone()),
+                        )?;
+                        let response = connection.send_request(request).block_task();
+                        match tokio::time::timeout(handshake, response).await {
+                            Ok(Ok(raw)) => match models::decode(raw, Some(&id)) {
+                                Ok(session) => route().activate(session),
+                                Err(err) => route().failed(err.to_string()),
+                            },
+                            Ok(Err(err)) => route().failed(err.to_string()),
+                            Err(_) => route().failed("session/load timed out".into()),
                         }
                     }
-                    DriverCmd::Permission { id, choice } => {
-                        if let Ok(mut map) = perm_map.lock() {
-                            if let Some(tx) = map.remove(&id) {
-                                let _ = tx.send(choice);
-                            }
-                        }
-                    }
-                    // Auth is handled before the session exists; once it
-                    // does, a stray Authenticate is a no-op.
+                    DriverCmd::Permission { id, choice } => route().answer(id, choice)?,
                     DriverCmd::Authenticate(_) => {}
                     DriverCmd::Shutdown => break,
                 }
             }
+            route().cancel();
             Ok(())
         })
         .await
+}
+
+fn select(
+    connection: &ConnectionTo<Agent>,
+    routes: &Arc<Mutex<routing::Routing>>,
+    model: bool,
+    value: String,
+) -> agent_client_protocol::Result<()> {
+    use agent_client_protocol::UntypedMessage;
+    let (sid, generation, config) = {
+        let route = routes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (route.current(), route.generation(), route.config(model))
+    };
+    let request = if let Some(config_id) = config {
+        let choice = SessionConfigOptionValue::value_id(SessionConfigValueId::new(value.clone()));
+        UntypedMessage::new(
+            "session/set_config_option",
+            SetSessionConfigOptionRequest::new(sid, config_id, choice),
+        )?
+    } else if model {
+        UntypedMessage::new(
+            "session/set_model",
+            serde_json::json!({"sessionId":sid,"modelId":value}),
+        )?
+    } else {
+        UntypedMessage::new(
+            "session/set_mode",
+            SetSessionModeRequest::new(sid, SessionModeId::new(value.clone())),
+        )?
+    };
+    let selected = routes.clone();
+    connection
+        .prepare_request(request)
+        .on_receiving_result(move |result| async move {
+            let mut state = selected
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.generation() != generation {
+                return Ok(());
+            }
+            match result {
+                Ok(mut raw) => {
+                    let options = raw
+                        .get_mut("configOptions")
+                        .map(|v| serde_json::from_value::<Vec<_>>(v.take()))
+                        .transpose();
+                    match options {
+                        Ok(Some(options)) if !options.is_empty() => state.configure(options),
+                        Ok(_) => state.send(if model {
+                            AcpEvent::ModelSelected(value)
+                        } else {
+                            AcpEvent::ModeChanged(value)
+                        }),
+                        Err(err) => state.send(AcpEvent::Status(format!(
+                            "invalid settings response: {err}"
+                        ))),
+                    }
+                }
+                Err(err) => state.send(AcpEvent::Status(format!("setting failed: {err}"))),
+            }
+            Ok(())
+        })
 }
 
 /// Read the displayed title and choices directly from a typed permission request.
@@ -467,52 +472,52 @@ fn agent_text_event(text: String) -> AcpEvent {
     }
 }
 
-fn summarize_update(notification: &SessionNotification) -> Vec<AcpEvent> {
-    // DRV-1: typed fast-path for the two highest-frequency streamed variants.
-    // Agent message/thought chunks arrive token-by-token throughout every
-    // turn, so they dominate notification volume; the generic arm below pays
-    // a full `serde_json::to_value(&update)` serialize + a `value_to_text`
-    // re-walk for each one. Matching the typed enum directly skips both. This
-    // is behaviour-identical to the generic arm for a text chunk (it extracts
-    // exactly `TextContent.text`) and only fires for `ContentBlock::Text`;
-    // any non-text content or any other variant falls through to the proven
-    // serde_json path unchanged.
-    match &notification.update {
+fn summarize_update(update: SessionUpdate, replay: bool) -> impl Iterator<Item = AcpEvent> {
+    // Move the wire string through to the reducer. Most notifications produce
+    // one event, so reserve a second inline slot for the unknown-kind fallback.
+    let pair = match update {
         SessionUpdate::AgentMessageChunk(ContentChunk {
             content: ContentBlock::Text(TextContent { text, .. }),
             ..
-        }) => return vec![agent_text_event(text.clone())],
+        }) => [Some(agent_text_event(text)), None],
         SessionUpdate::AgentThoughtChunk(ContentChunk {
             content: ContentBlock::Text(TextContent { text, .. }),
             ..
-        }) => return vec![AcpEvent::Thought(text.clone())],
-        _ => {}
-    }
-
-    let Ok(value) = serde_json::to_value(&notification.update) else {
-        return Vec::new();
+        }) => [Some(AcpEvent::Thought(text)), None],
+        SessionUpdate::UserMessageChunk(ContentChunk {
+            content: ContentBlock::Text(TextContent { text, .. }),
+            ..
+        }) if replay => [Some(AcpEvent::UserText(text)), None],
+        SessionUpdate::UserMessageChunk(_) => [None, None],
+        other => serde_json::to_value(other)
+            .ok()
+            .map_or([None, None], |value| other_events(&value)),
     };
+    pair.into_iter().flatten()
+}
+
+fn other_events(value: &serde_json::Value) -> [Option<AcpEvent>; 2] {
     let obj = match value.as_object() {
         Some(o) => o,
-        None => return vec![AcpEvent::Status(value.to_string())],
+        None => return [Some(AcpEvent::Status(value.to_string())), None],
     };
     let kind = obj
         .get("sessionUpdate")
         .and_then(|v| v.as_str())
         .unwrap_or("update");
-    let content_text = obj.get("content").and_then(value_to_text);
+    let content_text = || obj.get("content").and_then(value_to_text);
 
-    match kind {
-        "agent_message_chunk" => content_text.map(agent_text_event).into_iter().collect(),
-        "agent_thought_chunk" => content_text.map(AcpEvent::Thought).into_iter().collect(),
-        "user_message_chunk" => Vec::new(),
+    let first = match kind {
+        "agent_message_chunk" => content_text().map(agent_text_event),
+        "agent_thought_chunk" => content_text().map(AcpEvent::Thought),
+        "user_message_chunk" => None,
         "tool_call" => {
             let id = obj
                 .get("toolCallId")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_owned();
-            vec![AcpEvent::ToolCall(super::events::ToolCallInfo {
+            Some(AcpEvent::ToolCall(super::events::ToolCallInfo {
                 id,
                 title: obj
                     .get("title")
@@ -526,7 +531,7 @@ fn summarize_update(notification: &SessionNotification) -> Vec<AcpEvent> {
                 ),
                 input: compact_input(obj.get("rawInput")),
                 body: tool_bodies(obj.get("content")),
-            })]
+            }))
         }
         "tool_call_update" => {
             let id = obj
@@ -534,7 +539,7 @@ fn summarize_update(notification: &SessionNotification) -> Vec<AcpEvent> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_owned();
-            vec![AcpEvent::ToolCallUpdate(super::events::ToolCallPatch {
+            Some(AcpEvent::ToolCallUpdate(super::events::ToolCallPatch {
                 id,
                 title: obj.get("title").and_then(value_to_text),
                 kind: obj
@@ -547,7 +552,7 @@ fn summarize_update(notification: &SessionNotification) -> Vec<AcpEvent> {
                     .map(super::events::ToolStatus::parse),
                 input: obj.get("rawInput").map(|v| compact_input(Some(v))),
                 body: obj.get("content").map(|c| tool_bodies(Some(c))),
-            })]
+            }))
         }
         "available_commands_update" => {
             let cmds = obj
@@ -567,7 +572,7 @@ fn summarize_update(notification: &SessionNotification) -> Vec<AcpEvent> {
                         .collect()
                 })
                 .unwrap_or_default();
-            vec![AcpEvent::AvailableCommands(cmds)]
+            Some(AcpEvent::AvailableCommands(cmds))
         }
         "plan" => {
             let entries = obj
@@ -598,7 +603,7 @@ fn summarize_update(notification: &SessionNotification) -> Vec<AcpEvent> {
                         .collect()
                 })
                 .unwrap_or_default();
-            vec![AcpEvent::Plan(entries)]
+            Some(AcpEvent::Plan(entries))
         }
         "usage_update" => {
             let used = obj.get("used").and_then(serde_json::Value::as_u64);
@@ -606,27 +611,25 @@ fn summarize_update(notification: &SessionNotification) -> Vec<AcpEvent> {
             // Only surface a usage event when the agent actually sent the
             // numbers; a malformed update should not zero the display.
             match (used, size) {
-                (Some(used), size) => vec![AcpEvent::Usage {
+                (Some(used), size) => Some(AcpEvent::Usage {
                     used,
                     size: size.unwrap_or(0),
-                }],
-                _ => Vec::new(),
+                }),
+                _ => None,
             }
         }
         "current_mode_update" => obj
             .get("currentModeId")
             .and_then(|v| v.as_str())
-            .map(|id| AcpEvent::ModeChanged(id.to_owned()))
-            .into_iter()
-            .collect(),
-        other => content_text
-            .map(AcpEvent::AgentText)
-            .into_iter()
-            .chain(std::iter::once(AcpEvent::Status(format!(
-                "update: {other}"
-            ))))
-            .collect(),
-    }
+            .map(|id| AcpEvent::ModeChanged(id.to_owned())),
+        other => {
+            return [
+                content_text().map(AcpEvent::AgentText),
+                Some(AcpEvent::Status(format!("update: {other}"))),
+            ];
+        }
+    };
+    [first, None]
 }
 
 /// Best-effort text extraction from an ACP content value: a string, a

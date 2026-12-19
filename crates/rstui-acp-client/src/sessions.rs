@@ -118,15 +118,16 @@ impl SessionStore {
     /// The sessions, newest first (what the picker shows).
     #[must_use]
     pub fn newest_first(&self) -> Vec<SessionRef> {
-        let mut v = self.entries.clone();
+        let mut v: Vec<_> = self.entries.iter().rev().cloned().collect();
         v.sort_by_key(|e| std::cmp::Reverse(e.when));
         v
     }
 
-    /// Records a started session: replace any entry with the same id, then
+    /// Records a started session: replace any entry with the same agent, working directory and id, then
     /// append (so it sorts newest). In-memory only — caller [`save`](Self::save)s.
     pub fn record(&mut self, s: SessionRef) {
-        self.entries.retain(|e| e.id != s.id);
+        self.entries
+            .retain(|e| e.id != s.id || e.agent != s.agent || e.cwd != s.cwd);
         self.entries.push(s);
         Self::cap(&mut self.entries);
     }
@@ -212,6 +213,24 @@ mod tests {
             ["b", "a"]
         );
         assert_eq!(nf[1].when, 20, "the id was updated, not duplicated");
+    }
+
+    #[test]
+    fn session_ids_are_local_to_an_agent_and_directory() {
+        let mut store = SessionStore::new();
+        store.record(s("one", 1));
+        store.record(SessionRef {
+            agent: "other".into(),
+            ..s("one", 1)
+        });
+        store.record(SessionRef {
+            cwd: "/other".into(),
+            ..s("one", 1)
+        });
+        let items = store.newest_first();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].cwd, "/other");
+        assert_eq!(items[1].agent, "other");
     }
 
     #[test]

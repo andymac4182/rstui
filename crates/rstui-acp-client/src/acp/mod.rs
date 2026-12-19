@@ -1,9 +1,9 @@
 //! The ACP transport: a tokio task owning the agent child process and the
-//! `sacp` JSON-RPC connection, bridged to the synchronous rstui reducer.
+//! official ACP SDK JSON-RPC connection, bridged to the synchronous rstui reducer.
 //!
 //! # Why a separate task + channels
 //!
-//! `sacp` is async and streaming; the rstui reducer is synchronous and
+//! The ACP SDK is async and streaming; the rstui reducer is synchronous and
 //! deterministic (ADR 0011 keeps the reducer `await`-free). The seam between
 //! them is two channels:
 //!
@@ -14,10 +14,9 @@
 //!   `spawn_blocking`, so it never stalls the loop) — the idiomatic Elm
 //!   "subscription" over this runtime.
 //!
-//! A prompt is dispatched on its own `tokio::spawn` (the connection is
-//! `Clone`) so the command loop stays free to answer the agent's
-//! `session/request_permission` *while a turn is still streaming* — without
-//! that, the agent would block on a permission the user cannot yet answer.
+//! The SDK dispatches ordered turn responses independently of the command
+//! loop. The permission queue holds reply handles while the user decides,
+//! so updates and cancellation still flow through the connection.
 
 mod driver;
 mod events;

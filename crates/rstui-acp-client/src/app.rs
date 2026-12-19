@@ -747,6 +747,8 @@ pub enum Msg {
     DiffLoaded(String),
     /// A driver event (re-arms the drain unless terminal).
     Acp(AcpEvent),
+    /// A live driver event tagged with the originating connection.
+    Driver(u64, AcpEvent),
     /// A plugin action (re-arms the drain).
     Plugin(PluginEvent),
     /// Animation / housekeeping tick.
@@ -799,6 +801,8 @@ pub struct ChatApp {
     streaming: bool,
     spinner: usize,
     driver: Option<DriverHandle>,
+    generation: u64,
+    resuming: bool,
     plugins: Option<PluginHost>,
     pending_permission: Option<PendingPermission>,
     ask: Option<AskState>,
@@ -931,6 +935,8 @@ impl ChatApp {
             streaming: false,
             spinner: 0,
             driver: None,
+            generation: 0,
+            resuming: false,
             plugins: None,
             pending_permission: None,
             ask: None,
@@ -1310,7 +1316,10 @@ impl ChatApp {
     /// The resumable sessions this client has started, newest first.
     #[must_use]
     pub fn resume_sessions(&self) -> Vec<SessionRef> {
-        self.sessions.newest_first()
+        let cwd = self.cwd.to_string_lossy();
+        let mut sessions = self.sessions.newest_first();
+        sessions.retain(|s| s.agent == self.agent_label && s.cwd == cwd);
+        sessions
     }
     /// Whether the `/resume` picker overlay is open.
     #[must_use]
@@ -1756,12 +1765,12 @@ impl ChatApp {
         }
     }
 
-    fn acp_subscription(handle: DriverHandle) -> Cmd<Msg> {
+    fn acp_subscription(handle: DriverHandle, generation: u64) -> Cmd<Msg> {
         Cmd::perform(move || {
             let event = handle
                 .recv_blocking()
                 .unwrap_or_else(|| AcpEvent::Disconnected("driver ended".to_owned()));
-            Msg::Acp(event)
+            Msg::Driver(generation, event)
         })
     }
 
@@ -1773,6 +1782,15 @@ impl ChatApp {
     }
 
     fn connect(&mut self, command: String) -> Cmd<Msg> {
+        if let Some(old) = self.driver.take() {
+            old.send(DriverCmd::Shutdown);
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.transcript.clear();
+        self.rich_docs.clear();
+        self.follow = true;
+        self.scroll = 0;
+        self.reset_session_state();
         self.agent_label = command.clone();
         self.screen = Screen::Connecting;
         self.status_line = format!("connecting: {command}");
@@ -1781,13 +1799,17 @@ impl ChatApp {
         if let Some(host) = &self.plugins {
             host.broadcast(&HostEvent::SessionStart { agent: command });
         }
-        Self::acp_subscription(handle)
+        Self::acp_subscription(handle, self.generation)
     }
 
     fn submit_composer(&mut self) -> Cmd<Msg> {
         let text = self.composer.lines().join("\n");
         let text = text.trim().to_owned();
         if text.is_empty() {
+            return Cmd::none();
+        }
+        if (self.streaming || self.resuming) && !text.starts_with('/') {
+            self.toast("draft kept · wait for the session to be ready");
             return Cmd::none();
         }
         self.composer.clear();
@@ -1811,6 +1833,10 @@ impl ChatApp {
     /// by the composer and the canned-prompt builtins (`/init`, `/review`).
     /// A no-op (with a system breadcrumb) when no agent is connected.
     fn send_user_prompt(&mut self, text: String) {
+        if self.streaming || self.resuming {
+            self.toast("wait for the session to be ready");
+            return;
+        }
         if self.driver.is_none() {
             self.push_system("not connected — pick an agent with /agents");
             return;
@@ -1847,6 +1873,7 @@ impl ChatApp {
             }
             "clear" => {
                 self.transcript.clear();
+                self.rich_docs.clear();
                 self.scroll = 0;
                 self.follow = true;
                 self.push_system("transcript cleared");
@@ -2037,20 +2064,7 @@ impl ChatApp {
                     } else {
                         format!("/{other} {args}")
                     };
-                    self.transcript.push(Entry {
-                        role: Role::User,
-                        text: line.clone(),
-                        open: false,
-                        md_cache: None,
-                        rich: None,
-                    });
-                    self.streaming = true;
-                    if let Some(driver) = &self.driver {
-                        driver.send(DriverCmd::Prompt(line.clone()));
-                    }
-                    if let Some(host) = &self.plugins {
-                        host.broadcast(&HostEvent::UserPrompt { text: line });
-                    }
+                    self.send_user_prompt(line);
                     Cmd::none()
                 } else {
                     self.push_system(format!("unknown command: /{other} (try /help)"));
@@ -2578,10 +2592,7 @@ impl ChatApp {
         Cmd::none()
     }
 
-    /// Key handling for the `/resume` picker: ↑/↓ (or `j`/`k`) move, Enter
-    /// asks the agent to `session/load` the chosen session (its replayed
-    /// history streams back in as normal notifications, so the transcript
-    /// is cleared first to avoid mixing), Esc cancels.
+    /// Keep the current transcript until a successful load confirms the switch.
     fn resume_picker_key(&mut self, key: KeyEvent) -> Cmd<Msg> {
         let list = self.resume_sessions();
         let last = list.len().saturating_sub(1);
@@ -2596,16 +2607,12 @@ impl ChatApp {
             KeyCode::Enter => {
                 if let Some(s) = list.get(self.resume_sel) {
                     let id = s.id.clone();
-                    if self.driver.is_some() {
-                        // Clear first: the agent replays the loaded
-                        // conversation through the normal notification path.
-                        self.transcript.clear();
-                        self.scroll = 0;
-                        self.follow = true;
-                        self.push_system(format!("resuming session {id}…"));
-                        if let Some(driver) = &self.driver {
-                            driver.send(DriverCmd::LoadSession(id));
-                        }
+                    if self.resuming || self.streaming {
+                        self.toast("finish the current turn before resuming");
+                    } else if let Some(driver) = &self.driver {
+                        self.resuming = true;
+                        self.status_line = format!("resuming session {id}…");
+                        driver.send(DriverCmd::LoadSession(id));
                     } else {
                         self.push_system("not connected — cannot resume");
                     }
@@ -3809,13 +3816,14 @@ impl App for ChatApp {
                 }
                 Cmd::none()
             }
-            Msg::Acp(event) => {
+            Msg::Driver(generation, _) if generation != self.generation => return Cmd::none(),
+            Msg::Driver(_, event) | Msg::Acp(event) => {
                 let terminal = matches!(event, AcpEvent::Disconnected(_));
                 self.handle_acp(event);
                 if terminal {
                     Cmd::none()
                 } else if let Some(driver) = &self.driver {
-                    Self::acp_subscription(driver.clone())
+                    Self::acp_subscription(driver.clone(), self.generation)
                 } else {
                     Cmd::none()
                 }
@@ -3861,6 +3869,34 @@ impl App for ChatApp {
 }
 
 impl ChatApp {
+    fn reset_session_state(&mut self) {
+        self.resuming = false;
+        self.streaming = false;
+        self.pending_permission = None;
+        self.usage = None;
+        self.agent_commands.clear();
+        self.todos.clear();
+        self.tool_calls.clear();
+        self.tool_index.clear();
+        self.pager = PagerState::default();
+        self.diff = None;
+        self.form_focus = false;
+        self.form_node = 0;
+        self.reset_settings();
+        self.refresh_completion();
+    }
+
+    fn reset_settings(&mut self) {
+        self.models.clear();
+        self.modes.clear();
+        self.model_picker_open = false;
+        self.mode_picker_open = false;
+        self.current_model = None;
+        self.current_mode = None;
+        self.model_sel = 0;
+        self.mode_sel = 0;
+    }
+
     fn handle_acp(&mut self, event: AcpEvent) {
         match event {
             AcpEvent::Connected(info) => {
@@ -3868,6 +3904,33 @@ impl ChatApp {
                 self.status_line = format!("connected · {}", short(&info));
                 self.push_system(format!("connected to agent: {}", short(&info)));
             }
+            AcpEvent::SessionRestored { id, history } => {
+                self.transcript.clear();
+                self.rich_docs.clear();
+                self.reset_session_state();
+                self.scroll = 0;
+                self.follow = true;
+                self.status_line = format!("resumed session {id}");
+                self.handle_acp(AcpEvent::SessionStarted(id));
+                for item in history {
+                    if !matches!(item, AcpEvent::AgentText(_)) {
+                        self.close_open_entry();
+                        self.finalize_rich_ui();
+                    }
+                    self.handle_acp(item);
+                }
+                self.close_open_entry();
+                self.finalize_rich_ui();
+                self.cap_transcript();
+            }
+            AcpEvent::ResumeFailed(reason) => {
+                self.resuming = false;
+                self.status_line = format!("resume failed: {reason}");
+                self.toast(self.status_line.clone());
+            }
+            AcpEvent::UserText(text) => self.append_agent(Role::User, &text),
+            AcpEvent::SettingsReset => self.reset_settings(),
+            AcpEvent::PermissionsCleared => self.pending_permission = None,
             AcpEvent::SessionStarted(id) => {
                 self.sessions.record(SessionRef {
                     id,
@@ -4032,6 +4095,7 @@ impl ChatApp {
                 self.usage = Some((used, size));
             }
             AcpEvent::TurnEnded(reason) => {
+                self.pending_permission = None;
                 self.close_open_entry();
                 // Re-scan the assembled agent message: a streamed,
                 // prose-wrapped UI document is detected here (per-chunk
@@ -4075,11 +4139,14 @@ impl ChatApp {
                 }
             }
             AcpEvent::Error(e) => {
+                self.pending_permission = None;
                 self.streaming = false;
                 self.push_system(format!("error: {e}"));
                 self.toast(format!("error: {e}"));
             }
             AcpEvent::Disconnected(why) => {
+                self.resuming = false;
+                self.pending_permission = None;
                 self.streaming = false;
                 self.driver = None;
                 self.screen = Screen::Picker;
@@ -4092,8 +4159,8 @@ impl ChatApp {
 
 fn short(s: &str) -> String {
     let s = s.trim();
-    if s.len() > 60 {
-        format!("{}…", &s[..60])
+    if s.len() > 60 && s.chars().nth(60).is_some() {
+        format!("{}…", s.chars().take(60).collect::<String>())
     } else {
         s.to_owned()
     }

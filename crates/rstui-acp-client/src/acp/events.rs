@@ -13,6 +13,21 @@ pub enum AcpEvent {
     /// A session was created (`session/new`) — its id, so the client can
     /// remember it for `/resume`.
     SessionStarted(String),
+    /// A completed session/load. No partial replay is exposed on error.
+    SessionRestored {
+        /// The session all subsequent commands will target.
+        id: String,
+        /// Ordered replay, including the original user's turns.
+        history: Vec<AcpEvent>,
+    },
+    /// The current session is unchanged.
+    ResumeFailed(String),
+    /// A past user message received as part of session/load.
+    UserText(String),
+    /// A replacement settings catalog follows.
+    SettingsReset,
+    /// All unanswered permissions have been withdrawn.
+    PermissionsCleared,
     /// The agent rejected `session/new` and advertises auth methods: the
     /// user must sign in (ACP `authenticate`) before a session can start.
     AuthRequired(Vec<AuthOption>),

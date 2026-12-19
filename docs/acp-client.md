@@ -99,6 +99,34 @@ offers a **"Custom command…"** entry).
 then composes `TerminalGuard` + `CrosstermBackend` + the async terminal events
 + `run_async` into the live client.
 
+## Restore an ACP session
+
+The default client negotiates [ACP v1](https://agentclientprotocol.com/protocol/v1/initialization).
+It keeps the session, active turn and approval queue on one connection.
+Opening a different agent invalidates replies from the old connection.
+
+* **Continue a conversation** with `/resume`. The local picker selects the
+  current command and working directory. When the agent advertises
+  [session loading](https://agentclientprotocol.com/protocol/v1/session-setup),
+  the client stages its replay, including user messages, before replacing
+  the transcript and switching subsequent prompts and settings to that ID.
+  A rejection, timeout or oversized replay leaves the current session in
+  place. A replay can contain up to 16,384 events after merging text chunks
+  and 32 MiB of serialized updates.
+* **Change the mode or model** with `/mode` or `/model`. Each picker uses the
+  agent's [session config option](https://agentclientprotocol.com/protocol/v1/session-config-options)
+  ID, follows changes to the available choices and falls back to the legacy
+  method for that category when needed.
+* **Review a tool request** with the arrow keys and Enter. Esc cancels the
+  current request. Up to 128 requests can wait in order while updates keep
+  arriving. Cancelling a turn withdraws unanswered requests. Wait until the
+  turn finishes to submit a new prompt or load another session. Pressing
+  Enter on a text draft during a turn keeps it in the composer.
+
+Run `cargo test -p rstui-acp-client --lib acp::driver::session_test` to
+exercise both ends of a JSON-RPC connection over in-memory byte streams.
+These tests run without an external agent or a sign-in.
+
 ## Feature timeline
 
 The client was built in iterations, each a merged slice on `main`:

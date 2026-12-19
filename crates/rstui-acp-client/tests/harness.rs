@@ -2958,3 +2958,79 @@ fn closing_the_help_overlay_resets_its_scroll() {
         "the scroll resets so the help re-opens at the top"
     );
 }
+
+#[test]
+fn session_restore_is_atomic_and_clears_the_previous_session() {
+    use rstui_acp_client::app::Role;
+    let mut h = chatting(400, 120);
+    h.message(Msg::Acp(AcpEvent::AgentText("keep this".into())));
+    h.message(Msg::Acp(AcpEvent::Usage {
+        used: 45,
+        size: 100,
+    }));
+    h.message(Msg::Acp(AcpEvent::Modes {
+        current: "admin".into(),
+        available: vec![],
+    }));
+    h.message(Msg::Acp(AcpEvent::Models {
+        current: "alpha".into(),
+        available: vec![],
+    }));
+    h.message(Msg::Acp(AcpEvent::ResumeFailed("missing".into())));
+    assert!(h.app().status_line().contains("missing"));
+    assert_eq!(h.app().usage(), Some((45, 100)));
+    assert_eq!(h.app().current_mode(), Some("admin"));
+    assert_eq!(h.app().current_model(), Some("alpha"));
+    assert_eq!(h.app().transcript().last().unwrap().text, "keep this");
+    h.message(Msg::Acp(AcpEvent::SessionRestored {
+        id: "saved".into(),
+        history: vec![
+            AcpEvent::UserText("question".into()),
+            AcpEvent::AgentText("saved answer".into()),
+            AcpEvent::UserText("more".into()),
+            AcpEvent::AgentText("yes".into()),
+        ],
+    }));
+    assert_eq!(h.app().usage(), None);
+    assert_eq!(h.app().current_mode(), None);
+    assert_eq!(h.app().current_model(), None);
+    assert!(h.app().status_line().contains("saved"));
+    let entries = h.app().transcript();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(
+        (entries[0].role, entries[0].text.as_str()),
+        (Role::User, "question")
+    );
+    assert_eq!(
+        (entries[1].role, entries[1].text.as_str()),
+        (Role::Agent, "saved answer")
+    );
+    assert_eq!(entries[3].text, "yes");
+    assert!(entries.iter().all(|e| !e.open));
+    assert_eq!(h.app().resume_sessions()[0].id, "saved");
+    assert!(h.snapshot().contains("saved answer"));
+}
+
+#[test]
+fn old_connection_events_cannot_answer_or_disconnect_a_replacement() {
+    let mut h = chatting(100, 30);
+    h.message(Msg::Driver(
+        123456,
+        AcpEvent::Permission {
+            id: 7,
+            title: "late".into(),
+            options: vec![],
+        },
+    ));
+    h.message(Msg::Driver(123456, AcpEvent::Disconnected("late".into())));
+    assert!(h.app().pending_permission().is_none());
+    assert_eq!(h.app().screen(), Screen::Chat);
+    h.message(Msg::Acp(AcpEvent::Permission {
+        id: 7,
+        title: "real".into(),
+        options: vec![],
+    }));
+    assert!(h.app().pending_permission().is_some());
+    h.message(Msg::Acp(AcpEvent::PermissionsCleared));
+    assert!(h.app().pending_permission().is_none());
+}
