@@ -98,9 +98,9 @@ impl PlotScale {
     // Preserve out-of-bounds endpoints for clipping crossing segments.
     #[inline]
     pub(super) fn project(self, value: f64) -> Option<f64> {
-        if !value.is_finite() {
-            return None;
-        }
+        // Linear transforms and ln both preserve non-finiteness here.
+        // One check after projection covers invalid inputs, log-domain
+        // errors and overflow of an otherwise finite sample.
         let v = match self.kind {
             ScaleKind::Log => value.ln(),
             _ if self.half => value * 0.5,

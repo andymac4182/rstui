@@ -44,6 +44,46 @@ fn roundtrip_axes_odd_origins_log_time_and_reversed() {
 }
 
 #[test]
+fn nonfinite_samples_break_paths_on_every_scale() {
+    for axis in [
+        PlotScale::linear(0., 1.),
+        PlotScale::linear(f64::MAX, -f64::MAX),
+        PlotScale::log(0.1, 10.).unwrap(),
+        PlotScale::time(10., 0.),
+        PlotScale::categories(17),
+    ] {
+        for sample in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(axis.project(sample), None);
+        }
+    }
+    assert_eq!(
+        PlotScale::linear(0., f64::MIN_POSITIVE).project(f64::MAX),
+        None
+    );
+    assert_eq!(PlotScale::log(1., 10.).unwrap().project(-1.), None);
+}
+
+#[test]
+fn same_column_crossings_keep_interpolated_rows_and_blank_gaps() {
+    let rect = Rect::new(10, 4, 3, 11);
+    let plot = PlotArea::new(rect, PlotScale::linear(0., 1.), PlotScale::linear(1., 0.));
+    let left = BandPoint::new(0.4, 0., 0.2);
+    let right = BandPoint::new(0.6, 0.8, 1.);
+    for endpoints in [[left, right], [right, left]] {
+        let mut actual = Buffer::empty(Rect::new(11, 5, 1, 9));
+        plot.paint(&mut actual, layer(PlotMark::Band(&endpoints)));
+        for pos in actual.area().positions() {
+            let offset = pos.y - rect.y;
+            assert_eq!(
+                actual.get(pos).unwrap().symbol != ' ',
+                matches!(offset, 1..=2 | 4..=6 | 8..=9),
+                "{pos:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn clipped_crossing_segments_gaps_and_interpolated_bands() {
     let r = Rect::new(0, 0, 11, 11);
     let mut b = Buffer::empty(r);

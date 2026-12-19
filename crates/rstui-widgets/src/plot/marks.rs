@@ -329,26 +329,43 @@ impl PlotArea {
         // Adjacent observations commonly cover the same column. Union
         // overlapping row runs before touching the buffer. Keep disjoint
         // spans separate so an input gap never invents a filled row.
-        // Relative top and exclusive end fit in u16. Only translate and
-        // clip when a column is complete, keeping duplicate points cheap.
-        let mut pending: Option<(u16, u16, u16)> = None;
-        let mut paint = |(col, top, end): (u16, u16, u16)| {
-            buf.paint_region(Rect::new(r.x + col, r.y + top, 1, end - top), symbol, style);
+        // Keep the exact projected bounds until the column is complete.
+        // Overlapping spans have overlapping rounded row ranges under the
+        // same monotonic transform, even with reversed axes. This clips
+        // and rounds only once per run of dense samples.
+        let mut pending: Option<(u16, f64, f64)> = None;
+        let mut paint = |(col, low, high): (u16, f64, f64)| {
+            if let Some((top, bottom)) = range(1. - low, 1. - high, r.height) {
+                buf.paint_region(
+                    Rect::new(r.x + col, r.y + top, 1, bottom - top + 1),
+                    symbol,
+                    style,
+                );
+            }
         };
-        let mut fill = |col: u16, low: f64, high: f64| {
-            let Some((top, bottom)) = range(1. - low, 1. - high, r.height) else {
-                return;
-            };
-            let end = bottom + 1;
+        let mut fill = |col: u16, first: f64, second: f64| {
+            let low = first.min(second);
+            let high = first.max(second);
             if let Some((x, a, b)) = pending.as_mut() {
-                if *x == col && *a <= end && top <= *b {
-                    *a = (*a).min(top);
-                    *b = (*b).max(end);
+                if *x == col && *a <= high && low <= *b {
+                    *a = a.min(low);
+                    *b = b.max(high);
                     return;
                 }
                 paint((*x, *a, *b));
             }
-            pending = Some((col, top, end));
+            pending = Some((col, low, high));
+        };
+        let center = |col: u16| {
+            if r.width == 1 {
+                0.5
+            } else {
+                f64::from(col) / last
+            }
+        };
+        let interpolate = |a: BandPoint, b: BandPoint, at: f64| {
+            let t = ((at - a.x) / (b.x - a.x)).clamp(0., 1.);
+            (a.low * (1. - t) + b.low * t, a.high * (1. - t) + b.high * t)
         };
         for p in points {
             let (Some(x), Some(low), Some(high)) = (
@@ -371,6 +388,18 @@ impl PlotArea {
                 continue;
             };
             let (left, right) = if let (Some(p), Some(q)) = (start, column) {
+                if p == q && x != a.x {
+                    // A sample pair can cover only this column. Keep
+                    // the crossing when the endpoints straddle its
+                    // center, even for disconnected bands.
+                    let at = center(p);
+                    if (a.x < at && x > at) || (a.x > at && x < at) {
+                        let (lo, hi) = interpolate(a, b, at);
+                        fill(p, lo, hi);
+                    }
+                    fill(q, low, high);
+                    continue;
+                }
                 (p.min(q), p.max(q))
             } else if let Some(range) = range(a.x, b.x, r.width) {
                 range
@@ -390,22 +419,14 @@ impl PlotArea {
                 continue;
             }
             for col in left..=right {
-                let at = if r.width == 1 {
-                    0.5
-                } else {
-                    f64::from(col) / last
-                };
+                let at = center(col);
                 // Both endpoints are emitted separately, including peaks
                 // that fall between terminal columns.
                 if at <= a.x.min(b.x) || at >= a.x.max(b.x) {
                     continue;
                 }
-                let t = ((at - a.x) / dx).clamp(0., 1.);
-                fill(
-                    col,
-                    a.low * (1. - t) + b.low * t,
-                    a.high * (1. - t) + b.high * t,
-                );
+                let (lo, hi) = interpolate(a, b, at);
+                fill(col, lo, hi);
             }
             // A sub-cell peak may sit between column centers.
             if let Some(col) = column {

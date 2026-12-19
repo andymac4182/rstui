@@ -62,6 +62,11 @@ impl Cell {
     /// unspecified attributes and works with [`Buffer::row_slice_mut`].
     #[inline]
     pub fn paint_slice(cells: &mut [Self], symbol: char, style: Style) {
+        Self::paint_cells(cells.iter_mut(), symbol, style);
+    }
+
+    #[inline]
+    fn paint_cells<'a>(cells: impl Iterator<Item = &'a mut Self>, symbol: char, style: Style) {
         let plain =
             style.bg.is_none() && style.add_modifier.is_empty() && style.sub_modifier.is_empty();
         if plain {
@@ -497,6 +502,15 @@ impl Buffer {
         let stride = usize::from(self.area.width);
         let start = usize::from(clip.y - self.area.y) * stride;
         let x = usize::from(clip.x - self.area.x);
+        if clip.width == 1 {
+            // A rule or a filled plot column can cross hundreds of rows.
+            // Resolve the shared style once and walk the same offset in
+            // each row without repeating the horizontal clip.
+            let stop = start + usize::from(clip.height) * stride;
+            let cells = self.cells[start + x..stop].iter_mut().step_by(stride);
+            Cell::paint_cells(cells, symbol, style);
+            return;
+        }
         let end = x + usize::from(clip.width);
         for row in self.cells[start..]
             .chunks_exact_mut(stride)
@@ -1183,6 +1197,10 @@ mod tests {
             buf.set_cell(Position::new(8, 9), '?', Style::new().bg(Color::Magenta));
             let mut expected = buf.clone();
             for patch in [
+                Rect::new(8, 0, 1, 99),
+                Rect::new(18, 8, 10, 107),
+                Rect::new(6, 2, 2, 16),
+                Rect::new(18, 18, 1, 1),
                 Rect::new(1, 8, 17, 107),
                 Rect::new(70, 4, 10, 1),
                 Rect::new(7, 2, 40, 4),

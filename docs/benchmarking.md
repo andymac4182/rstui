@@ -588,6 +588,32 @@ columns across adjacent segments. The [plot tests](../crates/rstui-widgets/src/p
 cross-check cells against hit tests and compare filled bands with a
 per-column reference.
 
+#### Dense chart columns
+
+When many observations map to one terminal column, the [ribbon
+renderer](../crates/rstui-widgets/src/plot/marks.rs) now merges overlapping
+intervals before rounding them to rows. It still interpolates between two
+observations on opposite sides of a column center and leaves gaps between
+disjoint spans. The [buffer](../crates/rstui-core/src/buffer.rs) clips
+a column once and applies a common style down its length. The same code
+handles one-cell rules.
+
+Five more `--plots` trials of 1,000 frames each compared `34cc250` with
+these changes at 400×120 on the M1 Pro. Counts include clearing the buffer.
+
+| Median instructions per frame | Before | After | Reduction |
+|---|---:|---:|---:|
+| Filled area | 1,308,420 | 846,285 | 35.3% |
+| Ribbon | 1,065,159 | 772,898 | 27.4% |
+| Combined area, ribbon, line and rules | 2,910,609 | 2,114,843 | 27.3% |
+| Nearest-site regions | 561,722 | 553,585 | 1.4% |
+| Hex bins | 632,669 | 618,865 | 2.2% |
+| Sunburst | 822,322 | 799,068 | 2.8% |
+
+The combined case used a median 534,107 CPU cycles per frame, down
+from 661,027. The small instruction savings on regions and sunbursts
+did not reduce median cycles in this run.
+
 ### Moving service graph
 
 ```sh
