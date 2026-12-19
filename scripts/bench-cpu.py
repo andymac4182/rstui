@@ -37,7 +37,8 @@ def trial(binary, mode, grid):
             process.stdin.write(b"\n")
             process.stdin.flush()
         output, _ = process.communicate(timeout=30)
-        expected = b"1000 batches in " if binary.name.startswith("input_cpu") else b"1000 frames in "
+        batched = binary.name.startswith("input_cpu") or mode[0].startswith("--query-")
+        expected = b"1000 batches in " if batched else b"1000 frames in "
         if process.returncode or not output.startswith(expected):
             raise RuntimeError(f"Playback failed for {binary}")
         sample = [(end - start) / 1000 for start, end in zip(*readings)]
@@ -54,6 +55,7 @@ def main():
     parser.add_argument("--basic", action="store_true", help="skip --hot and --split for older comparison builds")
     suite = parser.add_mutually_exclusive_group()
     suite.add_argument("--input", action="store_true", help="count keyboard dispatch, form edits and request completion without drawing")
+    suite.add_argument("--queries", action="store_true", help="measure cache reads, hits and evictions at 100,000 keys")
     suite.add_argument("--telemetry", action="store_true", help="measure ingestion, live sampling and the linked plot/table")
     suite.add_argument("--source", action="store_true", help="count full editor, highlighted code and A2UI preview draws")
     suite.add_argument("--strips", action="store_true", help="count sparkline, stat panel, tab strip, agenda, radar and dot plot instructions including buffer reset")
@@ -71,7 +73,8 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
-    specialized = any((args.input, args.source, args.strips, args.text, args.telemetry,
+    batched = args.input or args.queries
+    specialized = any((batched, args.source, args.strips, args.text, args.telemetry,
                        args.plots, args.tables, args.calendar, args.draw, args.charts, args.shapes, args.pixels))
     if specialized and (args.basic or args.terminal):
         parser.error("use --basic and --terminal only with the default playback suite")
@@ -86,10 +89,11 @@ def main():
         "-p", "rstui-kitchen-sink", "--examples"]
     if args.draw or args.text or args.source:
         targets = ["-p", "rstui-kitchen-sink", "--example", "draw_cpu"]
-    if args.telemetry:
+    if args.telemetry or args.queries:
         targets = ["-p", "rstui", "--bench", "apps"]
-    if args.input:
+    if batched:
         grids = ["n/a"]
+    if args.input:
         targets = ["-p", "rstui-devtools", "--features", "keymap,ai", "--example", "input_cpu"]
     if args.bin_dir:
         binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate", "chart_cpu", "draw_cpu", "apps", "input_cpu")}
@@ -110,7 +114,8 @@ def main():
         measure = trial
     records = []
     for grid in grids:
-        print("Input batches" if args.input else f"Grid {grid}", flush=True)
+        heading = "Input batches" if args.input else "Query batches"
+        print(heading if batched else f"Grid {grid}", flush=True)
         workloads = [("chat", ["--bench"]), ("frame_rate", ["--headless"])]
         if not args.basic:
             workloads.append(("chat", ["--bench", "--hot"]))
@@ -145,11 +150,13 @@ def main():
                          for pattern in ("paragraph", "labels", "wrapped", "log")]
         if args.input:
             workloads = [("input_cpu", [case]) for case in ("quit", "arrow", "unbound", "sequence", "inactive", "reply", "groups", "edits", "submit")]
-        unit = "batch" if args.input else "frame"
+        if args.queries:
+            workloads = [("apps", ["--query-" + stage]) for stage in ("read", "hit", "replace")]
+        unit = "batch" if batched else "frame"
         for name, flags in workloads:
             label = " ".join(flags if specialized else [name, *flags[1:]])
-            if args.telemetry:
-                label = flags[0].removeprefix("--cpu-")
+            if args.telemetry or args.queries:
+                label = flags[0].removeprefix("--query-" if args.queries else "--cpu-")
             results = [measure(binaries[name], flags, grid) for _ in range(args.runs)]
             for index, result in enumerate(results, 1):
                 records.append([grid, label, index, 1000, *result])
@@ -158,7 +165,7 @@ def main():
     if args.csv:
         with args.csv.open("w", newline="") as output:
             writer = csv.writer(output)
-            samples = "batches" if args.input else "frames"
+            samples = "batches" if batched else "frames"
             writer.writerow(["grid", "workload", "trial", samples, f"instructions_per_{unit}", f"cycles_per_{unit}"])
             writer.writerows(records)
 

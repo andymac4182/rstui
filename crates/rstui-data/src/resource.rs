@@ -12,12 +12,13 @@
 //! assert_eq!(users.read(&7, now).value.map(String::as_str), Some("Ada"));
 //! ```
 
+mod eviction;
 mod snapshot;
 pub use snapshot::{CacheSnapshot, CacheTime, Hydration};
 
+use indexmap::IndexMap;
 use rstui_runtime::Cmd;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -282,6 +283,7 @@ impl Stamp {
         other.age(now).cmp(&self.age(now))
     }
 
+    #[inline]
     fn age(self, now: Instant) -> Duration {
         let elapsed = now.saturating_duration_since(self.at);
         if self.prior_ns == 0 {
@@ -325,6 +327,7 @@ impl<V, E> Entry<V, E> {
         }
         Cancellation(Arc::default())
     }
+    #[inline]
     fn stale(&self, now: Instant, ttl: Duration) -> bool {
         self.updated.is_none_or(|then| then.age(now) >= ttl)
     }
@@ -404,10 +407,17 @@ pub struct QueryInfo<'a, K, V, E> {
 
 /// One typed bounded cache. Reads in the view borrow values and never
 /// allocate. The reducer owns request, cancellation and reply ordering.
+/// At capacity, insertion skips in-flight entries and evicts a least
+/// recently used available entry, or returns [`Busy`] if all are busy.
+/// The first fill builds an index for caches with 64 or more slots.
+/// Replacing a value or touching a key then updates at most a constant
+/// number of blocks and their paths in a binary tree of block minima.
 #[derive(Debug)]
 pub struct ResourceCache<K, V, E = crate::DataError> {
     policy: CachePolicy,
-    entries: HashMap<K, Entry<V, E>>,
+    entries: IndexMap<K, Entry<V, E>>,
+    oldest: Vec<usize>,
+    prepared: bool,
     stats: CacheStats,
 }
 
@@ -417,7 +427,9 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
     pub fn new(policy: CachePolicy) -> Self {
         Self {
             policy,
-            entries: HashMap::new(),
+            entries: IndexMap::new(),
+            oldest: Vec::new(),
+            prepared: false,
             stats: CacheStats::default(),
         }
     }
@@ -440,6 +452,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
 
     /// Inspect without changing recency. Use [`Self::touch`] when activating a view.
     #[must_use]
+    #[inline]
     pub fn read(&self, key: &K, now: Instant) -> Resource<'_, V, E> {
         self.entries.get(key).map_or(
             Resource {
@@ -485,33 +498,35 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
 
     /// Mark a key as recently used for capacity and idle eviction.
     pub fn touch(&mut self, key: &K, now: Instant) {
-        if let Some(slot) = self.entries.get_mut(key) {
-            slot.used = Stamp::new(now)
+        if let Some((i, _, slot)) = self.entries.get_full_mut(key) {
+            let later = now >= slot.used.at;
+            slot.used = Stamp::new(now);
+            if later {
+                self.touched(i);
+            } else {
+                self.replay(i);
+            }
         }
     }
 
-    fn reserve(&mut self, key: Cow<'_, K>, now: Instant) -> Result<&mut Entry<V, E>, Busy> {
-        if !self.entries.contains_key(key.as_ref()) {
-            if self.entries.len() >= self.policy.capacity {
-                // Never evict a running request or unconfirmed write.
-                let old = self
-                    .entries
-                    .iter()
-                    .filter(|(_, e)| e.pending.is_none())
-                    .min_by(|(_, a), (_, b)| a.used.compare(b.used))
-                    .map(|(k, _)| k.clone())
-                    .ok_or(Busy)?;
-                self.entries.remove(&old);
-                self.stats.evictions += 1;
-            }
-            return Ok(self
-                .entries
-                .entry(key.into_owned())
-                .or_insert_with(|| Entry::empty(now)));
+    // Finish each reservation with replay once the final pending state
+    // is known. A hit borrows the original key and performs one lookup.
+    #[inline]
+    fn reserve(&mut self, key: Cow<'_, K>, now: Instant) -> Result<(usize, bool), Busy> {
+        if let Some((i, _, entry)) = self.entries.get_full_mut(key.as_ref()) {
+            let later = now >= entry.used.at;
+            entry.used = Stamp::new(now);
+            return Ok((i, later));
         }
-        let entry = self.entries.get_mut(key.as_ref()).expect("reserved above");
-        entry.used = Stamp::new(now);
-        Ok(entry)
+        if self.entries.len() >= self.policy.capacity {
+            self.evict()?;
+        }
+        Ok((
+            self.entries
+                .insert_full(key.into_owned(), Entry::empty(now))
+                .0,
+            false,
+        ))
     }
 
     /// Start or coalesce a request. `Ok(None)` requires no command.
@@ -527,6 +542,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
 
     /// A borrowed-key variant of [`Self::request`]. A fresh hit or a
     /// shared pending read avoids cloning strings and composite keys.
+    #[inline]
     pub fn request_ref(
         &mut self,
         key: &K,
@@ -536,6 +552,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
         self.start(Cow::Borrowed(key), now, mode)
     }
 
+    #[inline]
     fn start(
         &mut self,
         key: Cow<'_, K>,
@@ -543,27 +560,34 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
         mode: Fetch,
     ) -> Result<Option<Request<K>>, Busy> {
         let ttl = self.policy.fresh_for;
-        let entry = self.reserve(Cow::Borrowed(key.as_ref()), now)?;
-        if entry.pending.is_some() && (mode != Fetch::Replace || entry.saving()) {
+        let (i, later) = self.reserve(Cow::Borrowed(key.as_ref()), now)?;
+        let entry = &mut self.entries[i];
+        let result = if entry.pending.is_some() && (mode != Fetch::Replace || entry.saving()) {
             self.stats.shared += 1;
-            return Ok(None);
-        }
-        if mode == Fetch::IfStale && !entry.stale(now, ttl) {
+            None
+        } else if mode == Fetch::IfStale && !entry.stale(now, ttl) {
             self.stats.hits += 1;
-            return Ok(None);
+            None
+        } else {
+            let token = entry.next_token();
+            entry.error = None;
+            entry.pending = Some(Pending {
+                token: token.clone(),
+                rollback: None,
+            });
+            self.stats.loads += 1;
+            Some(Request {
+                key: key.into_owned(),
+                token,
+                prefetch: None,
+            })
+        };
+        if later {
+            self.touched(i);
+        } else {
+            self.replay(i);
         }
-        let token = entry.next_token();
-        entry.error = None;
-        entry.pending = Some(Pending {
-            token: token.clone(),
-            rollback: None,
-        });
-        self.stats.loads += 1;
-        Ok(Some(Request {
-            key: key.into_owned(),
-            token,
-            prefetch: None,
-        }))
+        Ok(result)
     }
 
     /// Start a worker command or return an empty command on a hit.
@@ -590,8 +614,10 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
     /// canonical value or error back through [`Self::apply`]. A failed write
     /// restores the previous value. Writes for the same key are serialized.
     pub fn optimistic(&mut self, key: K, value: V, now: Instant) -> Result<Request<K>, Busy> {
-        let entry = self.reserve(Cow::Borrowed(&key), now)?;
+        let (i, _) = self.reserve(Cow::Borrowed(&key), now)?;
+        let entry = &mut self.entries[i];
         if entry.saving() {
+            self.replay(i);
             return Err(Busy);
         }
         let token = entry.next_token();
@@ -600,6 +626,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
             token: token.clone(),
             rollback: Some(entry.value.replace(value)),
         });
+        self.replay(i);
         Ok(Request {
             key,
             token,
@@ -611,7 +638,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
     /// resurrect evicted keys, even if the same key has since been reloaded.
     pub fn apply(&mut self, reply: Reply<K, V, E>, now: Instant) -> bool {
         let Reply { job, outcome } = reply;
-        let Some(entry) = self.entries.get_mut(&job.key).filter(|e| {
+        let Some((i, _, entry)) = self.entries.get_full_mut(&job.key).filter(|(_, _, e)| {
             e.pending
                 .as_ref()
                 .is_some_and(|pending| Arc::ptr_eq(&pending.token.0, &job.token.0))
@@ -637,14 +664,17 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
             }
         }
         entry.retired = Some(job.token);
+        self.replay(i);
         true
     }
 
     /// Supply data from another source, such as a subscription. Replaces
     /// pending reads and leaves uncommitted writes alone.
     pub fn insert(&mut self, key: K, value: V, now: Instant) -> Result<(), Busy> {
-        let slot = self.reserve(Cow::Owned(key), now)?;
+        let (i, _) = self.reserve(Cow::Owned(key), now)?;
+        let slot = &mut self.entries[i];
         if slot.saving() {
+            self.replay(i);
             return Err(Busy);
         }
         *slot = Entry {
@@ -652,22 +682,31 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
             updated: Some(Stamp::new(now)),
             ..Entry::empty(now)
         };
+        self.replay(i);
         Ok(())
     }
 
     /// Cancel a read or roll back an optimistic write. The worker may
     /// finish an external side effect. Refresh to reconcile after cancellation.
     pub fn cancel(&mut self, key: &K) -> bool {
-        self.entries.get_mut(key).is_some_and(Entry::cancel)
+        let Some((i, _, entry)) = self.entries.get_full_mut(key) else {
+            return false;
+        };
+        let cancelled = entry.cancel();
+        if cancelled {
+            self.replay(i);
+        }
+        cancelled
     }
 
     /// Mark a key stale and reject late reads. Pending writes keep their order.
     pub fn invalidate(&mut self, key: &K) {
-        if let Some(e) = self.entries.get_mut(key) {
+        if let Some((i, _, e)) = self.entries.get_full_mut(key) {
             if !e.saving() {
                 e.cancel();
             }
             e.updated = None;
+            self.replay(i);
         }
     }
 
@@ -681,26 +720,32 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
                 e.updated = None;
             }
         }
+        self.rebuild();
     }
 
     /// Transfer an available value out of this cache. Pending jobs,
     /// missing values and errors without data stay in place.
     pub fn take(&mut self, key: &K) -> Option<V> {
-        let entry = self.entries.get(key)?;
+        let (i, _, entry) = self.entries.get_full(key)?;
         if entry.pending.is_some() || entry.value.is_none() {
             return None;
         }
-        self.entries.remove(key)?.value
+        self.discard(i).value
     }
 
     /// Evict a specific key and stop any pending work.
     pub fn remove(&mut self, key: &K) -> bool {
-        self.entries.remove(key).is_some()
+        let Some(i) = self.entries.get_index_of(key) else {
+            return false;
+        };
+        self.discard(i);
+        true
     }
 
     /// Drop all values and cancel all work.
     pub fn clear(&mut self) {
-        self.entries.clear()
+        self.entries.clear();
+        self.oldest.clear()
     }
 
     /// Evict idle entries, excluding in-flight work. Returns the eviction count.
@@ -709,6 +754,9 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
         self.entries
             .retain(|_, e| e.pending.is_some() || e.used.age(now) < self.policy.retain_for);
         let removed = n - self.len();
+        if removed > 0 {
+            self.rebuild();
+        }
         self.stats.evictions += removed as u64;
         removed
     }
@@ -742,11 +790,13 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
             if self.len() >= self.policy.capacity {
                 break;
             }
-            if let std::collections::hash_map::Entry::Vacant(slot) = self.entries.entry(key) {
+            if let indexmap::map::Entry::Vacant(slot) = self.entries.entry(key) {
+                let i = slot.index();
                 slot.insert(Entry {
                     value: Some(value),
                     ..Entry::empty(now)
                 });
+                self.replay(i);
                 count += 1;
             }
         }

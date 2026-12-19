@@ -225,19 +225,21 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
             if idle >= self.policy.retain_for || !include(&key) {
                 continue;
             }
-            if let std::collections::hash_map::Entry::Vacant(slot) = self.entries.entry(key) {
+            if let indexmap::map::Entry::Vacant(slot) = self.entries.entry(key) {
                 let updated = if stale {
                     None
                 } else {
                     age.map(Duration::from_nanos)
                         .map(|age| Stamp::restored(at.instant, age.saturating_add(elapsed)))
                 };
+                let i = slot.index();
                 slot.insert(Entry {
                     value: Some(value),
                     updated,
                     used: Stamp::restored(at.instant, idle),
                     ..Entry::empty(at.instant)
                 });
+                self.replay(i);
                 count += 1;
             }
         }

@@ -17,6 +17,7 @@ http = ["dep:reqwest"]
 sqlite = ["dep:rusqlite"]
 
 [dependencies]
+indexmap = "2.14"
 rstui-core = { path = "../rstui-core", version = "0.0.1" }
 rstui-runtime = { path = "../rstui-runtime", version = "0.0.1" }
 serde = { version = "1", features = ["derive"] }

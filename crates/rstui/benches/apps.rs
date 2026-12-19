@@ -80,6 +80,12 @@ fn archive_queries() {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(stage) =
+        std::env::args().find_map(|a| a.strip_prefix("--query-").map(str::to_owned))
+    {
+        query_benchmark(&stage, true);
+        return Ok(());
+    }
     if let Some(stage) = std::env::args().find_map(|a| a.strip_prefix("--cpu-").map(str::to_owned))
     {
         telemetry_cpu(&stage);
@@ -90,6 +96,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     archive_queries();
+    for stage in ["read", "hit", "replace"] {
+        query_benchmark(stage, false);
+    }
     let mut queue = Outbox::new(2);
     queue.enqueue(1, 42).unwrap();
     measure(
@@ -782,12 +791,82 @@ fn telemetry_checks() {
     }
 }
 
+fn cpu_checkpoint(enabled: bool, label: &str) {
+    use std::io::{self, Write};
+    if enabled {
+        println!("cpu {label}");
+        io::stdout().flush().unwrap();
+        io::stdin().read_line(&mut String::new()).unwrap();
+    }
+}
+
+// Each timed batch either turns over one slot, looks up 100 entries,
+// or checks 100 fresh values and records the new access times.
+fn query_benchmark(stage: &str, counters: bool) {
+    use std::{
+        hint::black_box,
+        time::{Duration, Instant},
+    };
+    const N: usize = 100_000;
+    let mut results = ResourceCache::<usize, usize>::new(CachePolicy {
+        capacity: N,
+        fresh_for: Duration::from_secs(10),
+        ..CachePolicy::default()
+    });
+    let start = Instant::now();
+    for i in 0..N {
+        results
+            .insert(i, i, start + Duration::from_micros(i as u64))
+            .unwrap();
+    }
+    cpu_checkpoint(counters, "start");
+    let before = snapshot();
+    let timer = Instant::now();
+    for i in 0..1000 {
+        let now = start + Duration::from_micros((N + i) as u64);
+        match stage {
+            "replace" => {
+                results.insert(N + i, i, now).unwrap();
+                assert!(results.read(&i, now).value.is_none());
+            }
+            "read" => {
+                for j in 0..100 {
+                    let key = (i * 379 + j * 331) % N;
+                    black_box(results.read(&key, now));
+                }
+            }
+            "hit" => {
+                for j in 0..100 {
+                    let key = (i * 379 + j * 331) % N;
+                    assert!(
+                        results
+                            .request_ref(&key, now, Fetch::IfStale)
+                            .unwrap()
+                            .is_none()
+                    );
+                }
+            }
+            _ => panic!("unknown query stage"),
+        }
+    }
+    let elapsed = timer.elapsed();
+    let delta = snapshot().delta(&before);
+    cpu_checkpoint(counters, "finish");
+    println!(
+        "1000 batches in {elapsed:?} ({stage}, 100,000 cached results, {:.3} µs/batch, {} allocations, {} bytes)",
+        elapsed.as_secs_f64() * 1e3,
+        delta.allocs,
+        delta.bytes
+    );
+    assert_eq!((delta.allocs, delta.bytes), (0, 0));
+    if stage == "replace" {
+        assert_eq!(results.stats().evictions, 1000);
+    }
+}
+
 fn telemetry_cpu(stage: &str) {
     use rstui::core::{Terminal, TestBackend};
-    use std::{
-        io::{self, Write},
-        time::Instant,
-    };
+    use std::time::Instant;
     let size = std::env::var("RSTUI_BENCH_SIZE").unwrap_or_else(|_| "400x120".into());
     let (cols, rows) = size.split_once('x').unwrap();
     let (cols, rows) = (cols.parse().unwrap(), rows.parse().unwrap());
@@ -808,18 +887,13 @@ fn telemetry_cpu(stage: &str) {
     for _ in 0..16 {
         tick();
     }
-    let checkpoint = |label: &str| {
-        println!("cpu {label}");
-        io::stdout().flush().unwrap();
-        io::stdin().read_line(&mut String::new()).unwrap();
-    };
-    checkpoint("start");
+    cpu_checkpoint(true, "start");
     let start = Instant::now();
     for _ in 0..1000 {
         tick();
     }
     let elapsed = start.elapsed();
-    checkpoint("finish");
+    cpu_checkpoint(true, "finish");
     println!("1000 frames in {elapsed:?}");
 }
 

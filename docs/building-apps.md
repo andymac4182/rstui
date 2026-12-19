@@ -489,6 +489,23 @@ outbox queue was reserved by the first enqueue before measurement.
 cargo bench -p rstui --bench apps -- --identities
 ```
 
+### Limit cache growth
+
+Set `CachePolicy::capacity` to bound the entry count. A normal `read`
+borrows the current result. Use `touch` when activating a view, or
+`request_ref` to record activity while checking freshness. At capacity,
+the cache evicts an available entry with the oldest access time. A
+pending read or unconfirmed write keeps its place. If every entry is
+busy, retry after a completion. `prune` removes idle results in bulk.
+
+The first fill reserves room for repeated replacements. From 64 entries
+up, the cache also indexes the oldest eligible slot in each group of 16.
+Eviction moves keys without cloning them. A normal replacement checks
+a few groups and their ancestors in the index. Bulk pruning can rebuild
+it. The [100,000-key benchmark](benchmarking.md#replacing-cached-results)
+includes a check for zero allocations during turnover. Owned key and
+value construction, worker launch and decoding are separate costs.
+
 ### Reopen a query cache
 
 Run the routed chat demo twice with the same cache file. Use 1, 2 and 3

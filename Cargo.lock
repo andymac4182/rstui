@@ -1633,6 +1633,7 @@ dependencies = [
 name = "rstui-data"
 version = "0.0.1"
 dependencies = [
+ "indexmap 2.14.0",
  "reqwest",
  "rstui-core",
  "rstui-runtime",

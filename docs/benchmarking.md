@@ -403,6 +403,38 @@ method above.
 | Keymap, ANSI sink | 1,384,132 | 852,959 | 38.4% |
 | Help, ANSI sink | 2,758,744 | 1,198,712 | 56.5% |
 
+### Replacing cached results
+
+```sh
+python3 scripts/bench-cpu.py --queries --runs 7
+cargo bench -p rstui --bench apps
+```
+
+Each case fills a [resource cache](building-apps.md#limit-cache-growth)
+with 100,000 integer keys and results, then times 1,000 batches. A read
+batch visits 100 scattered keys. A hit batch also updates recency and
+checks freshness. A replacement inserts one new key at capacity and
+verifies that the correct old entry disappeared.
+
+These are medians per batch on the M1 Pro from seven alternating trials
+of the same `apps` benchmark on `8254b1b` and the indexed implementation.
+The baseline used a hash map and selected the victim by scanning it.
+The updated cache keeps a dense map and a tree of eligible indices.
+
+| Batch | Previous instructions | Indexed instructions | Previous cycles | Indexed cycles |
+|---|---:|---:|---:|---:|
+| Read 100 results | 29,053 | 29,349 | 44,740 | 45,961 |
+| Check 100 fresh keys | 46,082 | 37,740 | 36,276 | 59,347 |
+| Replace one entry | 6,257,163 | 4,684 | 1,780,383 | 1,667 |
+
+Replacement took 99.93% fewer instructions. A scattered lookup now has
+an extra indirection. In both sets of seven trials the freshness check
+used fewer instructions but more cycles. The read-only instruction
+count varied from 4% lower to 1% higher. All three indexed cases used
+zero allocations after the fill. The [eviction tests](../crates/rstui-data/tests/eviction.rs)
+compare each replacement against a full scan after 36,000 mixed edits,
+including removals, cancellations and changes in timestamp order.
+
 ### Full-screen text and jumps into a long log
 
 ```sh
