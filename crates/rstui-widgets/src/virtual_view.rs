@@ -88,9 +88,9 @@ impl<'a> AxisWindow<'a> {
                 .min(total.saturating_sub(self.extent)),
         )
     }
-    /// Logical item at a relative screen cell. Padding and gaps miss.
+    /// Source coordinate, including gaps, at a relative screen cell.
     #[must_use]
-    pub fn hit(self, cell: usize) -> Option<usize> {
+    pub fn logical(self, cell: usize) -> Option<usize> {
         if cell >= self.extent {
             return None;
         }
@@ -101,7 +101,69 @@ impl<'a> AxisWindow<'a> {
         } else {
             self.offset
         };
-        self.axis.item_at(delta + cell)
+        let logical = delta + cell;
+        (logical < self.axis.total()).then_some(logical)
+    }
+    /// Logical item at a relative screen cell. Padding and gaps miss.
+    #[must_use]
+    pub fn hit(self, cell: usize) -> Option<usize> {
+        self.axis.item_at(self.logical(cell)?)
+    }
+    /// Candidate item intervals for the leading, scrolling and trailing
+    /// segments. Include the preceding cell so a clipped interior gap of
+    /// a merged span can still belong to the item on its left.
+    pub(crate) fn intervals(self) -> [(usize, usize); 3] {
+        let tail = self.extent - self.trailing;
+        let band = |begin: usize, end: usize| {
+            if begin >= end {
+                return (0, 0);
+            }
+            let low = begin.saturating_sub(1);
+            let indices = self.axis.range(low, end - low, 0);
+            (indices.start, indices.end)
+        };
+        [
+            band(0, self.leading),
+            band(self.leading + self.offset, tail + self.offset),
+            band(self.axis.total() - self.trailing, self.axis.total()),
+        ]
+    }
+
+    /// Project a merged range of items, including interior gaps. Frozen
+    /// panes clip independently. Each fragment retains the original item
+    /// index and reports how much content was clipped before it.
+    pub fn fragments(self, items: std::ops::Range<usize>) -> impl Iterator<Item = Placement> {
+        let index = items.start;
+        let start = self.axis.start(index).unwrap_or(usize::MAX);
+        let end = items
+            .end
+            .min(self.axis.len())
+            .checked_sub(1)
+            .and_then(|i| Some(self.axis.start(i)?.saturating_add(self.axis.size(i)?)))
+            .unwrap_or(0);
+        let tail = self.extent - self.trailing;
+        [
+            (0, self.leading, 0),
+            (self.leading, tail, self.offset),
+            (
+                tail,
+                self.extent,
+                self.axis.total().saturating_sub(self.extent),
+            ),
+        ]
+        .into_iter()
+        .filter_map(move |(lo, hi, delta)| {
+            let a = start.max(lo + delta);
+            let b = end.min(hi + delta);
+            (a < b).then(|| Placement {
+                index,
+                start,
+                size: end - start,
+                offset: a - delta,
+                skipped: a - start,
+                visible: b - a,
+            })
+        })
     }
     /// Intersecting items in screen order, offsets relative to the viewport.
     pub fn visible(self) -> impl Iterator<Item = Placement> + Clone + 'a {

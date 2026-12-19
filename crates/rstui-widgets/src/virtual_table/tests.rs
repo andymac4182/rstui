@@ -386,3 +386,6 @@ fn group_statistics_use_typed_values_and_skip_missing_cells() {
     assert_eq!(rows.cell(0, 5), CellValue::Integer(9_200_000_000_000_004));
     assert_eq!(rows.cell(0, 6), CellValue::Empty);
 }
+
+mod editing;
+mod spanning;

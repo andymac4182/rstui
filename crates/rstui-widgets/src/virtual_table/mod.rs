@@ -18,16 +18,22 @@
 //! ```
 
 mod columns;
+mod edit;
+pub use edit::{
+    CellEdit, CellEdits, EditError, EditableCells, PasteError, TableEditor, TablePaste,
+};
 mod groups;
 mod model;
 mod source;
+mod spans;
+pub use spans::{SpanError, TableLayout, TableTarget};
 
 pub use columns::{Column, ColumnSetting, Columns, DuplicateColumn, Pin};
 pub use groups::{Aggregate, GroupError, GroupHeader, GroupView, TableGroups};
-pub use model::{CellKey, CellRange, TableModel};
+pub use model::{CellKey, CellRange, RowScope, TableModel};
 pub use source::{CellSource, CellValue, Facets, Predicate, SortKey, TableQuery};
 
-use crate::{AxisWindow, PageState, SortDirection};
+use crate::{AxisWindow, CheckState, PageState, SortDirection};
 use rstui_core::{Buffer, Color, Modifier, Position, Rect, Reveal, Style, VirtualAxis, Widget};
 
 /// Pointer result in stable source IDs.
@@ -81,6 +87,9 @@ pub struct VirtualTable<'a> {
     count: usize,
     pin: (usize, usize),
     style: TableStyle,
+    layout: Option<&'a TableLayout<'a>>,
+    gutter: Option<CheckState>,
+    editor: Option<(CellKey, &'a rstui_core::TextEdit)>,
 }
 
 impl<'a> VirtualTable<'a> {
@@ -102,8 +111,19 @@ impl<'a> VirtualTable<'a> {
             count,
             pin: (0, 0),
             style: TableStyle::default(),
+            layout: None,
+            gutter: None,
+            editor: None,
         }
     }
+    /// Show a pinned checkbox gutter. Compute the header marker once
+    /// in update with [`TableModel::row_check`] for the desired scope.
+    #[must_use]
+    pub fn gutter(mut self, check: CheckState) -> Self {
+        self.gutter = Some(check);
+        self
+    }
+
     /// Set vertical row and horizontal cell offsets.
     #[must_use]
     pub fn offsets(mut self, top: usize, left: usize) -> Self {
@@ -157,6 +177,7 @@ impl<'a> VirtualTable<'a> {
     /// A hidden or off-page cell has no offsets.
     #[must_use]
     pub fn reveal(&self, area: Rect) -> Option<(usize, usize)> {
+        let area = self.inner(area);
         let (row, col) = self.model.active()?;
         let axis = VirtualAxis::uniform(self.count, 1);
         Some((
@@ -169,27 +190,10 @@ impl<'a> VirtualTable<'a> {
     /// windows used for drawing.
     #[must_use]
     pub fn hit(&self, area: Rect, pos: Position) -> Option<TableHit> {
-        if !area.contains(pos) {
-            return None;
+        match self.target(area, pos)? {
+            TableTarget::Data(hit) => Some(hit),
+            _ => None,
         }
-        let cols = self.cols(area);
-        let x = usize::from(pos.x - area.x);
-        let ids = self.model.columns.visible_ids();
-        if pos.y == area.y {
-            return if let Some(i) = cols.hit(x) {
-                Some(TableHit::Header(ids[i]))
-            } else {
-                Some(TableHit::Resize(ids[cols.hit(x.checked_sub(1)?)?]))
-            };
-        }
-        let col = cols.hit(x)?;
-        let axis = VirtualAxis::uniform(self.count, 1);
-        let row = self
-            .rows(&axis, area)
-            .hit(usize::from(pos.y - area.y - 1))?;
-        self.model
-            .cell_at(self.source, self.start + row, col)
-            .map(TableHit::Cell)
     }
 }
 
@@ -201,18 +205,39 @@ fn label(buf: &mut Buffer, rect: Rect, text: &str, skip: usize, style: Style) {
     }
 }
 
+fn checkbox(buf: &mut Buffer, outer: Rect, clip: Rect, y: u16, check: CheckState, style: Style) {
+    let cells = Rect::new(outer.x, y, outer.width.min(3), 1).intersection(clip);
+    if cells.is_empty() {
+        return;
+    }
+    let mark = match check {
+        CheckState::Checked => "[x]",
+        CheckState::Mixed => "[-]",
+        CheckState::Unchecked => "[ ]",
+    };
+    label(buf, cells, mark, (cells.x - outer.x) as usize, style);
+}
+
 impl Widget for VirtualTable<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let clip = area.intersection(buf.area());
         if clip.is_empty() {
             return;
         }
-        let x = usize::from(clip.x - area.x);
-        let cols = self.cols(area).visible_in(x, x + usize::from(clip.width));
+        let outer = area;
+        let area = self.inner(outer);
+        let x = usize::from(clip.x.saturating_sub(area.x));
+        let cols = self
+            .cols(area)
+            .visible_in(x, usize::from(clip.right().saturating_sub(area.x)));
         let style = self.style;
         buf.set_style(clip, style.body);
-        if area.y == clip.y {
+        self.paint_bands(outer, area, clip, buf);
+        if clip.y <= area.y && area.y < clip.bottom() {
             buf.set_style(Rect::new(clip.x, area.y, clip.width, 1), style.header);
+            if let Some(check) = self.gutter {
+                checkbox(buf, outer, clip, area.y, check, style.header);
+            }
             for col in cols.clone() {
                 let Some(field) = self.model.columns.at(col.index) else {
                     continue;
@@ -233,8 +258,11 @@ impl Widget for VirtualTable<'_> {
         }
         let axis = VirtualAxis::uniform(self.count, 1);
         let rows = self.rows(&axis, area);
-        let from = usize::from((clip.y - area.y).saturating_sub(1));
-        let to = usize::from((clip.bottom() - area.y).saturating_sub(1));
+        let from = usize::from(clip.y.saturating_sub(area.y).saturating_sub(1));
+        let to = usize::from(clip.bottom().saturating_sub(area.y).saturating_sub(1));
+        let spans = self
+            .layout
+            .map(|layout| (&layout.body, self.cols(area).intervals()));
         let bounds = self.model.bounds();
         let active = self.model.active();
         for row in rows.visible_in(from, to) {
@@ -244,10 +272,84 @@ impl Widget for VirtualTable<'_> {
             };
             let id = self.source.row_id(src);
             let y = area.y + 1 + row.offset as u16;
-            if self.model.selected_rows().contains(&id) {
+            let selected = self.model.selected_rows().contains(&id);
+            if selected {
                 buf.set_style(Rect::new(clip.x, y, clip.width, 1), style.selected);
             }
+            if self.gutter.is_some() {
+                checkbox(
+                    buf,
+                    outer,
+                    clip,
+                    y,
+                    if selected {
+                        CheckState::Checked
+                    } else {
+                        CheckState::Unchecked
+                    },
+                    Style::new(),
+                );
+            }
+            if let Some((spans, segments)) = spans {
+                for span in spans.visible(index, segments) {
+                    let owner = (span.rows.start, span.columns.start);
+                    let Some(source_row) = self.model.source_row(owner.0) else {
+                        continue;
+                    };
+                    let Some(&column) = self.model.columns.visible_ids().get(owner.1) else {
+                        continue;
+                    };
+                    let draft = self.editor.filter(|(key, _)| {
+                        key.column == column && key.row == self.source.row_id(source_row)
+                    });
+                    let mut show_editor = index == owner.0;
+                    for part in self.cols(area).fragments(span.columns.clone()) {
+                        let full =
+                            Rect::new(area.x + part.offset as u16, y, part.visible as u16, 1);
+                        let rect = full.intersection(clip);
+                        if rect.is_empty() {
+                            continue;
+                        }
+                        let mut patch = self.source.style(source_row, column);
+                        if bounds.as_ref().is_some_and(|(rr, cc)| {
+                            *rr.start() < span.rows.end
+                                && owner.0 <= *rr.end()
+                                && *cc.start() < span.columns.end
+                                && owner.1 <= *cc.end()
+                        }) {
+                            patch = patch.patch(style.range);
+                        }
+                        if active.is_some_and(|(r, c)| {
+                            span.rows.contains(&r) && span.columns.contains(&c)
+                        }) {
+                            patch = patch.patch(style.active);
+                        }
+                        buf.set_style(rect, patch);
+                        if let Some((_, edit)) = draft {
+                            if show_editor {
+                                crate::Input::new(edit).focused(true).render(rect, buf);
+                                show_editor = false;
+                            }
+                            continue;
+                        }
+                        self.source.cell(source_row, column).with_text(|text| {
+                            if let Some(line) = text.split('\n').nth(index - owner.0) {
+                                label(
+                                    buf,
+                                    rect,
+                                    line,
+                                    part.skipped + usize::from(rect.x - full.x),
+                                    Style::new(),
+                                );
+                            }
+                        });
+                    }
+                }
+            }
             for col in cols.clone() {
+                if spans.is_some_and(|(spans, _)| spans.covering(index, col.index).is_some()) {
+                    continue;
+                }
                 let column = self.model.columns.visible_ids()[col.index];
                 let rect = Rect::new(area.x + col.offset as u16, y, col.visible as u16, 1);
                 let mut patch = self.source.style(src, column);
@@ -261,6 +363,13 @@ impl Widget for VirtualTable<'_> {
                     patch = patch.patch(style.active)
                 }
                 buf.set_style(rect, patch);
+                if let Some((_, edit)) = self
+                    .editor
+                    .filter(|(key, _)| key.row == id && key.column == column)
+                {
+                    crate::Input::new(edit).focused(true).render(rect, buf);
+                    continue;
+                }
                 self.source
                     .cell(src, column)
                     .with_text(|s| label(buf, rect, s, col.skipped, Style::new()));

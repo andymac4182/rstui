@@ -251,6 +251,25 @@ impl TableModel {
         source: &dyn CellSource,
         out: &mut impl fmt::Write,
     ) -> Result<usize, fmt::Error> {
+        self.write_fields(source, out, false)
+    }
+
+    /// Copy a selection losslessly as quoted TSV. Tabs, quotes and line
+    /// endings round trip through [`TablePaste`](super::TablePaste).
+    pub fn write_quoted_tsv(
+        &self,
+        source: &dyn CellSource,
+        out: &mut impl fmt::Write,
+    ) -> Result<usize, fmt::Error> {
+        self.write_fields(source, out, true)
+    }
+
+    fn write_fields(
+        &self,
+        source: &dyn CellSource,
+        out: &mut impl fmt::Write,
+        quoted: bool,
+    ) -> Result<usize, fmt::Error> {
         if !self.current(source) {
             return Ok(0);
         }
@@ -271,6 +290,19 @@ impl TableModel {
                 }
                 let column = self.columns.visible_ids()[c];
                 source.cell(index, column).with_text(|text| {
+                    if quoted {
+                        if !text.is_empty() && !text.contains(['\t', '\r', '\n', '"']) {
+                            return out.write_str(text);
+                        }
+                        out.write_char('"')?;
+                        for ch in text.chars() {
+                            if ch == '"' {
+                                out.write_char('"')?;
+                            }
+                            out.write_char(ch)?;
+                        }
+                        return out.write_char('"');
+                    }
                     for ch in text.chars() {
                         out.write_char(if matches!(ch, '\r' | '\n' | '\t') {
                             ' '
@@ -284,5 +316,81 @@ impl TableModel {
             }
         }
         Ok(count)
+    }
+}
+
+/// The explicit set of locally available records affected by select-all.
+/// For a remotely paged source, `Results` still means only loaded rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowScope {
+    /// Every record in the source, including filtered-out records.
+    Source,
+    /// Filtered and sorted result.
+    Results,
+    /// A single page of the filtered result.
+    Page(crate::PageState),
+}
+
+impl RowScope {
+    fn range(self, model: &TableModel) -> std::ops::Range<usize> {
+        match self {
+            Self::Source => 0..model.count,
+            Self::Results => 0..model.len(),
+            Self::Page(page) => page.range(model.len()),
+        }
+    }
+
+    fn source_index(self, model: &TableModel, index: usize) -> usize {
+        if self == Self::Source || model.identity {
+            index
+        } else {
+            model.order[index]
+        }
+    }
+}
+
+impl TableModel {
+    /// Summarize a selection for [`VirtualTable::gutter`](super::VirtualTable::gutter)
+    /// in the reducer. Returns `None` if the source changed since projection.
+    #[must_use]
+    pub fn row_check(&self, source: &dyn CellSource, scope: RowScope) -> Option<crate::CheckState> {
+        if !self.current(source) {
+            return None;
+        }
+        let range = scope.range(self);
+        if self.selected.is_empty() {
+            return Some(crate::CheckState::Unchecked);
+        }
+        let len = range.len();
+        let selected = range
+            .filter(|&i| {
+                self.selected
+                    .contains(&source.row_id(scope.source_index(self, i)))
+            })
+            .count();
+        Some(crate::CheckState::group(selected, len))
+    }
+
+    /// Set selection for the requested scope. Does not disturb other rows.
+    /// Returns the number of changed rows, or `None` for a stale source.
+    pub fn set_rows(
+        &mut self,
+        source: &dyn CellSource,
+        scope: RowScope,
+        checked: bool,
+    ) -> Option<usize> {
+        if !self.current(source) {
+            return None;
+        }
+        let mut changed = 0;
+        for i in scope.range(self) {
+            let id = source.row_id(scope.source_index(self, i));
+            changed += usize::from(if checked {
+                self.selected.insert(id)
+            } else {
+                self.selected.remove(&id)
+            });
+        }
+        Some(changed)
     }
 }

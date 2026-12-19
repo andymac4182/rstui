@@ -592,6 +592,32 @@ The group index uses space proportional to records, groups and summaries.
 Filtering, sorting and regrouping run in the reducer. Collapsing uses the
 existing totals. Drawing requests only the visible cells.
 
+## Edit and paste cells
+
+The [staffing sheet](../crates/rstui-widgets/examples/sheet_demo.rs)
+implements [`EditableCells`](../crates/rstui-widgets/src/virtual_table/edit.rs).
+It validates every field into a temporary schedule, then replaces the model
+and advances its revision in one step. For larger datasets, clone the
+borrowed `CellEdits` iterator for a validation pass before writing, or use a
+database transaction.
+
+1. Select a cell by its position in the projected result. Start a
+   `TableEditor` with `begin(&view)`, send editing keys to
+   `draft_mut().unwrap().edit_key(key)` while active and pass the editor
+   into `view.editor(&editor)`. Submit with `commit(&mut source)` or
+   discard the draft with `cancel()`. A rejected commit leaves the draft intact.
+2. For copying, write the selected rectangle into an existing string with
+   `model.write_quoted_tsv`. This preserves quotes, embedded tabs, empty
+   fields and line breaks. Use `write_tsv` for flattened labels.
+3. On paste, call `TablePaste::stage(&view, text, max_cells, max_bytes)`.
+   Inspect `edits()` to show a preview. A ragged rectangle, a page overrun,
+   malformed quoting or a duplicate merged destination fails before any
+   write. Clipboard access stays with the host.
+4. Call `commit(&mut source)` on the staged paste, then reproject after
+   a successful write. Both paths check the source revision and row count
+   again at commit time. A source should give every data change a new
+   revision, even if its length stays the same.
+
 ## Browse persistent chat history
 
 ```sh

@@ -503,3 +503,34 @@ display source. `sort_indicators` shows the upstream ordering without
 moving records out of their groups.
 
 **Demo** `cargo run -p rstui-widgets --example virtual_table_demo`
+
+### Merged cells and editing
+
+![Staffing sheet](media/sheet_demo.gif)
+
+Define spans by half-open ranges in the projected result before pagination.
+Rebuild the layout if new filtering or column order changes what should be
+grouped. Each pane clips the same logical label, including interior gaps.
+Clicking any visible part of a merged cell returns its top-left stable key.
+`TableLayout::step` navigates past a whole span.
+
+```rust
+TableLayout::default()
+.header(level, columns, text) .footer(level, columns, text)
+.merge(rows, columns) -> Result<(), SpanError>
+.owner(row, column) -> (usize, usize)
+.step(&mut TableModel, &dyn CellSource, rows, columns, extend)
+VirtualTable::new(&source, &model)
+.layout(&layout) .gutter(CheckState) .editor(&TableEditor)
+.target(area, position) -> Option<TableTarget>
+```
+
+Call `model.row_check(&source, scope)` during update and pass its result to
+`gutter`. On `TableTarget::All`, use `model.set_rows(&source, scope, checked)`.
+Choose `RowScope::Page(page)`, `Results` or `Source` explicitly. The source
+scope includes filtered records and only addresses locally available rows.
+Use `toggle_row` for an individual `TableTarget::Row`.
+
+See [editing and clipboard handling](../building-apps.md#edit-and-paste-cells).
+
+**Demo** `cargo run -p rstui-widgets --example sheet_demo`

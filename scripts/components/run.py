@@ -80,7 +80,10 @@ def prepare(source, folder, repeats):
         runs.append(f'("{path.stem}", {path.stem}::main as fn()),')
     modules.append((HERE / "fixtures.rs").read_text())
     if (crates / "rstui-widgets/src/virtual_view.rs").exists():
-        modules.append((HERE / "extra.rs").read_text())
+        extra = (HERE / "extra.rs").read_text()
+        if (crates / "rstui-widgets/src/virtual_table/spans.rs").exists():
+            extra = extra.replace("// EXTRA_TABLE_STATES", (HERE / "sheet_states.rs").read_text())
+        modules.append(extra)
         runs.append('("additional-states", additional_states as fn()),')
     modules.append((HERE / "prepared.rs").read_text())
     runs.append('("supplement", supplement as fn()),')
@@ -114,6 +117,11 @@ fn main() {
     profile = "measure();"
     if (crates / "rstui-widgets/src/render_cache.rs").exists():
         modules.append((HERE / "steady.rs").read_text())
+        for required, probe in [("src/message_feed.rs", "timeline"),
+                                ("examples/sheet_demo.rs", "sheet")]:
+            if (crates / "rstui-widgets" / required).exists():
+                modules.append((HERE / f"{probe}.rs").read_text())
+                body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")
         body = body.replace("    prepared();", "    prepared();\n    steady();")
         profile = """
         if std::env::args().any(|s| s == "--cold") {

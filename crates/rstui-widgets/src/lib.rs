@@ -569,9 +569,11 @@ pub use stacked_bar_chart::{StackMode, StackedBar, StackedBarChart};
 pub use treemap::{Treemap, TreemapTile};
 pub use violin_chart::{Violin, ViolinChart, ViolinOrientation};
 pub use virtual_table::{
-    Aggregate, CellKey, CellRange, CellSource, CellValue, Column, ColumnMenu, ColumnSetting,
-    Columns, DuplicateColumn, Facets, GroupError, GroupHeader, GroupView, Pin, Predicate, SortKey,
-    TableGroups, TableHit, TableModel, TableQuery, TableStyle, VirtualTable,
+    Aggregate, CellEdit, CellEdits, CellKey, CellRange, CellSource, CellValue, Column, ColumnMenu,
+    ColumnSetting, Columns, DuplicateColumn, EditError, EditableCells, Facets, GroupError,
+    GroupHeader, GroupView, PasteError, Pin, Predicate, RowScope, SortKey, SpanError, TableEditor,
+    TableGroups, TableHit, TableLayout, TableModel, TablePaste, TableQuery, TableStyle,
+    TableTarget, VirtualTable,
 };
 pub use virtual_view::{AxisWindow, LaneLayout, VirtualGrid, VirtualList, VirtualMasonry};
 pub use waterfall::{Waterfall, WaterfallDirection, WaterfallKind, WaterfallStep};
