@@ -1,6 +1,6 @@
 //! A portable Markdown document and a source-relative bookmark.
 
-use crate::widgets::{DocumentCursor, DocumentPosition, Markdown, MarkdownDocument};
+use crate::widgets::{DocumentCursor, DocumentPosition, DocumentTask, Markdown, MarkdownDocument};
 use serde::{Deserialize, Serialize};
 
 /// A serializable reading session. Persist the original Markdown once and
@@ -60,6 +60,11 @@ impl ReadingSession {
             offset: self.offset,
         });
         cursor
+    }
+    /// Toggle a task from this source revision and signal when the layout
+    /// needs rebuilding. The edit preserves all source byte offsets.
+    pub fn toggle_task(&mut self, task: DocumentTask) -> bool {
+        task.toggle(&mut self.markdown)
     }
     /// Record the reader's position with no copying of source or layout.
     pub fn remember(&mut self, cursor: &DocumentCursor) {

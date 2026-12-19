@@ -182,7 +182,12 @@ impl<'a> Tabs<'a> {
         if pos.x < inner.left() || pos.x >= right {
             return None;
         }
-        let div_w = self.divider.content.chars().count() as u16;
+        let div_w = self
+            .divider
+            .content
+            .chars()
+            .take(usize::from(inner.width))
+            .count() as u16;
         let mut x = inner.left();
         for (i, title) in self.titles.iter().enumerate() {
             if i > 0 {
@@ -190,7 +195,14 @@ impl<'a> Tabs<'a> {
             }
             let start = x;
             // `␣title␣`: a one-cell pad on each side of the title.
-            let w = (title.width() as u16).saturating_add(2);
+            let limit = usize::from(right.saturating_sub(x));
+            let title_cells = title
+                .spans
+                .iter()
+                .flat_map(|span| span.content.chars())
+                .take(limit)
+                .count();
+            let w = (title_cells as u16).saturating_add(2);
             let end = start.saturating_add(w).min(right);
             if pos.x >= start && pos.x < end {
                 return Some(i);

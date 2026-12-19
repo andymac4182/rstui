@@ -1,7 +1,7 @@
 //! Prepared document navigation. Geometry is captured by the same layout
 //! pass that wraps the text, including quote, list and table prefixes.
 
-use super::{Inline, LinkRegion, Markdown};
+use super::{Callout, DocumentTask, Inline, LinkRegion, Markdown};
 use crate::{Link, TextMarks};
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 use std::{collections::HashMap, ops::Range};
@@ -17,6 +17,10 @@ pub enum DocumentKind {
     Code,
     /// Quotation including nested contents.
     Quote,
+    /// A highlighted quote with a category and title.
+    Callout(Callout),
+    /// A named footnote definition.
+    Footnote,
     /// Ordered or unordered list including items and nested contents.
     List,
     /// Header, separator and body.
@@ -63,15 +67,24 @@ impl<'a> SourceIndex<'a> {
     }
     // Reference definitions and metadata leave blank placeholder lines so
     // these line numbers always refer back to the unmodified input.
-    pub(super) fn boundary(&mut self, parsed: &[super::MdBlock], lines: &[&str], next: usize) {
+    pub(super) fn boundary(&mut self, parsed: &mut [super::MdBlock], lines: &[&str], next: usize) {
         use super::MdBlock as Md;
-        if let Some(block) = parsed.get(self.target.len()) {
+        if let Some(block) = parsed.get_mut(self.target.len()) {
             let kind = match block {
                 Md::Heading { level, .. } => DocumentKind::Heading(*level),
                 Md::Paragraph(_) => DocumentKind::Paragraph,
                 Md::Code { .. } => DocumentKind::Code,
-                Md::Quote(_) => DocumentKind::Quote,
-                Md::List { .. } => DocumentKind::List,
+                Md::Quote(Some(category), _) => DocumentKind::Callout(*category),
+                Md::Quote(None, _) => DocumentKind::Quote,
+                Md::Footnote { .. } => DocumentKind::Footnote,
+                Md::List { items, .. } => {
+                    for item in items {
+                        if let Some(task) = &mut item.task {
+                            task.byte = Some(self.lines[task.line].start + task.column);
+                        }
+                    }
+                    DocumentKind::List
+                }
                 Md::Table { .. } => DocumentKind::Table,
                 Md::Rule => DocumentKind::Rule,
             };
@@ -134,6 +147,8 @@ pub struct MarkdownDocument {
 #[derive(Debug, Default)]
 pub(super) struct Navigation {
     pub(super) blocks: Vec<DocumentBlock>,
+    pub(super) tasks: Vec<DocumentTask>,
+    pub(super) footnotes: HashMap<String, usize>,
     headings: Vec<Heading>,
     ids: HashMap<String, usize>,
     runs: Vec<Run>,
@@ -261,7 +276,34 @@ impl MarkdownDocument {
     #[must_use]
     pub fn anchor(&self, fragment: &str) -> Option<usize> {
         let id = fragment.strip_prefix('#').unwrap_or(fragment);
+        if let Some(key) = id.strip_prefix("fn:") {
+            return self.footnote(key);
+        }
         self.navigation.ids.get(id).map(|&i| self.headings()[i].row)
+    }
+    /// Look up a normalized footnote key, without the caret.
+    #[must_use]
+    pub fn footnote(&self, key: &str) -> Option<usize> {
+        self.navigation.footnotes.get(key).copied()
+    }
+    /// Checkboxes in reading order, including nested display-only tasks.
+    #[must_use]
+    pub fn tasks(&self) -> &[DocumentTask] {
+        &self.navigation.tasks
+    }
+    /// Hit-test a checkbox cell in the same viewport as [`Self::view`].
+    #[must_use]
+    pub fn task_at(&self, point: Position, area: Rect, scroll: usize) -> Option<DocumentTask> {
+        if !area.contains(point) {
+            return None;
+        }
+        let row = scroll.checked_add(usize::from(point.y - area.y))?;
+        let start = self.tasks().partition_point(|m| m.row < row);
+        self.tasks()[start..]
+            .iter()
+            .take_while(|m| m.row == row)
+            .find(|m| m.column == usize::from(point.x - area.x))
+            .copied()
     }
     /// Last heading at or above this row, for a sticky outline selection.
     #[must_use]

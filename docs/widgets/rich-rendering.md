@@ -262,3 +262,23 @@ frame.render_widget(outline, area);
 ```
 
 **Demo** `cargo run -p rstui-widgets --example document_outline_demo`
+
+---
+
+## ExampleTabs
+
+![ExampleTabs demo](media/example_tabs_demo.gif)
+
+Switch between file examples or sections of a document. The tab strip keeps the selection visible and uses the same geometry for pointer input.
+
+- **Companion types** `MarkdownExamples`, `ExampleMode`, `ExampleHit`, `MarkdownDocument`, `DocumentTask` and `Tabs`.
+- **State model** Prepare once for the active width. The reducer holds the selection and vertical offset. `body` exposes the visible rectangle and underlying document row for annotations.
+
+```rust
+let panels = Markdown::new(source).prepare_examples(80, ExampleMode::Files);
+let view = panels.view(selected).scroll(offset);
+let hit = view.hit_test(area, point);
+frame.render_widget(view, area);
+```
+
+**Demo** `cargo run -p rstui-widgets --example example_tabs_demo`

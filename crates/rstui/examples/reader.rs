@@ -19,10 +19,15 @@ Use the wheel or arrow keys to scroll without adding history entries.
 
 ## Saving a session
 
+- [ ] Try clicking this checkbox.
+- [x] Follow a footnote[^1].
+
 Start the example with `--session FILE` to resume the same document across launches.
 Press q to save and return to the shell.
 
-[Return to the start](#reading-in-rstui)";
+[Return to the start](#reading-in-rstui)
+
+[^1]: Press Left to go back.";
 
 struct Reader {
     session: ReadingSession,
@@ -125,6 +130,10 @@ impl Reader {
         {
             self.cursor.jump(&self.doc, self.doc.headings()[i].row);
             self.focus = None;
+        } else if let Some(task) = self.doc.task_at(point, body, self.row()) {
+            if self.session.toggle_task(task) {
+                self.doc = self.session.prepare(body.width);
+            }
         } else if let Some(i) = self.doc.link_at(point, body, self.row()) {
             self.activate(i);
         }
@@ -282,4 +291,30 @@ fn keyboard_pointer_resize_and_history() {
     app.handle(key(KeyCode::BackTab));
     app.resize(400, 120);
     assert!(app.snapshot().contains("Contents"));
+}
+
+#[test]
+fn checkbox_and_footnote_survive_session_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = JsonFile::new(dir.path().join("guide.json"), 1);
+    let mut app = Reader::new(ReadingSession::new(GUIDE), Size::new(400, 120));
+    let task = app.doc.tasks()[0];
+    let body = panes(app.size).1;
+    app.click(Position::new(
+        body.x + task.column as u16,
+        body.y + task.row as u16,
+    ));
+    assert!(app.doc.tasks()[0].checked);
+    let footnote = app
+        .doc
+        .links()
+        .iter()
+        .position(|link| link.href == "#fn:1")
+        .unwrap();
+    app.activate(footnote);
+    app.session.remember(&app.cursor);
+    file.save(&app.session).unwrap();
+    let restored = Reader::new(file.load().unwrap().unwrap(), Size::new(42, 18));
+    assert!(restored.doc.tasks()[0].checked);
+    assert_eq!(Some(restored.row()), restored.doc.footnote("1"));
 }

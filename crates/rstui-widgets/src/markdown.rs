@@ -14,10 +14,7 @@
 //! pulling a text-layout crate. So `Markdown` is a plain
 //! [`Widget`] module here, zero new dependencies.
 //!
-//! # Progressive fidelity, not a fake renderer
-//!
-//! This is a real, tested subset — not a placeholder that pretends to be
-//! complete. Supported now:
+//! # Supported syntax
 //!
 //! - ATX headings `#`…`######` (rendered bold, brighter per level)
 //! - paragraphs with soft line-join and word wrap to the area width
@@ -57,8 +54,10 @@
 //! - **loose vs tight lists** — a blank line between items (or a multi-block
 //!   item) renders inter-item spacer rows; a tight list stays compact
 //!
-//! Every CommonMark-ish construct this renderer aims at is now implemented;
-//! there are no deferred markdown features.
+//! The documentation extensions include [`Frontmatter`], [`Callout`],
+//! `~~strikethrough~~`, [`DocumentTask`] checkboxes and footnote links
+//! with [`DocumentCursor`] return history. [`Markdown::prepare_examples`]
+//! groups chapters or fenced files under an [`ExampleTabs`] strip.
 //!
 //! Rendering is deterministic and width-aware: the same source and area always
 //! produce the same cells, so output is snapshot-testable through
@@ -82,6 +81,10 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 mod document;
+mod examples;
+mod extensions;
+pub use examples::{ExampleHit, ExampleMode, ExampleTabs, MarkdownExamples};
+pub use extensions::{Callout, DocumentTask, Frontmatter};
 mod outline;
 use crate::block::Block;
 use crate::diagram_cache::DiagramCache;
@@ -681,11 +684,15 @@ enum MdBlock {
         /// an indented code block / a bare fence.
         lang: String,
     },
-    Quote(Vec<MdBlock>),
+    Quote(Option<Callout>, Vec<MdBlock>),
+    Footnote {
+        key: String,
+        body: Inline,
+    },
     List {
         ordered: bool,
         start: u64,
-        items: Vec<Vec<MdBlock>>,
+        items: Vec<MdItem>,
         /// A *loose* list (a blank line between items, or a multi-block item)
         /// renders a blank spacer row between items; a tight list does not.
         loose: bool,
@@ -698,6 +705,19 @@ enum MdBlock {
         rows: Vec<Vec<Inline>>,
     },
     Rule,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MdItem {
+    blocks: Vec<MdBlock>,
+    task: Option<TaskMarker>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TaskMarker {
+    checked: bool,
+    line: usize,
+    column: usize,
+    byte: Option<usize>,
 }
 
 /// Splits `src` into [`MdBlock`]s, discarding links and focus — a test-only
@@ -770,7 +790,7 @@ fn blocks_indexed(
     let mut i = 0;
     loop {
         if let Some(index) = index.as_deref_mut() {
-            index.boundary(&out, &lines, i);
+            index.boundary(&mut out, &lines, i);
         }
         if i == lines.len() {
             break;
@@ -828,6 +848,22 @@ fn blocks_indexed(
             continue;
         }
 
+        if let Some((label, head)) = extensions::footnote(line) {
+            let key = normalize_ref(label);
+            let mut text = format!("**^{label}**  {head}");
+            i += 1;
+            while i < lines.len() && lines[i].starts_with("    ") {
+                text.push(' ');
+                text.push_str(lines[i].trim_start());
+                i += 1;
+            }
+            out.push(MdBlock::Footnote {
+                key,
+                body: inline(&text, links, focused, theme, defs),
+            });
+            continue;
+        }
+
         if is_thematic_break(trimmed) {
             out.push(MdBlock::Rule);
             i += 1;
@@ -860,13 +896,12 @@ fn blocks_indexed(
                     i += 1;
                 }
             }
-            out.push(MdBlock::Quote(blocks_into(
-                &quoted.join("\n"),
-                links,
-                focused,
-                theme,
-                defs,
-            )));
+            let note = quoted.first().and_then(|s| Callout::parse(s));
+            let inner = &quoted[usize::from(note.is_some())..];
+            out.push(MdBlock::Quote(
+                note,
+                blocks_into(&inner.join("\n"), links, focused, theme, defs),
+            ));
             continue;
         }
 
@@ -926,6 +961,7 @@ fn blocks_indexed(
             }
             if t.is_empty()
                 || is_thematic_break(t)
+                || extensions::footnote(l).is_some()
                 || atx_heading_level(t).is_some()
                 || fence_open(t).is_some()
                 || t.starts_with('>')
@@ -982,7 +1018,8 @@ fn list_marker(line: &str) -> Option<ListMarker> {
         return None;
     }
     // Ordered: one or more digits then `.` or `)` then a space.
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let count = rest.bytes().take(10).take_while(u8::is_ascii_digit).count();
+    let digits = &rest[..count];
     if digits.is_empty() || digits.len() > 9 {
         return None;
     }
@@ -1017,7 +1054,7 @@ fn parse_list(
 ) -> (MdBlock, usize) {
     let ordered = first.ordered.is_some();
     let list_start = first.ordered.unwrap_or(1);
-    let mut items: Vec<Vec<MdBlock>> = Vec::new();
+    let mut items: Vec<MdItem> = Vec::new();
     let mut loose = false;
     let mut i = start;
     while i < lines.len() {
@@ -1032,7 +1069,14 @@ fn parse_list(
         let content_col = m.indent + m.width;
         let mut body = Vec::new();
         let head = &lines[i][lines[i].len().min(content_col)..];
-        body.push(head.to_owned());
+        let marker = extensions::task(head);
+        let task = marker.map(|(checked, _)| TaskMarker {
+            checked,
+            line: i,
+            column: content_col + 1,
+            byte: None,
+        });
+        body.push(marker.map_or(head, |(_, label)| label).to_owned());
         i += 1;
         let mut saw_blank = false;
         let mut interior_blank = false;
@@ -1083,7 +1127,10 @@ fn parse_list(
         if interior_blank || (saw_blank && !end_list && next_is_sibling) {
             loose = true;
         }
-        items.push(item_blocks);
+        items.push(MdItem {
+            blocks: item_blocks,
+            task,
+        });
         if end_list {
             break;
         }
@@ -1099,26 +1146,26 @@ fn parse_list(
     )
 }
 
-/// `Some((fence_char, info))` if `trimmed` opens a fenced code block.
-fn fence_open(trimmed: &str) -> Option<(char, String)> {
+/// `Some(((fence_char, length), info))` if `trimmed` opens a fenced code block.
+fn fence_open(trimmed: &str) -> Option<((char, usize), &str)> {
     for fence in ['`', '~'] {
         let run = trimmed.chars().take_while(|&c| c == fence).count();
         if run >= 3 {
-            let info = trimmed[run..].trim().to_owned();
+            let info = trimmed[run..].trim();
             // An info string may not itself contain a backtick fence char.
             if fence == '`' && info.contains('`') {
                 continue;
             }
-            return Some((fence, info));
+            return Some(((fence, run), info));
         }
     }
     None
 }
 
-/// Whether `trimmed` closes a fence opened with `fence` (a bare run of ≥3).
-fn fence_close(trimmed: &str, fence: char) -> bool {
+/// A closing fence must be at least as long as the opener.
+fn fence_close(trimmed: &str, (fence, minimum): (char, usize)) -> bool {
     let run = trimmed.chars().take_while(|&c| c == fence).count();
-    run >= 3 && trimmed[run..].trim().is_empty()
+    run >= minimum && trimmed[run..].trim().is_empty()
 }
 
 /// ATX heading level (count of leading `#`, 1..=6) if `trimmed` is one.
@@ -1267,7 +1314,7 @@ fn normalize_row(mut cells: Vec<String>, ncols: usize) -> Vec<String> {
 enum InlineTok {
     /// A literal char: an ordinary char, or the unescaped target of `\X`.
     Lit(char),
-    /// An *active* emphasis delimiter — `*` or `_`, unescaped, outside code.
+    /// An active emphasis or strike delimiter outside code.
     Delim(char),
     /// A resolved code span's literal content; never re-parsed.
     Code(String),
@@ -1399,13 +1446,18 @@ fn parse_def_line(line: &str) -> Option<(String, String)> {
 /// Scans link reference definitions out of `src`, returning the def map and
 /// the source with definition lines blanked so they never render.
 fn collect_defs(src: &str) -> (LinkDefs, Cow<'_, str>) {
-    if !src.contains('[') && !src.contains('\r') {
+    let skip = extensions::frontmatter(src).map_or(0, |f| f.lines);
+    if skip == 0 && !src.contains('[') && !src.contains('\r') {
         return (LinkDefs::new(), Cow::Borrowed(src));
     }
     let mut defs = LinkDefs::new();
     let mut kept: Vec<&str> = Vec::new();
-    let mut fence: Option<char> = None;
-    for raw in src.split('\n') {
+    let mut fence: Option<(char, usize)> = None;
+    for (line_no, raw) in src.split('\n').enumerate() {
+        if line_no < skip {
+            kept.push("");
+            continue;
+        }
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         let trimmed = line.trim_start();
         // Definitions inside a fenced code block are code, not definitions.
@@ -1415,6 +1467,10 @@ fn collect_defs(src: &str) -> (LinkDefs, Cow<'_, str>) {
             None => {
                 if let Some((f, _)) = fence_open(trimmed) {
                     fence = Some(f);
+                } else if let Some((label, _)) = extensions::footnote(line) {
+                    let id = normalize_ref(label);
+                    defs.entry(format!("^{id}"))
+                        .or_insert_with(|| format!("#fn:{id}"));
                 } else if let Some((label, dest)) = parse_def_line(line) {
                     defs.entry(normalize_ref(&label)).or_insert(dest);
                     kept.push("");
@@ -1789,7 +1845,7 @@ fn lex_inline(text: &str) -> Vec<InlineTok> {
                 continue;
             }
         }
-        toks.push(if c == '*' || c == '_' {
+        toks.push(if matches!(c, '*' | '_' | '~') {
             InlineTok::Delim(c)
         } else {
             InlineTok::Lit(c)
@@ -1935,20 +1991,20 @@ fn trim_code_span(s: &str) -> String {
 ///
 /// Finds the first balanced delimiter pair, emits the literal text before it,
 /// recurses into the emphasised inner slice with the patched style, then
-/// recurses over the remainder so trailing emphasis is handled too.
-fn render_toks(toks: &[InlineTok], base: Style, theme: &MarkdownTheme, out: &mut Inline) {
-    if let Some((open, need, close, _)) = find_emph_tok(toks) {
+/// advances over the remainder without growing the stack for sibling spans.
+fn render_toks(mut toks: &[InlineTok], base: Style, theme: &MarkdownTheme, out: &mut Inline) {
+    while let Some((open, need, close, delimiter)) = find_emph_tok(toks) {
         emit_literal(&toks[..open], base, theme, out);
         let style = match need {
+            _ if delimiter == '~' => base.add_modifier(Modifier::CROSSED_OUT),
             n if n >= 3 => base.patch(theme.strong).patch(theme.emphasis),
             2 => base.patch(theme.strong),
             _ => base.patch(theme.emphasis),
         };
         render_toks(&toks[open + need..close], style, theme, out);
-        render_toks(&toks[close + need..], base, theme, out);
-    } else {
-        emit_literal(toks, base, theme, out);
+        toks = &toks[close + need..];
     }
+    emit_literal(toks, base, theme, out);
 }
 
 /// Emits a delimiter-free token slice as styled spans: literals (and inert
@@ -2027,6 +2083,10 @@ fn find_emph_tok(toks: &[InlineTok]) -> Option<(usize, usize, usize, char)> {
                 .iter()
                 .take_while(|t| matches!(t, InlineTok::Delim(d) if *d == c))
                 .count();
+            if c == '~' && run != 2 {
+                i += run;
+                continue;
+            }
             let need = run.min(3);
             // Opener: char after the run is not whitespace; for `_`, the char
             // before the run is not alphanumeric (no intra-word emphasis).
@@ -2059,6 +2119,7 @@ fn find_close_tok(toks: &[InlineTok], from: usize, c: char, need: usize) -> Opti
                 .take_while(|t| matches!(t, InlineTok::Delim(d) if *d == c))
                 .count();
             if here >= need
+                && (c != '~' || here == 2)
                 && i > from
                 && !lit_is(toks, i - 1, char::is_whitespace)
                 && (c != '_' || !lit_is(toks, i + here, char::is_alphanumeric))
@@ -2202,7 +2263,20 @@ fn layout_blocks(
                     out.push(Line::from(clip_spans(spans, width)).style(theme.code));
                 }
             }
-            MdBlock::Quote(inner) => {
+            MdBlock::Footnote { key, body } => {
+                if let Some(nav) = context.navigation.as_deref_mut() {
+                    nav.footnotes.entry(key.clone()).or_insert(y + out.len());
+                }
+                wrap_spans(&body.spans, body, width, context, origin, out);
+            }
+            MdBlock::Quote(note, inner) => {
+                let rail = note.map_or(theme.quote, |category| theme.quote.fg(category.color()));
+                if let Some(category) = note {
+                    out.push(Line::from(Span::styled(
+                        format!("│ {}", category.title()),
+                        rail.patch(theme.strong),
+                    )));
+                }
                 let rail_w = 2.min(width);
                 let mut sub = Vec::new();
                 layout_blocks(
@@ -2214,7 +2288,7 @@ fn layout_blocks(
                     &mut sub,
                 );
                 for line in sub {
-                    let mut spans = vec![Span::styled("│ ", theme.quote)];
+                    let mut spans = vec![Span::styled("│ ", rail)];
                     spans.extend(line.spans);
                     out.push(Line::from(spans));
                 }
@@ -2230,7 +2304,21 @@ fn layout_blocks(
                     if *loose && n > 0 {
                         out.push(Line::default());
                     }
-                    let label = if *ordered {
+                    let label = if let Some(task) = item.task {
+                        if let Some(nav) = context.navigation.as_deref_mut() {
+                            nav.tasks.push(DocumentTask {
+                                row: y + out.len(),
+                                column: x,
+                                checked: task.checked,
+                                byte: task.byte,
+                            });
+                        }
+                        if task.checked {
+                            "☑ ".to_owned()
+                        } else {
+                            "☐ ".to_owned()
+                        }
+                    } else if *ordered {
                         format!("{}. ", start.saturating_add(n as u64))
                     } else {
                         "• ".to_owned()
@@ -2240,13 +2328,16 @@ fn layout_blocks(
                     // A list item's blocks are laid out tight internally; the
                     // list's own looseness adds the inter-item spacer above.
                     layout_blocks(
-                        item,
+                        &item.blocks,
                         width.saturating_sub(label.chars().count()),
                         *loose,
                         context,
                         (x + label.chars().count(), y + out.len()),
                         &mut sub,
                     );
+                    if sub.is_empty() && item.task.is_some() {
+                        sub.push(Line::default());
+                    }
                     for (k, line) in sub.into_iter().enumerate() {
                         let lead = if k == 0 { label.clone() } else { pad.clone() };
                         let mut spans = vec![Span::styled(lead, theme.marker)];

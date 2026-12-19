@@ -71,20 +71,22 @@ pub mod prelude {
     pub use crate::keymap::{Action, Dispatch, KeySequence, Keymaps, Recording, ShortcutRecorder};
     pub use crate::runtime::{App, Cmd, Harness};
     pub use crate::widgets::{
-        AxisWindow, Block, Borders, Button, CellEdit, CellEdits, CellKey, CellSource, CellValue,
-        Channel, ChannelList, ChannelStyle, CheckState, Checkbox, Choice, ChoiceRequest, Column,
-        ComboAction, ComboState, Combobox, Crossing, DocumentBlock, DocumentCursor, DocumentKind,
-        DocumentOutline, DocumentPosition, EditError, EditableCells, ErrorSummary, FacetIndex,
-        FacetMenu, FacetSelection, FacetValue, Facets, FeedEntry, FeedHistory, FeedHit, FeedStyle,
-        FieldFeedback, FieldKind, FieldPlacement, FieldSpec, FilterBar, FilterHit, FilterStyle,
-        Form, FormAction, FormModel, FormState, GeneratedForm, Input, LaneLayout, List, ListItem,
-        Markdown, MarkdownDocument, MessageFeed, MessageRow, NumberField, NumberInput, PageAction,
-        PageControls, PageState, Paragraph, PasteError, Pin, Predicate, RangeSlider, RangeState,
-        RangeTick, RenderCache, ResourcePhase, ResourceStatus, Row, RowLink, RowOutline, RowScope,
-        SchemaError, SearchMode, SortDirection, SortKey, Submission, SubmitBlocked, Table,
-        TableControls, TableEditor, TableLayout, TableModel, TablePaste, TableQuery, TableTarget,
-        TableTree, Tabs, TextMark, TextMarks, TreeError, TreeMarker, TreeRows, TreeSource,
-        Validation, VirtualGrid, VirtualList, VirtualMasonry, VirtualTable, Wrap, fuzzy_rank,
+        AxisWindow, Block, Borders, Button, Callout, CellEdit, CellEdits, CellKey, CellSource,
+        CellValue, Channel, ChannelList, ChannelStyle, CheckState, Checkbox, Choice, ChoiceRequest,
+        Column, ComboAction, ComboState, Combobox, Crossing, DocumentBlock, DocumentCursor,
+        DocumentKind, DocumentOutline, DocumentPosition, DocumentTask, EditError, EditableCells,
+        ErrorSummary, ExampleHit, ExampleMode, ExampleTabs, FacetIndex, FacetMenu, FacetSelection,
+        FacetValue, Facets, FeedEntry, FeedHistory, FeedHit, FeedStyle, FieldFeedback, FieldKind,
+        FieldPlacement, FieldSpec, FilterBar, FilterHit, FilterStyle, Form, FormAction, FormModel,
+        FormState, Frontmatter, GeneratedForm, Input, LaneLayout, List, ListItem, Markdown,
+        MarkdownDocument, MarkdownExamples, MessageFeed, MessageRow, NumberField, NumberInput,
+        PageAction, PageControls, PageState, Paragraph, PasteError, Pin, Predicate, RangeSlider,
+        RangeState, RangeTick, RenderCache, ResourcePhase, ResourceStatus, Row, RowLink,
+        RowOutline, RowScope, SchemaError, SearchMode, SortDirection, SortKey, Submission,
+        SubmitBlocked, Table, TableControls, TableEditor, TableLayout, TableModel, TablePaste,
+        TableQuery, TableTarget, TableTree, Tabs, TextMark, TextMarks, TreeError, TreeMarker,
+        TreeRows, TreeSource, Validation, VirtualGrid, VirtualList, VirtualMasonry, VirtualTable,
+        Wrap, fuzzy_rank,
     };
     #[cfg(feature = "data")]
     pub use crate::{ReadingSession, TableSettings};

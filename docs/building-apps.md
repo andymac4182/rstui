@@ -218,6 +218,30 @@ Prepare `TextMarks` for the active width, once per change. Use
 of character cells. Marks patch in insertion order. Scrolling searches
 the row index and visits only marks in the viewport.
 
+### Group examples and navigate footnotes
+
+Pass the body of an example group to `Markdown::prepare_examples`.
+The [ExampleTabs demo](../crates/rstui-widgets/examples/example_tabs_demo.rs)
+uses the shallowest top-level headings. `ExampleMode::Level(2)` selects
+second-level sections. `ExampleMode::Files` selects top-level code fences
+with names such as `rust file="src/main.rs"` or `sh title=Setup`. Use
+`ExampleHit` to distinguish tab selection, a link and a task marker.
+
+The reader recognizes double-tilde strikethrough and blockquote labels
+`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and `[!CAUTION]`.
+A reference like `[^note]` resolves to a `[^note]: explanation`
+definition in the same document. Use `cursor.follow` and `cursor.back`
+to visit the definition and return.
+
+Click a top-level list checkbox in the reader to toggle it. A session saves
+the modified source on exit. Opening a Markdown path directly leaves the
+original file untouched. Nested checkbox markers are display-only.
+`Markdown::frontmatter` exposes a delimited YAML or TOML header and
+simple top-level scalar entries. Pass the raw body to a format-specific
+decoder for structured metadata. Keep the last complete document on
+screen while loading a replacement. Rebuild the index when additional
+input completes a fence or a footnote definition.
+
 ## Use your own inbox data
 
 ```sh

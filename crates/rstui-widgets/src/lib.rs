@@ -70,6 +70,7 @@
 //! - [`NumberInput`] edits a bounded integer and [`RangeSlider`] shows
 //!   one or more ordered handles.
 //! - [`ResourceStatus`] displays pending work and recovery hints.
+//! - [`ExampleTabs`] selects chapters or files within [`MarkdownExamples`].
 //! - [`DocumentOutline`] follows the active heading and supports jumps by pointer.
 //! - [`DocumentView`] renders a window of a prepared [`MarkdownDocument`].
 //! - [`RenderCache`] scopes reusable storage to a drawing session.
@@ -501,8 +502,9 @@ pub use input::Input;
 pub use link::{Link, LinkActivation};
 pub use list::{List, ListItem};
 pub use markdown::{
-    DocumentBlock, DocumentCursor, DocumentKind, DocumentOutline, DocumentPosition, DocumentView,
-    Heading, LinkRegion, Markdown, MarkdownDocument, MarkdownTheme,
+    Callout, DocumentBlock, DocumentCursor, DocumentKind, DocumentOutline, DocumentPosition,
+    DocumentTask, DocumentView, ExampleHit, ExampleMode, ExampleTabs, Frontmatter, Heading,
+    LinkRegion, Markdown, MarkdownDocument, MarkdownExamples, MarkdownTheme,
 };
 pub use markdown_cache::MarkdownCache;
 pub use menu::{Menu, MenuItem};
