@@ -156,6 +156,14 @@ impl Keymaps {
     /// is excluded since the recorder replaces its own binding.
     #[must_use]
     pub fn conflict_for(&self, target: Action, candidate: &KeySequence) -> Option<BindingConflict> {
+        self.check_candidate(Some(target), candidate)
+    }
+
+    pub(crate) fn check_candidate(
+        &self,
+        replace: Option<Action>,
+        candidate: &KeySequence,
+    ) -> Option<BindingConflict> {
         let keys = candidate.chords();
         if keys.is_empty() {
             return None;
@@ -163,7 +171,7 @@ impl Keymaps {
         if keys.len() == 1 && self.effective_ref().leader == Some(keys[0]) {
             return Some(BindingConflict::Leader);
         }
-        for binding in self.eligible().filter(|b| b.action != target) {
+        for binding in self.eligible().filter(|b| Some(b.action) != replace) {
             for other in &binding.triggers {
                 if other == candidate {
                     return Some(BindingConflict::Exact(binding.action));

@@ -40,6 +40,10 @@ pub use rstui_widgets as widgets;
 mod reading_session;
 #[cfg(feature = "data")]
 pub use reading_session::ReadingSession;
+#[cfg(all(feature = "data", feature = "keymap"))]
+mod shortcut_settings;
+#[cfg(all(feature = "data", feature = "keymap"))]
+pub use shortcut_settings::{ShortcutSettings, ShortcutSettingsError};
 #[cfg(feature = "data")]
 mod table_settings;
 #[cfg(feature = "data")]
@@ -73,7 +77,10 @@ pub mod prelude {
     #[cfg(feature = "sqlite")]
     pub use crate::data::{HistoryCursor, HistoryEntry, SqliteStore};
     #[cfg(feature = "keymap")]
-    pub use crate::keymap::{Action, Dispatch, KeySequence, Keymaps, Recording, ShortcutRecorder};
+    pub use crate::keymap::{
+        Action, BindingConflict, Chord, Dispatch, HeldKey, HeldKeys, KeySequence, Keymap, Keymaps,
+        PreferenceChange, Recording, ShortcutPreferences, ShortcutRecorder, ShortcutStyle,
+    };
     pub use crate::runtime::{App, Cmd, Harness};
     pub use crate::widgets::{
         AxisWindow, Block, Borders, Button, Callout, CellEdit, CellEdits, CellKey, CellSource,
@@ -95,6 +102,8 @@ pub mod prelude {
     };
     #[cfg(feature = "data")]
     pub use crate::{ReadingSession, TableSettings};
+    #[cfg(all(feature = "data", feature = "keymap"))]
+    pub use crate::{ShortcutSettings, ShortcutSettingsError};
 }
 
 /// Run a full-screen application with up to four background workers.

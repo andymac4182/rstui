@@ -1,13 +1,13 @@
 # Component library
 
-A guide to `rstui-widgets` and the optional shortcut recorder. Each
+A guide to `rstui-widgets` and the shortcut recorder and preferences screen. Each
 one is a **pure projection** of caller-owned state: it implements
 `rstui_core::Widget`, stamps glyphs through `Buffer::set_cell`/`set_str`, and
 is total (degenerate input clips or no-ops, never panics). The crate is the
 worked reference for building your own widget crate
 ([ADR 0002](../adr/0002-widget-crate-boundary.md)).
 
-- Run `cargo run -p rstui-widgets --example <name>` for a widget demo. The shortcut recorder uses `-p rstui-keymap`.
+- Run `cargo run -p rstui-widgets --example <name>` for a widget demo. Shortcut demos use `-p rstui-keymap`.
 - Every widget has a recorded GIF under [`media/`](media/) (regenerate with
   `cargo xtask record`, see [Recording](../recording.md)).
 - The `gallery` composes widgets in one Elm-loop app.
@@ -45,7 +45,7 @@ caller-owned state it projects — this is the part that matters most), the
 | **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable, FacetMenu, FilterBar, GeneratedForm | [forms-and-data.md](forms-and-data.md) |
 | **Calendar app** | MonthView, WeekView, DayView, AgendaView, YearView, TimePicker, EventCard, EventEditor, DateNavigator | [calendar-app.md](calendar-app.md) |
 | **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination, PageControls | [navigation-and-layout.md](navigation-and-layout.md) |
-| **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed | [overlays-and-control.md](overlays-and-control.md) |
+| **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed, ShortcutPreferences | [overlays-and-control.md](overlays-and-control.md) |
 | **Observability** | LineChart, Heatmap, Histogram, StatPanel, FlameGraph, TraceWaterfall, LogStream | [observability.md](observability.md) |
 | **Charts & visualization** | Canvas, ScatterPlot, PieChart, RadarChart, BoxPlot, ViolinChart, Candlestick, Waterfall, Funnel, BulletChart, Treemap, Sankey, Gantt, CalendarHeatmap, StackedBarChart | [charts.md](charts.md) |
 
@@ -139,6 +139,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [Scrollbar](core-set.md#scrollbar) | core | `scrollbar_demo` |
 | [ScrollView](overlays-and-control.md#scrollview) | overlays | `scroll_view_demo` |
 | [Select](core-set.md#select) | core | `select_demo` |
+| [ShortcutPreferences](overlays-and-control.md#shortcutpreferences) | overlays | `shortcut_preferences_demo` |
 | [ShortcutRecorder](overlays-and-control.md#shortcutrecorder) | overlays | `shortcut_recorder_demo` |
 | [Sidebar](navigation-and-layout.md#sidebar) | nav/layout | `sidebar_demo` |
 | [Skeleton](overlays-and-control.md#skeleton) | overlays | `skeleton_demo` |

@@ -396,3 +396,24 @@ MessageFeed::new(&FeedHistory<T>).style(FeedStyle).latest_label(&str)
 ```
 
 **Demo** `cargo run -p rstui-widgets --example message_feed_demo`
+
+---
+
+## ShortcutPreferences
+
+![ShortcutPreferences demo](media/shortcut_preferences_demo.gif)
+
+Search, change or reset the shortcuts active in a terminal app. Record an alternative for a chord the terminal intercepts, detect a conflicting prefix before saving it and see which bindings you changed.
+
+- **Companion types** `ShortcutRecorder`, `PreferenceChange`, `ShortcutStyle`, `HeldKeys`, `Keymaps` and `rstui::ShortcutSettings`
+- **State model** Keep the panel and maps in the application. Call `refresh` after external keymap changes. Render `&panel` to read its retained labels and visible rows.
+
+```rust
+ShortcutPreferences::new(&maps).descriptions(describe)
+panel.set_filter(text)
+panel.handle_event(&event, now_ms, &mut maps, area)
+panel.hit_test(area, point)
+panel.record(append)
+```
+
+**Demo** `cargo run -p rstui-keymap --example shortcut_preferences_demo`

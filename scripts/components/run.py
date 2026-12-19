@@ -127,7 +127,8 @@ fn main() {
                                 ("examples/generated_form_demo.rs", "schema"),
                                 ("examples/document_outline_demo.rs", "outline"),
                                 ("examples/example_tabs_demo.rs", "examples"),
-                                ("../rstui-code/examples/code_block_demo.rs", "code_block")]:
+                                ("../rstui-code/examples/code_block_demo.rs", "code_block"),
+                                ("../rstui-keymap/examples/shortcut_preferences_demo.rs", "shortcut_preferences")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

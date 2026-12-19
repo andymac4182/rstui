@@ -4,10 +4,12 @@
 //! - **Semantic [`Action`]s, not physical keys.** The shell reacts to
 //!   `Action::Palette`, never to "`:`". Every action has a stable string
 //!   `id` (Textual's binding id) so it can be re-bound by config.
-//! - **A [`Keymap`] is a named list of binds**, each an action mapped to one
-//!   or more [`Trigger`]s. A trigger is a single [`Chord`] *or* a two-chord
-//!   **sequence** (opencode's `<leader> x`): a leader/prefix chord then a
-//!   key, with a timeout.
+//! - **Named maps** associate an action with one or more [`KeySequence`]s.
+//!   Each has up to [`MAX_CHORDS`] keys and a per-key timeout.
+//! - **[“Shortcuts”](ShortcutPreferences)** provides searchable controls
+//!   for recording, editing, resetting and adding alternate shortcuts for
+//!   the current scopes. [`HeldKeys`] supplies release-aware hints.
+//!   The rstui facade can persist the result as a versioned JSON document.
 //! - **Multiple keymaps.** `Default`, `Vim`, and an opencode-style `Leader`
 //!   map ship; the user cycles them at runtime and the whole UI (help,
 //!   footer, settings) re-derives from the active one — fixing the Textual
@@ -108,7 +110,12 @@
 //! app whose vocabulary is entirely its own can instead build complete
 //! maps with [`Keymap::new`]/[`Keymap::bound`] and [`Keymaps::from_maps`].
 
+mod held;
+mod preferences;
 mod recorder;
+mod shortcuts;
+pub use held::{HeldKey, HeldKeys};
+pub use preferences::{PreferenceChange, ShortcutPreferences, ShortcutStyle};
 mod sequence;
 pub use recorder::{Recording, ShortcutRecorder};
 use rstui_core::{KeyCode, KeyEvent, KeyModifiers};
@@ -118,7 +125,7 @@ use std::fmt::Write as _;
 /// Every shell-level thing the keymap can trigger. Screen-level keys (arrows,
 /// typing, `PageUp`, …) are deliberately *not* here — they fall through to
 /// the focused screen raw, exactly as bindings cascade past in Textual.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
     /// Ask to quit (opens the confirm modal).
     Quit,
@@ -596,24 +603,21 @@ impl Keymap {
     /// `keybinds`): replace this action's triggers, or disable it with
     /// `"none"`/`""`. Comma-separates alternatives.
     pub fn override_action(&mut self, action: Action, keys: &str) {
-        let triggers: Vec<KeySequence> =
-            if keys.trim().eq_ignore_ascii_case("none") || keys.trim().is_empty() {
-                Vec::new()
-            } else {
-                keys.split(',')
-                    .filter_map(|t| KeySequence::parse(t, self.leader))
-                    .filter(|t| self.keeps(t))
-                    .collect()
-            };
-        if let Some(b) = self.binds.iter_mut().find(|b| b.action == action) {
-            b.triggers = triggers;
+        // A global override stays global even when a scoped action was
+        // registered first. Keep supporting actions that exist in just one scope.
+        let scope = if self
+            .binds
+            .iter()
+            .any(|b| b.action == action && b.context.is_none())
+        {
+            None
         } else {
-            self.binds.push(Bind {
-                action,
-                triggers,
-                context: None,
-            });
-        }
+            self.binds
+                .iter()
+                .find(|b| b.action == action)
+                .and_then(|b| b.context)
+        };
+        self.override_binding(scope, action, keys);
     }
 
     /// The display string of every key bound to `action` (joined by `/`),
@@ -723,6 +727,7 @@ pub struct Keymaps {
     active: usize,
     /// `(action, keys)` user customisations, applied over the active map.
     overrides: Vec<(Action, String)>,
+    scoped: Vec<(&'static str, Action, String)>,
     /// The first chord of an in-flight sequence + the tick it must beat.
     pending: Option<(KeySequence, u64)>,
     /// The active **context stack** (Vim modes / VS Code focus chain). The
@@ -750,6 +755,7 @@ impl Keymaps {
             active: 0,
             customized: std::sync::OnceLock::new(),
             overrides: Vec::new(),
+            scoped: Vec::new(),
             pending: None,
             ctx: Vec::new(),
             ctx_kinds: Vec::new(),
@@ -772,6 +778,7 @@ impl Keymaps {
             active: 0,
             customized: std::sync::OnceLock::new(),
             overrides: Vec::new(),
+            scoped: Vec::new(),
             pending: None,
             ctx: Vec::new(),
             ctx_kinds: Vec::new(),
@@ -799,13 +806,16 @@ impl Keymaps {
     /// active map, bindings or overrides change.
     #[must_use]
     pub fn effective_ref(&self) -> &Keymap {
-        if self.overrides.is_empty() {
+        if self.overrides.is_empty() && self.scoped.is_empty() {
             return &self.sets[self.active];
         }
         self.customized.get_or_init(|| {
             let mut km = self.sets[self.active].clone();
             for (action, keys) in &self.overrides {
                 km.override_action(*action, keys);
+            }
+            for (context, action, keys) in &self.scoped {
+                km.override_binding(Some(context), *action, keys);
             }
             km
         })
@@ -822,8 +832,7 @@ impl Keymaps {
     /// Customise (or disable with `"none"`) one action's keys, live.
     pub fn set_override(&mut self, action: Action, keys: impl Into<String>) {
         let keys = keys.into();
-        self.customized.take();
-        self.pending = None;
+        self.invalidate_bindings();
         self.overrides.retain(|(a, _)| *a != action);
         self.overrides.push((action, keys));
     }

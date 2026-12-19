@@ -37,6 +37,8 @@ pub enum Recording {
 #[derive(Debug, Clone)]
 pub struct ShortcutRecorder {
     action: Action,
+    scope: Option<&'static str>,
+    append: bool,
     pending: KeySequence,
     clear: bool,
     label: String,
@@ -49,11 +51,23 @@ impl ShortcutRecorder {
     pub fn new(action: Action) -> Self {
         Self {
             action,
+            scope: None,
+            append: false,
             pending: KeySequence::default(),
             clear: false,
             label: String::with_capacity(32 * crate::MAX_CHORDS),
             conflict: None,
         }
+    }
+    /// Begin a new draft in the same preallocated recorder. Use an
+    /// existing named scope to edit just its shortcut. Append mode keeps
+    /// the old bindings and checks them for conflicts too.
+    pub fn begin(&mut self, action: Action, scope: Option<&'static str>, append: bool) {
+        self.clear();
+        self.action = action;
+        self.scope = scope;
+        self.append = append;
+        self.clear = false;
     }
     /// The current draft without its display formatting.
     #[must_use]
@@ -68,7 +82,7 @@ impl ShortcutRecorder {
 
     /// Recheck after the active map or contexts change.
     pub fn refresh(&mut self, maps: &Keymaps) {
-        self.conflict = maps.conflict_for(self.action, &self.pending);
+        self.conflict = maps.check_candidate((!self.append).then_some(self.action), &self.pending);
         self.label.clear();
         self.pending
             .append_display(maps.effective_ref().leader, &mut self.label);
@@ -104,7 +118,22 @@ impl ShortcutRecorder {
         if let Some(conflict) = self.conflict {
             return Recording::Conflict(conflict);
         }
-        maps.set_override(self.action, self.pending.spec());
+        let mut keys = if self.append && !self.clear {
+            maps.alternatives(self.scope, self.action)
+        } else {
+            String::new()
+        };
+        if !keys.is_empty() {
+            keys.push(',');
+        }
+        keys.push_str(&self.pending.spec());
+        if let Some(scope) = self.scope {
+            if !maps.set_override_in(scope, self.action, keys) {
+                return Recording::Ignored;
+            }
+        } else {
+            maps.set_override(self.action, keys);
+        }
         Recording::Saved
     }
     /// Esc cancels. Delete proposes disabling the action. Backspace undoes

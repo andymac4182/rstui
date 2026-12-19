@@ -913,6 +913,41 @@ resolve the stable ID through `combo.selected_ids().get(index)` and
 call `combo.remove(id)`. This also works for selected items from earlier
 pages.
 
+## Edit and persist shortcuts
+
+Run `cargo run -p rstui --example shortcuts -- ./shortcuts.json`. The
+[example](../crates/rstui/examples/shortcuts.rs) loads overrides from a
+versioned JSON file and saves changes in the background. Esc waits for
+pending writes before closing the app. An unreadable file or an invalid
+binding leaves the original file alone.
+
+Use arrows or click to select a row. Slash searches names, scopes and
+keys. Enter replaces a shortcut. Space adds an alternative, useful when
+macOS or a terminal intercepts the first chord. During recording Ctrl+V
+quotes the next key. Delete proposes disabling the action. Enter accepts
+a valid draft and Esc cancels. Backspace outside the recorder restores the
+default. Tab shows customized rows. F2 switches keymaps.
+
+Keep a `ShortcutPreferences` instance and render `&panel`. Supply the
+current panel rectangle to `handle_event` and `hit_test`. The panel lists the
+active scopes, so keep the application's contexts in place while it is
+open and send keystrokes to the panel first. Refresh it after changing
+contexts externally. Use `PreferenceChange::Saved` and
+`PreferenceChange::Profile` to capture `ShortcutSettings` with the default
+`keymap` and `data` features. Register custom actions first. The restore
+validates every entry and replaces the map in one operation. A profile
+uses the same overrides as other profiles wherever that action is present.
+
+For a backend reporting release events, add `--releases` to display
+held-key hints. In your own app use `HeldKeys::with_releases(limit)` and
+forward all key events and focus changes. Use `Keymaps::dispatch_event`
+for normal commands to clear partial sequences when focus changes.
+`HeldKeys::default()` keeps tracking off for press-only terminals.
+
+The view, selection changes, paging, filtering and draft capture reuse
+storage. Committing an edit can rebuild labels and bindings, and saving
+a snapshot owns its data.
+
 ## Navigation and scheduling
 
 [`RouteStack`](../crates/rstui-data/src/route.rs) keeps a bounded history

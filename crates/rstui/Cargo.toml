@@ -71,3 +71,6 @@ required-features = ["data"]
 [[example]]
 name = "reader"
 required-features = ["data"]
+[[example]]
+name = "shortcuts"
+required-features = ["data", "keymap"]
