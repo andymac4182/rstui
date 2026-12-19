@@ -252,6 +252,28 @@ Sankey connectors use two bits per visible cell. Their horizontal runs
 follow the same rounding rules as the pixel renderer. Tests compare
 the optimized paths with cell-by-cell drawing, including partial clips.
 
+### Filled plots and overlays
+
+```sh
+python3 scripts/bench-cpu.py --plots --size 400x120 --runs 5 --csv target/plots.csv
+```
+
+The driver feeds 4,096 points to a filled series, a band and a combined
+plot with both fills, a line and two rules. Each run measures clearing and
+rendering 1,000 frames. These are median instructions per frame from five
+runs on an Apple M1 Pro. The baseline was the first local Plot implementation
+before merging overlapping column runs and skipping repeated line cells.
+
+| Plot | First implementation | Optimized | Fewer instructions |
+|---|---:|---:|---:|
+| Area | 10,284,301 | 1,426,173 | 86.1% |
+| Band | 4,458,025 | 1,193,158 | 73.2% |
+| Overlay | 15,756,684 | 3,164,184 | 79.9% |
+
+[Generated comparisons](../crates/rstui-widgets/src/plot/tests.rs) check
+the optimized fill against per-sample and per-column interpolation with
+duplicates, reversed coordinates, gaps and different viewport sizes.
+
 ### Calendar instructions on a full screen
 
 ```sh

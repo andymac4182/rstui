@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         live_checks();
         return Ok(());
     }
+    stack_checks();
     navigation_checks();
     pace_checks();
     struct Actions(usize);
@@ -652,4 +653,26 @@ fn navigation_checks() {
             }
         },
     );
+}
+
+fn stack_checks() {
+    let line: Vec<_> = (0..4096)
+        .map(|i| (f64::from(i), f64::from(i % 29) - 8.))
+        .collect();
+    let mut bands = AreaStack::default();
+    bands
+        .update(&[&line, &line, &line], AreaMode::Value)
+        .unwrap();
+    measure("100 signed 4,096-point stacks and regressions", &mut || {
+        for i in 0..100 {
+            let mode = if i % 2 == 0 {
+                AreaMode::Percent
+            } else {
+                AreaMode::Value
+            };
+            bands.update(&[&line, &line, &line], mode).unwrap();
+            std::hint::black_box(bands.band(2).unwrap());
+            std::hint::black_box(TrendLine::fit(&line).unwrap());
+        }
+    });
 }

@@ -287,6 +287,7 @@
 //! OpenTelemetry-style dashboard is built from, every one the same pure
 //! projection of caller-owned series the rest of the catalog is:
 //!
+//! - [`Plot`] layers areas, lines, intervals and annotations with shared scales and hit testing.
 //! - [`line_chart`]: [`LineChart`]/[`Series`]/[`AxisBounds`] — a multi-series
 //!   time-series XY plot with framed axes and a legend; the "metric over time"
 //!   panel [`Sparkline`] is the one-row glance of.
@@ -427,6 +428,7 @@ pub mod page_state;
 pub mod pagination;
 pub mod paragraph;
 pub mod pie_chart;
+pub mod plot;
 pub mod popover;
 pub mod projection_cache;
 pub mod radar_chart;
@@ -584,6 +586,10 @@ pub use message_feed::{
     MessageRow,
 };
 pub use pie_chart::{PieChart, Slice};
+pub use plot::{
+    AreaMode, AreaStack, BandPoint, Plot, PlotArea, PlotLayer, PlotMark, PlotScale, PlotTick,
+    ScaleKind, StackError, TrendLine,
+};
 pub use radar_chart::{RadarAxis, RadarChart, RadarSeries};
 pub use sankey::{Sankey, SankeyLink, SankeyNode};
 pub use scatter_plot::ScatterPlot;

@@ -335,7 +335,7 @@ pub enum ChartKind {
     Sparkline,
     /// Pie / share chart.
     Pie,
-    /// Filled line (area) chart — rendered via the line chart.
+    /// Filled areas above and below zero with a line for each boundary.
     Area,
     /// XY scatter plot (one colour per series).
     Scatter,
@@ -1039,7 +1039,32 @@ fn render_chart(
     // Numeric charts can read the original sample slices directly. They do
     // not use the categorical normalization below.
     match kind {
-        ChartKind::Line | ChartKind::Area => {
+        ChartKind::Area => {
+            use rstui_widgets::{Plot, PlotLayer, PlotMark, PlotScale};
+            let (mut left, mut right, mut low, mut high) =
+                (f64::INFINITY, f64::NEG_INFINITY, 0_f64, 0_f64);
+            for &(x, y) in series.iter().flat_map(|s| &s.points) {
+                if x.is_finite() && y.is_finite() {
+                    left = left.min(x);
+                    right = right.max(x);
+                    low = low.min(y);
+                    high = high.max(y);
+                }
+            }
+            if !left.is_finite() {
+                return;
+            }
+            let plot = Plot::new(PlotScale::linear(left, right), PlotScale::linear(low, high));
+            let fills = series
+                .iter()
+                .map(|s| PlotLayer::new(PlotMark::Area(&s.points, 0.), Style::new().fg(s.color)));
+            let lines = series
+                .iter()
+                .map(|s| PlotLayer::new(PlotMark::Line(&s.points), Style::new().fg(s.color)));
+            plot.render_layers(area, buf, fills.chain(lines));
+            return;
+        }
+        ChartKind::Line => {
             LineChart::default().render_series(
                 area,
                 buf,
@@ -1198,6 +1223,33 @@ fn render_chart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn area_charts_fill_both_sides_of_zero_and_retain_series_edges() {
+        let series = [ChartSeries {
+            name: "Load".to_owned(),
+            color: Color::Blue,
+            points: vec![(0., 4.), (1., 4.), (2., -4.), (3., -4.)],
+            labels: vec![],
+        }];
+        let area = Rect::new(2, 3, 43, 11);
+        let mut plotted = Buffer::empty(area);
+        render_chart(ChartKind::Area, &series, 0, area, &mut plotted);
+        let plot = rstui_widgets::Plot::new(
+            rstui_widgets::PlotScale::linear(0., 3.),
+            rstui_widgets::PlotScale::linear(-4., 4.),
+        )
+        .layout(area);
+        let glyph = |x, y| plotted.get(plot.position(x, y).unwrap()).unwrap().symbol;
+        for (x, y) in [(0.5, 2.), (2.5, -2.)] {
+            assert_eq!(glyph(x, y), '░');
+            assert_eq!(glyph(x, -y), ' ');
+            assert_eq!(glyph(x, y * 2.), '•');
+        }
+        let mut line = Buffer::empty(area);
+        render_chart(ChartKind::Line, &series, 0, area, &mut line);
+        assert!(!area.positions().any(|p| line.get(p).unwrap().symbol == '░'));
+    }
 
     fn render_to(node: &UiNode, width: u16, height: u16) -> (Buffer, HitMap) {
         let mut buf = Buffer::empty(Rect::new(0, 0, width, height));

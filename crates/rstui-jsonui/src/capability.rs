@@ -262,7 +262,7 @@ declare_json_render_catalog! {
         "Bar chart. data:[{label,value}]; color is a theme token.";
     "LineChart" ("series", "color", "height") [] =>
         "Multi-series line. series:[{name,color?,points:[[x,y]]}].";
-    "AreaChart" ("series", "color", "height") [] => "Filled line chart (as LineChart).";
+    "AreaChart" ("series", "color", "height") [] => "Filled areas to zero with a line for each series.";
     "PieChart" ("data", "color", "height") [] =>
         "Pie/share. data:[{label,value}]; slices cycle the theme palette.";
     "ScatterPlot" ("series", "color", "height") [] =>

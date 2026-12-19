@@ -2,9 +2,10 @@
 //! scripts/bench-cpu.py. Includes clearing, excludes terminal I/O and diff.
 use rstui_core::{Buffer, Color, Rect, Style, Widget};
 use rstui_widgets::{
-    Bullet, BulletChart, BulletChartDirection, CalendarEvent, CellSource, CellValue, CheckState,
-    Column, DayView, MonthView, PieChart, Pin, Sankey, SankeyLink, SankeyNode, Slice, TableEditor,
-    TableLayout, TableModel, VirtualTable, WeekView,
+    BandPoint, Bullet, BulletChart, BulletChartDirection, CalendarEvent, CellSource, CellValue,
+    CheckState, Column, DayView, MonthView, PieChart, Pin, Plot, PlotLayer, PlotMark, PlotScale,
+    Sankey, SankeyLink, SankeyNode, Slice, TableEditor, TableLayout, TableModel, VirtualTable,
+    WeekView,
 };
 use std::{
     hint::black_box,
@@ -126,6 +127,26 @@ fn run() {
     };
     let sheet = || table().layout(&spans).gutter(CheckState::Mixed);
     assert!(edit.begin(&sheet()));
+    let samples: Vec<_> = (0..4096)
+        .map(|i| {
+            let x = f64::from(i);
+            (x, 52. + 32. * (x * 0.012).sin() + 8. * (x * 0.047).cos())
+        })
+        .collect();
+    let band: Vec<_> = samples
+        .iter()
+        .map(|&(x, y)| BandPoint::new(x, y - 7., y + 7.))
+        .collect();
+    let plot = Plot::new(PlotScale::linear(0., 4095.), PlotScale::linear(0., 100.));
+    let area_layer = PlotLayer::new(PlotMark::Area(&samples, 0.), Style::new().fg(Color::Blue));
+    let ribbon = PlotLayer::new(PlotMark::Band(&band), Style::new().fg(Color::Cyan));
+    let overlay = [
+        area_layer,
+        ribbon,
+        PlotLayer::new(PlotMark::Line(&samples), Style::new().fg(Color::White)),
+        PlotLayer::new(PlotMark::RuleY(80.), Style::new().fg(Color::Red)),
+        PlotLayer::new(PlotMark::RuleX(2300.), Style::new().fg(Color::Yellow)),
+    ];
     let mut draw = || {
         buf.reset();
         match mode.as_str() {
@@ -172,6 +193,9 @@ fn run() {
                 .today(Some(3))
                 .selected(Some(4))
                 .render(area, &mut buf),
+            "area" => plot.layers(black_box(&[area_layer])).render(area, &mut buf),
+            "ribbon" => plot.layers(black_box(&[ribbon])).render(area, &mut buf),
+            "overlay" => plot.layers(black_box(&overlay)).render(area, &mut buf),
             "table" | "narrow" | "labels" => black_box(table()).render(area, &mut buf),
             "sheet" => black_box(sheet().editor(&edit)).render(area, &mut buf),
             _ => panic!("unknown chart, table or calendar workload: {mode}"),

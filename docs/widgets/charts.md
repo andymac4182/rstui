@@ -344,3 +344,71 @@ StackedBarChart::from_slice(&[StackedBar])
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example stacked_bar_chart_demo`
+
+---
+
+## Plot
+
+![Plot demo](media/plot_demo.gif)
+
+Overlay typed marks on shared axes. The [worked example](../../crates/rstui-widgets/examples/plot_demo.rs) draws observations, a forecast range and a peak label on one scale.
+
+- **Companion types** `PlotArea`, `PlotLayer`, `PlotMark`, `PlotScale`, `PlotTick`, `ScaleKind`, `BandPoint`, `AreaStack`, `AreaMode`, `StackError` and `TrendLine`.
+- **State model** Borrow immutable series. Prepare stacks and fits when the data changes, and reuse the same layout for mouse input, keyboard focus and annotations.
+
+```rust
+Plot::new(x: PlotScale, y: PlotScale)
+.layers(&[PlotLayer]) .axes(bool) .ticks(x: &[PlotTick], y: &[PlotTick])
+.styles(base: Style, axis: Style) .grid(Style)
+.layout(area: Rect) -> PlotArea
+.render_layers(area: Rect, buf: &mut Buffer, layers: impl IntoIterator<Item = PlotLayer>)
+PlotLayer::new(PlotMark, Style).symbol(char)
+PlotScale::linear(start, end)
+PlotScale::time(start_seconds, end_seconds)
+PlotScale::log(start, end) -> Option<PlotScale>
+PlotScale::categories(count)
+```
+
+**Demo** `cargo run -p rstui-widgets --example plot_demo`
+
+### Choose a projection and paint order
+
+Use one domain per axis for every layer. Numeric and time scales can run
+in either direction. A log scale requires distinct positive endpoints.
+Supply `PlotTick` labels for category names or localized timestamps.
+Category coordinates are zero-based indices. `PlotScale::color`
+interpolates between two RGB stops using the same transform.
+
+Layers paint back to front. For a line over an area, supply the same
+points to `PlotMark::Area` and `PlotMark::Line`. Place `Points` or
+`ErrorBars` above them. An invalid coordinate breaks the path. Choose
+a positive baseline for log scales. A `Region` patches styles without
+replacing earlier glyphs. Add rules and a `Label` last. The JSON and
+A2UI `AreaChart` projections use fills to zero followed by series edges.
+
+Use `plot.layout(area)` to get data bounds in cells. Convert a pointer
+with `value_at` or a data point with `position`. `facet` divides a body
+into rows and columns with shared scales. `inset` projects a data rectangle.
+Pass those rectangles to another plot or any widget.
+
+### Prepare stacks and trends
+
+Use `BandPoint::new(x, a, b)` for a difference band or an error interval.
+For a stack, give `AreaStack::update` aligned series with strictly
+increasing X. Negative and positive contributions accumulate separately.
+`AreaMode::Percent` normalizes each side independently. A failed update
+retains the prior series. Reusing the same capacity avoids allocations.
+`TrendLine::fit` skips non-finite observations and returns two endpoints
+suitable for a line layer. Constant X has no unique fit.
+
+```rust
+let mut stack = AreaStack::default();
+stack.update(&[&cpu, &io], AreaMode::Value)?;
+let [low, high] = stack.bounds();
+let layers = [
+    PlotLayer::new(PlotMark::Band(stack.band(0).unwrap()), cpu_style),
+    PlotLayer::new(PlotMark::Band(stack.band(1).unwrap()), io_style),
+];
+let plot = Plot::new(time, PlotScale::linear(low, high)).layers(&layers);
+frame.render_widget(plot, area);
+```
