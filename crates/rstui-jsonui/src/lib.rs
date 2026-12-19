@@ -8,6 +8,8 @@
 //!   the 18-component basic catalog, JSON-Pointer data binding with the
 //!   `Dynamic*`/`formatString` resolver, `ChildList` templating, the
 //!   action return channel, and capability negotiation.
+//!   [SurfaceSet](a2ui::SurfaceSet) also handles multi-surface A2UI
+//!   activities, named roots and 1.0 component bindings.
 //! - [`jsonrender`]: Vercel **json-render** — the flat
 //!   `{root, elements, state}` element map, the twelve-step `$`-expression
 //!   prop resolver, the eight directives, the RFC-6902 patch stream

@@ -53,6 +53,37 @@ elements per call by default. Use `jsonrender::project_with_limit` when a
 larger document is expected. Repeated children consume that same budget.
 A cycle substitutes a placeholder for the affected branch.
 
+### Handle versioned A2UI activities
+
+Use one \`a2ui::SurfaceSet\` per conversation. Pass a decoded envelope to
+\`apply\`, or pass the activity type and content to \`apply_activity\` for
+[TanStack AI](https://tanstack.com/ai/latest/docs/generative-ui/protocol-adapters).
+A batch of surface operations commits together. One update to an existing
+numeric or boolean field edits that field in place. Creating a surface,
+projecting a changed tree, decoding JSON and staging multi-message batches
+can allocate. Cache the projection across unrelated updates.
+
+| Version | Terminal support |
+| --- | --- |
+| \`v0.9\`, \`v0.9.1\` | Basic catalog, optional named root, \`path\` bindings, \`tabItems\`, deletion by omitting \`value\` |
+| \`v0.10\` | Existing catalog, \`path\` and \`call\` expressions, event replies with \`wantResponse\` |
+| [\`1.0\`](https://a2ui.org/specification/v1.0-a2ui/) | Inline components and model, \`@path\`, built-in \`@call\` expressions, button \`@checks\`, null deletion and optional event \`userMessage\` |
+
+The set accepts create, update components, update data and delete operations
+for basic catalogs. Unknown operations, catalog identifiers and version
+changes on active ids return \`WireError\`. Show a text fallback in that case.
+External function RPC, custom catalogs and browser-only controls require a
+separate host. The v0.10 capability descriptor stays specific to that client.
+
+Use the latest \`HitMap\` id unchanged. In a repeated form the id includes the
+row's scope. \`text_binding\` and \`action_for\` resolve writes to the right row.
+\`event_json\` puts the original component id and version on the wire. Local
+writes and URL intents return no event. Refresh the projection and hits after
+a row is reordered or removed. A host still validates the submitted data.
+
+\`cargo run -p rstui-jsonui --example surfaces\` renders two shipments and
+prints the second one's event offline.
+
 ### Place and scroll a surface
 
 Project a fresh `UiNode` when the inputs change. For a stable projection,

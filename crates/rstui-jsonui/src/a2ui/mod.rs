@@ -45,6 +45,8 @@ pub mod actions;
 pub mod binding;
 pub mod catalog;
 pub mod envelope;
+pub mod wire;
+pub use wire::{SurfaceSet, Version, WireError};
 
 use serde_json::Value;
 
@@ -78,6 +80,8 @@ pub fn a2ui_client_capabilities() -> Value {
 /// UI from it every frame with [`project`](Self::project).
 #[derive(Debug, Clone, Default)]
 pub struct A2uiSurface {
+    version: Version,
+    root_id: Option<String>,
     surface_id: Option<String>,
     catalog_id: Option<String>,
     theme: Option<Value>,
@@ -100,6 +104,18 @@ impl A2uiSurface {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Protocol version for this surface and its replies.
+    #[must_use]
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    /// The component at the root of the projected tree.
+    #[must_use]
+    pub fn root_id(&self) -> &str {
+        self.root_id.as_deref().unwrap_or("root")
     }
 
     /// The surface id, once a `createSurface` has been applied.
@@ -163,7 +179,7 @@ impl A2uiSurface {
     /// render (the progressive-rendering gate).
     #[must_use]
     pub fn is_ready(&self) -> bool {
-        !self.deleted && self.components.contains_key("root")
+        !self.deleted && self.components.contains_key(self.root_id())
     }
 
     /// Applies one server→client message, mutating the surface. A
@@ -182,6 +198,8 @@ impl A2uiSurface {
                 // A fresh createSurface for this id resets the surface
                 // (the spec forbids re-create without delete, but a
                 // total client simply takes the latest as authoritative).
+                self.version = Version::default();
+                self.root_id = None;
                 self.surface_id = Some(surface_id.clone());
                 self.catalog_id = Some(catalog_id.clone());
                 self.theme = theme.clone();
@@ -269,7 +287,8 @@ impl A2uiSurface {
         if !self.is_ready() {
             return UiNode::Placeholder(String::new());
         }
-        catalog::project_with_palette(
+        catalog::project_from(
+            self.root_id(),
             &self.components,
             &self.model,
             &self.selection,
@@ -302,21 +321,30 @@ impl A2uiSurface {
     /// (totality).
     #[must_use]
     pub fn action_for(&self, node_id: &str) -> Option<A2uiClientAction> {
+        let (node_id, scope) = target_parts(node_id)?;
         // A ChoicePicker option id is `"<pickerId>/<index>"`.
         if let Some((picker_id, index)) = node_id.rsplit_once('/') {
             if let Some(component) = self.components.get(picker_id) {
                 if component.kind == "ChoicePicker" {
-                    return self.choice_toggle(component, index);
+                    return self.choice_toggle(component, index, scope);
                 }
             }
         }
         let component = self.components.get(node_id)?;
         match component.kind.as_str() {
             "Button" => {
-                A2uiClientAction::from_action(component.prop("action")?, node_id, &self.model, "")
+                if !catalog::checks_pass(component.prop("checks"), &self.model, scope) {
+                    return None;
+                }
+                A2uiClientAction::from_action(
+                    component.prop("action")?,
+                    node_id,
+                    &self.model,
+                    scope,
+                )
             }
             "CheckBox" => {
-                let pointer = bound_pointer(component.prop("value")?)?;
+                let pointer = bound_pointer(component.prop("value")?, scope)?;
                 let now = self
                     .model
                     .get(&pointer)
@@ -331,11 +359,16 @@ impl A2uiSurface {
         }
     }
 
-    fn choice_toggle(&self, component: &Component, index: &str) -> Option<A2uiClientAction> {
+    fn choice_toggle(
+        &self,
+        component: &Component,
+        index: &str,
+        scope: &str,
+    ) -> Option<A2uiClientAction> {
         let options = component.prop("options")?.as_array()?;
         let option = options.get(index.parse::<usize>().ok()?)?;
         let value = option.get("value").and_then(Value::as_str)?.to_owned();
-        let pointer = bound_pointer(component.prop("value")?)?;
+        let pointer = bound_pointer(component.prop("value")?, scope)?;
         let mutually_exclusive =
             component.prop("variant").and_then(Value::as_str) != Some("multipleSelection");
         let mut current: Vec<String> = match self.model.get(&pointer) {
@@ -366,9 +399,10 @@ impl A2uiSurface {
     /// here when the field is edited (the widget never mutates).
     #[must_use]
     pub fn text_binding(&self, node_id: &str) -> Option<String> {
+        let (node_id, scope) = target_parts(node_id)?;
         let component = self.components.get(node_id)?;
         if matches!(component.kind.as_str(), "TextField" | "DateTimeInput") {
-            return bound_pointer(component.prop("value")?);
+            return bound_pointer(component.prop("value")?, scope);
         }
         None
     }
@@ -387,13 +421,31 @@ impl A2uiSurface {
     }
 }
 
+// The length is in bytes so a Unicode key, slash or colon in a scope
+// or component ID is unambiguous. These IDs are opaque outside rstui.
+fn target_id<'a>(id: &'a str, scope: &str) -> std::borrow::Cow<'a, str> {
+    if scope.is_empty() && !id.starts_with('\u{1f}') {
+        return std::borrow::Cow::Borrowed(id);
+    }
+    std::borrow::Cow::Owned(format!("\u{1f}{}:{scope}{id}", scope.len()))
+}
+
+fn target_parts(target: &str) -> Option<(&str, &str)> {
+    let Some(rest) = target.strip_prefix('\u{1f}') else {
+        return Some((target, ""));
+    };
+    let (len, path) = rest.split_once(':')?;
+    let (scope, id) = path.split_at_checked(len.parse().ok()?)?;
+    Some((id, scope))
+}
+
 /// The absolute pointer a `{path}` data binding addresses (`None` for a
 /// literal or function-call prop — those are read-only, not write-back).
-fn bound_pointer(value: &Value) -> Option<String> {
+fn bound_pointer(value: &Value, scope: &str) -> Option<String> {
     let fields = value.as_object()?;
     if fields.len() == 1 {
         if let Some(Value::String(pointer)) = fields.get("path") {
-            return Some(pointer.clone());
+            return Some(crate::value::resolve_scope(scope, pointer));
         }
     }
     None

@@ -203,6 +203,17 @@ pub fn project_with_palette(
     interaction: &InteractionState,
     palette: &crate::color::Palette,
 ) -> UiNode {
+    project_from("root", components, model, selection, interaction, palette)
+}
+
+pub(super) fn project_from(
+    root: &str,
+    components: &ComponentMap,
+    model: &DataModel,
+    selection: &SelectionState,
+    interaction: &InteractionState,
+    palette: &crate::color::Palette,
+) -> UiNode {
     let mut walk = Walk {
         components,
         model,
@@ -212,7 +223,7 @@ pub fn project_with_palette(
         budget: MAX_PROJECTION_NODES,
         depth: 0,
     };
-    project_id("root", "", &mut walk)
+    project_id(root, "", &mut walk)
 }
 
 fn project_id(id: &str, scope: &str, walk: &mut Walk<'_>) -> UiNode {
@@ -232,6 +243,15 @@ fn project_id(id: &str, scope: &str, walk: &mut Walk<'_>) -> UiNode {
     let prop = |name: &str| properties.as_object().and_then(|map| map.get(name));
     let model = walk.model;
     let interaction = walk.interaction;
+    // The same component can appear in many template instances. Include
+    // the item's absolute path in interactive IDs so edits reach that item.
+    let target = match kind.as_str() {
+        "Button" | "TextField" | "CheckBox" | "ChoicePicker" | "Tabs" | "DateTimeInput"
+        | "Modal" => super::target_id(id, scope),
+        _ => std::borrow::Cow::Borrowed(id),
+    };
+    let id = target.as_ref();
+    let focused = interaction.is_focused(id);
     match kind.as_str() {
         "Text" => {
             let text = prop("text")
@@ -361,17 +381,17 @@ fn project_id(id: &str, scope: &str, walk: &mut Walk<'_>) -> UiNode {
             let variant = prop("variant").and_then(Value::as_str).unwrap_or("default");
             let disabled = !checks_pass(prop("checks"), model, scope);
             UiNode::Button {
-                id: id.to_owned(),
+                id: target.into_owned(),
                 label,
                 primary: variant == "primary",
                 disabled,
-                focused: interaction.is_focused(id),
+                focused,
             }
         }
         "TextField" => {
             let masked = prop("variant").and_then(Value::as_str) == Some("obscured");
             UiNode::TextField {
-                id: id.to_owned(),
+                id: target.into_owned(),
                 label: prop("label")
                     .map(|raw| resolve_text(raw, model, scope))
                     .unwrap_or_default(),
@@ -382,11 +402,11 @@ fn project_id(id: &str, scope: &str, walk: &mut Walk<'_>) -> UiNode {
                     .map(|raw| resolve_text(raw, model, scope))
                     .unwrap_or_default(),
                 masked,
-                focused: interaction.is_focused(id),
+                focused,
             }
         }
         "DateTimeInput" => UiNode::TextField {
-            id: id.to_owned(),
+            id: target.into_owned(),
             label: prop("label")
                 .map(|raw| resolve_text(raw, model, scope))
                 .unwrap_or_else(|| "Date/Time".to_owned()),
@@ -395,15 +415,15 @@ fn project_id(id: &str, scope: &str, walk: &mut Walk<'_>) -> UiNode {
                 .unwrap_or_default(),
             placeholder: "YYYY-MM-DD".to_owned(),
             masked: false,
-            focused: interaction.is_focused(id),
+            focused,
         },
         "CheckBox" => UiNode::Checkbox {
-            id: id.to_owned(),
+            id: target.into_owned(),
             label: prop("label")
                 .map(|raw| resolve_text(raw, model, scope))
                 .unwrap_or_default(),
             checked: prop("value").is_some_and(|raw| resolve_bool(raw, model, scope)),
-            focused: interaction.is_focused(id),
+            focused,
         },
         "ChoicePicker" => project_choice_picker(id, properties, scope, model, interaction),
         "Slider" => {
@@ -422,8 +442,9 @@ fn project_id(id: &str, scope: &str, walk: &mut Walk<'_>) -> UiNode {
             let ptr = prop("value")
                 .and_then(|v| v.get("path"))
                 .and_then(Value::as_str)
-                .unwrap_or(id);
-            crate::tree::slider_row(ptr, &label, value, min, max, step)
+                .map(|path| resolve_scope(scope, path))
+                .unwrap_or_else(|| id.to_owned());
+            crate::tree::slider_row(&ptr, &label, value, min, max, step)
         }
         "BarChart" | "Bar" => a2ui_chart(ChartKind::Bar, properties, walk.palette),
         "LineChart" | "Line" => a2ui_chart(ChartKind::Line, properties, walk.palette),
@@ -642,7 +663,7 @@ fn media(kind: &str, description: Option<&Value>, model: &DataModel, scope: &str
 
 /// Evaluates a `Checkable.checks` array: every `condition` must be
 /// truthy for the control to be enabled. Absent/empty ⇒ enabled.
-fn checks_pass(checks: Option<&Value>, model: &DataModel, scope: &str) -> bool {
+pub(super) fn checks_pass(checks: Option<&Value>, model: &DataModel, scope: &str) -> bool {
     let Some(Value::Array(rules)) = checks else {
         return true;
     };
