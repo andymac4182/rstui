@@ -20,6 +20,8 @@ workspace = true
 rstui-core = { path = "../rstui-core" }
 rstui-runtime = { path = "../rstui-runtime" }
 rstui-widgets = { path = "../rstui-widgets" }
+
+[dev-dependencies]
 # ADR 0024: the code-editing widgets (here: `Editor`) moved to `rstui-code`.
 # Keep spanning that stream boundary too so a cross-crate regression there
 # also fails the `test` gate.

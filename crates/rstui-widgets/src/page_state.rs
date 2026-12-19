@@ -59,7 +59,7 @@ impl PageState {
     }
     /// Change page size while keeping the first record on the new page.
     pub fn resize(&mut self, size: NonZeroUsize) {
-        self.index = self.offset() / size.get();
+        self.index = self.offset() / size;
         self.size = size;
         self.more = false;
     }

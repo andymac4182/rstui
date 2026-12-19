@@ -27,7 +27,7 @@ owns only the terminal + async plumbing:
 | Module | Role | Async? |
 |--------|------|--------|
 | `app` | The rstui `App`: chat model, `update` reducer, pure `view`. Every screen reachable from a `Harness` test. | no |
-| `acp` | The ACP transport: a tokio task owning the agent child process, speaking `sacp` JSON-RPC, bridged to the reducer over channels. | yes |
+| `acp` | The ACP transport: a tokio task owning the agent child process, speaking ACP v1 JSON-RPC over stdio via `agent-client-protocol`, bridged to the reducer over channels. | yes |
 | `registry` | The ACP registry loader + the agent-picker model. | no |
 | `plugin` | The deny-by-default plugin extension layer (powerline footer, slash commands, ask-user overlay). | task |
 | `input` | The async terminal `AsyncEventSource`. | yes |

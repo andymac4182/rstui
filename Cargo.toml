@@ -16,7 +16,6 @@ rust-version = "1.85"
 license = "Apache-2.0"
 repository = "https://github.com/andymac4182/rstui"
 authors = ["The rstui authors"]
-description = "An idiomatic Rust TUI framework for building powerful terminal applications quickly."
 
 # ADR 0003 makes `[workspace.lints.*]` the single source of truth for lint
 # policy; every crate opts in with `[lints] workspace = true`.

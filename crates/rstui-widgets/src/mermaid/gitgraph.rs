@@ -368,8 +368,8 @@ pub(crate) fn render(
     };
 
     // 2) Branch-point drops: parent lane → child lane at the branch column.
-    for li in 0..g.lanes.len() {
-        let Some(parent) = g.lanes[li].parent_lane else {
+    for (li, lane) in g.lanes.iter().enumerate() {
+        let Some(parent) = lane.parent_lane else {
             continue;
         };
         let py = lane_y(parent);

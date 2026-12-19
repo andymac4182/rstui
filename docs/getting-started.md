@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Rust **1.85+** (the workspace pins the edition to 2024; MSRV is 1.85).
+- Rust **1.85+** for the default framework, **1.89+** for the optional `sqlite` or `full` features.
 - A terminal for the live examples. The headless examples and the entire test
   suite need no TTY at all.
 

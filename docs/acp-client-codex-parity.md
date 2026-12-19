@@ -12,7 +12,7 @@ Codex" — it is "give the client every ergonomic Codex's TUI has that improves
 working with *any* agent", wired through ACP where the protocol already carries
 the data.
 
-The `sacp` v11 / `agent-client-protocol-schema` v0.11 surface already supports
+The official `agent-client-protocol` SDK v5 and its v1 schema support
 the data behind most of Codex's headline features:
 
 | ACP capability | Codex feature it backs |

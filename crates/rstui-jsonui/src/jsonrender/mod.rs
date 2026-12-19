@@ -298,7 +298,13 @@ impl JsonRenderDoc {
     /// this from its own `update`).
     pub fn dispatch(&mut self, node_id: &NodeId, event: &str) -> Vec<ActionEffect> {
         let resolved = self.on(node_id, event);
-        resolved.iter().map(|action| self.apply(action)).collect()
+        resolved
+            .into_iter()
+            .map(|action| {
+                actions::apply_builtin(&action, &mut self.model, &mut self.next_id)
+                    .unwrap_or(ActionEffect::Unhandled(action))
+            })
+            .collect()
     }
 
     /// Writes a `$bindState`/`$bindItem` value back through the resolved

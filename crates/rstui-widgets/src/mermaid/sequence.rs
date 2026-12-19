@@ -216,10 +216,8 @@ fn parse_note(rest: &str, seq: &mut Seq) -> Option<Stmt> {
         (NotePlace::RightOf, b)
     } else if let Some(b) = rest.strip_prefix("left of ") {
         (NotePlace::LeftOf, b)
-    } else if let Some(b) = rest.strip_prefix("over ") {
-        (NotePlace::Over, b)
     } else {
-        return None;
+        (NotePlace::Over, rest.strip_prefix("over ")?)
     };
     let (anchors, text) = body.split_once(':')?;
     let mut parts = anchors.split(',').map(str::trim).filter(|p| !p.is_empty());

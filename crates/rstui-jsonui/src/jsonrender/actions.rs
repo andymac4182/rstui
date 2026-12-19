@@ -150,6 +150,10 @@ fn deep_resolve_value(value: &Value, model: &DataModel, next_id: &mut u64, depth
 /// caller may need to react to a non-state signal (`log` text, an `exit`
 /// request, or an unhandled action a host map should service).
 #[derive(Debug, Clone, PartialEq)]
+// Dispatch consumes the original action in place. Boxing the uncommon
+// case would allocate for each host action and break callers matching it.
+// Its inline size varies with serde_json's optional preserve_order feature.
+#[allow(clippy::large_enum_variant)]
 pub enum ActionEffect {
     /// The action mutated the data model in place (`setState` etc.).
     StateChanged,
@@ -173,7 +177,15 @@ pub fn apply_action(
     model: &mut DataModel,
     next_id: &mut u64,
 ) -> ActionEffect {
-    match action.action.as_str() {
+    apply_builtin(action, model, next_id).unwrap_or_else(|| ActionEffect::Unhandled(action.clone()))
+}
+
+pub(super) fn apply_builtin(
+    action: &ResolvedAction,
+    model: &mut DataModel,
+    next_id: &mut u64,
+) -> Option<ActionEffect> {
+    Some(match action.action.as_str() {
         "setState" => {
             if let Some(state_path) = action.params.get("statePath").and_then(Value::as_str) {
                 let value = action.params.get("value").cloned().unwrap_or(Value::Null);
@@ -229,8 +241,8 @@ pub fn apply_action(
             let code = action.params.get("code").and_then(Value::as_i64);
             ActionEffect::Exit(code)
         }
-        _ => ActionEffect::Unhandled(action.clone()),
-    }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

@@ -11,10 +11,14 @@ use crate::Line;
 // rather than recycling an identity that might survive in a cloned buffer.
 fn next_identity() -> Option<NonZeroUsize> {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
-    NonZeroUsize::new(
-        NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .ok()?,
-    )
+    let mut next = NEXT.load(Ordering::Relaxed);
+    loop {
+        let successor = next.checked_add(1)?;
+        match NEXT.compare_exchange_weak(next, successor, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(id) => return NonZeroUsize::new(id),
+            Err(observed) => next = observed,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

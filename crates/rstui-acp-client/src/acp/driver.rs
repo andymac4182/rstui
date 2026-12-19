@@ -1,10 +1,9 @@
-//! The driver task: spawn the agent, run the `sacp` client, bridge to channels.
-//!
-//! The structure mirrors `sacp`'s own `yolo_one_shot_client` example (the
-//! verified, compiling client shape) but is long-lived and multi-turn: the
-//! `connect_with` closure runs a command loop instead of one prompt, and
-//! `session/update` notifications are streamed to the reducer rather than
-//! printed.
+//! Run a multi-turn ACP v1 client over the agent's stdio. A single
+//! connection forwards commands and streams notifications to the reducer.
+
+mod models;
+#[cfg(test)]
+mod session_test;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -12,14 +11,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agent_client_protocol_schema::{
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::schema::{
     AuthMethodId, AuthenticateRequest, ClientCapabilities, ContentBlock, ContentChunk,
-    InitializeRequest, LoadSessionRequest, NewSessionRequest, PromptRequest, ProtocolVersion,
+    InitializeRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionId, SessionModeId, SessionNotification, SessionUpdate,
     SetSessionModeRequest, TextContent,
 };
-use sacp::{Agent, Client, ConnectionTo};
+use agent_client_protocol::{Agent, Client, v1::ConnectionTo};
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::oneshot;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
@@ -72,7 +72,7 @@ pub fn spawn_driver(command: String, cwd: PathBuf) -> DriverHandle {
 async fn run(
     command: String,
     cwd: PathBuf,
-    mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DriverCmd>,
+    cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DriverCmd>,
     ev_tx: std::sync::mpsc::Sender<AcpEvent>,
 ) -> Result<(), String> {
     let _ = ev_tx.send(AcpEvent::Status(format!("spawning `{command}`…")));
@@ -82,6 +82,7 @@ async fn run(
 
     let mut child = tokio::process::Command::new(program)
         .args(args)
+        .kill_on_drop(true)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -89,7 +90,7 @@ async fn run(
         .map_err(|e| format!("failed to spawn `{program}`: {e}"))?;
 
     // Tee the JSON-RPC stdio through the wire console (transparent: the
-    // bytes pass to/from `sacp` unchanged; a bounded copy is mirrored to
+    // bytes pass to/from the ACP SDK unchanged; a bounded copy is mirrored to
     // the reducer for the live "agent stdio" overlay).
     let child_stdin = super::wire::TeeWrite::new(
         child.stdin.take().ok_or("agent stdin unavailable")?,
@@ -114,8 +115,21 @@ async fn run(
         });
     }
 
-    let transport = sacp::ByteStreams::new(child_stdin.compat_write(), child_stdout.compat());
+    let transport =
+        agent_client_protocol::ByteStreams::new(child_stdin.compat_write(), child_stdout.compat());
 
+    let result = session(transport, &command, cwd, cmd_rx, ev_tx).await;
+    let _ = child.kill().await;
+    result.map_err(|err| err.to_string())
+}
+
+async fn session(
+    transport: impl agent_client_protocol::ConnectTo<Client>,
+    command: &str,
+    cwd: PathBuf,
+    mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DriverCmd>,
+    ev_tx: std::sync::mpsc::Sender<AcpEvent>,
+) -> agent_client_protocol::Result<()> {
     let perm_map: PermMap = Arc::new(Mutex::new(HashMap::new()));
     let perm_ids = Arc::new(AtomicU64::new(1));
 
@@ -145,8 +159,8 @@ async fn run(
     let init_stuck = stuck_msg("initialize");
     let session_stuck = stuck_msg("session/new");
 
-    let result = Client
-        .builder()
+    Client
+        .v1()
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
                 for event in summarize_update(&notification) {
@@ -154,7 +168,7 @@ async fn run(
                 }
                 Ok(())
             },
-            sacp::on_receive_notification!(),
+            agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, _connection| {
@@ -174,7 +188,7 @@ async fn run(
                 };
                 responder.respond(RequestPermissionResponse::new(outcome))
             },
-            sacp::on_receive_request!(),
+            agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, |connection: ConnectionTo<Agent>| async move {
             // ADR 0017: advertise (in the ACP client capabilities `_meta`)
@@ -183,7 +197,7 @@ async fn run(
             // negotiates via this metadata (`a2uiClientCapabilities`).
             let init_fut = connection
                 .send_request(
-                    InitializeRequest::new(ProtocolVersion::LATEST).client_capabilities(
+                    InitializeRequest::new(ProtocolVersion::V1).client_capabilities(
                         ClientCapabilities::new().meta(super::richui::render_capability_meta()),
                     ),
                 )
@@ -204,7 +218,10 @@ async fn run(
             // simply succeed on the first try and never hit this.
             let new_session = 'session: loop {
                 let sess_fut = connection
-                    .send_request(NewSessionRequest::new(cwd.clone()))
+                    .send_request(agent_client_protocol::UntypedMessage::new(
+                        "session/new",
+                        NewSessionRequest::new(cwd.clone()),
+                    )?)
                     .block_task();
                 let attempt = match tokio::time::timeout(handshake, sess_fut).await {
                     Ok(r) => r,
@@ -267,9 +284,13 @@ async fn run(
                     }
                 }
             };
-            let session_id = new_session.session_id.clone();
-            let model_state = new_session.models.clone();
-            let mode_state = new_session.modes.clone();
+            let models::Session {
+                response,
+                config_id,
+                models,
+            } = models::decode(new_session)?;
+            let session_id = response.session_id;
+            let mode_state = response.modes;
             let _ = loop_tx.send(AcpEvent::Status("session ready".to_owned()));
             // Remember this session id so `/resume` can ask the agent to
             // `session/load` it on a later run.
@@ -290,21 +311,8 @@ async fn run(
                         .collect(),
                 });
             }
-            // Surface the agent's model catalogue (if any) so `/model` can
-            // offer it; the ids round-trip back via `session/set_model`.
-            if let Some(ms) = model_state {
-                let _ = loop_tx.send(AcpEvent::Models {
-                    current: ms.current_model_id.0.to_string(),
-                    available: ms
-                        .available_models
-                        .iter()
-                        .map(|m| super::events::ModelOption {
-                            id: m.model_id.0.to_string(),
-                            name: m.name.clone(),
-                            description: m.description.clone().unwrap_or_default(),
-                        })
-                        .collect(),
-                });
+            if let Some(models) = models {
+                let _ = loop_tx.send(models);
             }
 
             while let Some(cmd) = cmd_rx.recv().await {
@@ -333,39 +341,26 @@ async fn run(
                     }
                     DriverCmd::Cancel => {
                         let _ = connection.send_notification(
-                            agent_client_protocol_schema::CancelNotification::new(
+                            agent_client_protocol::v1::schema::CancelNotification::new(
                                 session_id.clone(),
                             ),
                         );
                     }
                     DriverCmd::SetModel(model_id) => {
-                        // sacp 11 ships no typed `session/set_model` request
-                        // (only set_mode/load/…), so send it as a raw
-                        // `UntypedMessage` — the wire shape is the stable ACP
-                        // contract, the same JSON-first robustness this
-                        // module already relies on for notifications.
-                        match sacp::UntypedMessage::new(
-                            "session/set_model",
-                            serde_json::json!({
-                                "sessionId": session_id,
-                                "modelId": model_id,
-                            }),
-                        ) {
-                            Ok(req) => match connection.send_request(req).block_task().await {
-                                Ok(_) => {
-                                    let _ = loop_tx.send(AcpEvent::ModelSelected(model_id));
-                                }
-                                Err(err) => {
-                                    let _ = loop_tx.send(AcpEvent::Error(err.to_string()));
-                                }
-                            },
-                            Err(err) => {
-                                let _ = loop_tx.send(AcpEvent::Error(err.to_string()));
-                            }
-                        }
+                        let event = match models::select(
+                            &connection,
+                            &session_id,
+                            config_id.as_ref(),
+                            &model_id,
+                        )
+                        .await
+                        {
+                            Ok(()) => AcpEvent::ModelSelected(model_id),
+                            Err(err) => AcpEvent::Error(err.to_string()),
+                        };
+                        let _ = loop_tx.send(event);
                     }
                     DriverCmd::SetMode(mode_id) => {
-                        // sacp 11 *does* type `session/set_mode`.
                         let req = SetSessionModeRequest::new(
                             session_id.clone(),
                             SessionModeId::new(mode_id.clone()),
@@ -380,8 +375,7 @@ async fn run(
                         }
                     }
                     DriverCmd::LoadSession(sid) => {
-                        // sacp 11 *does* type `session/load`. The agent
-                        // replays the prior conversation as session/update
+                        // The agent replays the prior conversation as session/update
                         // notifications, which flow into the transcript
                         // through the existing notification path.
                         let req = LoadSessionRequest::new(SessionId::new(sid.clone()), cwd.clone());
@@ -410,17 +404,12 @@ async fn run(
             }
             Ok(())
         })
-        .await;
-
-    let _ = child.kill().await;
-    result.map_err(|e: sacp::Error| e.to_string())
+        .await
 }
 
-/// Pulls a human title + the offered options out of a permission request,
-/// going through JSON so it never depends on the exact `sacp` struct shape
-/// (the schema evolves; the JSON keys are the stable ACP contract).
+/// Read the displayed title and choices directly from a typed permission request.
 fn describe_permission(request: &RequestPermissionRequest) -> (String, Vec<PermissionOption>) {
-    // DRV-2: read the typed `sacp` request directly instead of round-
+    // DRV-2: read the typed ACP request directly instead of round-
     // tripping the whole thing through `serde_json::to_value` every
     // permission prompt. Byte-identical to the JSON walk it replaces,
     // because the JSON keys the old code relied on *are* these typed
@@ -441,7 +430,7 @@ fn describe_permission(request: &RequestPermissionRequest) -> (String, Vec<Permi
     //    `opt["optionId"].as_str()` yielded; `optionId` and `name` are
     //    always present (non-`Option`, camelCase), so the old
     //    `.or(opt["option_id"])` / `.or(opt["label"])` / `filter_map`
-    //    arms were dead for real `sacp` data.
+    //    arms were dead for real SDK data.
     // Schema-resilience (the old comment's concern) is preserved: the
     // only still-untyped value — `rawInput`, arbitrary JSON — is still
     // resolved by `value_to_text`, never by a fixed struct shape.
@@ -835,7 +824,7 @@ fn connect_timeout_secs(env: Option<&str>) -> u64 {
 #[cfg(test)]
 mod drv2_tests {
     use super::*;
-    use agent_client_protocol_schema::{
+    use agent_client_protocol::v1::schema::{
         PermissionOption as SacpOption, PermissionOptionId, PermissionOptionKind, SessionId,
         ToolCallId, ToolCallUpdate, ToolCallUpdateFields,
     };

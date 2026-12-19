@@ -44,14 +44,16 @@ the inner loop would tax every slice (ADR 0003 §7/§8, Phase 3). A green
 
 | CI job | Catches | Run locally |
 |--------|---------|-------------|
-| `msrv` | new-language-feature creep past the declared `rust-version` | `rustup toolchain install 1.85.0 && cargo +1.85.0 check --workspace --exclude rstui-acp-client --all-targets --all-features` |
+| `msrv` | new-language-feature creep past the declared `rust-version` | `rustup toolchain install 1.85.0 && cargo +1.85.0 check --locked --workspace --exclude rstui-acp-client --all-targets --features rstui/http,rstui/async,rstui/code,rstui-bench/alloc` |
 | `unused-deps` | dependencies declared but unused | `cargo install cargo-machete && cargo machete` |
 | `supply-chain` | RustSec advisories, disallowed licenses, foreign registries/git, yanked crates — all gating (`deny.toml` `ignore` is the reviewed escape hatch) | `cargo install cargo-deny && cargo deny check` |
 | `package` | release-packaging breakage (missing crates.io-required field, mis-included file) before a release tag | `cargo xtask publish-check` |
 
 The Rust 1.85 check covers the framework, including the app facade and
-data crate. The ACP example application uses a newer dependency toolchain
-and runs with the full workspace on stable.
+data crate with HTTP, async and code support. The optional bundled SQLite
+adapter (`sqlite` and `full`) needs Rust 1.89 or later for rusqlite 0.44.
+CI also runs `cargo +1.89.0 check --locked --workspace --exclude rstui-acp-client --all-targets --all-features`.
+The ACP example application runs with the full workspace on stable.
 
 The `msrv` pin and the publishable crates' internal-dependency versions are
 not kept in lock-step by discipline: the `xtask` `release` tests fail

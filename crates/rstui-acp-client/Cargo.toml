@@ -64,17 +64,9 @@ rstui-acp-plugin-sdk = { path = "../rstui-acp-plugin-sdk", version = "0.0.1" }
 # (deny-by-default, fail-closed) rather than that crate's API — keeping the
 # dependency set honest (no unused dep).
 
-# The Agent Client Protocol implementation (symposium-acp). Published on
-# crates.io as `sacp`; newline-delimited JSON-RPC 2.0 over the agent's stdio.
-sacp = "11"
-# NOT a new dependency: `sacp` already pulls `agent-client-protocol-schema`
-# in transitively (pinned in Cargo.lock, re-exported as `sacp::schema`). It
-# supplies the driver types and its `unstable` feature, which Cargo unifies
-# onto that one shared build — that gate is what makes ACP model selection
-# (`NewSessionResponse.models`), token `usage_update`, and session
-# resume/fork exist at all with sacp 11. Same 0.11 line sacp resolves, so
-# exactly one copy is compiled.
-agent-client-protocol-schema = { version = "0.11", features = ["unstable"] }
+# Use the official SDK's own v1 schema so the stdio transport and the
+# session types always agree. No MCP HTTP server/client is needed here.
+agent-client-protocol = { version = "5.9", features = ["unstable"] }
 
 # tokio: `run_async` runs inside an ambient runtime, and the ACP driver owns
 # the agent child process + its stdio. Minimal feature set, all used.
@@ -87,7 +79,7 @@ tokio = { version = "1", default-features = false, features = [
     "time",
 ] }
 # `.compat()`/`.compat_write()` adapt tokio's AsyncRead/Write to the
-# futures-io `sacp::ByteStreams` expects.
+# futures-io `agent_client_protocol::ByteStreams` expects.
 tokio-util = { version = "0.7", default-features = false, features = [
     "compat",
 ] }
