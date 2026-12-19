@@ -139,7 +139,8 @@ fn main() {
                                 ("../rstui-keymap/examples/shortcut_preferences_demo.rs", "shortcut_preferences"),
                                 ("tests/calendar_layout.rs", "calendar"),
                                 ("examples/field_demo.rs", "field"),
-                                ("examples/mesh_demo.rs", "mesh")]:
+                                ("examples/mesh_demo.rs", "mesh"),
+                                ("examples/network_demo.rs", "force")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

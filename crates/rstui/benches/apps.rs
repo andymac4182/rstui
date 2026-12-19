@@ -8,6 +8,9 @@ mod data_flow;
 #[path = "../examples/inbox/main.rs"]
 mod inbox;
 #[allow(dead_code)]
+#[path = "../examples/network.rs"]
+mod network;
+#[allow(dead_code)]
 #[path = "../examples/telemetry.rs"]
 mod telemetry;
 #[allow(dead_code)]
@@ -38,6 +41,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(stage) = std::env::args().find_map(|a| a.strip_prefix("--cpu-").map(str::to_owned))
     {
         telemetry_cpu(&stage);
+        return Ok(());
+    }
+    if std::env::args().any(|arg| arg == "--network") {
+        network_checks();
         return Ok(());
     }
     let mut queue = Outbox::new(2);
@@ -72,6 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|arg| arg == "--telemetry") {
         return Ok(());
     }
+    network_checks();
     stack_checks();
     navigation_checks();
     pace_checks();
@@ -770,4 +778,45 @@ fn telemetry_cpu(stage: &str) {
     let elapsed = start.elapsed();
     checkpoint("finish");
     println!("1000 frames in {elapsed:?}");
+}
+
+fn network_checks() {
+    use rstui::core::{Terminal, TestBackend};
+    use std::time::Instant;
+    let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    for regions in [false, true] {
+        let mut app = network::Network::new(Size::new(400, 120));
+        if regions {
+            let _ = app.update(network::Msg::Input(KeyEvent::char('v').into()));
+        }
+        let mut step = |i: usize| {
+            let t = (i % 100) as f64 * std::f64::consts::TAU / 100.;
+            app.pin(0.5 + t.cos() * 0.35, 0.5 + t.sin() * 0.35);
+            let _ = app.update(network::Msg::Tick);
+            terminal.draw(|frame| app.view(frame)).unwrap();
+        };
+        for i in 0..100 {
+            step(i);
+        }
+        let mut times = [0u64; 1000];
+        let label = if regions {
+            "Network with Voronoi regions"
+        } else {
+            "Network"
+        };
+        measure(label, &mut || {
+            for (i, t) in times.iter_mut().enumerate() {
+                let start = Instant::now();
+                step(i);
+                *t = start.elapsed().as_nanos() as u64;
+            }
+        });
+        times.sort_unstable();
+        println!(
+            "{label}, 128 moving nodes at 400x120, {:.1} FPS, p50 {:.1} us, p99 {:.1} us",
+            1e12 / times.iter().sum::<u64>() as f64,
+            times[499] as f64 / 1e3,
+            times[989] as f64 / 1e3
+        );
+    }
 }

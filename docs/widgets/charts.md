@@ -623,3 +623,38 @@ Both layers replay precomputed row runs, so redraws cost the same even
 when many sites occupy each cell.
 
 **Demo** `cargo run -p rstui-widgets --example mesh_demo`
+
+### Network layouts
+
+![Two services with pinned centers and linked consumers](media/network_demo.gif)
+
+`ForceLayout` takes `PlotDot` nodes in the unit square and undirected
+links keyed by stable node IDs. Use `ForceLayout::seed` for a deterministic
+initial arrangement. Anchors stay in place when pinned and continue to
+influence the other nodes. `step()` returns the maximum distance traveled
+by a node. Stop requesting ticks once movement settles or your step budget
+runs out.
+
+```rust
+let points = (0..64).map(|i| ForceLayout::seed(i as u64, i, 64));
+let mut graph = ForceLayout::new(points, (1..64).map(|i| (i / 2, i)))?;
+graph.pin(0, 0.5, 0.5);
+for _ in 0..120 {
+    if graph.step() < 1e-5 { break; }
+}
+let layers = [
+    PlotLayer::new(PlotMark::Segments(graph.segments()), link_style),
+    PlotLayer::new(PlotMark::Points(graph.points()), node_style),
+];
+```
+
+The simulation uses springs, centering, damped motion and local repulsion.
+A grid limits interactions to nearby cells. A crowded bucket with over
+16 members contributes its weighted center. The [interactive network
+example](../../crates/rstui/examples/network.rs) uses keyboard selection,
+dragging and optional [Voronoi regions](#nearest-observations-and-triangulation)
+to map terminal positions to sites.
+
+**Demo** `cargo run -p rstui-widgets --example network_demo`
+
+**Interactive** `cargo run --release -p rstui --example network`

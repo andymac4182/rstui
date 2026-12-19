@@ -1339,3 +1339,21 @@ at 400×120, reopens their data and verifies the reconstructed screen. Both
 use temporary stores. Headless inbox runs treat explicit state and cache
 paths as read-only. Supplying a state path in headless mode requires an
 existing file. See [testing](testing.md) and [performance](benchmarking.md).
+
+## Arrange and inspect a service graph
+
+```sh
+cargo run --release -p rstui --example network
+```
+
+[Network](../crates/rstui/examples/network.rs) links eight services to
+120 consumers. Tab and Shift+Tab move between nodes. Drag a node or use
+the arrow keys to pin it, press **r** to release it, **v** to show
+nearest-site regions, Space to start or pause motion and **q** to quit.
+
+The reducer calls [ForceLayout](widgets/charts.md#network-layouts) on
+ticks and stops requesting them when movement settles or after 240
+steps. The view borrows the resulting points and links. With the overlay
+enabled the reducer also prepares a [PlotMesh](widgets/charts.md#nearest-observations-and-triangulation)
+so the whole plot becomes clickable. The point and link data can also
+back an accessible text list keyed by the same node IDs.

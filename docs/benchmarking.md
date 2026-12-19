@@ -301,6 +301,27 @@ surfaces. Building the geometry is an update cost outside this measurement.
 | Hex bins at three-column pitch | 1,592,349 | 632,575 | 60.3% |
 | 10,000-node sunburst | 2,216,961 | 822,296 | 62.9% |
 
+### Moving service graph
+
+```sh
+cargo bench -p rstui --bench apps -- --network
+```
+
+This exercises the [network example](../crates/rstui/examples/network.rs)
+with 128 nodes and a moving anchor at 400×120. Each sample includes the
+update, physics, optional nearest-site boundaries and a complete in-memory
+terminal draw. After 100 warmup frames the allocator checks 1,000 updates.
+For sparse graphs, the nearest-site pass fills whole row intervals directly
+from the sorted sites. Dense graphs use the two-pass distance transform.
+[Tests](../crates/rstui-widgets/src/plot/mesh_tests.rs) compare every owner
+between both paths and with a brute-force search on small grids.
+
+On an Apple M1 Pro one unpaced run reached 10,917 FPS without boundaries
+and 2,527 FPS with them, with zero allocation calls or bytes and p99 of
+117 and 531 µs respectively. With the two-pass transform on the same
+sparse chart the overlay run reached 1,576 FPS with 860 µs p99. These
+wall-clock measurements vary with other applications on the machine.
+
 ### Live telemetry with a linked table
 
 ```sh

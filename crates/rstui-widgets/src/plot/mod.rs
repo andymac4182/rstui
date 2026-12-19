@@ -20,6 +20,7 @@
 mod cloud;
 mod cursor;
 mod field;
+mod force;
 mod geo;
 mod geometry;
 mod legend;
@@ -35,6 +36,7 @@ mod transform;
 pub use cloud::{Dodge, DotLayout, PlotDot};
 pub use cursor::{CrosshairStyle, PlotCursor};
 pub use field::{FieldBand, FieldMode, PlotField};
+pub use force::{ForceError, ForceLayout};
 pub use geo::MapProjection;
 pub use geometry::PlotArea;
 pub use legend::{LegendAction, LegendItem, PlotLegend};

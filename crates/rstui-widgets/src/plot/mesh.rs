@@ -1,6 +1,6 @@
 //! Nearest-site regions and Delaunay edges in terminal cell coordinates.
 use super::{PlotArea, PlotDot, marks::line_cells, region::RegionMap};
-use rstui_core::{Buffer, Position, Style};
+use rstui_core::{Buffer, Position, Rect, Style};
 use std::collections::HashMap;
 
 const NONE: usize = usize::MAX;
@@ -14,7 +14,7 @@ struct Site {
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
     first: i64,
-    y: i64,
+    coord: i64,
     constant: i64,
     site: usize,
 }
@@ -82,6 +82,76 @@ impl PlotMesh {
             return;
         }
         self.sites.sort_unstable_by_key(|s| (s.at.x, s.at.y));
+        if self.sites.len() <= width {
+            self.sparse_owners(rect);
+        } else {
+            self.dense_owners(area);
+        }
+        let owners = &self.owners;
+        self.borders.prepare(rect, |p| {
+            let i = index(area, p);
+            let left = owners[i];
+            let other = (p.x + 1 < rect.right() && owners[i + 1] != left)
+                || (p.y + 1 < rect.bottom() && owners[i + width] != left);
+            other.then_some(0)
+        });
+    }
+
+    // When there are fewer sites than columns, compute the envelope
+    // directly at each scanline. This avoids the horizontal sweeps and
+    // strided writes of the dense transform. Each interval fills a slice.
+    fn sparse_owners(&mut self, rect: Rect) {
+        let width = usize::from(rect.width);
+        let stack = &mut self.envelope;
+        for (row, cells) in self.owners.chunks_exact_mut(width).enumerate() {
+            stack.clear();
+            let y = rect.y + row as u16;
+            'points: for (site, s) in self.sites.iter().enumerate() {
+                let x = i64::from(s.at.x - rect.x);
+                let dy = i64::from(s.at.y) - i64::from(y);
+                let constant = x * x + 4 * dy * dy;
+                let mut first = 0;
+                while let Some(prev) = stack.last() {
+                    let diff = constant - prev.constant;
+                    if prev.coord == x {
+                        // Same slope. Points arrive in increasing Y order.
+                        if diff >= 0 {
+                            continue 'points;
+                        }
+                    } else {
+                        // At equal distances the upper site owns the cell.
+                        let bias = i64::from(s.at.y < self.sites[prev.site].at.y);
+                        let start = (diff - bias).div_euclid(2 * (x - prev.coord)) + 1;
+                        if start > prev.first {
+                            if start >= width as i64 {
+                                continue 'points;
+                            }
+                            first = start;
+                            break;
+                        }
+                    }
+                    stack.pop();
+                }
+                stack.push(Candidate {
+                    first,
+                    coord: x,
+                    constant,
+                    site,
+                });
+            }
+            let mut end = width;
+            for best in stack.iter().rev() {
+                let start = best.first as usize;
+                cells[start..end].fill(best.site);
+                end = start;
+            }
+        }
+    }
+
+    fn dense_owners(&mut self, area: PlotArea) {
+        let rect = area.rect;
+        let width = usize::from(rect.width);
+        let height = usize::from(rect.height);
         for (i, s) in self.sites.iter().enumerate() {
             self.owners[index(area, s.at)] = i;
         }
@@ -127,7 +197,8 @@ impl PlotMesh {
                 let constant = dx * dx + 4 * y * y;
                 let mut first = i64::MIN;
                 while let Some(previous) = stack.last() {
-                    let start = (constant - previous.constant).div_euclid(8 * (y - previous.y)) + 1;
+                    let start =
+                        (constant - previous.constant).div_euclid(8 * (y - previous.coord)) + 1;
                     if start > previous.first {
                         first = start;
                         break;
@@ -136,7 +207,7 @@ impl PlotMesh {
                 }
                 stack.push(Candidate {
                     first,
-                    y,
+                    coord: y,
                     constant,
                     site,
                 });
@@ -149,14 +220,6 @@ impl PlotMesh {
                 self.owners[y * width + x] = stack[pos].site;
             }
         }
-        let owners = &self.owners;
-        self.borders.prepare(rect, |p| {
-            let i = index(area, p);
-            let left = owners[i];
-            let other = (p.x + 1 < rect.right() && owners[i + 1] != left)
-                || (p.y + 1 < rect.bottom() && owners[i + width] != left);
-            other.then_some(0)
-        });
     }
 
     /// Number of distinct, visible cell centers.

@@ -158,3 +158,25 @@ fn coincident_and_collinear_samples_are_selectable_and_do_not_leave_stale_edges(
     );
     assert_eq!(mesh.nearest(Position::new(22, 17)), None);
 }
+
+#[test]
+fn one_pass_and_two_pass_regions_choose_identical_ids() {
+    for (w, h) in [(400, 120), (73, 24), (50, 1), (1, 50), (92, 75)] {
+        let plot = view(w, h);
+        let mut mesh = PlotMesh::default();
+        for seed in 1..=12 {
+            mesh.prepare(
+                plot,
+                observations(usize::from(w) * seed / 6 + 1, seed as u64, w, h),
+            );
+            mesh.sparse_owners(plot.rect);
+            let sparse = mesh.owners.clone();
+            mesh.owners.fill(NONE);
+            mesh.dense_owners(plot);
+            assert!(
+                mesh.owners == sparse,
+                "different owners for {w}x{h}, sequence {seed}"
+            );
+        }
+    }
+}
