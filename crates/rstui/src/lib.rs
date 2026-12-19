@@ -72,14 +72,15 @@ pub mod prelude {
     pub use crate::data::HttpClient;
     #[cfg(feature = "data")]
     pub use crate::data::{
-        AppDir, CachePolicy, Change, CheckpointFailure, Collection, ConnectionState, Contact,
-        ContactTicket, DataError, DeliveryReply, DeliveryRequest, Derived, DiscardPermit, Document,
-        DocumentRevision, DurableOutbox, EditJournal, EnqueueError, Feed, FeedState, Fetch,
-        GroupTotals, JoinByKey, JsonFile, JsonLines, Location, Outbox, Page, PageChange,
-        PageLoader, PageReply, PageShift, PageTarget, Pages, Persisted, PrefetchQueue, Projection,
-        QueryGraph, QueryGraphError, QueryObserver, QueryStep, Reachability, Reply, ResourceCache,
-        Retry, RouteStack, SaveReply, SaveStatus, SecondaryIndex, SourceChange, Store,
-        Subscription, SyncFailure, SyncOutcome, SyncQueue, SyncReply, SyncWork, Totals, WriteBatch,
+        AppDir, Batcher, CachePolicy, Change, CheckpointFailure, Collection, ConnectionState,
+        Contact, ContactTicket, DataError, Debounce, DeliveryReply, DeliveryRequest, Derived,
+        DiscardPermit, Document, DocumentRevision, DurableOutbox, EditJournal, EnqueueError, Feed,
+        FeedState, Fetch, GroupTotals, JoinByKey, JsonFile, JsonLines, Location, Outbox, Pace,
+        PacedJob, Pacer, PacerStats, Page, PageChange, PageLoader, PageReply, PageShift,
+        PageTarget, Pages, Persisted, PrefetchQueue, Projection, QueryGraph, QueryGraphError,
+        QueryObserver, QueryStep, RateLimit, Reachability, Reply, ResourceCache, Retry, RetryState,
+        RouteStack, SaveReply, SaveStatus, SecondaryIndex, SourceChange, Store, Subscription,
+        SyncFailure, SyncOutcome, SyncQueue, SyncReply, SyncWork, Totals, WorkTicket, WriteBatch,
     };
     #[cfg(feature = "sqlite")]
     pub use crate::data::{HistoryCursor, HistoryEntry, SqliteStore};
@@ -109,7 +110,7 @@ pub mod prelude {
         VirtualList, VirtualMasonry, VirtualTable, WeekView, Wrap, fuzzy_rank,
     };
     #[cfg(feature = "data")]
-    pub use crate::{ReadingSession, TableSettings, sync_status};
+    pub use crate::{ReadingSession, TableSettings, render_work_status, sync_status};
     #[cfg(all(feature = "data", feature = "keymap"))]
     pub use crate::{ShortcutSettings, ShortcutSettingsError};
 }
@@ -172,4 +173,40 @@ pub fn phase<V, E>(state: &data::Resource<'_, V, E>) -> widgets::ResourcePhase {
         (_, _, _, true, true) => Stale,
         _ => Ready,
     }
+}
+
+/// Paint [`data::Pacer`] counters using borrowed [`widgets::StatusBar`] segments.
+/// Tight widths prioritize live backlog and any rejected inputs. No keys,
+/// payloads or error messages are formatted.
+#[cfg(feature = "data")]
+pub fn render_work_status(
+    area: core::Rect,
+    buf: &mut core::Buffer,
+    stats: data::PacerStats,
+    style: core::Style,
+) {
+    use core::{Span, format_inline};
+    let live = format_inline!("{} pending  {} running", stats.pending, stats.running);
+    let counts = format_inline!(
+        "{} throttled  {} replaced  {} retries",
+        stats.throttled,
+        stats.coalesced,
+        stats.retries
+    );
+    let dropped = format_inline!("{} rejected", stats.rejected);
+    let width = usize::from(area.width);
+    let show_counts = width >= live.len() + counts.len() + dropped.len() + 6;
+    let show_rejected = stats.rejected != 0 || width >= live.len() + dropped.len() + 2;
+    let events = if show_counts { counts.as_str() } else { "" };
+    let rejected = if show_rejected { dropped.as_str() } else { "" };
+    widgets::StatusBar::render_spans(
+        area,
+        buf,
+        style,
+        [
+            &[Span::raw(live.as_str())],
+            &[Span::raw(events)],
+            &[Span::raw(rejected)],
+        ],
+    );
 }

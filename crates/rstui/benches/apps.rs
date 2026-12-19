@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         live_checks();
         return Ok(());
     }
+    pace_checks();
     struct Actions(usize);
     impl App for Actions {
         type Message = bool;
@@ -567,4 +568,47 @@ fn sync_checks(path: &std::path::Path) -> Result<(), DataError> {
         },
     );
     Ok(())
+}
+
+fn pace_checks() {
+    use std::{
+        num::NonZeroUsize,
+        time::{Duration, Instant},
+    };
+    const KEYS: usize = 10_000;
+    let mut jobs = Pacer::new(
+        NonZeroUsize::new(KEYS).unwrap(),
+        Pace::Debounce(Duration::from_millis(10)),
+    );
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 400, 120));
+    let mut now = Instant::now();
+    // Keys are distinct in every cycle. Replacing values must update
+    // existing timers, then recycling slots must not grow the index.
+    let mut batch = |i: usize| {
+        for pass in 0..10 {
+            for k in 0..KEYS {
+                jobs.push(KEYS * i + k, pass, now).unwrap();
+            }
+            now += Duration::from_millis(1);
+            assert!(jobs.poll(now).is_none());
+            render_work_status(buffer.area(), &mut buffer, jobs.stats(), Style::new());
+        }
+        now += Duration::from_millis(10);
+        for k in 0..KEYS {
+            let job = jobs.poll(now).unwrap();
+            assert_eq!((*job.key(), *job.value()), (KEYS * i + k, 9));
+            assert!(jobs.finish(job.ticket()));
+        }
+        assert!(jobs.is_idle());
+    };
+    batch(0);
+    measure(
+        "One million keyed submissions and 100,000 completions",
+        &mut || {
+            for i in 1..=10 {
+                batch(i);
+            }
+        },
+    );
+    assert_eq!(jobs.stats().coalesced, 990_000);
 }

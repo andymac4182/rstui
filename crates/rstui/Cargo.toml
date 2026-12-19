@@ -81,3 +81,7 @@ required-features = ["data"]
 [[example]]
 name = "sync"
 required-features = ["data"]
+
+[[example]]
+name = "pacer"
+required-features = ["data"]

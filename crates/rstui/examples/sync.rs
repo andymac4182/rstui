@@ -89,11 +89,10 @@ impl Board {
         })
     }
 
-    fn schedule(&mut self) -> Cmd<Msg> {
+    fn schedule(&mut self, now: Instant) -> Cmd<Msg> {
         if self.closing && self.edits.can_close() {
             return Cmd::quit();
         }
-        let now = Instant::now();
         if let Some(work) = self.edits.poll(now) {
             let peer = self.receiver.clone();
             let conflict =
@@ -150,6 +149,7 @@ impl App for Board {
     }
 
     fn update(&mut self, msg: Msg) -> Cmd<Msg> {
+        let mut now = Instant::now();
         use KeyCode::Char;
         match msg {
             Msg::Key(Char('q')) => {
@@ -200,7 +200,7 @@ impl App for Board {
                 }
                 _ => {}
             },
-            Msg::Reply(reply) => match self.edits.apply(reply, Instant::now()) {
+            Msg::Reply(reply) => match self.edits.apply(reply, now) {
                 Ok(SyncOutcome::Accepted(total)) => {
                     self.accepted = total;
                     self.notice = "Peer accepted vote";
@@ -214,11 +214,14 @@ impl App for Board {
                 _ => {}
             },
             Msg::Wake(deadline) if self.timer == Some(deadline) => {
+                // The deterministic harness completes timer effects inline.
+                // Treat the requested deadline as reached in either driver.
+                now = now.max(deadline);
                 self.timer = None;
             }
             _ => return Cmd::none(),
         }
-        self.schedule()
+        self.schedule(now)
     }
 
     fn view(&self, frame: &mut Frame<'_>) {
@@ -320,4 +323,23 @@ fn offline_restart_conflict_replay_and_discard() {
         attempts: 2,
     };
     assert_eq!(receive(&app.app().receiver, &previous), Ok(2));
+}
+
+#[test]
+fn inline_timer_retries_exhaust_without_busy_looping() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = Harness::new(Board::open(dir.path()).unwrap(), 80, 15);
+    app.handle(KeyEvent::char('1').into());
+    // A one-byte document limit prevents persisting the first received vote.
+    let target = dir.path().join("blocked");
+    let mut model = Board::open(dir.path()).unwrap();
+    model.receiver = Document::json(JsonFile::new(&target, 1).with_limit(1));
+    let mut app = Harness::new(model, 80, 15);
+    app.handle(KeyEvent::char('o').into());
+    assert_eq!(
+        app.app().edits.queue().pending().next().unwrap().attempts,
+        3
+    );
+    assert!(app.app().edits.deadline().is_none());
+    assert!(app.app().edits.can_close());
 }

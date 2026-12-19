@@ -1174,6 +1174,40 @@ can still grow without bound. Use a [prefetch queue](#limit-work-during-fast-scr
 for speculative reads and a bounded feed for high-rate producers. A long-running job or retry delay occupies a worker. Keep queued
 jobs independent, and settle important writes before returning `Cmd::quit()`.
 
+### Limit work as input changes
+
+Run `cargo run -p rstui --example pacer` to search three directories of
+10,000 entries each. Type into a column, Tab to another, then Enter to
+flush just that search. F2 pauses or resumes new work. The example uses
+two workers, recycles a result vector per column and stops ticking when
+nothing is due. The [source](../crates/rstui/examples/pacer.rs) also shows
+how to render queue counters with `render_work_status`.
+
+Use a [`Pacer`](../crates/rstui-data/src/pacer.rs) for replaceable effects.
+Give each independent operation a stable key, a fixed capacity and a
+concurrency limit. Pick `Pace::Debounce` with `max_wait` for typing,
+`Pace::Throttle` for leading and trailing previews, or `Pace::Immediate`
+to collapse updates behind an active worker. An optional shared
+`RateLimit` caps starts across keys, including retries. The scheduler
+retains at most one worker, one pending input and one deadline per key.
+
+1. Call `push` with the latest input and a monotonic timestamp. At
+   capacity, new keys return both arguments to the caller. Cooling and
+   running keys count toward capacity.
+2. Drain `poll(now)` in the reducer. Return `job.command(...)` effects,
+   then set the next wakeup from `deadline(now)`. Recheck after each
+   transition. A deadline of `None` needs no timer.
+3. Return every worker's ticket even after cancellation. Only apply a
+   result if `finish(ticket)` succeeds. For a transient failure, return
+   the job through `retry(job, now)` instead. Superseded work cannot
+   replace fresher data or schedule another retry.
+
+The queue reserves memory once. Compact keys and inline inputs keep
+steady-state scheduling allocation-free. Creating worker commands, owning
+large payloads or cloning heap-backed keys can still allocate. Use
+`Batcher`, a bounded `Feed` or a durable outbox for events where every
+value matters. Frame pacing independently limits drawing frequency.
+
 ## Verify the app
 
 ```sh

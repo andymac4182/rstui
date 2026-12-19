@@ -66,6 +66,16 @@ impl RateLimit {
             issued: VecDeque::with_capacity(count.get()),
         }
     }
+    /// Time before a new start would be accepted, without consuming a slot.
+    #[must_use]
+    pub fn remaining(&self, now: Instant) -> Duration {
+        if self.issued.len() < self.count {
+            Duration::ZERO
+        } else {
+            self.window
+                .saturating_sub(now.saturating_duration_since(self.issued[0]))
+        }
+    }
     /// Consume a slot or return the delay until another becomes available.
     pub fn acquire(&mut self, now: Instant) -> Result<(), Duration> {
         while self
@@ -118,13 +128,24 @@ impl<T> Batcher<T> {
         self.queue.push_back(value);
         Ok(())
     }
+    /// Time until a partial batch should flush. A full batch is ready
+    /// immediately. An empty batch has no deadline.
+    #[must_use]
+    pub fn remaining(&self, now: Instant) -> Option<Duration> {
+        let start = self.since?;
+        if self.len() == self.capacity {
+            Some(Duration::ZERO)
+        } else {
+            Some(
+                self.interval
+                    .saturating_sub(now.saturating_duration_since(start)),
+            )
+        }
+    }
     /// Whether to process the batch on this tick.
     #[must_use]
     pub fn ready(&self, now: Instant) -> bool {
-        self.len() == self.capacity
-            || self
-                .since
-                .is_some_and(|t| now.saturating_duration_since(t) >= self.interval)
+        self.remaining(now).is_some_and(|d| d.is_zero())
     }
     /// Items queued.
     #[must_use]
