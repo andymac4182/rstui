@@ -10,6 +10,13 @@ which installs a synchronous render cache and the pooled full-screen
 driver. This entry point is distinct from the low-level, inline
 `rstui_runtime::run(app, backend, events)`.
 
+## Record terminal output without a TTY
+
+For an in-memory ANSI recording use
+`CrosstermBackend::new(Vec::new()).with_fixed_size(Size::new(400, 120))`.
+The runtime can query the size on a headless runner. Leave the size unset
+for a live terminal so resize events use its current dimensions.
+
 ## The `App` contract
 
 ```rust

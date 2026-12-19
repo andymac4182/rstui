@@ -108,6 +108,7 @@ pub struct CrosstermBackend<W: Write> {
     frame: Vec<u8>,
     scroll_regions: bool,
     column_margins: bool,
+    fixed_size: Option<Size>,
 }
 
 impl<W: Write> CrosstermBackend<W> {
@@ -123,7 +124,17 @@ impl<W: Write> CrosstermBackend<W> {
             frame: Vec::new(),
             scroll_regions: false,
             column_margins: false,
+            fixed_size: None,
         }
+    }
+
+    /// Use an explicit viewport for recording or testing the full runtime
+    /// against a memory writer without a TTY. Live backends omit this option
+    /// so [`Backend::size`] tracks terminal resizes.
+    #[must_use]
+    pub const fn with_fixed_size(mut self, size: Size) -> Self {
+        self.fixed_size = Some(size);
+        self
     }
 
     /// Enable single-row vertical moves and compact same-row cursor moves
@@ -412,6 +423,9 @@ impl<W: Write> Backend for CrosstermBackend<W> {
     }
 
     fn size(&self) -> io::Result<Size> {
+        if let Some(size) = self.fixed_size {
+            return Ok(size);
+        }
         // Like `cursor_position`, this asks the terminal device, not the
         // writer — the other L4c (PTY) surface.
         let (width, height) = crossterm::terminal::size()?;

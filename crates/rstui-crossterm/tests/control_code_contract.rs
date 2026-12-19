@@ -18,7 +18,7 @@ use std::io::Write;
 use std::rc::Rc;
 
 use rstui_core::style::ColorLevel;
-use rstui_core::{Backend, Cell, Color, Event, Modifier, Position, Style, TestEventSource};
+use rstui_core::{Backend, Cell, Color, Event, Modifier, Position, Size, Style, TestEventSource};
 use rstui_crossterm::CrosstermBackend;
 use rstui_runtime::{App, Cmd, Frame, run};
 
@@ -216,6 +216,7 @@ impl App for TruecolorApp {
         Cmd::none()
     }
     fn view(&self, frame: &mut Frame<'_>) {
+        assert_eq!((frame.area().width, frame.area().height), (400, 120));
         frame.buffer_mut().set_str(
             Position::new(0, 0),
             "RGB",
@@ -231,7 +232,9 @@ fn production_run_loop_emits_a_synchronized_degraded_stream() {
     // The presented bytes must be synchronized-wrapped AND carry no 24-bit
     // SGR — proving both ADR-0013 fixes survive the whole pipeline.
     let sink = Shared::default();
-    let backend = CrosstermBackend::new(sink.clone()).with_color_level(ColorLevel::Ansi256);
+    let backend = CrosstermBackend::new(sink.clone())
+        .with_fixed_size(Size::new(400, 120))
+        .with_color_level(ColorLevel::Ansi256);
     let mut events: TestEventSource = TestEventSource::with_events(Vec::<Event>::new());
 
     run(TruecolorApp, backend, &mut events).expect("run completes on end-of-input");
