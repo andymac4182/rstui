@@ -413,6 +413,16 @@ pub struct Structurizr<'a> {
 }
 
 impl<'a> Structurizr<'a> {
+    /// Prepare a fixed layout, including any block in the given size.
+    /// Draw its [view](crate::PreparedDiagram::view) repeatedly or pan
+    /// across smaller viewports. Preparation can allocate.
+    #[must_use]
+    pub fn prepare(&self, size: rstui_core::Size) -> crate::PreparedDiagram<'a> {
+        crate::PreparedDiagram::record(size, self.block.clone(), self.style, |inner, buf| {
+            self.paint(inner, buf)
+        })
+    }
+
     /// A Structurizr view of `source` with the default theme, no block, the
     /// default view selected.
     pub fn new(source: impl Into<Cow<'a, str>>) -> Self {
@@ -512,7 +522,7 @@ impl Widget for Structurizr<'_> {
             (self.style, self.theme, self.view),
             inner,
             buf,
-            |buf| self.paint(inner, buf),
+            |local, buf| self.paint(local, buf),
         );
     }
 }

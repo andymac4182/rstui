@@ -462,3 +462,32 @@ data-binding resolves, a render-only glyph proves the right pane is a
 live projection not a source echo, and editing the buffer re-projects to
 the engine's placeholder) and gated by the real-binary
 `vhs/e2e/agent-ui.{tape,expect}` (`cargo xtask record e2e --check`).
+
+## Pan a prepared diagram
+
+A `Diagram` can be prepared at a fixed size like `Mermaid`, `Structurizr`
+or `JsonCanvas`. Keep the [prepared layer](widgets/rich-rendering.md#diagramview)
+while its source, layout and theme stay the same. For a larger virtual
+drawing, render a smaller viewport and update the offset in response to
+arrow keys or scrolling. Rebuild to fit a resized window instead.
+
+```rust
+use rstui_ai::diagram::Diagram;
+use rstui_core::{Buffer, Rect, Size, Widget};
+
+let source = Diagram::new("graph LR\nA[Client] --> B[Server]\nclick B \"details\"");
+let layer = source.prepare(Size::new(320, 80));
+let area = Rect::new(8, 4, 64, 12);
+let mut buf = Buffer::empty(area);
+let view = layer.view();
+if let Some(offset) = view.reveal_link(0, area) {
+    view.offset(offset).render(area, &mut buf);
+}
+```
+
+For a mouse click call `view.link_at(position, area)` on the same
+offset view used for rendering. The result is an index into
+`layer.links()`. Mermaid uses the flowchart's click targets. JSON Canvas
+uses link node IDs as labels and URLs as destinations. Overlapping nodes
+can leave several visible rectangles for one link. The application
+decides whether and how to follow any destination.

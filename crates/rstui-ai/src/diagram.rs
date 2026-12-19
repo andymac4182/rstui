@@ -160,6 +160,28 @@ impl<'a> Diagram<'a> {
         self
     }
 
+    /// Resolve the language, parse the body and prepare one fixed layout.
+    /// Use [view](rstui_widgets::PreparedDiagram::view) for repeated drawing,
+    /// panning and link hit tests without a shared render cache.
+    #[must_use]
+    pub fn prepare(&self, size: rstui_core::Size) -> rstui_widgets::PreparedDiagram<'_> {
+        let (body, lang) = self.resolved();
+        macro_rules! prepare {
+            ($widget:expr) => {{
+                let mut widget = $widget.style(self.style);
+                if let Some(b) = &self.block {
+                    widget = widget.block(b.clone());
+                }
+                widget.prepare(size)
+            }};
+        }
+        match lang {
+            DiagramLanguage::Mermaid => prepare!(Mermaid::new(body)),
+            DiagramLanguage::Structurizr => prepare!(Structurizr::new(body)),
+            DiagramLanguage::JsonCanvas => prepare!(JsonCanvas::new(body)),
+        }
+    }
+
     /// The detected (or forced) DSL.
     #[must_use]
     pub fn language(&self) -> DiagramLanguage {

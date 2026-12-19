@@ -655,6 +655,41 @@ pub struct Mermaid<'a> {
 }
 
 impl<'a> Mermaid<'a> {
+    /// Prepare a fixed layout, including any block in the given size.
+    /// Draw its [view](crate::PreparedDiagram::view) repeatedly or pan
+    /// across smaller viewports. Preparation can allocate.
+    #[must_use]
+    pub fn prepare(&self, size: rstui_core::Size) -> crate::PreparedDiagram<'a> {
+        if let Some(graph) = self.flowchart() {
+            let layout = lay_out(&graph);
+            let mut result = crate::PreparedDiagram::record(
+                size,
+                self.block.clone(),
+                self.style,
+                |inner, buf| layout.blit_into(inner, buf, self.style, &self.theme),
+            );
+            result.links = graph_links(&graph);
+            result.regions = graph_regions(&graph, &layout, Rect::from_size(result.content_size()));
+            return result;
+        }
+        crate::PreparedDiagram::record(size, self.block.clone(), self.style, |inner, buf| {
+            self.paint(inner, buf)
+        })
+    }
+
+    fn flowchart(&self) -> Option<Cow<'_, MermaidGraph>> {
+        if let Some(graph) = self.graph {
+            return Some(Cow::Borrowed(graph));
+        }
+        if !matches!(
+            diagram_kind(&self.source),
+            DiagramKind::Flowchart | DiagramKind::Unknown(_)
+        ) {
+            return None;
+        }
+        parse_graph(&self.source).ok().map(Cow::Owned)
+    }
+
     /// A Mermaid view of `source` with the default theme, no block.
     pub fn new(source: impl Into<Cow<'a, str>>) -> Self {
         Self {
@@ -732,23 +767,11 @@ impl<'a> Mermaid<'a> {
     /// [`LinkActivation`](crate::link::LinkActivation) via
     /// [`Link::activate`](crate::Link::activate). The link `label` is the
     /// node's display label so a host can show what was clicked.
-    /// Width-independent, so it can be called once per frame.
+    /// For repeated lookups use [Self::prepare] and borrow its link slice.
     #[must_use]
     pub fn links(&self) -> Vec<Link<'static>> {
-        let Ok(graph) = parse_graph(self.source.as_ref()) else {
-            return Vec::new();
-        };
-        graph
-            .clicks
-            .iter()
-            .map(|(id, href)| {
-                let label = graph
-                    .index_of(id)
-                    .map(|i| graph.nodes[i].label.clone())
-                    .unwrap_or_else(|| id.clone());
-                Link::new(label, href.clone())
-            })
-            .collect()
+        self.flowchart()
+            .map_or_else(Vec::new, |graph| graph_links(&graph))
     }
 
     /// The screen rectangles every clickable node's box occupies when this
@@ -769,45 +792,13 @@ impl<'a> Mermaid<'a> {
         if inner.is_empty() {
             return Vec::new();
         }
-        let Ok(graph) = parse_graph(self.source.as_ref()) else {
+        let Some(graph) = self.flowchart() else {
             return Vec::new();
         };
         if graph.clicks.is_empty() {
             return Vec::new();
         }
-        let layout = lay_out(&graph);
-        let off_x = ((inner.width as i32 - layout.canvas.w) / 2).max(0);
-        let off_y = ((inner.height as i32 - layout.canvas.h) / 2).max(0);
-        let mut out = Vec::new();
-        for (index, (id, _)) in graph.clicks.iter().enumerate() {
-            let Some(ni) = graph.index_of(id) else {
-                continue;
-            };
-            let Some(b) = layout.boxes.get(&ni) else {
-                continue;
-            };
-            // The box in screen space, then clipped to the visible inner area.
-            let bx0 = inner.x as i32 + off_x + b.x;
-            let by0 = inner.y as i32 + off_y + b.y;
-            let bx1 = bx0 + b.w;
-            let by1 = by0 + b.h;
-            let cx0 = bx0.max(inner.x as i32);
-            let cy0 = by0.max(inner.y as i32);
-            let cx1 = bx1.min(inner.right() as i32);
-            let cy1 = by1.min(inner.bottom() as i32);
-            if cx1 > cx0 && cy1 > cy0 {
-                out.push(LinkRegion {
-                    index,
-                    rect: Rect::new(
-                        cx0 as u16,
-                        cy0 as u16,
-                        (cx1 - cx0) as u16,
-                        (cy1 - cy0) as u16,
-                    ),
-                });
-            }
-        }
-        out
+        graph_regions(&graph, &lay_out(&graph), inner)
     }
 
     /// The registry index of the clickable node whose box covers `position`
@@ -844,6 +835,55 @@ impl<'a> Mermaid<'a> {
     }
 }
 
+fn graph_links(graph: &MermaidGraph) -> Vec<Link<'static>> {
+    graph
+        .clicks
+        .iter()
+        .map(|(id, href)| {
+            let label = graph
+                .index_of(id)
+                .map(|i| graph.nodes[i].label.clone())
+                .unwrap_or_else(|| id.clone());
+            Link::new(label, href.clone())
+        })
+        .collect()
+}
+
+fn graph_regions(graph: &MermaidGraph, layout: &Layout, inner: Rect) -> Vec<LinkRegion> {
+    let off_x = ((inner.width as i32 - layout.canvas.w) / 2).max(0);
+    let off_y = ((inner.height as i32 - layout.canvas.h) / 2).max(0);
+    let mut out = Vec::new();
+    for (index, (id, _)) in graph.clicks.iter().enumerate() {
+        let Some(ni) = graph.index_of(id) else {
+            continue;
+        };
+        let Some(b) = layout.boxes.get(&ni) else {
+            continue;
+        };
+        // The box in screen space, then clipped to the visible inner area.
+        let bx0 = inner.x as i32 + off_x + b.x;
+        let by0 = inner.y as i32 + off_y + b.y;
+        let bx1 = bx0 + b.w;
+        let by1 = by0 + b.h;
+        let cx0 = bx0.max(inner.x as i32);
+        let cy0 = by0.max(inner.y as i32);
+        let cx1 = bx1.min(inner.right() as i32);
+        let cy1 = by1.min(inner.bottom() as i32);
+        if cx1 > cx0 && cy1 > cy0 {
+            out.push(LinkRegion {
+                index,
+                rect: Rect::new(
+                    cx0 as u16,
+                    cy0 as u16,
+                    (cx1 - cx0) as u16,
+                    (cy1 - cy0) as u16,
+                ),
+            });
+        }
+    }
+    out
+}
+
 impl Widget for Mermaid<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
@@ -866,7 +906,7 @@ impl Widget for Mermaid<'_> {
             (self.style, self.theme),
             inner,
             buf,
-            |buf| self.paint(inner, buf),
+            |local, buf| self.paint(local, buf),
         );
     }
 }

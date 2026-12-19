@@ -394,6 +394,7 @@ pub mod description_list;
 /// renderers. Crate-internal, not part of the public API.
 mod diagram;
 pub mod diagram_cache;
+pub mod diagram_view;
 pub mod divider;
 pub mod drawer;
 pub mod event;
@@ -505,6 +506,7 @@ pub use data_table::{
 };
 pub use description_list::{DescriptionList, DescriptionRow};
 pub use diagram_cache::DiagramCache;
+pub use diagram_view::{DiagramView, PreparedDiagram};
 pub use divider::{Divider, DividerOrientation};
 pub use extmark::Extmark;
 pub use form::{Form, FormField};

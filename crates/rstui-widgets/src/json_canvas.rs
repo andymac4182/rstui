@@ -71,6 +71,7 @@ use std::borrow::Cow;
 use crate::block::Block;
 use crate::diagram::{BoxStyle, Surface};
 use crate::mermaid::css_color;
+mod links;
 use rstui_core::{Buffer, Color, Rect, Style, Widget};
 
 // ---------------------------------------------------------------------------
@@ -608,6 +609,20 @@ pub struct JsonCanvas<'a> {
 }
 
 impl<'a> JsonCanvas<'a> {
+    /// Prepare a fixed layout, including any block in the given size.
+    /// Draw its [view](crate::PreparedDiagram::view) repeatedly or pan
+    /// across smaller viewports. Preparation can allocate.
+    #[must_use]
+    pub fn prepare(&self, size: rstui_core::Size) -> crate::PreparedDiagram<'a> {
+        let mut links = links::Targets::default();
+        let mut result =
+            crate::PreparedDiagram::record(size, self.block.clone(), self.style, |inner, buf| {
+                self.paint(inner, buf, Some(&mut links))
+            });
+        links.finish(&mut result);
+        result
+    }
+
     /// A JSON Canvas view of `source`, default theme, no block.
     #[must_use]
     pub fn new(source: impl Into<Cow<'a, str>>) -> Self {
@@ -698,13 +713,18 @@ impl Widget for JsonCanvas<'_> {
             (self.style, self.theme),
             inner,
             buf,
-            |buf| self.paint(inner, buf),
+            |local, buf| self.paint(local, buf, None),
         );
     }
 }
 
 impl JsonCanvas<'_> {
-    fn paint(&self, inner: Rect, buf: &mut dyn crate::raster_cache::Target) {
+    fn paint(
+        &self,
+        inner: Rect,
+        buf: &mut dyn crate::raster_cache::Target,
+        targets: Option<&mut links::Targets>,
+    ) {
         // Parse-free fast path: a caller-held pre-parsed canvas lays out
         // directly (the R3-3 seam), byte-identical to the parse path.
         // Otherwise scan the JSON as before.
@@ -716,7 +736,13 @@ impl JsonCanvas<'_> {
                 &owned
             }
         };
-        let surface = lay_out(canvas, inner.width as i32, inner.height as i32, &self.theme);
+        let surface = lay_out(
+            canvas,
+            inner.width as i32,
+            inner.height as i32,
+            &self.theme,
+            targets,
+        );
         surface.blit(inner, buf, self.style);
     }
 }
@@ -750,7 +776,13 @@ impl Placed {
 /// Builds the surface: scale the canvas bounding box to fit `w`×`h`, place
 /// every node, draw groups (behind) then nodes (front) per z-order, then
 /// the edges between scaled side-anchors.
-fn lay_out(canvas: &Canvas, w: i32, h: i32, theme: &JsonCanvasTheme) -> Surface {
+fn lay_out(
+    canvas: &Canvas,
+    w: i32,
+    h: i32,
+    theme: &JsonCanvasTheme,
+    mut targets: Option<&mut links::Targets>,
+) -> Surface {
     if canvas.nodes.is_empty() || w < 2 || h < 2 {
         let msg = "[json-canvas: no placed nodes]";
         let mut s = Surface::new((msg.len() as i32).min(w.max(2)), 1);
@@ -758,11 +790,22 @@ fn lay_out(canvas: &Canvas, w: i32, h: i32, theme: &JsonCanvasTheme) -> Surface 
         return s;
     }
 
-    // Canvas-pixel bounding box over every node.
-    let min_x = canvas.nodes.iter().map(|n| n.x).min().unwrap();
-    let min_y = canvas.nodes.iter().map(|n| n.y).min().unwrap();
-    let max_x = canvas.nodes.iter().map(|n| n.x + n.width).max().unwrap();
-    let max_y = canvas.nodes.iter().map(|n| n.y + n.height).max().unwrap();
+    // Widen before adding extents or subtracting a negative origin.
+    // Two valid JSON coordinates can span more than i64::MAX pixels.
+    let min_x = canvas.nodes.iter().map(|n| i128::from(n.x)).min().unwrap();
+    let min_y = canvas.nodes.iter().map(|n| i128::from(n.y)).min().unwrap();
+    let max_x = canvas
+        .nodes
+        .iter()
+        .map(|n| i128::from(n.x) + i128::from(n.width))
+        .max()
+        .unwrap();
+    let max_y = canvas
+        .nodes
+        .iter()
+        .map(|n| i128::from(n.y) + i128::from(n.height))
+        .max()
+        .unwrap();
     let span_x = (max_x - min_x).max(1) as f64;
     let span_y = (max_y - min_y).max(1) as f64;
 
@@ -775,8 +818,8 @@ fn lay_out(canvas: &Canvas, w: i32, h: i32, theme: &JsonCanvasTheme) -> Surface 
     let sy = (surf_h - 1) as f64 / span_y;
 
     let map = |nx: i64, ny: i64, nw: i64, nh: i64| -> Placed {
-        let px = ((nx - min_x) as f64 * sx).round() as i32;
-        let py = ((ny - min_y) as f64 * sy).round() as i32;
+        let px = ((i128::from(nx) - min_x) as f64 * sx).round() as i32;
+        let py = ((i128::from(ny) - min_y) as f64 * sy).round() as i32;
         let pw = ((nw as f64 * sx).round() as i32).max(3).min(surf_w);
         let ph = ((nh as f64 * sy).round() as i32).max(3).min(surf_h);
         Placed {
@@ -804,6 +847,9 @@ fn lay_out(canvas: &Canvas, w: i32, h: i32, theme: &JsonCanvasTheme) -> Surface 
     for n in &canvas.nodes {
         let p = map(n.x, n.y, n.width, n.height);
         draw_node(&mut s, &p, n, theme);
+        if let Some(targets) = targets.as_deref_mut() {
+            targets.place(n, &p, w as usize, h as usize);
+        }
     }
 
     // 3. Arrowheads last, *on top* of the node borders, so a head landing

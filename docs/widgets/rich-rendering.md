@@ -282,3 +282,26 @@ frame.render_widget(view, area);
 ```
 
 **Demo** `cargo run -p rstui-widgets --example example_tabs_demo`
+
+---
+
+## DiagramView
+
+![DiagramView demo](media/diagram_view_demo.gif)
+
+Pan a fixed diagram under a stationary frame. The view preserves the background under transparent cells and clips hit targets to the viewport. [Pan a prepared diagram](../agent-ui.md#pan-a-prepared-diagram) shows a linked view.
+
+- **Companion types** `PreparedDiagram`, `mermaid::LinkRegion`, `Link`, `Position`.
+- **State model** Call `prepare(size)` on `Mermaid`, `JsonCanvas`, `Structurizr` or the AI `Diagram` when the source, layout size or theme changes. Keep an offset and selected link in the reducer. `window` gives the visible content rectangle, and `reveal_link` suggests an offset that brings the link into view. `link_at` indexes `PreparedDiagram::links`.
+
+```rust
+Mermaid::new(source).prepare(size)
+JsonCanvas::from_parsed(&canvas).prepare(size)
+Structurizr::new(source).prepare(size)
+layer.view().offset((left, top)).highlight_link(index, style)
+view.window(area)  view.max_offset(area)
+view.reveal_link(index, area)  view.link_regions(area)
+view.link_at(position, area)
+```
+
+**Demo** `cargo run -p rstui-widgets --example diagram_view_demo`
