@@ -74,6 +74,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     );
     assert_eq!(queries.stats().hits, 10_000);
+    let mut refresh = ResourceCache::<usize, usize, ()>::new(CachePolicy::default());
+    let mut load = |value: usize| {
+        let request = refresh.request(0, now, Fetch::Refresh).unwrap().unwrap();
+        assert!(!request.cancellation().cancelled());
+        assert!(refresh.apply(request.finish(Ok(value)), now));
+        let save = refresh.optimistic(0, value + 1, now).unwrap();
+        assert!(refresh.apply(save.finish(Err(())), now));
+        assert_eq!(refresh.read(&0, now).value, Some(&value));
+    };
+    load(0);
+    measure("10,000 refreshes and optimistic rollbacks", &mut || {
+        for value in 1..=10_000 {
+            load(value);
+        }
+    });
+
     let mut prefetch = PrefetchQueue::new(128, 4);
     let mut hot = ResourceCache::<usize, usize>::new(CachePolicy::default());
     for key in 0..128 {

@@ -326,3 +326,32 @@ fn prefetch_keeps_the_next_key_when_every_cache_slot_is_busy() {
     assert_eq!(job.key(), &8);
     assert!(c.apply(job.finish(Ok("eight")), now));
 }
+
+#[test]
+fn retired_cancellation_handles_cannot_be_reactivated_by_refresh_or_rollback() {
+    let now = Instant::now();
+    let mut c = cache(1);
+    let first = c.request(1, now, Refresh).unwrap().unwrap();
+    let retained = first.cancellation().clone();
+    assert!(c.apply(first.finish(Ok("cached")), now));
+    assert!(retained.cancelled());
+    let write = c.optimistic(1, "tentative", now).unwrap();
+    assert!(retained.cancelled());
+    assert!(!write.cancellation().cancelled());
+    let old_write = write.cancellation().clone();
+    assert!(c.apply(write.finish(Err("rolled back")), now));
+    assert_eq!(c.read(&1, now).value, Some(&"cached"));
+    let stale = c.request(1, now, Refresh).unwrap().unwrap();
+    let fresh = c.request(1, now, Replace).unwrap().unwrap();
+    assert!(stale.cancellation().cancelled());
+    assert!(!c.apply(stale.finish(Ok("late")), now));
+    assert!(!fresh.cancellation().cancelled());
+    assert!(retained.cancelled() && old_write.cancelled());
+    assert!(c.apply(fresh.finish(Ok("new")), now));
+    for _ in 0..1_000 {
+        let job = c.request(1, now, Refresh).unwrap().unwrap();
+        assert!(!job.cancellation().cancelled());
+        assert!(c.apply(job.finish(Ok("new")), now));
+    }
+    assert!(retained.cancelled() && old_write.cancelled());
+}

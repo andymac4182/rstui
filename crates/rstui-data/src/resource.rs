@@ -252,6 +252,7 @@ struct Entry<V, E> {
     value: Option<V>,
     error: Option<E>,
     pending: Option<Pending<V>>,
+    retired: Option<Cancellation>,
     updated: Option<Instant>,
     used: Instant,
 }
@@ -262,9 +263,22 @@ impl<V, E> Entry<V, E> {
             value: None,
             error: None,
             pending: None,
+            retired: None,
             updated: None,
             used: now,
         }
+    }
+    // A completed reply is consumed, so no second reply exists. Reuse its
+    // storage only with exclusive ownership. A copied worker handle may
+    // outlive a job and must never observe a reset cancellation signal.
+    fn next_token(&mut self) -> Cancellation {
+        if let Some(mut token) = self.retired.take() {
+            if let Some(signal) = Arc::get_mut(&mut token.0) {
+                *signal.stopped.get_mut().unwrap_or_else(|e| e.into_inner()) = false;
+                return token;
+            }
+        }
+        Cancellation(Arc::default())
     }
     fn stale(&self, now: Instant, ttl: Duration) -> bool {
         self.updated
@@ -469,7 +483,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
             self.stats.hits += 1;
             return Ok(None);
         }
-        let token = Cancellation(Arc::default());
+        let token = entry.next_token();
         entry.error = None;
         entry.pending = Some(Pending {
             token: token.clone(),
@@ -511,7 +525,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
         if entry.saving() {
             return Err(Busy);
         }
-        let token = Cancellation(Arc::default());
+        let token = entry.next_token();
         entry.error = None;
         entry.pending = Some(Pending {
             token: token.clone(),
@@ -553,6 +567,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
                 entry.cancel();
             }
         }
+        entry.retired = Some(job.token);
         true
     }
 

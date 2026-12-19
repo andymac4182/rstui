@@ -428,6 +428,15 @@ optional ETag, or `Unchanged` on a validated 304. Scope each tag to the
 same request and account as the cached value. Supply a custom blocking
 client through `from_client` for additional transport settings.
 
+An entry reuses its last completed request's cancellation storage when
+the cache has exclusive ownership. A retained cancellation handle stays
+cancelled forever. An overlapping request gets its own storage. In
+`cargo bench -p rstui --bench apps`, 10,000 local refreshes paired with
+10,000 optimistic writes and rollbacks dropped from 60,000 Rust allocations
+and 3,200,000 bytes at `0d21386` to zero on the M1 Pro after priming the
+entry. This measures cache bookkeeping with integer keys and values.
+Owned strings, background closures, I/O and decoding have separate costs.
+
 ### Follow a resource while its screen is active
 
 Keep a [`QueryObserver`](../crates/rstui-data/src/observer.rs) alongside
