@@ -259,14 +259,16 @@ impl ScatterPlot<'_> {
         } = self;
 
         // The block (if any) frames the content and reserves the inner area.
-        let inner = match &block {
+        let mut inner = match &block {
             Some(b) => b.inner(area),
             None => area,
         };
         if let Some(b) = block {
             b.render(area, buf);
         }
-        if inner.is_empty() {
+        inner.width = inner.right() - inner.x;
+        inner.height = inner.bottom() - inner.y;
+        if inner.intersection(buf.area()).is_empty() {
             return;
         }
 
@@ -309,7 +311,6 @@ impl ScatterPlot<'_> {
                 .x_bounds(xb)
                 .y_bounds(yb)
                 .marker(Marker::Braille)
-                .background(style)
                 .paint(|ctx| {
                     for s in series.clone() {
                         // Each series is its own layer so colours never blend.
@@ -333,8 +334,10 @@ impl ScatterPlot<'_> {
                     Canvas::default()
                         .x_bounds(xb)
                         .y_bounds(yb)
+                        // Only half blocks use an ink mask. Preserve the
+                        // selected marker for dot and block series.
+                        .single_ink(color)
                         .marker(s.marker)
-                        .background(Style::default())
                         .paint(|ctx| {
                             ctx.draw(&Points { coords: pts, color });
                         })
@@ -351,9 +354,11 @@ impl ScatterPlot<'_> {
         }
         // The X axis: a `─` rule along axis_row, right of the Y axis.
         if has_x_row {
-            for x in axis_x..inner.right() {
-                buf.set_cell(Position::new(x, axis_row), '─', style);
-            }
+            buf.paint_region(
+                Rect::new(axis_x, axis_row, inner.right() - axis_x, 1),
+                '─',
+                style,
+            );
         }
         // The origin corner where the two axes meet.
         if has_gutter && has_x_row {

@@ -30,16 +30,11 @@
 //! are deliberately deferred additive follow-ups, not smuggled into this slice.
 
 use crate::widget_data::Items;
-use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
+use rstui_core::{Buffer, Line, Rect, Style, Widget};
 
 use crate::block::Block;
 
-/// The eight bottom-aligned block elements for **vertical** bars, `1/8` … `8/8`.
-const VERTICAL_EIGHTHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-
-/// The eight left-aligned block elements for **horizontal** bars, `1/8` … `8/8`
-/// (the same ramp [`Gauge`](crate::Gauge) fills its bar with).
-const HORIZONTAL_EIGHTHS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+use crate::bar_fill;
 
 /// Which way a [`BarChart`]'s bars grow.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -230,23 +225,6 @@ fn eighths(value: u64, ceiling: u64, span: u16) -> u64 {
     ((clamped * total + u128::from(ceiling) / 2) / u128::from(ceiling)) as u64
 }
 
-/// Stamps `line` left-to-right from `x0` on row `y`, clipped at `right`, with
-/// `base` beneath the line→span cascade.
-fn stamp_line(buf: &mut Buffer, line: &Line, base: Style, x0: u16, y: u16, right: u16) {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    'line: for span in &line.spans {
-        let style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                break 'line;
-            }
-            buf.set_cell(Position::new(x, y), ch, style);
-            x = x.saturating_add(1);
-        }
-    }
-}
-
 impl Widget for BarChart<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
@@ -265,14 +243,16 @@ impl Widget for BarChart<'_> {
         } = self;
 
         // The block (if any) frames the content and reserves the inner area.
-        let inner = match &block {
+        let mut inner = match &block {
             Some(b) => b.inner(area),
             None => area,
         };
         if let Some(b) = block {
             b.render(area, buf);
         }
-        if inner.is_empty() {
+        inner.width = inner.right() - inner.x;
+        inner.height = inner.bottom() - inner.y;
+        if inner.intersection(buf.area()).is_empty() {
             return;
         }
 
@@ -310,28 +290,20 @@ impl Widget for BarChart<'_> {
                     let rem = (total_e % 8) as u16;
                     let group_right = x0.saturating_add(bar_w).min(right);
 
-                    for x in x0..group_right {
-                        // Full blocks from the baseline up.
-                        for r in 0..full {
-                            let y = inner.top().saturating_add(bar_rows - 1 - r);
-                            buf.set_cell(Position::new(x, y), '█', bar_glyph);
-                        }
-                        // One fractional boundary cell above the full run.
-                        if rem > 0 && full < bar_rows {
-                            let y = inner.top().saturating_add(bar_rows - 1 - full);
-                            buf.set_cell(
-                                Position::new(x, y),
-                                VERTICAL_EIGHTHS[(rem - 1) as usize],
-                                bar_glyph,
-                            );
-                        }
-                    }
+                    bar_fill::vertical(
+                        buf,
+                        Rect::new(x0, inner.top(), group_right - x0, bar_rows),
+                        0,
+                        full,
+                        rem,
+                        bar_glyph,
+                    );
 
                     // Label centred under the bar group, clipped to it.
                     if label_row {
-                        let lw = (bar.label.width() as u16).min(bar_w);
+                        let lw = bar.label.width().min(usize::from(bar_w)) as u16;
                         let lx = x0.saturating_add((bar_w - lw) / 2);
-                        stamp_line(
+                        bar_fill::label(
                             buf,
                             &bar.label,
                             style.patch(label_style),
@@ -346,12 +318,16 @@ impl Widget for BarChart<'_> {
             BarChartDirection::Horizontal => {
                 // A left label column, at most half the width, sized to the
                 // longest label; bars fill the rest.
-                let longest = bars.iter().map(|b| b.label.width()).max().unwrap_or(0) as u16;
+                let longest = bars
+                    .iter()
+                    .map(|b| b.label.width())
+                    .max()
+                    .unwrap_or(0)
+                    .min(usize::from(u16::MAX)) as u16;
                 let label_w = longest.min(inner.width / 2);
                 let bar_x0 = inner.left().saturating_add(label_w);
                 let bar_cols = inner.width.saturating_sub(label_w);
                 let bottom = inner.bottom();
-                let bar_right = inner.right();
 
                 let mut y0 = inner.top();
                 for bar in &bars {
@@ -363,29 +339,18 @@ impl Widget for BarChart<'_> {
                     let rem = (total_e % 8) as u16;
                     let group_bottom = y0.saturating_add(bar_w).min(bottom);
 
-                    for y in y0..group_bottom {
-                        for c in 0..full {
-                            let x = bar_x0.saturating_add(c);
-                            if x >= bar_right {
-                                break;
-                            }
-                            buf.set_cell(Position::new(x, y), '█', bar_glyph);
-                        }
-                        if rem > 0 && full < bar_cols {
-                            let x = bar_x0.saturating_add(full);
-                            if x < bar_right {
-                                buf.set_cell(
-                                    Position::new(x, y),
-                                    HORIZONTAL_EIGHTHS[(rem - 1) as usize],
-                                    bar_glyph,
-                                );
-                            }
-                        }
-                    }
+                    bar_fill::horizontal(
+                        buf,
+                        Rect::new(bar_x0, y0, bar_cols, group_bottom - y0),
+                        0,
+                        full,
+                        rem,
+                        bar_glyph,
+                    );
 
                     // Label in the left column on the group's first row.
                     if label_w > 0 {
-                        stamp_line(
+                        bar_fill::label(
                             buf,
                             &bar.label,
                             style.patch(label_style),
@@ -404,6 +369,7 @@ impl Widget for BarChart<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstui_core::Position;
     use rstui_core::{Color, Modifier, Span};
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the

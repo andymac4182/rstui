@@ -44,13 +44,7 @@ use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
 
-/// The eight bottom-aligned block elements for a **horizontal** violin's
-/// vertical thickness edge, `1/8` … `8/8`.
-const VERTICAL_EIGHTHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-
-/// The eight left-aligned block elements for a **vertical** violin's
-/// horizontal thickness edge, `1/8` … `8/8` (the [`Gauge`](crate::Gauge) ramp).
-const HORIZONTAL_EIGHTHS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+use crate::bar_fill::{self, HORIZONTAL_EIGHTHS, VERTICAL_EIGHTHS};
 
 /// One distribution's density profile, plus an optional median and a label.
 ///
@@ -261,20 +255,76 @@ fn sample(density: &[f64], t: f64) -> f64 {
     density[idx.min(n - 1)].max(0.0)
 }
 
-/// Stamps `line` left-to-right from `x0` on row `y`, clipped at `right`, with
-/// `base` beneath the line→span cascade.
-fn stamp_line(buf: &mut Buffer, line: &Line, base: Style, x0: u16, y: u16, right: u16) {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    'line: for span in &line.spans {
-        let style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                break 'line;
-            }
-            buf.set_cell(Position::new(x, y), ch, style);
-            x = x.saturating_add(1);
+/// Sample visible columns once. Paint each strip by row so the buffer
+/// clips and marks a single run even for a very thick body.
+fn horizontal_body(
+    buf: &mut Buffer,
+    band: Rect,
+    density: &[f64],
+    peak: f64,
+    budget: u32,
+    style: Style,
+) {
+    let clip = band.intersection(buf.area());
+    if clip.is_empty() {
+        return;
+    }
+    let center = band.y + band.height / 2;
+    const STRIP: usize = 256;
+    const GROUP: usize = 16;
+    let mut heights = [0_u32; STRIP];
+    let mut ranges = [(0u32, 0u32); STRIP / GROUP];
+    let mut start = clip.left();
+    while start < clip.right() {
+        let end = start.saturating_add(STRIP as u16).min(clip.right());
+        let strip = &mut heights[..usize::from(end - start)];
+        let mut tallest = 0u32;
+        for (x, e) in (start..end).zip(strip.iter_mut()) {
+            let t = f64::from(x - band.x) / f64::from((band.width - 1).max(1));
+            let frac = (sample(density, t).min(peak) / peak).clamp(0., 1.);
+            *e = (frac * f64::from(budget)).round() as u32;
+            tallest = tallest.max(*e);
         }
+        // Skip groups outside the envelope, and paint solid blocks without
+        // checking thickness at every cell. Only boundary groups vary.
+        for (values, range) in strip.chunks(GROUP).zip(ranges.iter_mut()) {
+            *range = values
+                .iter()
+                .fold((u32::MAX, 0), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        }
+        for y in clip.top()..clip.bottom() {
+            let distance = u32::from(y.abs_diff(center));
+            let threshold = distance.saturating_sub(1) * 8;
+            if tallest <= threshold {
+                continue;
+            }
+            let row = buf.row_slice_mut(y, start..end);
+            let solid = if distance == 0 { 1 } else { threshold + 8 };
+            for ((cells, values), &(lo, hi)) in row
+                .chunks_mut(GROUP)
+                .zip(strip.chunks(GROUP))
+                .zip(ranges.iter())
+            {
+                if hi <= threshold {
+                    continue;
+                }
+                if lo >= solid {
+                    rstui_core::Cell::paint_slice(cells, '█', style);
+                    continue;
+                }
+                for (cell, &e) in cells.iter_mut().zip(values) {
+                    if e > threshold {
+                        cell.symbol = if e >= solid {
+                            '█'
+                        } else {
+                            VERTICAL_EIGHTHS[(e - threshold - 1) as usize]
+                        };
+                        cell.apply_style(style);
+                    }
+                }
+            }
+        }
+        start = end;
     }
 }
 
@@ -294,14 +344,16 @@ impl Widget for ViolinChart<'_> {
             label_style,
         } = self;
 
-        let inner = match &block {
+        let mut inner = match &block {
             Some(b) => b.inner(area),
             None => area,
         };
         if let Some(b) = block {
             b.render(area, buf);
         }
-        if inner.is_empty() {
+        inner.width = inner.right() - inner.x;
+        inner.height = inner.bottom() - inner.y;
+        if inner.intersection(buf.area()).is_empty() {
             return;
         }
 
@@ -322,15 +374,19 @@ impl Widget for ViolinChart<'_> {
         let body_s = style.patch(violin_style);
         let median_s = style.patch(median_style);
         let label_s = style.patch(label_style);
-        let n = violins.len() as u16;
+        let n = violins.len().min(usize::from(u16::MAX)) as u16;
 
         match orientation {
             ViolinOrientation::Horizontal => {
-                let longest = violins.iter().map(|v| v.label.width()).max().unwrap_or(0) as u16;
+                let longest = violins
+                    .iter()
+                    .map(|v| v.label.width())
+                    .max()
+                    .unwrap_or(0)
+                    .min(usize::from(u16::MAX)) as u16;
                 let gutter_w = longest.min(inner.width / 2);
                 let plot_x0 = inner.left().saturating_add(gutter_w);
-                let plot_w = inner.width.saturating_sub(gutter_w);
-                let right = inner.right();
+                let plot_w = inner.right().saturating_sub(plot_x0);
                 let band_h = (inner.height / n).max(1);
 
                 for (i, v) in violins.iter().enumerate() {
@@ -339,7 +395,6 @@ impl Widget for ViolinChart<'_> {
                         break;
                     }
                     let band_bot = band_top.saturating_add(band_h).min(inner.bottom());
-                    let center = band_top + (band_bot - band_top) / 2;
                     // Half-thickness budget, in eighths of a cell.
                     let half_cells = (band_h / 2).max(1);
                     let max_e = u32::from(half_cells) * 8;
@@ -350,70 +405,36 @@ impl Widget for ViolinChart<'_> {
                         .fold(0.0_f64, |m, d| m.max(d.max(0.0)));
 
                     if gutter_w > 0 {
-                        stamp_line(
+                        bar_fill::label(
                             buf,
                             &v.label,
                             label_s,
                             inner.left(),
-                            center,
+                            band_top + (band_bot - band_top) / 2,
                             inner.left().saturating_add(gutter_w),
                         );
                     }
                     if plot_w == 0 || dmax <= 0.0 {
                         continue;
                     }
-                    for cx in 0..plot_w {
-                        let x = plot_x0.saturating_add(cx);
-                        if x >= right {
-                            break;
-                        }
-                        let t = if plot_w <= 1 {
-                            0.0
-                        } else {
-                            f64::from(cx) / f64::from(plot_w - 1)
-                        };
-                        let frac = (sample(&v.density, t.clamp(0.0, 1.0)).min(dmax) / dmax)
-                            .clamp(0.0, 1.0);
-                        let e = (frac * f64::from(max_e)).round() as u32;
-                        if e == 0 {
-                            continue;
-                        }
-                        let full = (e / 8) as u16;
-                        let rem = (e % 8) as u16;
-                        // The spine plus full cells either side of centre.
-                        buf.set_cell(Position::new(x, center), '█', body_s);
-                        for k in 1..=full {
-                            if center >= band_top + k {
-                                buf.set_cell(Position::new(x, center - k), '█', body_s);
-                            }
-                            if center + k < band_bot {
-                                buf.set_cell(Position::new(x, center + k), '█', body_s);
-                            }
-                        }
-                        if rem > 0 {
-                            let g = VERTICAL_EIGHTHS[(rem - 1) as usize];
-                            if center > band_top + full {
-                                buf.set_cell(Position::new(x, center - full - 1), g, body_s);
-                            }
-                            if center + full + 1 < band_bot {
-                                buf.set_cell(Position::new(x, center + full + 1), g, body_s);
-                            }
-                        }
-                    }
+                    let band = Rect::new(plot_x0, band_top, plot_w, band_bot - band_top);
+                    horizontal_body(buf, band, &v.density, dmax, max_e, body_s);
                     // The median tick across the band, drawn last.
                     if let Some(m) = v.median {
                         let x = plot_x0.saturating_add(place(m, min, max, plot_w));
-                        if x < right {
-                            for y in band_top..band_bot {
-                                buf.set_cell(Position::new(x, y), '┃', median_s);
-                            }
+                        if x < inner.right() {
+                            buf.paint_region(
+                                Rect::new(x, band_top, 1, band_bot - band_top),
+                                '┃',
+                                median_s,
+                            );
                         }
                     }
                 }
             }
             ViolinOrientation::Vertical => {
                 let label_row = inner.height > 1;
-                let plot_h = inner.height.saturating_sub(u16::from(label_row));
+                let plot_h = (inner.bottom() - inner.top()).saturating_sub(u16::from(label_row));
                 let label_y = inner.bottom().saturating_sub(1);
                 let right = inner.right();
                 let band_w = (inner.width / n).max(1);
@@ -449,35 +470,31 @@ impl Widget for ViolinChart<'_> {
                             }
                             let full = (e / 8) as u16;
                             let rem = (e % 8) as u16;
-                            buf.set_cell(Position::new(center, y), '█', body_s);
-                            for k in 1..=full {
-                                if center >= band_left + k {
-                                    buf.set_cell(Position::new(center - k, y), '█', body_s);
+                            let left = center.saturating_sub(full).max(band_left);
+                            let end = center.saturating_add(full + 1).min(band_right);
+                            buf.paint_region(Rect::new(left, y, end - left, 1), '█', body_s);
+                            if rem != 0 {
+                                let edge = HORIZONTAL_EIGHTHS[usize::from(rem - 1)];
+                                if left > band_left {
+                                    buf.set_cell(Position::new(left - 1, y), edge, body_s);
                                 }
-                                if center + k < band_right {
-                                    buf.set_cell(Position::new(center + k, y), '█', body_s);
-                                }
-                            }
-                            if rem > 0 {
-                                let g = HORIZONTAL_EIGHTHS[(rem - 1) as usize];
-                                if center > band_left + full {
-                                    buf.set_cell(Position::new(center - full - 1, y), g, body_s);
-                                }
-                                if center + full + 1 < band_right {
-                                    buf.set_cell(Position::new(center + full + 1, y), g, body_s);
+                                if end < band_right {
+                                    buf.set_cell(Position::new(end, y), edge, body_s);
                                 }
                             }
                         }
                         if let Some(m) = v.median {
                             let from_bottom = place(m, min, max, plot_h);
                             let y = inner.top() + plot_h.saturating_sub(1) - from_bottom;
-                            for x in band_left..band_right {
-                                buf.set_cell(Position::new(x, y), '━', median_s);
-                            }
+                            buf.paint_region(
+                                Rect::new(band_left, y, band_right - band_left, 1),
+                                '━',
+                                median_s,
+                            );
                         }
                     }
                     if label_row {
-                        stamp_line(buf, &v.label, label_s, band_left, label_y, right);
+                        bar_fill::label(buf, &v.label, label_s, band_left, label_y, band_right);
                     }
                 }
             }

@@ -463,6 +463,33 @@ Sankey connectors use two bits per visible cell. Their horizontal runs
 follow the same rounding rules as the pixel renderer. Tests compare
 the optimized paths with cell-by-cell drawing, including partial clips.
 
+### Bars, distributions and points
+
+```sh
+python3 scripts/bench-cpu.py --shapes --size 400x120 --runs 5 --csv target/shapes.csv
+```
+
+These measurements use the same conditions as the chart driver above,
+with a baseline built against `513c13d`. They include the cost of clearing
+all 48,000 cells. The scatter case mixes Braille and half-block markers.
+
+| Chart | Before | After | Fewer instructions |
+|---|---:|---:|---:|
+| Funnel | 1,439,917 | 193,117 | 86.6% |
+| Vertical bars | 2,340,635 | 217,378 | 90.7% |
+| Horizontal bars | 2,265,863 | 209,836 | 90.7% |
+| Vertical waterfall | 1,824,855 | 205,330 | 88.7% |
+| Horizontal waterfall | 1,896,224 | 200,429 | 89.4% |
+| Vertical violin | 1,405,700 | 295,335 | 79.0% |
+| Horizontal violin | 1,523,090 | 409,935 | 73.1% |
+| Scatter | 1,364,972 | 618,523 | 54.7% |
+
+Bars separate the solid interior from a fractional edge. The waterfall
+computes its cumulative range in one pass and draws the visible steps in
+a second pass without storing intermediate spans. Horizontal violins
+sample a strip of columns once, then skip empty runs and paint solid runs
+together. The tests compare cropped and complete output at screen edges.
+
 ### Filled plots and overlays
 
 ```sh

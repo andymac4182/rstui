@@ -206,17 +206,36 @@ Waterfall::from_slice(&[WaterfallStep])
 
 ![Funnel demo](media/funnel_demo.gif)
 
-A conversion funnel: vertically stacked, horizontally centred bands sized by
-each stage's value, with per-stage conversion percentages.
+Show the value at each step of a process, with an optional percentage
+relative to the first stage. The default layout stacks centered bands.
+Use `.horizontal()` to put stages side by side, with height encoding value.
+Use `.reversed()` to start at the bottom or right.
 
-- **Companion types:** `FunnelStage`
-- **State model:** pure projection of caller-owned stage values
-  (`FunnelStage::new(u64, label)`); percentages are derived from the first.
+The caller supplies a slice of `FunnelStage` values. Reversing the layout
+preserves the source indices and denominator. The first value sets the
+scale, with a minimum denominator of one. Later values can display more
+than 100% while the band stays within the chart.
 
 ```rust
-Funnel::new(impl IntoIterator<Item = FunnelStage>)    // FunnelStage::new(u64, impl Into<Line>)
-.percent(bool) .block(Block) .style(Style) .bar_style(Style) .label_style(Style)
+Funnel::new(impl IntoIterator<Item = FunnelStage>)
 Funnel::from_slice(&[FunnelStage])
+.horizontal() .reversed() .percent(bool)
+.block(Block) .style(Style) .bar_style(Style) .label_style(Style)
+.stage_area(Rect, usize) -> Option<Rect>
+.hit_test(Rect, Position) -> Option<usize>
+```
+
+The selection target includes a stage's label and margins, so users can
+also select a zero-value stage. Borders are outside all targets. Leading
+stages get any extra rows or columns. If the area has fewer cells along
+the layout axis than there are stages, only the leading stages appear.
+
+```rust
+let funnel = Funnel::from_slice(&stages).horizontal().reversed();
+if let Some(index) = funnel.hit_test(area, mouse_position) {
+    selected = Some(index);
+}
+frame.render_widget(funnel, area);
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example funnel_demo`

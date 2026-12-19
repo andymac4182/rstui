@@ -1,10 +1,8 @@
-//! [`Funnel`] — a conversion funnel: vertically stacked, horizontally centred
-//! bands whose width shrinks stage by stage, the dashboard primitive for "how
-//! many made it through each step" (visitors → sign-ups → trials → paid, or
-//! leads → qualified → demo → closed-won). Each band's width is proportional
-//! to its value against the **top** stage, and each row carries the stage
-//! label, its value, and (optionally) its conversion percentage of the first
-//! stage so a drop-off jumps out.
+//! [`Funnel`] shows the value at each stage of a process and its conversion
+//! rate relative to stage zero. For example, show visits, sign-ups, trials
+//! and subscriptions. By default the stages run from top to bottom and
+//! the width represents the value. Use [`Funnel::horizontal`] to place the
+//! stages side by side with their heights representing the values.
 //!
 //! # A pure projection, like every other widget
 //!
@@ -15,37 +13,23 @@
 //! `view(&self)` model exactly like [`List`](crate::List) and
 //! [`BarChart`](crate::BarChart).
 //!
-//! # Sub-cell precision, reusing the [`Gauge`](crate::Gauge) idea
+//! # Rounding and clipping
 //!
-//! A band's edge rarely lands on a whole cell, so — exactly like
-//! [`BarChart`](crate::BarChart) and [`Gauge`](crate::Gauge) — the boundary
-//! cell is drawn with the *horizontal* eighth-block glyph (`▏…█`, the same
-//! ramp the gauge fills its bar with) nearest the true fraction, not rounded
-//! to a whole cell. Each glyph is one Unicode scalar, so it maps 1:1 onto a
-//! [`Cell`](rstui_core::Buffer) with no grapheme machinery — the same
-//! reasoning the gauge ramp and [`Block`] borders use. The ramp fills a cell
-//! from the left, so each band is centred to a whole-cell left margin with its
-//! one fractional boundary cell on the right edge (the
-//! [`BarChart`](crate::BarChart) leading-edge precedent).
-//!
-//! # Total, never a panic
-//!
-//! Per the [`Gauge`](crate::Gauge) rule a pure projection is *total*: an empty
-//! area, no stages, an all-zero series (no division by zero — every band
-//! degenerates to width zero), a single stage, and an area too narrow/short
-//! for the bands or text are all safe clips/no-ops — never a panic. An
-//! optional framing [`Block`] follows the container-widget convention; a
-//! reversed/horizontal funnel is a deliberately deferred additive follow-up,
-//! not smuggled into this slice.
+//! Bands are centered to a whole cell with a fractional edge, rounded
+//! to the nearest eighth. The first stage sets the scale with a minimum
+//! denominator of one. A stage can exceed 100% but its band cannot extend
+//! outside the chart. Lower indices take priority when space is limited.
+//! [`Funnel::reversed`] changes the direction. [`Funnel::hit_test`] follows
+//! the same layout including [`Block`] borders and empty stages.
 
 use crate::widget_data::Items;
 use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
 
-/// The eight left-aligned block elements, `1/8` … `8/8` wide (the same ramp
-/// [`Gauge`](crate::Gauge) fills its bar with).
-const HORIZONTAL_EIGHTHS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+use crate::bar_fill;
+#[cfg(test)]
+use crate::bar_fill::HORIZONTAL_EIGHTHS;
 
 /// One stage of a [`Funnel`]: a label [`Line`] and its `u64` value.
 ///
@@ -72,7 +56,7 @@ impl<'a> FunnelStage<'a> {
 /// A conversion funnel: vertically stacked, horizontally centred bands with
 /// sub-cell precision and an optional framing [`Block`].
 ///
-/// Stages are drawn top to bottom, one row each (the rows are split evenly
+/// By default, stages are drawn top to bottom, one row each (the rows are split evenly
 /// when there is height to spare). Each band's width is its value scaled
 /// against the **first** stage's value (the widest band, full content width);
 /// a band is centred with one fractional eighth-block boundary cell on its
@@ -105,6 +89,8 @@ impl<'a> FunnelStage<'a> {
 pub struct Funnel<'a> {
     stages: Items<'a, FunnelStage<'a>>,
     percent: bool,
+    reversed: bool,
+    horizontal: bool,
     block: Option<Block<'a>>,
     style: Style,
     bar_style: Style,
@@ -116,6 +102,8 @@ impl Default for Funnel<'_> {
         Self {
             stages: Items::default(),
             percent: true,
+            horizontal: false,
+            reversed: false,
             block: None,
             style: Style::default(),
             bar_style: Style::default(),
@@ -232,126 +220,185 @@ fn stamp_overlay(buf: &mut Buffer, text: &str, style: Style, x0: u16, y: u16, ri
     }
 }
 
+/// A stage occupies one band. Leading stages receive any extra cells. Clip
+/// counts before dividing so arbitrary source lengths fit a terminal axis.
+#[derive(Clone, Copy)]
+struct Bands {
+    inner: Rect,
+    horizontal: bool,
+    reversed: bool,
+    count: usize,
+}
+
+impl Bands {
+    fn extent(self) -> usize {
+        usize::from(if self.horizontal {
+            self.inner.width
+        } else {
+            self.inner.height
+        })
+    }
+    fn sizes(self) -> (usize, usize) {
+        (self.extent() / self.count, self.extent() % self.count)
+    }
+    fn index(self, point: Position) -> Option<usize> {
+        if self.count == 0 || !self.inner.contains(point) {
+            return None;
+        }
+        let mut cell = usize::from(if self.horizontal {
+            point.x - self.inner.x
+        } else {
+            point.y - self.inner.y
+        });
+        if self.reversed {
+            cell = self.extent() - 1 - cell;
+        }
+        let (small, extra) = self.sizes();
+        let split = extra * (small + 1);
+        Some(if cell < split {
+            cell / (small + 1)
+        } else {
+            extra + (cell - split) / small
+        })
+    }
+    fn band(self, index: usize) -> Option<Rect> {
+        if index >= self.count {
+            return None;
+        }
+        let (small, extra) = self.sizes();
+        let len = small + usize::from(index < extra);
+        let start = small * index + index.min(extra);
+        let offset = if self.reversed {
+            self.extent() - start - len
+        } else {
+            start
+        } as u16;
+        let mut area = self.inner;
+        if self.horizontal {
+            area.x += offset;
+            area.width = len as u16;
+        } else {
+            area.y += offset;
+            area.height = len as u16;
+        }
+        Some(area)
+    }
+}
+
+impl Funnel<'_> {
+    fn bands(&self, area: Rect) -> Bands {
+        let mut inner = self.block.as_ref().map_or(area, |b| b.inner(area));
+        inner.width = inner.right() - inner.x;
+        inner.height = inner.bottom() - inner.y;
+        let mut bands = Bands {
+            inner,
+            horizontal: self.horizontal,
+            reversed: self.reversed,
+            count: 0,
+        };
+        if !inner.is_empty() {
+            bands.count = self.stages.len().min(bands.extent());
+        }
+        bands
+    }
+
+    /// Place stage zero at the left. Stages occupy adjacent columns,
+    /// with heights scaled to the first value. Text remains horizontal.
+    #[must_use]
+    pub fn horizontal(mut self) -> Self {
+        self.horizontal = true;
+        self
+    }
+
+    /// Start at the bottom, or the right for a horizontal funnel.
+    /// Stage zero remains the reference for percentages and band sizes.
+    #[must_use]
+    pub fn reversed(mut self) -> Self {
+        self.reversed = true;
+        self
+    }
+
+    /// Rectangle of a visible stage including label and empty margins.
+    /// Earlier stages take priority if space runs out.
+    #[must_use]
+    pub fn stage_area(&self, area: Rect, index: usize) -> Option<Rect> {
+        self.bands(area).band(index)
+    }
+
+    /// Return the source index at a position in the inner plot. Each
+    /// stage owns its whole band, including margins and zero values.
+    #[must_use]
+    pub fn hit_test(&self, area: Rect, point: Position) -> Option<usize> {
+        self.bands(area).index(point)
+    }
+}
+
 impl Widget for Funnel<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
-        let Funnel {
-            stages,
-            percent,
-            block,
-            style,
-            bar_style,
-            label_style,
-        } = self;
-
-        // The block (if any) frames the content and reserves the inner area.
-        let inner = match &block {
-            Some(b) => b.inner(area),
-            None => area,
-        };
-        if let Some(b) = block {
+        let bands = self.bands(area);
+        if let Some(b) = self.block {
             b.render(area, buf);
         }
-        if inner.is_empty() {
+        let visible = bands.inner.intersection(buf.area());
+        if visible.is_empty() {
             return;
         }
-
-        // Base fills the content area so a background covers the whole pane.
-        buf.set_style(inner, style);
-        if stages.is_empty() {
+        buf.set_style(visible, self.style);
+        if bands.count == 0 {
             return;
         }
-
-        // The first stage is the reference (the widest band). Floored at 1 so
-        // an all-zero funnel divides safely and degenerates to zero-width
-        // bands (no panic — the Gauge totality rule).
-        let top = stages.first().map_or(1, |s| s.value).max(1);
-        let bar_glyph = style.patch(bar_style);
-        let text_base = style.patch(label_style);
-
-        // Rows are split as evenly as possible across the available height so
-        // a tall area spreads the bands out instead of clumping at the top.
-        let n = stages.len() as u16;
-        let total_h = inner.height;
-        let base_h = total_h / n;
-        let extra = (total_h % n) as usize;
-        let left = inner.left();
-        let width = inner.width;
-        let mut y = inner.top();
-        let bottom = inner.bottom();
-
-        for (i, stage) in stages.iter().enumerate() {
-            if y >= bottom {
-                break;
-            }
-            // The first `extra` rows get one spare cell each so the bands
-            // stack with no blank seams.
-            let row_h = base_h + u16::from(i < extra);
-            if row_h == 0 {
-                continue;
-            }
-            let group_bottom = y.saturating_add(row_h).min(bottom);
-            // The text overlays the group's middle row so a 1-tall group
-            // still reads.
-            let band_y = y + row_h / 2;
-
-            let e = eighths(stage.value, top, width);
+        let a = bands.index(Position::new(visible.x, visible.y)).unwrap();
+        let b = bands
+            .index(Position::new(visible.right() - 1, visible.bottom() - 1))
+            .unwrap();
+        let top = self.stages[0].value.max(1);
+        let fill = self.style.patch(self.bar_style);
+        let text = self.style.patch(self.label_style);
+        for i in a.min(b)..=a.max(b) {
+            let band = bands.band(i).unwrap();
+            let stage = &self.stages[i];
+            let span = if bands.horizontal {
+                band.height
+            } else {
+                band.width
+            };
+            let e = eighths(stage.value, top, span);
             let full = (e / 8) as u16;
             let rem = (e % 8) as u16;
-            // Total cells the band touches (full run + a fractional cell).
-            let touched = full + u16::from(rem > 0 && full < width);
-            // Centre the band: the left margin is whole-cell (the ramp fills
-            // from the left, so the fractional cell is the band's right edge).
-            let margin = (width.saturating_sub(touched)) / 2;
-            let band_x0 = left.saturating_add(margin);
-            let band_right = left.saturating_add(width);
-
-            // The band fills every row of its group so consecutive stages
-            // stack into the funnel silhouette.
-            for by in y..group_bottom {
-                for c in 0..full {
-                    let x = band_x0.saturating_add(c);
-                    if x >= band_right {
-                        break;
-                    }
-                    buf.set_cell(Position::new(x, by), '█', bar_glyph);
-                }
-                if rem > 0 && full < width {
-                    let x = band_x0.saturating_add(full);
-                    if x < band_right {
-                        buf.set_cell(
-                            Position::new(x, by),
-                            HORIZONTAL_EIGHTHS[(rem - 1) as usize],
-                            bar_glyph,
-                        );
-                    }
-                }
+            let margin = (span - full - u16::from(rem != 0)) / 2;
+            if bands.horizontal {
+                bar_fill::vertical(buf, band, margin, margin + full, rem, fill);
+            } else {
+                bar_fill::horizontal(buf, band, margin, margin + full, rem, fill);
             }
 
-            // Overlay the label, then the value (and percentage) after it,
-            // centred over the band so the row reads even when the band is
-            // narrow. The text layers on top of the band glyphs; space cells
-            // are *not* stamped, so the band shows through the gaps instead
-            // of being blanked out (the [`Badge`](crate::Badge) "paint only
-            // your own glyphs" reasoning).
-            let pct = if percent {
-                rstui_core::format_inline!(" {}%", (stage.value.saturating_mul(100)) / top)
+            let y = band.y + band.height / 2;
+            if y < visible.y || y >= visible.bottom() {
+                continue;
+            }
+            let label_w = stage.label.width().min(usize::from(band.width)) as u16;
+            // Use a wide product even when the percentage exceeds 100%.
+            let pct = if self.percent {
+                rstui_core::format_inline!(" {}%", u128::from(stage.value) * 100 / u128::from(top))
             } else {
                 rstui_core::format_inline!("")
             };
             let value = rstui_core::format_inline!("{}{pct}", stage.value);
-            let label_w = stage.label.width() as u16;
-            // One separator column between a non-empty label and the value.
-            let gap = u16::from(label_w > 0);
-            let text_w = label_w + gap + value.chars().count() as u16;
-            let tx = left.saturating_add(width.saturating_sub(text_w.min(width)) / 2);
-            stamp_line(buf, &stage.label, text_base, tx, band_y, band_right);
-            let value_x = tx.saturating_add(label_w).saturating_add(gap);
-            stamp_overlay(buf, &value, text_base, value_x, band_y, band_right);
-
-            y = y.saturating_add(row_h);
+            let label_and_gap = label_w.saturating_add(u16::from(label_w > 0));
+            let width = label_and_gap.saturating_add(value.len() as u16);
+            let x = band.x + band.width.saturating_sub(width) / 2;
+            stamp_line(buf, &stage.label, text, x, y, band.right());
+            stamp_overlay(
+                buf,
+                &value,
+                text,
+                x.saturating_add(label_and_gap),
+                y,
+                band.right(),
+            );
         }
     }
 }
@@ -591,5 +638,100 @@ mod tests {
         let _ = lines(f, 1, 1);
         let f = Funnel::new([FunnelStage::new(4, "a")]).block(Block::bordered());
         let _ = lines(f, 1, 1);
+    }
+
+    #[test]
+    fn every_position_belongs_to_its_rendered_stage_in_both_directions() {
+        let data = [
+            FunnelStage::new(10, "A"),
+            FunnelStage::new(7, "B"),
+            FunnelStage::new(3, "C"),
+            FunnelStage::new(0, "D"),
+        ];
+        for horizontal in [false, true] {
+            for reverse in [false, true] {
+                for dimension in 0..20 {
+                    let area = if horizontal {
+                        Rect::new(7, 9, dimension, 14)
+                    } else {
+                        Rect::new(7, 9, 30, dimension)
+                    };
+                    let mut plot = Funnel::from_slice(&data)
+                        .block(Block::bordered())
+                        .percent(false);
+                    if horizontal {
+                        plot = plot.horizontal()
+                    }
+                    if reverse {
+                        plot = plot.reversed()
+                    }
+                    let mut buf = Buffer::empty(Rect::new(5, 8, 36, 25));
+                    plot.clone().render(area, &mut buf);
+                    let inner = Block::bordered().inner(area);
+                    let extent = if horizontal {
+                        inner.width
+                    } else {
+                        inner.height
+                    };
+                    let mut occupied = 0;
+                    for n in 0..=data.len() {
+                        let Some(band) = plot.stage_area(area, n) else {
+                            assert!(n >= data.len().min(usize::from(extent)) || inner.is_empty());
+                            continue;
+                        };
+                        occupied += band.area();
+                        let label = char::from(b'A' + n as u8);
+                        let y = band.y + band.height / 2;
+                        assert!(
+                            buf.row_slice(y, band.x..band.right())
+                                .iter()
+                                .any(|cell| cell.symbol == label)
+                        );
+                        for y in band.y..band.bottom() {
+                            for x in band.x..band.right() {
+                                assert_eq!(plot.hit_test(area, Position::new(x, y)), Some(n));
+                            }
+                        }
+                    }
+                    assert_eq!(occupied, inner.area());
+                    assert_eq!(plot.hit_test(area, Position::new(area.x, area.y)), None);
+                    if !inner.is_empty() {
+                        let start = if reverse {
+                            Position::new(inner.right() - 1, inner.bottom() - 1)
+                        } else {
+                            Position::new(inner.x, inner.y)
+                        };
+                        assert_eq!(plot.hit_test(area, start), Some(0));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn percentage_uses_the_full_integer_range_and_long_labels_stay_clipped() {
+        let data = [
+            FunnelStage::new(u64::MAX, "First"),
+            FunnelStage::new(u64::MAX / 2, "Second"),
+        ];
+        let rendered = lines(Funnel::from_slice(&data), 60, 2);
+        assert!(rendered.contains("100%"));
+        assert!(rendered.contains("49%"));
+        let label = "z".repeat(65_536);
+        assert_eq!(
+            lines(Funnel::new([FunnelStage::new(1, label)]), 5, 1),
+            "zzzzz\n"
+        );
+    }
+
+    #[test]
+    fn horizontal_stages_keep_a_fractional_top_edge() {
+        let data = [FunnelStage::new(8, ""), FunnelStage::new(3, "")];
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 4));
+        Funnel::from_slice(&data)
+            .horizontal()
+            .render(buf.area(), &mut buf);
+        assert_eq!(buf.get(Position::new(10, 1)).unwrap().symbol, '▄');
+        assert_eq!(buf.get(Position::new(10, 3)).unwrap().symbol, ' ');
     }
 }

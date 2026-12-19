@@ -275,9 +275,90 @@ fn run() {
         PlotLayer::new(PlotMark::Dots(&cloud), Style::new()),
         PlotLayer::new(PlotMark::Arrows(&vectors), Style::new()),
     ];
+    use rstui_widgets::{
+        Bar, BarChart, BarChartDirection, Funnel, FunnelStage, Violin, ViolinChart,
+        ViolinOrientation, Waterfall, WaterfallDirection, WaterfallStep,
+        canvas::Marker,
+        scatter_plot::{ScatterPlot, Series},
+    };
+    let bars = [
+        Bar::new(128, "Mon"),
+        Bar::new(97, "Tue"),
+        Bar::new(72, "Wed"),
+        Bar::new(54, "Thu"),
+        Bar::new(111, "Fri"),
+    ];
+    let steps = [
+        WaterfallStep::delta(4200, "Revenue"),
+        WaterfallStep::delta(-1475, "Costs"),
+        WaterfallStep::delta(890, "Other"),
+        WaterfallStep::total("Net"),
+    ];
+    let stages = [
+        FunnelStage::new(12_480, "Visitors"),
+        FunnelStage::new(5_230, "Sign-ups"),
+        FunnelStage::new(2_110, "Trials"),
+        FunnelStage::new(640, "Paid"),
+    ];
+    let distribution = |mean: f64| {
+        (0..64)
+            .map(|i| {
+                let x = (f64::from(i) - mean) / 10.;
+                (-x * x * 0.5).exp()
+            })
+            .collect::<Vec<f64>>()
+    };
+    let violins = [
+        Violin::new("api", distribution(22.)).median(22.),
+        Violin::new("db", distribution(38.)).median(38.),
+        Violin::new("web", distribution(15.)).median(15.),
+    ];
+    let points: Vec<_> = (0..128)
+        .map(|i| (f64::from(i), f64::from(i * 43 % 107)))
+        .collect();
+    let scatter = [
+        Series::new(&points[..96], Color::Green),
+        Series::new(&points[96..], Color::Magenta).marker(Marker::HalfBlock),
+    ];
     let mut draw = || {
         buf.reset();
         match mode.as_str() {
+            "bars" | "bars_h" => {
+                let (dir, axis) = if mode == "bars" {
+                    (BarChartDirection::Vertical, area.width)
+                } else {
+                    (BarChartDirection::Horizontal, area.height)
+                };
+                BarChart::from_slice(black_box(&bars))
+                    .direction(dir)
+                    .bar_width((axis / 5).saturating_sub(1).max(1))
+                    .bar_style(Style::new().fg(Color::Blue))
+                    .render(area, &mut buf);
+            }
+            "waterfall" | "waterfall_h" => Waterfall::from_slice(black_box(&steps))
+                .direction(if mode == "waterfall" {
+                    WaterfallDirection::Vertical
+                } else {
+                    WaterfallDirection::Horizontal
+                })
+                .rise_style(Style::new().fg(Color::Green))
+                .fall_style(Style::new().fg(Color::Red))
+                .total_style(Style::new().fg(Color::Blue))
+                .render(area, &mut buf),
+            "funnel" => Funnel::from_slice(black_box(&stages))
+                .bar_style(Style::new().fg(Color::Cyan))
+                .render(area, &mut buf),
+            "violin" | "violin_h" => ViolinChart::from_slice(black_box(&violins))
+                .orientation(if mode == "violin" {
+                    ViolinOrientation::Vertical
+                } else {
+                    ViolinOrientation::Horizontal
+                })
+                .violin_style(Style::new().fg(Color::Green))
+                .render(area, &mut buf),
+            "scatter" => ScatterPlot::from_slice(black_box(&scatter))
+                .style(Style::new().fg(Color::Gray))
+                .render(area, &mut buf),
             "agenda" => black_box(&agenda).view().offset(300).render(area, &mut buf),
             "radar" => RadarChart::new(black_box(&axes), black_box(&series))
                 .rings(4)

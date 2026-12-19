@@ -47,12 +47,7 @@ use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
 
-/// The eight bottom-aligned block elements for **vertical** bars, `1/8` … `8/8`.
-const VERTICAL_EIGHTHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-
-/// The eight left-aligned block elements for **horizontal** bars, `1/8` … `8/8`
-/// (the same ramp [`Gauge`](crate::Gauge) fills its bar with).
-const HORIZONTAL_EIGHTHS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+use crate::bar_fill;
 
 /// The thin connector glyph that joins one step's cumulative level to the next.
 const CONNECTOR: char = '·';
@@ -307,44 +302,26 @@ struct StepSpan {
     kind: WaterfallKind,
 }
 
-/// Walks `steps` into per-step start/end cumulative spans (a total spans
-/// `0..cumulative`), returned with the overall `(lo, hi)` cumulative range
-/// including the `0` baseline.
-fn walk(steps: &[WaterfallStep]) -> (crate::scratch::Scratch<StepSpan>, i64, i64) {
-    let mut cum: i64 = 0;
-    let mut lo: i64 = 0;
-    let mut hi: i64 = 0;
-    let mut spans = crate::scratch::Scratch::filled(
-        StepSpan {
-            start: 0,
-            end: 0,
-            kind: WaterfallKind::Delta,
-        },
-        0,
-    );
-    for step in steps {
-        let span = match step.kind {
+// Find the scale in one pass, then recompute just the visible spans.
+// The previous end is either the next start or zero for a total. Both
+// are already covered by including zero and every end in the range.
+fn walk<'a>(steps: &'a [WaterfallStep<'_>]) -> impl Iterator<Item = StepSpan> + 'a {
+    let mut cum = 0_i64;
+    steps.iter().map(move |step| {
+        let start = match step.kind {
             WaterfallKind::Delta => {
                 let start = cum;
-                let end = cum.saturating_add(step.delta);
-                cum = end;
-                StepSpan {
-                    start,
-                    end,
-                    kind: WaterfallKind::Delta,
-                }
+                cum = cum.saturating_add(step.delta);
+                start
             }
-            WaterfallKind::Total => StepSpan {
-                start: 0,
-                end: cum,
-                kind: WaterfallKind::Total,
-            },
+            WaterfallKind::Total => 0,
         };
-        lo = lo.min(span.start).min(span.end);
-        hi = hi.max(span.start).max(span.end);
-        spans.push(span);
-    }
-    (spans, lo, hi)
+        StepSpan {
+            start,
+            end: cum,
+            kind: step.kind,
+        }
+    })
 }
 
 /// The position, in eighths from the axis origin, of cumulative `value` on a
@@ -358,27 +335,10 @@ fn eighths(value: i64, lo: i64, hi: i64, cells: u16) -> u64 {
     ((offset * total + range / 2) / range) as u64
 }
 
-/// Stamps `line` left-to-right from `x0` on row `y`, clipped at `right`, with
-/// `base` beneath the line→span cascade.
-fn stamp_line(buf: &mut Buffer, line: &Line, base: Style, x0: u16, y: u16, right: u16) {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    'line: for span in &line.spans {
-        let style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                break 'line;
-            }
-            buf.set_cell(Position::new(x, y), ch, style);
-            x = x.saturating_add(1);
-        }
-    }
-}
-
 /// The per-step group size along the category axis: the axis split evenly
 /// across `count` steps after removing the inter-step `gap`s, floored at `1`.
 fn group_width(axis: u16, count: usize, gap: u16) -> u16 {
-    let count = count.max(1) as u16;
+    let count = count.clamp(1, usize::from(u16::MAX)) as u16;
     let gaps = gap.saturating_mul(count.saturating_sub(1));
     (axis.saturating_sub(gaps) / count).max(1)
 }
@@ -386,9 +346,9 @@ fn group_width(axis: u16, count: usize, gap: u16) -> u16 {
 /// Stamps a step's label centred under its `group_w`-wide column, clipped to
 /// the group.
 fn stamp_label(buf: &mut Buffer, step: &WaterfallStep, base: Style, x0: u16, y: u16, group_w: u16) {
-    let lw = (step.label.width() as u16).min(group_w);
+    let lw = step.label.width().min(usize::from(group_w)) as u16;
     let lx = x0.saturating_add((group_w - lw) / 2);
-    stamp_line(buf, &step.label, base, lx, y, x0.saturating_add(group_w));
+    bar_fill::label(buf, &step.label, base, lx, y, x0.saturating_add(group_w));
 }
 
 /// The bar style for a span: total/rise/fall over the base.
@@ -454,14 +414,16 @@ impl Widget for Waterfall<'_> {
         } = self;
 
         // The block (if any) frames the content and reserves the inner area.
-        let inner = match &block {
+        let mut inner = match &block {
             Some(b) => b.inner(area),
             None => area,
         };
         if let Some(b) = block {
             b.render(area, buf);
         }
-        if inner.is_empty() {
+        inner.width = inner.right() - inner.x;
+        inner.height = inner.bottom() - inner.y;
+        if inner.intersection(buf.area()).is_empty() {
             return;
         }
 
@@ -471,7 +433,9 @@ impl Widget for Waterfall<'_> {
             return;
         }
 
-        let (spans, lo, raw_hi) = walk(&steps);
+        let (lo, raw_hi) = walk(&steps).fold((0i64, 0i64), |(lo, hi), span| {
+            (lo.min(span.end), hi.max(span.end))
+        });
         // The caller's ceiling raises the visible top (clamping points above
         // it); the range is floored non-degenerate so the scale math is total.
         let hi = match max {
@@ -496,13 +460,12 @@ impl Widget for Waterfall<'_> {
 
                 let mut x0 = inner.left();
                 let mut prev_end_cell: Option<u16> = None;
-                for (i, step) in steps.iter().enumerate() {
+                for (step, span) in steps.iter().zip(walk(&steps)) {
                     if x0 >= right {
                         break;
                     }
-                    let span = &spans[i];
                     let group_right = x0.saturating_add(group_w).min(right);
-                    let glyph = bar_style_for(span, style, rise_style, fall_style, total_style);
+                    let glyph = bar_style_for(&span, style, rise_style, fall_style, total_style);
 
                     if bar_rows > 0 && !flat {
                         let a = eighths(span.start, lo, hi, bar_rows);
@@ -517,31 +480,22 @@ impl Widget for Waterfall<'_> {
                         if let Some(pe) = prev_end_cell {
                             if bar_gap > 0 && x0 > inner.left() {
                                 let r = pe.min(bar_rows - 1);
-                                let cy = top + bar_rows - 1 - r;
+                                let cy = top.saturating_add(bar_rows - 1 - r);
                                 buf.set_cell(Position::new(x0 - 1, cy), CONNECTOR, connector);
                             }
                         }
 
-                        for x in x0..group_right {
-                            // Full cells from the trailing edge up to (but not
-                            // including) the leading boundary cell.
-                            for r in trailing..lead_full.min(bar_rows) {
-                                let y = top + bar_rows - 1 - r;
-                                buf.set_cell(Position::new(x, y), '█', glyph);
-                            }
-                            // The single fractional leading boundary cell.
-                            if lead_rem > 0 && lead_full < bar_rows {
-                                let y = top + bar_rows - 1 - lead_full;
-                                buf.set_cell(
-                                    Position::new(x, y),
-                                    VERTICAL_EIGHTHS[(lead_rem - 1) as usize],
-                                    glyph,
-                                );
-                            }
-                        }
+                        bar_fill::vertical(
+                            buf,
+                            Rect::new(x0, top, group_right - x0, bar_rows),
+                            trailing,
+                            lead_full,
+                            lead_rem,
+                            glyph,
+                        );
                         // Where the walk continues from: this step's end
                         // cumulative level snapped to its whole cell.
-                        let end_e = eighths(span.end, lo, hi, bar_rows);
+                        let end_e = b;
                         prev_end_cell = Some(((end_e + 4) / 8).min(u64::from(bar_rows)) as u16);
                     }
 
@@ -552,7 +506,12 @@ impl Widget for Waterfall<'_> {
                 }
             }
             WaterfallDirection::Horizontal => {
-                let longest = steps.iter().map(|s| s.label.width()).max().unwrap_or(0) as u16;
+                let longest = steps
+                    .iter()
+                    .map(|s| s.label.width())
+                    .max()
+                    .unwrap_or(0)
+                    .min(usize::from(u16::MAX)) as u16;
                 let label_w = longest.min(inner.width / 2);
                 let bar_x0 = inner.left().saturating_add(label_w);
                 let bar_cols = inner.width.saturating_sub(label_w);
@@ -562,13 +521,12 @@ impl Widget for Waterfall<'_> {
 
                 let mut y0 = inner.top();
                 let mut prev_end_cell: Option<u16> = None;
-                for (i, step) in steps.iter().enumerate() {
+                for (step, span) in steps.iter().zip(walk(&steps)) {
                     if y0 >= bottom {
                         break;
                     }
-                    let span = &spans[i];
                     let group_bottom = y0.saturating_add(group_h).min(bottom);
-                    let glyph = bar_style_for(span, style, rise_style, fall_style, total_style);
+                    let glyph = bar_style_for(&span, style, rise_style, fall_style, total_style);
 
                     if bar_cols > 0 && !flat {
                         let a = eighths(span.start, lo, hi, bar_cols);
@@ -590,31 +548,20 @@ impl Widget for Waterfall<'_> {
                             }
                         }
 
-                        for y in y0..group_bottom {
-                            for c in trailing..lead_full.min(bar_cols) {
-                                let x = bar_x0.saturating_add(c);
-                                if x >= bar_right {
-                                    break;
-                                }
-                                buf.set_cell(Position::new(x, y), '█', glyph);
-                            }
-                            if lead_rem > 0 && lead_full < bar_cols {
-                                let x = bar_x0.saturating_add(lead_full);
-                                if x < bar_right {
-                                    buf.set_cell(
-                                        Position::new(x, y),
-                                        HORIZONTAL_EIGHTHS[(lead_rem - 1) as usize],
-                                        glyph,
-                                    );
-                                }
-                            }
-                        }
-                        let end_e = eighths(span.end, lo, hi, bar_cols);
+                        bar_fill::horizontal(
+                            buf,
+                            Rect::new(bar_x0, y0, bar_cols, group_bottom - y0),
+                            trailing,
+                            lead_full,
+                            lead_rem,
+                            glyph,
+                        );
+                        let end_e = b;
                         prev_end_cell = Some(((end_e + 4) / 8).min(u64::from(bar_cols)) as u16);
                     }
 
                     if label_w > 0 {
-                        stamp_line(
+                        bar_fill::label(
                             buf,
                             &step.label,
                             style.patch(label_style),

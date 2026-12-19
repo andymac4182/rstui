@@ -371,6 +371,7 @@ pub mod annotations;
 pub mod avatar;
 pub mod badge;
 pub mod bar_chart;
+mod bar_fill;
 pub mod block;
 pub mod box_plot;
 pub mod breadcrumb;
