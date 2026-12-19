@@ -29,7 +29,8 @@ scroll — `Input`'s multi-line sibling.
 
 ```rust
 Editor::new(area: &TextArea)
-.scroll(impl Into<Position>) .focused(bool)
+.scroll((visual_row, column)) .focused(bool)
+.opaque() // start the content area from blank cells before styling
 .placeholder(impl Into<Cow<str>>) .cursor_style(Style) .extmarks(&[Extmark])
 ```
 

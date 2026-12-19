@@ -301,6 +301,53 @@ comparing the same workload on `537100c` and the optimized code.
 | Word wrap, ANSI sink | 7,772,425 | 3,062,753 | 60.6% |
 | Log jump, ANSI sink | 8,122,874 | 2,118,770 | 73.9% |
 
+### Long rows, editing and syntax highlighting
+
+```sh
+python3 scripts/bench-cpu.py --strips --size 400x120 --runs 5
+python3 scripts/bench-cpu.py --source --size 400x120 --runs 5
+```
+
+These numbers are median instructions per frame on an M1 Pro, measured
+over five processes with 1,000 draws each. The first four workloads use
+`chart_cpu`, including buffer reset. The comparison runs the same harness
+against `96169da` and the updated widgets. Each strip fills a screen
+of rows. A stat card uses four rows, including a trend and a sparkline.
+The agenda starts 300 rows into 512 events with long names and locations.
+
+| Workload | Before | After | Reduction |
+|---|---:|---:|---:|
+| Sparkline | 3,608,677 | 1,167,200 | 67.7% |
+| Stat panels | 1,064,959 | 431,032 | 59.5% |
+| Segmented tabs | 4,402,576 | 2,646,464 | 39.9% |
+| Agenda | 2,455,965 | 493,643 | 79.9% |
+
+The source workloads include a complete `Terminal::draw`. The in-memory
+cases use `TestBackend`. The ANSI cases encode changes to a sink. Both
+reuse a loaded model. They measure the cost of repainting a view while
+the source stays fixed. The baseline precedes changes to editor rows,
+syntax colors, horizontal borders and the preview's background.
+
+| Workload | Before | After | Reduction |
+|---|---:|---:|---:|
+| Plain editor | 7,986,654 | 671,132 | 91.6% |
+| Editor after 10,000 lines | 7,984,471 | 676,915 | 91.5% |
+| Editor with per-character colors | 10,663,579 | 1,776,957 | 83.3% |
+| Highlighted CodeBlock, scrolled on both axes | 2,838,212 | 1,065,432 | 62.5% |
+| Kitchen sink A2UI editor and preview | 1,811,811 | 759,171 | 58.1% |
+| Plain editor, ANSI | 9,617,870 | 2,306,254 | 76.0% |
+| Editor after 10,000 lines, ANSI | 9,621,545 | 2,308,432 | 76.0% |
+| Editor with per-character colors, ANSI | 12,480,682 | 3,599,789 | 71.2% |
+| Highlighted CodeBlock, ANSI | 4,470,945 | 2,697,698 | 39.7% |
+| A2UI editor and preview, ANSI | 4,975,171 | 3,921,886 | 21.2% |
+
+Unwrapped plain text can jump straight to the first visible row.
+Tabs, wrapping, selection, extmarks and non-ASCII prefixes retain
+character-based layout. [Editor parity tests](../crates/rstui-code/src/editor.rs)
+compare styled cells and cursor positions at clipped origins. The
+[CodeBlock tests](../crates/rstui-code/src/code_block/tests.rs) check
+both the foreground-only palette and styles with backgrounds or modifiers.
+
 ### Chart instructions on a full screen
 
 ```sh

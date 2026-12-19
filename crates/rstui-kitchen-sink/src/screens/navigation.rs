@@ -312,7 +312,7 @@ impl State {
         let [tabs, body, crumb, band] = Self::rows(area);
 
         frame.render_widget(
-            Tabs::new(TABS)
+            Tabs::from_labels(&TABS)
                 .selected(Some(self.tab))
                 .divider("  ")
                 .style(theme.body())

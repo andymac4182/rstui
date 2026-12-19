@@ -350,14 +350,7 @@ impl<'a> AgendaView<'a> {
 
 /// Writes `text` left-to-right from `x0` on row `y`, clipped at `right`.
 fn put(buf: &mut Buffer, text: &str, style: Style, x0: u16, y: u16, right: u16) {
-    let mut x = x0;
-    for ch in text.chars() {
-        if x >= right {
-            break;
-        }
-        buf.set_cell(Position::new(x, y), ch, style);
-        x = x.saturating_add(1);
-    }
+    buf.set_str_clipped(Position::new(x0, y), right.saturating_sub(x0), text, style);
 }
 
 impl Widget for AgendaView<'_> {

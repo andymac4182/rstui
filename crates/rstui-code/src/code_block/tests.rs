@@ -189,3 +189,64 @@ fn large_offsets_empty_documents_and_collapsed_views_are_total() {
         }
     }
 }
+
+#[test]
+fn both_palette_paths_match_each_individual_semantic_style() {
+    use SyntaxKind::*;
+    let kinds = [
+        Plain,
+        Keyword,
+        String,
+        Number,
+        Comment,
+        Function,
+        Type,
+        Constant,
+        Variable,
+        Operator,
+        Punctuation,
+        Attribute,
+        Namespace,
+    ];
+    for text in ["ABCDE\tFGHIJKL", "ABCDΔ\tFG오IJKL"] {
+        let mut doc = CodeDocument::new(text);
+        doc.apply(
+            kinds
+                .iter()
+                .enumerate()
+                .map(|(i, &kind)| SemanticSpan::new(i..i + 1, kind)),
+        );
+        let initial = Style::new()
+            .fg(Color::Yellow)
+            .bg(Color::Black)
+            .add_modifier(Modifier::ITALIC);
+        let colors = SyntaxStyles {
+            keyword: Style::new().fg(Color::Blue),
+            variable: Style::new().fg(Color::Cyan),
+            namespace: Style::new().fg(Color::Green),
+            ..Default::default()
+        };
+        let rich = SyntaxStyles {
+            namespace: Style::new()
+                .remove_modifier(Modifier::ITALIC)
+                .bg(Color::Magenta),
+            attribute: Style::new().fg(Color::Red),
+            ..theme()
+        };
+        for palette in [colors, rich] {
+            let mut buf = Buffer::empty(Rect::new(10, 1, 13, 1));
+            CodeBlock::new(&doc)
+                .header(false)
+                .numbers(false)
+                .style(initial)
+                .syntax(&palette)
+                .render(buf.area(), &mut buf);
+            for (i, ch) in text.chars().enumerate() {
+                let mut cell = rstui_core::Cell::new(if ch.is_control() { ' ' } else { ch });
+                cell.apply_style(initial)
+                    .apply_style(kinds[i].style(&palette));
+                assert_eq!(buf.cells()[i], cell);
+            }
+        }
+    }
+}

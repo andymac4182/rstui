@@ -52,6 +52,8 @@ def main():
     parser.add_argument("--size", action="append", help="COLSxROWS. Repeat for multiple grids.")
     parser.add_argument("--basic", action="store_true", help="skip --hot and --split for older comparison builds")
     parser.add_argument("--telemetry", action="store_true", help="measure ingestion, live sampling and the linked plot/table")
+    parser.add_argument("--source", action="store_true", help="count full editor, highlighted code and A2UI preview draws")
+    parser.add_argument("--strips", action="store_true", help="count sparkline, stat panel, tab strip, agenda, radar and dot plot instructions including buffer reset")
     parser.add_argument("--plots", action="store_true", help="count layered plot instructions including buffer reset")
     parser.add_argument("--tables", action="store_true", help="count virtual table instructions including buffer reset")
     parser.add_argument("--calendar", action="store_true", help="count day, week and month drawing instructions including buffer reset")
@@ -64,6 +66,10 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
+    if args.source and (args.strips or args.text or args.telemetry or args.plots or args.tables or args.calendar or args.draw or args.charts or args.basic or args.terminal):
+        parser.error("--source runs standalone")
+    if args.strips and (args.text or args.telemetry or args.plots or args.tables or args.calendar or args.draw or args.charts or args.basic or args.terminal):
+        parser.error("--strips runs standalone")
     if args.text and (args.telemetry or args.plots or args.tables or args.calendar or args.draw or args.charts or args.basic or args.terminal):
         parser.error("--text runs standalone")
     if args.telemetry and (args.plots or args.tables or args.calendar or args.draw or args.charts or args.basic or args.terminal):
@@ -85,9 +91,9 @@ def main():
         cols, rows = map(int, grid.split("x"))
         if not (80 <= cols < 65535 and 24 <= rows < 65535 and cols * rows <= 1000000):
             parser.error("select a terminal grid of at least 80x24 and at most one million cells")
-    targets = ["-p", "rstui-bench", "--example", "chart_cpu"] if (args.charts or args.calendar or args.tables or args.plots) else [
+    targets = ["-p", "rstui-bench", "--example", "chart_cpu"] if (args.charts or args.calendar or args.tables or args.plots or args.strips) else [
         "-p", "rstui-kitchen-sink", "--examples"]
-    if args.draw or args.text:
+    if args.draw or args.text or args.source:
         targets = ["-p", "rstui-kitchen-sink", "--example", "draw_cpu"]
     if args.telemetry:
         targets = ["-p", "rstui", "--bench", "apps"]
@@ -118,6 +124,11 @@ def main():
             workloads.append(("chat", ["--bench", "--split"]))
         if args.telemetry:
             workloads = [("apps", ["--cpu-" + stage]) for stage in ("ingest", "sample", "live")]
+        if args.source:
+            workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
+                         for pattern in ("editor", "jump", "syntax", "code", "a2ui")]
+        if args.strips:
+            workloads = [("chart_cpu", [case]) for case in ("spark", "stats", "tabs", "agenda", "radar", "cloud")]
         if args.plots:
             workloads = [("chart_cpu", [case]) for case in ("area", "ribbon", "overlay", "mesh", "bins", "sunburst")]
         if args.tables:
@@ -135,7 +146,7 @@ def main():
             workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
                          for pattern in ("paragraph", "labels", "wrapped", "log")]
         for name, flags in workloads:
-            label = " ".join(flags if args.charts or args.text or args.draw or args.calendar or args.tables or args.plots else [name, *flags[1:]])
+            label = " ".join(flags if args.charts or args.text or args.draw or args.calendar or args.tables or args.plots or args.strips or args.source else [name, *flags[1:]])
             if args.telemetry:
                 label = flags[0].removeprefix("--cpu-")
             results = [measure(binaries[name], flags, grid) for _ in range(args.runs)]

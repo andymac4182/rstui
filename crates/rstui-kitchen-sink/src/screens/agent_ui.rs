@@ -55,8 +55,8 @@ fn framed<'a>(theme: &Theme, title: &'a str) -> Block<'a> {
         .border_type(BorderType::Rounded)
         .title_str(title)
         .title_style(theme.caption())
+        // The enclosing opaque content panel already supplies theme.body().
         .border_style(theme.border())
-        .style(theme.body())
 }
 
 /// Parses an A2UI server→client JSONL stream into its projected node
@@ -268,6 +268,7 @@ impl Scene {
         frame.render_widget(gutter, ia);
         frame.render_widget(
             Editor::new(doc)
+                .opaque()
                 .focused(true)
                 .style(theme.body())
                 .focus_style(theme.border_focused())

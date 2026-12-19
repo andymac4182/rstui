@@ -440,14 +440,14 @@ impl Block<'_> {
         // Draw full-length edges, then stamp corners only where two edges
         // meet — a single present edge stays a straight rule with no corner.
         if borders.contains(Borders::TOP) {
-            for x in left..right {
-                buf.set_cell(Position::new(x, top), set.horizontal, bs);
-            }
+            rstui_core::Cell::paint_slice(buf.row_slice_mut(top, left..right), set.horizontal, bs);
         }
         if borders.contains(Borders::BOTTOM) {
-            for x in left..right {
-                buf.set_cell(Position::new(x, bottom - 1), set.horizontal, bs);
-            }
+            rstui_core::Cell::paint_slice(
+                buf.row_slice_mut(bottom - 1, left..right),
+                set.horizontal,
+                bs,
+            );
         }
         if borders.contains(Borders::LEFT) {
             for y in top..bottom {

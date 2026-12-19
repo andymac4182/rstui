@@ -33,6 +33,11 @@ enum Pattern {
     Labels,
     Wrapped,
     Log,
+    Editor,
+    Jump,
+    Syntax,
+    Code,
+    A2ui,
 }
 fn run<B: Backend>(backend: B, pattern: Pattern) {
     let mut terminal = Terminal::new(backend).unwrap();
@@ -59,12 +64,82 @@ fn run<B: Backend>(backend: B, pattern: Pattern) {
     } else {
         Vec::new()
     };
+    use rstui_code::{CodeBlock, CodeDocument, Editor, SyntaxStyles};
+    use rstui_core::{KeyCode, KeyModifiers, TextArea};
+    use rstui_kitchen_sink::{KitchenSink, Msg};
+    use rstui_runtime::App;
+    let editor = if matches!(pattern, Pattern::Jump) {
+        TextArea::from_value("hidden text\n".repeat(10_000) + &paragraph)
+    } else if matches!(pattern, Pattern::Editor | Pattern::Syntax) {
+        TextArea::from_value(&paragraph)
+    } else {
+        TextArea::default()
+    };
+    let overlay: Vec<_> = if matches!(pattern, Pattern::Syntax) {
+        (0..paragraph.len())
+            .map(|i| Style::new().fg(Color::Indexed(((i / 12) % 16) as u8)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let code = matches!(pattern, Pattern::Code).then(|| {
+        let row = "const TIMEOUT: u32 = 1_000; ".repeat((width + 32).div_ceil(28)) + "\n";
+        CodeDocument::from_file("config.rs", row.repeat(height + 25))
+    });
+    let theme = SyntaxStyles {
+        keyword: Style::new().fg(Color::Blue),
+        number: Style::new().fg(Color::Cyan),
+        ..Default::default()
+    };
+    let app = matches!(pattern, Pattern::A2ui).then(|| {
+        let mut app = KitchenSink::new(Size::new(area.width, area.height));
+        for key in ":a2ui".chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
+            let _ = app.update(Msg::Key(key, KeyModifiers::NONE));
+        }
+        app
+    });
     let mut draw = |i: u16| {
         let frame = terminal
             .draw(|frame| {
                 let area = frame.area();
                 match pattern {
                     Pattern::Field => (),
+                    Pattern::Editor | Pattern::Jump | Pattern::Syntax => {
+                        let offset = if matches!(pattern, Pattern::Jump) {
+                            10_000
+                        } else {
+                            0
+                        };
+                        frame.render_widget(
+                            Editor::new(black_box(&editor))
+                                .focused(true)
+                                .syntax(&overlay)
+                                .scroll((offset, 0))
+                                .focus_style(
+                                    Style::new()
+                                        .fg(Color::Cyan)
+                                        .bg(Color::Black)
+                                        .add_modifier(Modifier::BOLD),
+                                ),
+                            area,
+                        );
+                        return;
+                    }
+                    Pattern::Code => {
+                        frame.render_widget(
+                            CodeBlock::new(black_box(code.as_ref().unwrap()))
+                                .file("config.rs")
+                                .syntax(&theme)
+                                .scroll(21, 27)
+                                .focus(35..50),
+                            area,
+                        );
+                        return;
+                    }
+                    Pattern::A2ui => {
+                        black_box(app.as_ref().unwrap()).view(frame);
+                        return;
+                    }
                     Pattern::Paragraph => {
                         frame.render_widget(Paragraph::plain(black_box(&paragraph)), area)
                     }
@@ -229,9 +304,14 @@ fn main() {
         Some("labels") => Pattern::Labels,
         Some("wrapped") => Pattern::Wrapped,
         Some("log") => Pattern::Log,
+        Some("editor") => Pattern::Editor,
+        Some("jump") => Pattern::Jump,
+        Some("syntax") => Pattern::Syntax,
+        Some("code") => Pattern::Code,
+        Some("a2ui") => Pattern::A2ui,
         Some("snapshot") => return snapshot(size),
         _ => panic!(
-            "expected field, frame, dense, drawer, modal, keymap, help, paragraph, labels, wrapped, log or snapshot"
+            "expected field, frame, dense, drawer, modal, keymap, help, paragraph, labels, wrapped, log, editor, jump, syntax, code, a2ui or snapshot"
         ),
     };
     if args.any(|a| a == "--ansi") {

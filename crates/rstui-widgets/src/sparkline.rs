@@ -38,7 +38,7 @@
 //! blank track), and a sample above the ceiling (clamped to a full block) are
 //! all safe clips/no-ops — never a panic.
 
-use rstui_core::{Buffer, Position, Rect, Style, Widget};
+use rstui_core::{Buffer, Rect, Style, Widget};
 
 /// The eight bottom-aligned block elements, `1/8` … `8/8` tall.
 ///
@@ -128,27 +128,42 @@ impl Widget for Sparkline<'_> {
         // The ceiling: the caller's, or the largest sample. A zero ceiling
         // means every column is the blank track.
         let ceiling = max.unwrap_or_else(|| data.iter().copied().max().unwrap_or(0));
-        if ceiling == 0 {
-            return;
-        }
+        draw_bars(buf, area, data, ceiling, Style::new());
+    }
+}
 
-        let y = area.top();
-        let right = area.right();
-        let mut x = area.left();
-        for &value in data {
-            if x >= right {
-                break;
+/// Draw one visible row. Rounding `8 * value / ceiling` crosses the
+/// boundary for level k at ceil((2*k - 1) * ceiling / 16). Precompute
+/// seven boundaries once, avoiding per-cell division and u64 overflow.
+/// A nonzero value always gets at least the first bar.
+pub(crate) fn draw_bars(buf: &mut Buffer, area: Rect, data: &[u64], ceiling: u64, style: Style) {
+    if ceiling == 0 || area.is_empty() || data.is_empty() {
+        return;
+    }
+    let end = area
+        .left()
+        .saturating_add(usize::from(area.width).min(data.len()) as u16);
+    let skip = usize::from(buf.area().left().saturating_sub(area.left()));
+    let cells = buf.row_slice_mut(area.top(), area.left()..end);
+    if cells.is_empty() {
+        return;
+    }
+    let steps =
+        [3_u128, 5, 7, 9, 11, 13, 15].map(|k| (u128::from(ceiling) * k).div_ceil(16) as u64);
+    let bars = cells.iter_mut().zip(&data[skip..]);
+    let symbol = |v| BARS[steps.partition_point(|&threshold| v >= threshold)];
+    if style == Style::new() {
+        for (cell, &v) in bars {
+            if v != 0 {
+                cell.symbol = symbol(v);
             }
-            // Clamp to the ceiling, then round to the nearest eighth. A
-            // non-zero sample never rounds away to nothing — it shows at least
-            // one eighth so a small blip is still visible.
-            let clamped = value.min(ceiling);
-            if clamped > 0 {
-                let eighths = ((clamped * 8) + ceiling / 2) / ceiling;
-                let level = eighths.clamp(1, 8) as usize;
-                buf.set_cell(Position::new(x, y), BARS[level - 1], style);
+        }
+    } else {
+        for (cell, &v) in bars {
+            if v != 0 {
+                cell.symbol = symbol(v);
+                cell.apply_style(style);
             }
-            x = x.saturating_add(1);
         }
     }
 }
@@ -156,7 +171,7 @@ impl Widget for Sparkline<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstui_core::Color;
+    use rstui_core::{Color, Position};
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row.
@@ -289,5 +304,29 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
         Sparkline::new(&data).render(Rect::new(0, 0, 0, 0), &mut buf);
         assert!(buf.cells().iter().all(|c| c.symbol == ' '));
+    }
+
+    #[test]
+    fn eighths_match_exact_arithmetic_for_ties_and_extreme_values() {
+        let mut buf = Buffer::empty(Rect::new(3, 2, 1024, 1));
+        let samples: Vec<_> = (0..1024u64)
+            .chain([u64::MAX / 2, u64::MAX - 1, u64::MAX])
+            .collect();
+        for ceiling in (0..=1024).chain([u64::MAX / 4, u64::MAX - 1, u64::MAX]) {
+            buf.reset();
+            Sparkline::new(&samples)
+                .max(Some(ceiling))
+                .render(Rect::new(0, 2, 1027, 1), &mut buf);
+            for (i, cell) in buf.row_slice(2, 3..1027).iter().enumerate() {
+                let v = samples[3 + i].min(ceiling);
+                let expected = if v == 0 {
+                    ' '
+                } else {
+                    let h = (u128::from(v) * 8 + u128::from(ceiling / 2)) / u128::from(ceiling);
+                    BARS[h.clamp(1, 8) as usize - 1]
+                };
+                assert_eq!(cell.symbol, expected, "sample {v} max {ceiling}");
+            }
+        }
     }
 }

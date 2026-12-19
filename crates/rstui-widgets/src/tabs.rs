@@ -30,10 +30,52 @@ use rstui_core::{
     Widget,
 };
 
+/// Plain labels bypass Line construction and can refer to caller-owned
+/// dynamic strings, including on the first frame.
+#[derive(Debug, Clone)]
+enum Titles<'a> {
+    Lines(Cow<'a, [Line<'a>]>),
+    Plain(&'a [&'a str]),
+}
+
+impl Titles<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Lines(lines) => lines.len(),
+            Self::Plain(labels) => labels.len(),
+        }
+    }
+    /// Tabs use one terminal cell per scalar, including in hit testing.
+    /// Look at no more than the remaining width even for a huge title.
+    fn cells(&self, i: usize, limit: usize) -> usize {
+        let count = |text: &str, limit: usize| {
+            let n = limit.min(text.len());
+            if text.as_bytes()[..n].is_ascii() {
+                n
+            } else {
+                text.chars().take(limit).count()
+            }
+        };
+        match self {
+            Self::Plain(labels) => count(labels[i], limit),
+            Self::Lines(lines) => {
+                let mut used = 0;
+                for span in &lines[i].spans {
+                    if used >= limit {
+                        break;
+                    }
+                    used += count(&span.content, limit - used);
+                }
+                used
+            }
+        }
+    }
+}
+
 /// A one-row strip of titles with at most one [`selected`](Self::selected).
 ///
-/// Each title is a [`Line`] (built from anything a `Line` is: `&str`,
-/// `String`, [`Span`], `Vec<Span>`, …). Titles render left to right as
+/// Use [`Self::from_labels`] to borrow plain titles or [`Self::from_slice`]
+/// for styled [`Line`]s. Titles render left to right as
 /// `␣title␣` cells joined by a [`divider`](Self::divider) (default `│`), all
 /// on the first row of the area (or of [`block.inner`](Block::inner) when a
 /// framing [`block`](Self::block) is set), clipped at the right edge.
@@ -62,7 +104,7 @@ use rstui_core::{
 /// ```
 #[derive(Debug, Clone)]
 pub struct Tabs<'a> {
-    titles: Cow<'a, [Line<'a>]>,
+    titles: Titles<'a>,
     block: Option<Block<'a>>,
     style: Style,
     highlight_style: Style,
@@ -74,7 +116,7 @@ pub struct Tabs<'a> {
 impl Default for Tabs<'_> {
     fn default() -> Self {
         Self {
-            titles: Cow::Owned(Vec::new()),
+            titles: Titles::Plain(&[]),
             block: None,
             style: Style::new(),
             highlight_style: Style::new(),
@@ -93,7 +135,7 @@ impl<'a> Tabs<'a> {
         T: Into<Line<'a>>,
     {
         Self {
-            titles: Cow::Owned(titles.into_iter().map(Into::into).collect()),
+            titles: Titles::Lines(Cow::Owned(titles.into_iter().map(Into::into).collect())),
             ..Self::default()
         }
     }
@@ -107,9 +149,24 @@ impl<'a> Tabs<'a> {
     #[must_use]
     pub fn from_slice(titles: &'a [Line<'a>]) -> Self {
         Self {
-            titles: Cow::Borrowed(titles),
+            titles: Titles::Lines(Cow::Borrowed(titles)),
             ..Self::default()
         }
+    }
+
+    /// Borrow plain titles without building lines or collecting an iterator.
+    #[must_use]
+    pub fn from_labels(titles: &'a [&'a str]) -> Self {
+        Self {
+            titles: Titles::Plain(titles),
+            ..Self::default()
+        }
+    }
+
+    /// A segmented strip with borrowed text and no setup allocations.
+    #[must_use]
+    pub fn segmented_labels(titles: &'a [&'a str], selected: usize) -> Self {
+        Self::from_labels(titles).segments(selected)
     }
 
     /// A compact segmented switch. Highlight the selected segment including
@@ -117,11 +174,14 @@ impl<'a> Tabs<'a> {
     /// Overrides made later with [`Self::highlight_style`] take precedence.
     #[must_use]
     pub fn segmented(titles: &'a [Line<'a>], selected: usize) -> Self {
+        Self::from_slice(titles).segments(selected)
+    }
+    fn segments(self, selected: usize) -> Self {
         Self {
             segments: true,
             selected: Some(selected),
             highlight_style: Style::new().add_modifier(rstui_core::Modifier::REVERSED),
-            ..Self::from_slice(titles)
+            ..self
         }
     }
     /// Map an unmodified arrow, Home or End to the intended selection. The
@@ -153,13 +213,7 @@ impl<'a> Tabs<'a> {
         let mut left = width;
         let mut start = i;
         loop {
-            let cells = self.titles[i]
-                .spans
-                .iter()
-                .flat_map(|s| s.content.chars())
-                .take(left)
-                .count()
-                + 2;
+            let cells = self.titles.cells(i, left) + 2;
             if cells > left {
                 break;
             }
@@ -249,23 +303,18 @@ impl<'a> Tabs<'a> {
             .count() as u16;
         let mut x = inner.left();
         let first = self.first(inner.width);
-        for (i, title) in self.titles[first..].iter().enumerate() {
-            if i > 0 {
+        for i in first..self.titles.len() {
+            if i > first {
                 x = x.saturating_add(div_w); // the divider belongs to no tab
             }
             let start = x;
             // `␣title␣`: a one-cell pad on each side of the title.
             let limit = usize::from(right.saturating_sub(x));
-            let title_cells = title
-                .spans
-                .iter()
-                .flat_map(|span| span.content.chars())
-                .take(limit)
-                .count();
+            let title_cells = self.titles.cells(i, limit);
             let w = (title_cells as u16).saturating_add(2);
             let end = start.saturating_add(w).min(right);
             if pos.x >= start && pos.x < end {
-                return Some(i + first);
+                return Some(i);
             }
             x = end;
             if x >= right {
@@ -309,50 +358,55 @@ impl Widget for Tabs<'_> {
 
         let right = inner.right();
         let divider_style = style.patch(divider.style);
-        let mut x = inner.left();
-
-        // Stamps `text`'s chars at the cursor in `cell_style`, stopping at the
-        // right edge; returns `false` once clipped so the caller bails out.
-        let stamp = |buf: &mut Buffer, x: &mut u16, text: &str, cell_style: Style| {
-            for ch in text.chars() {
-                if *x >= right {
-                    return false;
-                }
-                buf.set_cell(Position::new(*x, y), ch, cell_style);
-                *x = x.saturating_add(1);
+        let mut pos = Position::new(inner.left(), y);
+        for i in first..titles.len() {
+            if i > first {
+                pos = buf.set_str_clipped(pos, right - pos.x, &divider.content, divider_style);
             }
-            true
-        };
-
-        'strip: for (i, title) in titles[first..].iter().enumerate() {
-            // A divider sits between tabs only — not before the first.
-            if i > 0 && !stamp(buf, &mut x, &divider.content, divider_style) {
-                break 'strip;
+            if pos.x >= right {
+                break;
             }
-            let is_selected = selected == Some(first + i);
+            let is_selected = selected == Some(i);
             let pad = if segments && is_selected {
                 style.patch(highlight_style)
             } else {
                 style
             };
-            if !stamp(buf, &mut x, " ", pad) {
-                break 'strip;
-            }
-
-            let line_base = style.patch(title.style);
-            for span in &title.spans {
-                let mut span_style = line_base.patch(span.style);
+            buf.set_cell(pos, ' ', pad);
+            pos.x += 1;
+            let highlighted = |s: Style| {
                 if is_selected {
-                    // Highlight wins last, over the selected title glyphs only.
-                    span_style = span_style.patch(highlight_style);
+                    s.patch(highlight_style)
+                } else {
+                    s
                 }
-                if !stamp(buf, &mut x, &span.content, span_style) {
-                    break 'strip;
+            };
+            match &titles {
+                Titles::Plain(labels) => {
+                    pos = buf.set_str_clipped(pos, right - pos.x, labels[i], highlighted(style));
+                }
+                Titles::Lines(lines) => {
+                    let base = style.patch(lines[i].style);
+                    for span in &lines[i].spans {
+                        if pos.x >= right {
+                            break;
+                        }
+                        pos = buf.set_str_clipped(
+                            pos,
+                            right - pos.x,
+                            &span.content,
+                            highlighted(base.patch(span.style)),
+                        );
+                    }
                 }
             }
-
-            if !stamp(buf, &mut x, " ", pad) {
-                break 'strip;
+            if pos.x >= right {
+                break;
+            }
+            buf.set_cell(pos, ' ', pad);
+            pos.x += 1;
+            if pos.x >= right {
+                break;
             }
         }
     }
@@ -558,5 +612,46 @@ mod tests {
         let ba = Rect::new(0, 0, 20, 3);
         assert_eq!(b.tab_at(ba, Position::new(2, 1)), Some(0)); // inner row
         assert_eq!(b.tab_at(ba, Position::new(2, 0)), None); // on the border
+    }
+
+    #[test]
+    fn plain_and_styled_strips_agree_on_look_and_targets() {
+        let labels = ["", "Work", "♒", "News", "äö", "Release candidates", " "];
+        let lines = labels.map(Line::raw);
+        for width in 0..41 {
+            let area = Rect::new(5, 4, width, 3);
+            for selected in 0..=labels.len() {
+                for segmented in [false, true] {
+                    let (plain, styled) = if segmented {
+                        (
+                            Tabs::segmented_labels(&labels, selected),
+                            Tabs::segmented(&lines, selected),
+                        )
+                    } else {
+                        (
+                            Tabs::from_labels(&labels).selected(Some(selected)),
+                            Tabs::from_slice(&lines).selected(Some(selected)),
+                        )
+                    };
+                    let plain = plain
+                        .divider(" + ")
+                        .highlight_style(Style::new().bg(Color::Red))
+                        .block(Block::bordered());
+                    let styled = styled
+                        .divider(" + ")
+                        .highlight_style(Style::new().bg(Color::Red))
+                        .block(Block::bordered());
+                    let mut a = Buffer::empty(area);
+                    let mut b = Buffer::empty(area);
+                    for x in area.left()..area.right() {
+                        let pos = Position::new(x, 5);
+                        assert_eq!(plain.tab_at(area, pos), styled.tab_at(area, pos));
+                    }
+                    plain.render(area, &mut a);
+                    styled.render(area, &mut b);
+                    assert_eq!(a, b);
+                }
+            }
+        }
     }
 }

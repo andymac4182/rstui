@@ -103,7 +103,9 @@ model on the other axis.
 Tabs::new(titles: impl IntoIterator)
 .selected(Option<usize>) .highlight_style(Style) .divider(impl Into<Span>)
 .tab_at(area: Rect, pos: Position) -> Option<usize>  // variable-width hit seam (not an even split)
+Tabs::from_labels(&[&str]) // borrowed plain labels
 Tabs::from_slice(&[Line])
+Tabs::segmented_labels(&[&str], selected: usize)
 Tabs::segmented(&[Line], selected: usize) // selected padding and automatic scrolling
 .key(KeyEvent) -> Option<usize>           // Left, Right, Home or End
 ```

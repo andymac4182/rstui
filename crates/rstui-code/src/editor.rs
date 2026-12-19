@@ -175,6 +175,7 @@ fn expanded_width(line: &str, tab_width: usize) -> usize {
 pub struct Editor<'a> {
     model: &'a TextArea,
     focused: bool,
+    opaque: bool,
     scroll: (usize, usize),
     extmarks: &'a [Extmark],
     syntax: &'a [Style],
@@ -198,6 +199,7 @@ impl<'a> Editor<'a> {
         Self {
             model,
             focused: false,
+            opaque: false,
             scroll: (0, 0),
             extmarks: &[],
             syntax: &[],
@@ -215,6 +217,15 @@ impl<'a> Editor<'a> {
             placeholder: Cow::Borrowed(""),
             placeholder_style: Style::new(),
         }
+    }
+
+    /// Start the inner area from blank cells with the editor's base
+    /// and focus styles. Use this when the editor owns the whole panel.
+    /// By default the editor patches the background and existing content.
+    #[must_use]
+    pub fn opaque(mut self) -> Self {
+        self.opaque = true;
+        self
     }
 
     /// Sets whether this editor is focused — caller-owned state the widget
@@ -663,7 +674,13 @@ impl Widget for Editor<'_> {
         } else {
             style
         };
-        buf.set_style(inner, base);
+        if self.opaque {
+            let mut cell = rstui_core::Cell::EMPTY;
+            cell.apply_style(base);
+            buf.fill_region(inner, cell);
+        } else {
+            buf.set_style(inner, base);
+        }
 
         let left = inner.left();
         let right = inner.right();
@@ -721,7 +738,14 @@ impl Widget for Editor<'_> {
         let mut line_start = 0usize;
         let mut y = top;
         let (cursor_row, cursor_col) = model.cursor();
-        for (row, line) in model.lines().iter().enumerate() {
+        // Unwrapped rows have a one-to-one mapping. A plain document
+        // needs no character counts for earlier rows.
+        let first = if !wrap && !flat_indexed {
+            std::mem::take(&mut skip)
+        } else {
+            0
+        };
+        for (row, line) in model.lines().iter().enumerate().skip(first) {
             let height = self.visual_rows(line, width);
             let flat = line_start;
             if flat_indexed {
@@ -733,13 +757,60 @@ impl Widget for Editor<'_> {
                 skip -= height;
                 continue;
             }
+            let caret = focused && cursor_row == row;
+
+            // On a plain line (or one with a flat highlighting array),
+            // source bytes, source columns and terminal cells agree up to
+            // the right edge. Don't inspect or expand a long hidden tail.
+            if !wrap && !marked && selection.is_none() {
+                let end = col_off.saturating_add(width).min(line.len());
+                let prefix = &line.as_bytes()[..end];
+                if prefix.is_ascii() && !prefix.contains(&b'\t') {
+                    if col_off < end {
+                        let visible = &line[col_off..end];
+                        buf.set_str_clipped(
+                            Position::new(left, y),
+                            inner.width,
+                            visible,
+                            Style::new(),
+                        );
+                        if syntaxed {
+                            let lo = usize::from(buf.area().left().saturating_sub(left));
+                            let start = flat.saturating_add(col_off).saturating_add(lo);
+                            if let Some(styles) = syntax.get(start..) {
+                                let cells = buf.row_slice_mut(y, left..left + visible.len() as u16);
+                                for (cell, &patch) in cells.iter_mut().zip(styles) {
+                                    cell.apply_style(patch);
+                                }
+                            }
+                        }
+                    }
+                    if caret && cursor_col >= col_off && cursor_col - col_off < width {
+                        let pos = Position::new(left + (cursor_col - col_off) as u16, y);
+                        if cursor_col == line.len() {
+                            buf.set_cell(
+                                pos,
+                                ' ',
+                                cell_style(row, cursor_col, flat).patch(cursor_style),
+                            );
+                        } else if let Some(cell) = buf.get_mut(pos) {
+                            cell.apply_style(cursor_style);
+                        }
+                    }
+                    y += 1;
+                    if y >= inner.bottom() {
+                        return;
+                    }
+                    continue;
+                }
+            }
+
             let horizontal = if wrap {
                 skip.saturating_mul(width)
             } else {
                 col_off
             };
             let mut cells = expand_line(line, self.tab_width).skip(horizontal);
-            let caret = focused && cursor_row == row;
             for visual in skip..height {
                 let mut x = left;
                 for (col, glyph, first) in cells.by_ref().take(width) {
@@ -1620,5 +1691,85 @@ mod tests {
         // Wrapped likewise: below the last visual row → document end.
         let wed = Editor::new(&model).wrap(true);
         assert_eq!(wed.cell_to_doc(area, Position::new(0, 4)), Some((1, 3)));
+    }
+
+    #[test]
+    fn direct_rows_match_general_expansion_at_clipped_origins_and_cursor_edges() {
+        let inactive = DocSelection::new();
+        let mut doc = TextArea::from_value("abcdefghij\n\ns t\nabcλü\n\tabc\n  def\nAB\n");
+        let mut initial = rstui_core::Cell::new('#');
+        initial.apply_style(
+            Style::new()
+                .bg(Color::Magenta)
+                .add_modifier(Modifier::ITALIC),
+        );
+        let syntax: Vec<_> = (0..23)
+            .map(|i| {
+                Style::new()
+                    .fg(Color::Indexed(i))
+                    .remove_modifier(Modifier::ITALIC)
+            })
+            .collect();
+        for row in 0..doc.row_count() {
+            for col in [0, 1, 3, 5, 12] {
+                doc.set_cursor(row, col);
+                for skip in [0, 1, 3, 6, usize::MAX] {
+                    for left in [0, 1, 3, 8, usize::MAX] {
+                        for width in [1, 2, 5, 9, 11] {
+                            let viewport = Rect::new(2, 2, width, 6);
+                            for clip in [viewport, Rect::new(5, 3, 4, 5)] {
+                                for patches in [&syntax[..], &[]] {
+                                    let mut a = Buffer::filled(clip, initial);
+                                    let mut b = a.clone();
+                                    let editor = Editor::new(&doc)
+                                        .scroll((skip, left))
+                                        .focused(true)
+                                        .style(Style::new().bg(Color::Red))
+                                        .focus_style(Style::new().add_modifier(Modifier::BOLD))
+                                        .cursor_style(
+                                            Style::new()
+                                                .fg(Color::Green)
+                                                .remove_modifier(Modifier::BOLD),
+                                        )
+                                        .syntax(patches);
+                                    editor.clone().render(viewport, &mut a);
+                                    // An empty selection still uses the general, character-indexed path.
+                                    editor.selection(&inactive).render(viewport, &mut b);
+                                    assert_eq!(
+                                        a, b,
+                                        "cursor {row} {col}, scroll {skip} {left} in {viewport:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_editor_replaces_underlying_glyphs_and_styles_only_inside_the_content() {
+        let mut doc = TextArea::from_value("hi");
+        doc.set_cursor(0, 0);
+        let area = Rect::new(4, 1, 20, 5);
+        let inner = Block::bordered().inner(area);
+        let mut initial = rstui_core::Cell::new('#');
+        initial.apply_style(
+            Style::new()
+                .bg(Color::Magenta)
+                .add_modifier(Modifier::ITALIC),
+        );
+        let mut a = Buffer::filled(Rect::new(0, 0, 30, 8), initial);
+        let mut b = a.clone();
+        let editor = Editor::new(&doc)
+            .style(Style::new().fg(Color::Blue))
+            .focused(true)
+            .focus_style(Style::new().add_modifier(Modifier::BOLD))
+            .block(Block::bordered());
+        b.fill_region(inner, rstui_core::Cell::EMPTY);
+        editor.clone().render(area, &mut b);
+        editor.opaque().render(area, &mut a);
+        assert_eq!(a, b);
     }
 }

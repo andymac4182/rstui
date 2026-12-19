@@ -387,9 +387,7 @@ impl Widget for DevTools<'_> {
         let [tab_strip, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
         let tab = self.tab.min(TABS.len() - 1);
-        static LABELS: std::sync::LazyLock<[Line<'static>; 4]> =
-            std::sync::LazyLock::new(|| TABS.map(Line::raw));
-        Tabs::from_slice(&*LABELS)
+        Tabs::from_labels(&TABS)
             .selected(Some(tab))
             .render(tab_strip, buf);
 

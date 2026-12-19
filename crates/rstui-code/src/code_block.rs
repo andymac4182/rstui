@@ -215,13 +215,23 @@ impl<'a> CodeDocument<'a> {
         self.language = language.into();
         self
     }
-    fn glyph(&self, index: usize) -> char {
-        let ch = if self.unicode.is_empty() {
-            char::from(self.source.as_bytes()[index])
+    /// The guarded row range is entirely visible and cannot include a
+    /// line ending. Choose the source representation once for the row.
+    fn paint_symbols(&self, first: usize, cells: &mut [rstui_core::Cell]) {
+        let range = first..first + cells.len();
+        if self.unicode.is_empty() {
+            for (cell, &b) in cells.iter_mut().zip(&self.source.as_bytes()[range]) {
+                cell.symbol = if b.is_ascii_control() {
+                    ' '
+                } else {
+                    char::from(b)
+                };
+            }
         } else {
-            self.unicode[index]
-        };
-        if ch.is_control() { ' ' } else { ch }
+            for (cell, &ch) in cells.iter_mut().zip(&self.unicode[range]) {
+                cell.symbol = if ch.is_control() { ' ' } else { ch };
+            }
+        }
     }
 }
 fn strip_newline(line: &str) -> &str {
@@ -524,6 +534,34 @@ impl Widget for CodeBlock<'_> {
         let Some(left) = self.left.checked_add(usize::from(clip.x - inner.x)) else {
             return;
         };
+        // Resolve token colors once per frame. Kinds stay independent
+        // of the active theme and can be reused after a palette change.
+        let colors = self.theme.filter(|_| !self.doc.kinds.is_empty()).map(|t| {
+            use SyntaxKind::*;
+            let kinds = [
+                Plain,
+                Keyword,
+                String,
+                Number,
+                Comment,
+                Function,
+                Type,
+                Constant,
+                Variable,
+                Operator,
+                Punctuation,
+                Attribute,
+                Namespace,
+            ];
+            let mut palette = [Style::new(); Namespace as usize + 1];
+            for kind in kinds {
+                palette[kind as usize] = kind.style(t);
+            }
+            let plain = palette
+                .iter()
+                .all(|s| s.bg.is_none() && s.add_modifier.is_empty() && s.sub_modifier.is_empty());
+            (palette, plain)
+        });
         let mut painted = 0;
         for y in clip.y..clip.bottom() {
             let Some(row) = self.top.checked_add(usize::from(y - inner.y)) else {
@@ -539,11 +577,19 @@ impl Widget for CodeBlock<'_> {
             }
             let cells = buf.row_slice_mut(y, clip.x..clip.x + len as u16);
             let first = line.first + left;
-            for (n, cell) in cells.iter_mut().enumerate() {
-                let pos = first + n;
-                cell.symbol = self.doc.glyph(pos);
-                if let Some(theme) = self.theme {
-                    cell.apply_style(self.doc.kind(pos).style(theme));
+            self.doc.paint_symbols(first, cells);
+            if let Some((palette, plain)) = &colors {
+                let kinds = &self.doc.kinds[first..first + len];
+                if *plain {
+                    for (cell, &kind) in cells.iter_mut().zip(kinds) {
+                        if let Some(fg) = palette[kind as usize].fg {
+                            cell.fg = fg;
+                        }
+                    }
+                } else {
+                    for (cell, &kind) in cells.iter_mut().zip(kinds) {
+                        cell.apply_style(palette[kind as usize]);
+                    }
                 }
             }
         }

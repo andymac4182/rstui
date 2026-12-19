@@ -467,15 +467,12 @@ pub(crate) fn paint_line<const N: usize>(
     right: u16,
     runs: [(&str, rstui_core::Style); N],
 ) {
-    let skip = usize::from(buf.area().left().saturating_sub(left));
-    let cells = buf.row_slice_mut(y, left..right);
-    let symbols = runs
-        .into_iter()
-        .flat_map(|(s, style)| s.chars().map(move |ch| (ch, style)));
-    for (cell, (ch, style)) in cells.iter_mut().zip(symbols.skip(skip)) {
-        cell.symbol = ch;
-        cell.apply_style(style);
-    }
+    buf.set_runs(
+        rstui_core::Position::new(left, y),
+        right.saturating_sub(left),
+        0,
+        runs,
+    );
 }
 
 /// Formats a minute-of-day as 24-hour `HH:MM` (e.g. `540` → `"09:00"`).

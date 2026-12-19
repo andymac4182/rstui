@@ -225,9 +225,84 @@ fn run() {
         PolarMark::Sunburst(&tree, None),
         Style::new(),
     )];
+    // Per-screen workloads keep the sample and title arrays outside the frame.
+    let signal: Vec<_> = (0..u64::from(area.width))
+        .map(|i| i.wrapping_mul(1309) % 253)
+        .collect();
+    let titles: Vec<_> = (0..256)
+        .map(|i| rstui_core::Line::raw(format!("Channel {i}")))
+        .collect();
+    let agenda = rstui_widgets::AgendaIndex::new(&booked);
+    use rstui_widgets::{Dodge, DotLayout, PlotVector, RadarAxis, RadarChart, RadarSeries};
+    let axes = [
+        RadarAxis::new(100.0, "speed"),
+        RadarAxis::new(100.0, "uptime"),
+        RadarAxis::new(100.0, "scale"),
+        RadarAxis::new(100.0, "cost"),
+        RadarAxis::new(100.0, "docs"),
+    ];
+    let edge = [88.0, 99.0, 70.0, 60.0, 92.0];
+    let core = [72.0, 95.0, 90.0, 80.0, 55.0];
+    let series = [
+        RadarSeries::new(&edge, Color::Cyan),
+        RadarSeries::new(&core, Color::Magenta),
+    ];
+
+    let chart = Plot::new(PlotScale::linear(0., 1023.), PlotScale::linear(0., 255.)).axes(false);
+    let mut cloud = DotLayout::default();
+    if mode == "cloud" {
+        cloud.prepare(
+            chart.layout(area),
+            (0..8192).map(|i| {
+                PlotDot::new(
+                    i,
+                    ((i * 439) % 1024) as f64,
+                    ((i * 57 + i / 1024 * 17) % 256) as f64,
+                    (i % 3) as u16,
+                )
+            }),
+            Dodge::Overlay,
+        );
+    }
+    let vectors: Vec<_> = (0..128)
+        .map(|i| PlotVector::offset((f64::from(i * 8), 32.), (6., 22.)))
+        .collect();
+    let density: Vec<_> = (0..1024)
+        .map(|i| (f64::from(i), (f64::from(i) * 0.024).sin() + 1.))
+        .collect();
+    let layers = [
+        PlotLayer::new(PlotMark::Ridge(&density, 110., 34.), Style::new()),
+        PlotLayer::new(PlotMark::Dots(&cloud), Style::new()),
+        PlotLayer::new(PlotMark::Arrows(&vectors), Style::new()),
+    ];
     let mut draw = || {
         buf.reset();
         match mode.as_str() {
+            "agenda" => black_box(&agenda).view().offset(300).render(area, &mut buf),
+            "radar" => RadarChart::new(black_box(&axes), black_box(&series))
+                .rings(4)
+                .grid_style(Style::new().fg(Color::Indexed(240)))
+                .render(area, &mut buf),
+            "cloud" => chart.layers(black_box(&layers)).render(area, &mut buf),
+            "spark" => {
+                for y in 0..area.height {
+                    rstui_widgets::Sparkline::new(black_box(&signal))
+                        .render(Rect::new(0, y, area.width, 1), &mut buf);
+                }
+            }
+            "stats" => {
+                for y in (0..area.height).step_by(4) {
+                    rstui_widgets::StatPanel::plain("29 ms", "Latency")
+                        .sparkline(black_box(&signal))
+                        .render(Rect::new(0, y, area.width, 4), &mut buf);
+                }
+            }
+            "tabs" => {
+                for y in 0..area.height {
+                    rstui_widgets::Tabs::segmented(black_box(&titles), usize::from(y) % 256)
+                        .render(Rect::new(0, y, area.width, 1), &mut buf);
+                }
+            }
             "bullet" | "vertical" => BulletChart::from_slice(black_box(&kpis))
                 .direction(if mode == "vertical" {
                     BulletChartDirection::Vertical

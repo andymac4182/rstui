@@ -25,8 +25,7 @@
 //! call, so [`StatPanel`] never colours the delta itself: [`Trend`] only picks
 //! the glyph (`▲`/`▼`/`▬`) and the caller supplies the
 //! [`trend_style`](StatPanel::trend_style) (green/red/grey). The sparkline is
-//! the same eighth-block trick [`Sparkline`](crate::Sparkline) uses, inlined
-//! here as a faint backdrop rather than a dependency on that widget.
+//! a faint backdrop using the same ramp as [`Sparkline`](crate::Sparkline).
 //!
 //! # Total, never a panic
 //!
@@ -61,13 +60,6 @@ use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
 use crate::widget_data::{Caption, WidgetData};
-
-/// The eight bottom-aligned block elements, `1/8` … `8/8` tall, the same ramp
-/// [`Sparkline`](crate::Sparkline) draws its trend with.
-///
-/// `BARS[n - 1]` is the glyph for `n` eighths; `BARS[7]` is the full block. A
-/// zero sample draws no glyph (the cell stays the blank backdrop).
-const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// The direction a [`StatPanel`]'s metric moved, picking the delta glyph.
 ///
@@ -375,29 +367,15 @@ impl Widget for StatPanel<'_> {
 
         // The sparkline backdrop fills whatever rows remain at the bottom,
         // drawn on the last of them so a taller gap reads as a baseline strip.
-        // It is the inlined Sparkline ramp, never a dependency on that widget.
         if y < bottom && !sparkline.is_empty() {
             let ceiling = sparkline.iter().copied().max().unwrap_or(0);
-            if ceiling == 0 {
-                return;
-            }
-            let spark_y = bottom.saturating_sub(1);
-            let glyph_style = style.patch(spark_style);
-            let mut x = left;
-            for &sample in sparkline {
-                if x >= right {
-                    break;
-                }
-                // Clamp to the ceiling, round to the nearest eighth; a
-                // non-zero sample never rounds away to nothing.
-                let clamped = sample.min(ceiling);
-                if clamped > 0 {
-                    let eighths = ((clamped * 8) + ceiling / 2) / ceiling;
-                    let level = eighths.clamp(1, 8) as usize;
-                    buf.set_cell(Position::new(x, spark_y), BARS[level - 1], glyph_style);
-                }
-                x = x.saturating_add(1);
-            }
+            crate::sparkline::draw_bars(
+                buf,
+                Rect::new(left, bottom - 1, right - left, 1),
+                sparkline,
+                ceiling,
+                spark_style,
+            );
         }
     }
 }
