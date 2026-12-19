@@ -3,6 +3,7 @@
 //! in place of the interactive app's timer and keyboard events.
 
 use rstui_devtools::alloc::{AllocSnapshot, CountingAllocator, snapshot};
+
 use rstui_runtime::{App, Cmd, Event, FRAME_BUDGET, Frame, FrameMetrics, FrameObserver, Harness};
 use std::time::{Duration, Instant};
 

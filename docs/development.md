@@ -7,8 +7,10 @@ exactly what failed*.
 
 ## Generate a starter project
 
-`cargo xtask new DIR [tally|settings|inbox|history|traffic]` copies the corresponding
-[facade example](../crates/rstui/examples) into a new standalone app.
+`cargo xtask new --list` lists the available templates.
+`cargo xtask new DIR [TEMPLATE]` creates a standalone app from the
+corresponding [facade example](../crates/rstui/examples) or the
+[chat example](../crates/rstui-kitchen-sink/examples/chat).
 The [application guide](building-apps.md#start-a-new-application) covers
 the generated projects and running their tests.
 

@@ -183,3 +183,30 @@ pub(crate) fn run(
     );
     Ok(())
 }
+
+#[test]
+fn only_prefetch_keys_in_the_remaining_window() {
+    let mut loads = PrefetchQueue::new(8, 2);
+    for key in [10, 11, 12, 13, 14] {
+        loads.enqueue(key).unwrap();
+    }
+    loads.retain(|key| (11..=13).contains(key));
+    let harness = Harness::new(
+        Preview {
+            loads,
+            rows: ResourceCache::new(CachePolicy::default()),
+            peak: 0,
+        },
+        400,
+        120,
+    );
+    let app = harness.app();
+    assert_eq!(app.peak, 2);
+    assert_eq!(app.loads.in_flight(), 0);
+    assert_eq!(app.rows.len(), 3);
+    let now = Instant::now();
+    for key in 10..=14 {
+        let expected = (11..=13).contains(&key).then_some(key + 1);
+        assert_eq!(app.rows.read(&key, now).value.copied(), expected);
+    }
+}

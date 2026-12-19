@@ -37,7 +37,7 @@ Private notes stay in the reading pane and editor.
 
 ## Start a new application
 
-From the checkout, generate a standalone Cargo project beside it. Choose
+Run `cargo xtask new --list` to see all 17 project templates. Choose
 a new directory in an existing parent. The generator refuses to overwrite
 an existing path.
 
@@ -55,13 +55,43 @@ cargo run --release
 | `inbox` | `cargo xtask new ../my-inbox inbox` | Load, filter, edit, refresh and use offline cache. Enable `http` or `sqlite` in the new project as needed. |
 | `traffic` | `cargo xtask new ../my-report traffic` | A grouped 10,000-row report with persistent column preferences |
 | `history` | `cargo xtask new ../my-history history` | SQLite storage, stable pagination and composer |
+| `chat` | `cargo xtask new ../team-chat chat` | Campfire with 10,000 simulated channels, search, pinned panes and the playback driver |
+| `routes` | `cargo xtask new ../my-rooms routes` | Typed navigation, back and forward, draft confirmation and persistent query snapshots |
+| `sync` | `cargo xtask new ../my-votes sync` | Durable offline changes and conflict handling against a simulated service |
+| `queries` | `cargo xtask new ../my-loader queries` | Read a Cargo project with dependent and parallel requests |
+| `pacer` | `cargo xtask new ../my-search pacer` | Three debounced inputs and cancellation |
+| `questionnaire` | `cargo xtask new ../my-form questionnaire` | Schema-driven questions and reviewed JSON or SQLite answers |
+| `reader` | `cargo xtask new ../my-reader reader` | Markdown links, outline, history and optional session file |
+| `shortcuts` | `cargo xtask new ../my-keys shortcuts` | Record shortcuts, switch profiles and save preferences |
+| `telemetry` | `cargo xtask new ../monitor telemetry` | Live linked plot, legend and table |
+| `network` | `cargo xtask new ../service-map network` | Drag, pin and inspect service dependencies |
+| `data_flow` | `cargo xtask new ../worker data_flow` | Headless stream, sort, prefetch, save and replay |
+| `replay_list` | `cargo xtask new ../oracle replay_list` | Headless differential replay against a reference list |
 
 Each starter copies the example's Rust sources and tests, creates an
 independent Cargo workspace and links to this checkout. Keep the relative
-path in `Cargo.toml` valid when moving projects. The package name determines
-the default state directory. Generated projects have their own entry point.
+path in `Cargo.toml` valid when moving projects. Apps using `AppDir::State` derive the
+state directory from the package name. Each README lists the controls,
+file options and any optional features. Generated projects have their own entry point.
 For example, run `cargo run --release --features sqlite -- --sqlite` in a
 generated inbox, or `cargo run --release -- --bench` in a history project.
+
+For full-screen chat, run the interactive app in a maximized terminal.
+The generated `chat` project uses the checkout's `rstui-devtools` for
+allocation counting and includes a copy of the playback driver. These
+commands run an unpaced workload without terminal output.
+
+```sh
+cargo xtask new ../team-chat chat
+cd ../team-chat
+cargo test
+RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check
+RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check --hot
+RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check --split
+```
+
+Run `cargo run --release` without options for the interactive app. See
+[Campfire](kitchen-sink.md) for controls and the local simulation.
 
 ### Add the facade by hand
 

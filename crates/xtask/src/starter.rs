@@ -7,10 +7,105 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "cargo xtask new DIR [tally|settings|inbox|history|traffic]";
+const USAGE: &str = "cargo xtask new DIR [TEMPLATE]\n       cargo xtask new --list";
+
+// Directory names, summaries for --list, and notes for each generated README.
+const TEMPLATES: &[(&str, &str, &str)] = &[
+    (
+        "tally",
+        "A counter with a JSON state file",
+        "Press + or - to edit the counter. Press q to save and quit.",
+    ),
+    (
+        "settings",
+        "A two-step settings form with background saves",
+        "Edit the channel and press Enter for the next step. Use Tab and Shift-Tab to change focus. Press Enter to save, F2 to reset or Esc to quit.",
+    ),
+    (
+        "questionnaire",
+        "JSON Schema editor with reviewed answers",
+        "Press Tab to switch fields and Enter to review. Confirm with y or return to editing with n. By default, confirmed answers go to standard output. Pass `--answers answers.json` after `--` to reopen and save them. For SQLite, use `cargo run --release --features sqlite -- --sqlite answers.sqlite`.",
+    ),
+    (
+        "inbox",
+        "Offline inbox, virtual table and optimistic writes",
+        "Press g to jump to a channel, Space to star it and n to edit a note. Press q to quit.\nUse `cargo run --release --features sqlite -- --sqlite` for a SQLite state file.",
+    ),
+    (
+        "history",
+        "A paged message history backed by SQLite",
+        "Use Left and Right to switch channels and [ or ] to page. Press Enter to write a message and q to quit.",
+    ),
+    (
+        "chat",
+        "Simulated live chat with 10,000 channels and pinned panes",
+        "Press / to search, Enter to open a channel or compose, p to pin, Space to pause and q to quit. The feed is generated locally.\n\nRun `RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check` for the headless performance check. Append `--hot` for one busy room or `--split` for two visible rooms. The example uses the checkout's rstui-devtools allocator to count allocations.",
+    ),
+    (
+        "routes",
+        "Channel links, history, draft guards and a query cache",
+        "Use 1, 2 and 3 to switch rooms, b and f for history, e to edit and q to quit. Try `cargo run --release -- --cache rooms.json` to keep committed history across runs. Drafts stay in memory.",
+    ),
+    (
+        "sync",
+        "Offline votes with a durable queue and conflict review",
+        "Use 1, 2 or 3 to vote, o to switch connectivity and q to quit. The local simulation writes to `votes` by default. To isolate a session pass another directory after `--`.",
+    ),
+    (
+        "queries",
+        "Dependent and parallel file loads with retry",
+        "Pass a Cargo project directory after `--`. The default is the current directory. Press r to refresh and q to quit.",
+    ),
+    (
+        "pacer",
+        "Three debounced searches with cancellation",
+        "Type a search, use Tab to switch, Enter to run immediately, F2 to pause work and Esc to quit.",
+    ),
+    (
+        "traffic",
+        "A grouped 10,000-row report with saved column layouts",
+        "Use arrows to move, Enter to fold a region or team, +/- to resize, s to sort, p to pin and q to save the layout and quit.",
+    ),
+    (
+        "telemetry",
+        "A live chart and linked virtual table",
+        "Use arrows to inspect samples, p to pause and q to quit. The readings are generated locally.",
+    ),
+    (
+        "network",
+        "A draggable graph of service dependencies",
+        "Drag nodes to pin them. Press v for nearest-site regions, Space to pause or resume, r to restart and q to quit.",
+    ),
+    (
+        "reader",
+        "Markdown reader with links and saved sessions",
+        "Run `cargo run --release -- README.md` to open this file. Use [ and ] to jump, Tab and Enter for links, Left and Right for history and q to quit. Use `--session FILE` for a persistent session.",
+    ),
+    (
+        "shortcuts",
+        "Shortcut recording, profiles and saved preferences",
+        "Select a shortcut and press Enter to record. Press Enter again to accept and Esc to leave. Pass a JSON file after `--` to choose where to save the preferences.",
+    ),
+    (
+        "data_flow",
+        "Headless stream, projection and persistence example",
+        "Runs one million changes against a local model with temporary storage, verifies replay and exits.",
+    ),
+    (
+        "replay_list",
+        "Headless replay against a reference list",
+        "Run `cargo run --release -- 42 2000` to select a seed and step count. The program compares input and output against a reference implementation.",
+    ),
+];
 
 pub(super) fn run(root: &Path, args: &[String]) -> ExitCode {
     let (target, template) = match args {
+        [flag] if flag == "--list" => {
+            for &(name, summary, _) in TEMPLATES {
+                println!("{name:14} {summary}");
+            }
+            return ExitCode::SUCCESS;
+        }
         [dir] => (dir, "tally"),
         [dir, kind] => (dir, kind.as_str()),
         _ => {
@@ -53,23 +148,112 @@ fn dependency_dir(from: &Path, to: &Path) -> PathBuf {
     relative
 }
 
-fn create(root: &Path, dir: &Path, template: &str) -> io::Result<()> {
-    let instructions = match template {
-        "tally" => "Press + or - to edit the counter. Press q to save and quit.",
-        "settings" => {
-            "Edit the channel and press Enter for the next step. Use Tab and Shift-Tab to change focus. Press Enter to save, F2 to reset or Esc to quit."
-        }
-        "inbox" => {
-            "Press g to jump to a channel, Space to star it and n to edit a note. Press q to quit.\nUse `cargo run --release --features sqlite -- --sqlite` for a SQLite state file."
-        }
-        "traffic" => {
-            "Use arrows to move, Enter to fold a region or team, +/- to resize, s to sort, p to pin and q to save the layout and quit."
-        }
-        "history" => {
-            "Use Left and Right to switch channels and [ or ] to page. Press Enter to write a message and q to quit."
-        }
-        _ => return Err(invalid(USAGE)),
+fn dependency_path(from: &Path, to: &Path) -> io::Result<String> {
+    let path = dependency_dir(from, &to.canonicalize()?);
+    Ok(path
+        .to_str()
+        .filter(|p| !p.chars().any(char::is_control))
+        .ok_or_else(|| invalid("dependency path must be printable UTF-8"))?
+        .replace('\\', "\\\\")
+        .replace('"', "\\\""))
+}
+
+fn manifest(root: &Path, dir: &Path, name: &str, template: &str) -> io::Result<String> {
+    let deps = root.join("crates");
+    let path = dependency_path(dir, &deps.join("rstui"))?;
+    let msrv = if template == "history" {
+        "1.89"
+    } else {
+        env!("CARGO_PKG_RUST_VERSION")
     };
+    let mut cargo = format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"{msrv}\"\npublish = false\n\n[workspace]\n\n[dependencies]\nrstui = {{ path = \"{path}\""
+    );
+    if template == "history" {
+        cargo.push_str(", features = [\"sqlite\"]");
+    }
+    cargo.push_str(" }\n");
+    if template == "chat" {
+        let tools = dependency_path(dir, &deps.join("rstui-devtools"))?;
+        cargo.push_str(&format!("rstui-devtools = {{ path = \"{tools}\" }}\n"));
+    }
+    if matches!(
+        template,
+        "inbox" | "history" | "data_flow" | "traffic" | "settings" | "routes"
+    ) {
+        cargo.push_str("serde = { version = \"1\", features = [\"derive\"] }\n");
+    }
+    match template {
+        "inbox" | "history" | "data_flow" => cargo.push_str("tempfile = \"3.27\"\n"),
+        "tally" | "traffic" | "settings" | "queries" | "questionnaire" | "shortcuts" | "routes"
+        | "reader" | "sync" => cargo.push_str("\n[dev-dependencies]\ntempfile = \"3.27\"\n"),
+        _ => {}
+    }
+    match template {
+        "inbox" => {
+            cargo.push_str("\n[features]\nhttp = [\"rstui/http\"]\nsqlite = [\"rstui/sqlite\"]\n")
+        }
+        "questionnaire" => cargo.push_str("\n[features]\nsqlite = [\"rstui/sqlite\"]\n"),
+        _ => {}
+    }
+    Ok(cargo)
+}
+
+fn sources(root: &Path, template: &str) -> io::Result<Vec<(PathBuf, String)>> {
+    let examples = root.join("crates/rstui/examples");
+    if template == "chat" {
+        // The live app and its driver share two files with other workspace
+        // benchmarks. Put them in normal modules in the generated package
+        // and use the facade's re-exports for the three low-level crates.
+        let mut files = Vec::new();
+        for (source, dest) in [
+            ("rstui-kitchen-sink/examples/chat/main.rs", "main.rs"),
+            ("rstui-kitchen-sink/examples/chat/view.rs", "view.rs"),
+            ("rstui-kitchen-sink/examples/chat/tests.rs", "tests.rs"),
+            (
+                "rstui-kitchen-sink/examples/measurement/mod.rs",
+                "measurement/mod.rs",
+            ),
+            ("rstui-bench/src/screen.rs", "measurement/screen.rs"),
+        ] {
+            let text = fs::read_to_string(root.join("crates").join(source))?
+                .replace("\r\n", "\n")
+                .replace("#[path = \"../measurement/mod.rs\"]\n", "")
+                .replace("#[path = \"../../../rstui-bench/src/screen.rs\"]\n", "")
+                .replace("rstui_core::", "rstui::core::")
+                .replace("rstui_runtime::", "rstui::runtime::")
+                .replace("rstui_crossterm::", "rstui::terminal::");
+            files.push((PathBuf::from(dest), text));
+        }
+        return Ok(files);
+    }
+    let single = examples.join(format!("{template}.rs"));
+    if single.is_file() {
+        let text =
+            fs::read_to_string(single)?.replace(&format!(" -p rstui --example {template}"), "");
+        return Ok(vec![(PathBuf::from("main.rs"), text)]);
+    }
+    let mut files = Vec::new();
+    for entry in fs::read_dir(examples.join(template))? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|e| e == "rs") {
+            files.push((
+                PathBuf::from(entry.file_name()),
+                fs::read_to_string(entry.path())?,
+            ));
+        }
+    }
+    if !files.iter().any(|(name, _)| name == Path::new("main.rs")) {
+        return Err(invalid("missing example main.rs"));
+    }
+    Ok(files)
+}
+
+fn create(root: &Path, dir: &Path, template: &str) -> io::Result<()> {
+    let &(_, summary, instructions) = TEMPLATES
+        .iter()
+        .find(|&&(key, _, _)| key == template)
+        .ok_or_else(|| invalid(USAGE))?;
     let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or_default();
     if !name.starts_with(|c: char| c.is_ascii_alphabetic())
         || !name
@@ -84,68 +268,36 @@ fn create(root: &Path, dir: &Path, template: &str) -> io::Result<()> {
             "choose an app name starting with a letter and containing letters, digits, hyphens or underscores. Avoid reserved names.",
         ));
     }
-    let library = root.join("crates/rstui").canonicalize()?;
     let parent = dir
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let path = dependency_dir(&parent.canonicalize()?.join(name), &library);
-    let path = path
-        .to_str()
-        .filter(|p| !p.chars().any(char::is_control))
-        .ok_or_else(|| invalid("dependency path must be printable UTF-8"))?
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    let msrv = if template == "history" {
-        "1.89"
+    let manifest = manifest(root, &parent.canonicalize()?.join(name), name, template)?;
+    // Read all inputs before creating the destination. Missing files
+    // and unknown templates must leave the filesystem untouched.
+    let files = sources(root, template)?;
+    let state = if matches!(
+        template,
+        "inbox" | "history" | "settings" | "tally" | "traffic" | "shortcuts"
+    ) {
+        format!(
+            "\n\nState defaults to the `{name}` app directory. See `AppDir::State` in the source."
+        )
     } else {
-        env!("CARGO_PKG_RUST_VERSION")
+        String::new()
     };
-    let mut manifest = format!(
-        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"{msrv}\"\npublish = false\n\n[workspace]\n\n[dependencies]\nrstui = {{ path = \"{path}\""
-    );
-    if template == "history" {
-        manifest.push_str(", features = [\"sqlite\"]");
-    }
-    manifest.push_str(" }\n");
-    if template != "tally" {
-        manifest.push_str("serde = { version = \"1\", features = [\"derive\"] }\n");
-    }
-    if matches!(template, "tally" | "settings" | "traffic") {
-        manifest.push_str("\n[dev-dependencies]\n");
-    }
-    manifest.push_str("tempfile = \"3.27\"\n");
-    if template == "inbox" {
-        manifest.push_str("\n[features]\nhttp = [\"rstui/http\"]\nsqlite = [\"rstui/sqlite\"]\n");
-    }
-    // Read every source before claiming the new directory, so a missing
-    // checkout file cannot leave a partially generated project.
-    let examples = library.join("examples");
-    let mut files = Vec::new();
-    if matches!(template, "tally" | "settings") {
-        files.push((
-            "main.rs".into(),
-            fs::read(examples.join(format!("{template}.rs")))?,
-        ));
-    } else {
-        for entry in fs::read_dir(examples.join(template))? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|e| e == "rs") {
-                files.push((entry.file_name(), fs::read(entry.path())?));
-            }
-        }
-        if !files.iter().any(|(name, _)| name == "main.rs") {
-            return Err(invalid("missing example main.rs"));
-        }
-    }
     let readme = format!(
-        "# {name}\n\nRun `cargo run --release` in a terminal. Run `cargo test` to test without a terminal.\n\n{instructions}\n\nState lives in the `{name}` app directory. See `AppDir::State` in the source.\nThe local rstui dependency points to the checkout used to create this app.\n"
+        "# {name}\n\n{summary}. Run `cargo run --release` in a terminal and `cargo test` for the tests.\n\n{instructions}{state}\n\nThe local rstui dependency points to the checkout used to create this app.\n"
     );
     fs::create_dir(dir)?;
     let src = dir.join("src");
     fs::create_dir(&src)?;
     for (file, content) in files {
-        fs::write(src.join(file), content)?;
+        let dest = src.join(file);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(dest, content)?;
     }
     fs::write(dir.join(".gitignore"), "/target\n")?;
     fs::write(dir.join("README.md"), readme)?;
@@ -170,7 +322,7 @@ mod tests {
         let root = crate::workspace_root();
         let temp = std::env::temp_dir().join(format!("rstui-starters-{}", std::process::id()));
         fs::create_dir(&temp).unwrap();
-        for kind in ["tally", "settings", "inbox", "history", "traffic"] {
+        for &(kind, summary, _) in TEMPLATES {
             let target = temp.join(kind);
             create(&root, &target, kind).unwrap();
             let manifest = fs::read_to_string(target.join("Cargo.toml")).unwrap();
@@ -183,11 +335,40 @@ mod tests {
             assert!(manifest.contains("rstui = { path = "));
             assert!(target.join("src/main.rs").is_file());
             assert!(target.join("README.md").is_file());
-            if !matches!(kind, "tally" | "settings") {
+            let readme = fs::read_to_string(target.join("README.md")).unwrap();
+            assert!(readme.contains(summary));
+            if kind == "chat" {
+                assert!(manifest.contains("rstui-devtools = "));
+                assert!(target.join("src/measurement/screen.rs").is_file());
+                for file in ["main.rs", "measurement/mod.rs"] {
+                    let text = fs::read_to_string(target.join("src").join(file)).unwrap();
+                    assert!(!text.contains("#[path ="));
+                    assert!(!text.contains("rstui_runtime::"));
+                }
+            }
+            if matches!(kind, "inbox" | "questionnaire") {
+                assert!(manifest.contains("sqlite = [\"rstui/sqlite\"]"));
+            }
+            if matches!(kind, "history" | "inbox" | "traffic" | "chat") {
                 assert!(target.join("src/tests.rs").is_file());
             }
         }
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn all_facade_examples_have_a_starter() {
+        for example in fs::read_dir(crate::workspace_root().join("crates/rstui/examples")).unwrap()
+        {
+            let example = example.unwrap().path();
+            if example.extension().is_some_and(|e| e == "rs") || example.join("main.rs").is_file() {
+                let name = example.file_stem().unwrap().to_str().unwrap();
+                assert!(
+                    TEMPLATES.iter().any(|&(kind, _, _)| kind == name),
+                    "missing template for {name}"
+                );
+            }
+        }
     }
 
     #[test]

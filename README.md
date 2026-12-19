@@ -31,9 +31,11 @@ covers HTTP, an offline cache, durable edits and SQLite.
 | [Chat with 50,000 simulated messages per second](#high-throughput-chat-example) | `cargo run --release -p rstui-kitchen-sink --example chat` |
 | [Interactive gallery](docs/kitchen-sink.md) | `cargo run --release -p rstui-kitchen-sink` |
 
-Create your own app with `cargo xtask new ../team-inbox inbox`. Run
+See the 17 starters with `cargo xtask new --list`. Create an inbox with
+`cargo xtask new ../team-inbox inbox` or a chat project with
+`cargo xtask new ../team-chat chat`. Run
 `cargo run --release` from the generated directory. See the
-[five starters and manual setup](docs/building-apps.md#start-a-new-application),
+[starter guide and manual setup](docs/building-apps.md#start-a-new-application),
 [widget catalogue](docs/widgets/README.md), [documentation](docs/README.md)
 and [TanStack coverage audit](docs/tanstack-coverage.md).
 
