@@ -4,14 +4,12 @@
 use rstui_core::{Rect, Terminal, TestBackend};
 use rstui_devtools::{
     Inspector, InspectorPanel, InspectorState,
-    alloc::{CountingAllocator, snapshot},
     panels::{FormPanel, TablePanel, ViewportPanel},
 };
 use rstui_widgets::{CellSource, CellValue, Column, FormState, Pin, TableModel, VirtualTable};
+#[cfg(feature = "data")]
 use std::time::{Duration, Instant};
-
-#[global_allocator]
-static ALLOC: CountingAllocator = CountingAllocator::system();
+mod budget;
 
 struct Orders;
 
@@ -27,35 +25,8 @@ impl CellSource for Orders {
 const AREA: Rect = Rect::new(0, 0, 400, 120);
 
 fn measure(name: &str, mut draw: impl FnMut(usize)) {
-    let check = std::env::var_os("RSTUI_CHECK_FRAMES").is_some();
-    let n = if cfg!(debug_assertions) && !check {
-        10
-    } else {
-        1000
-    };
-    let mut times = Vec::with_capacity(n);
     draw(0);
-    let start = snapshot();
-    for i in 0..n {
-        let t = Instant::now();
-        draw(i);
-        times.push(t.elapsed());
-    }
-    let d = snapshot().delta(&start);
-    assert_eq!((d.allocs, d.bytes), (0, 0), "{name}");
-    times.sort_unstable();
-    let avg = times.iter().sum::<Duration>() / n as u32;
-    let p99 = times[(n * 99).div_ceil(100) - 1];
-    println!(
-        "{name:>14}  0 allocations, {:.1} FPS, mean {avg:?}, p99 {p99:?}",
-        1.0 / avg.as_secs_f64()
-    );
-    if check {
-        assert!(
-            avg < Duration::from_millis(1) && p99 <= Duration::from_millis(1),
-            "{name}"
-        );
-    }
+    budget::measure(name, draw);
 }
 
 #[test]

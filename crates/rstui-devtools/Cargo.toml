@@ -52,6 +52,7 @@ rstui-widgets = { path = "../rstui-widgets" }
 rstui-runtime = { path = "../rstui-runtime" }
 
 [dev-dependencies]
+rstui-code = { path = "../rstui-code", default-features = false }
 rstui-crossterm = { path = "../rstui-crossterm" }
 rstui-data = { path = "../rstui-data" }
 tempfile = "3.27"

@@ -1647,6 +1647,7 @@ name = "rstui-devtools"
 version = "0.0.1"
 dependencies = [
  "rstui-ai",
+ "rstui-code",
  "rstui-core",
  "rstui-crossterm",
  "rstui-data",

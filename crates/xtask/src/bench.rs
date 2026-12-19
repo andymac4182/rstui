@@ -50,6 +50,24 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
                 return result;
             }
         }
+        // Isolated test processes count complete terminal draws. The
+        // prepared path includes the first draw with no shared cache.
+        let test = execute(Command::new(&cargo).current_dir(root).args([
+            "test",
+            "--release",
+            "--package",
+            "rstui-devtools",
+            "--all-features",
+            "--test",
+            "prepared",
+            "--test",
+            "panels",
+            "--",
+            "--nocapture",
+        ]));
+        if test != ExitCode::SUCCESS {
+            return test;
+        }
         return execute(
             Command::new("python3")
                 .current_dir(root)

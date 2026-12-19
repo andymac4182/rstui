@@ -30,7 +30,7 @@ cargo xtask bench --check-allocations
 
 This runs the [data app checks](../crates/rstui/benches/apps.rs), the
 [Git review benchmark](../crates/rstui-git-review/benches/review.rs),
-the [gallery](#composed-screens) and `python3 scripts/components/run.py --check`. The data app checks
+the [gallery](#composed-screens), inspector panels, [prepared documents](#count-the-first-draw-after-preparing-data) and `python3 scripts/components/run.py --check`. The data app checks
 include 1,000 grouped frames at 400×120 and repeated changes to pins,
 order, widths and expanded groups. Sorting and regrouping 10,000 rows
 also run under the counter after warming all three sort states. The
@@ -284,7 +284,7 @@ allocate. For the cost of emitting ANSI, see [the terminal tests](benchmarking.m
 |---|---|
 | `Canvas`, `ScatterPlot`, `RadarChart`, `Sankey` | Short plots use inline storage. Reuse scratch capacity for larger rasters and layers. |
 | `NodeView` | Render borrowed declarative nodes and reuse layout and interaction buffers. |
-| `Markdown`, `Diff` | Reuse parsed and styled rows. Scroll by offset. For long documents prepare a width-specific `MarkdownDocument` once. |
+| `Markdown`, `Diff` | Reuse parsed and styled rows. Scroll by offset. For long documents prepare a width-specific `MarkdownDocument` or `DiffDocument` once. |
 | `Mermaid`, `Structurizr`, `JsonCanvas`, `Diagram` | Reuse layout and raster work with matching source, style and geometry. |
 | `Conversation`, `Message`, `Tool` | Borrow message content and reuse prepared Markdown and structured text. Keep completed messages stable. |
 
@@ -292,6 +292,39 @@ The first five also reached zero in the fixtures without the shared cache.
 The other nine still allocate on the direct path. The `--cold` label means
 the driver disables that shared cache. An individual fixture can still
 supply prepared state, so this profile does not measure application startup.
+
+### Count the first draw after preparing data
+
+The [prepared document test](../crates/rstui-devtools/tests/prepared.rs)
+starts each case with a fresh 400×120 terminal. No shared cache is active.
+It counts the first draw and the next 999 frames in release mode. Each
+draw must paint visible content. The measured work includes building the
+borrowed view, moving its viewport, applying selection, diffing and writing
+to `TestBackend`. Source parsing, layout preparation and allocating the
+terminal buffers happen before counting.
+
+All nine cases passed with zero allocations across 9,000 complete
+draws on the M1 Pro. The slowest first draw was the split diff at
+196.3 µs. The slowest mean was the open tool result at 77.4 µs
+(12,917 FPS). Its p99 was 141.5 µs. These timings include a check
+that each resulting screen contains text.
+
+| Input that needs parsing | Prepare when the input or layout changes | Draw each frame |
+|---|---|---|
+| Markdown | `Markdown::new(source).prepare(width)` | `doc.view(top)` |
+| Unified or split diff | [`Diff::prepare(width)`](widgets/code.md#diffview) | `doc.view(top).highlight_row(selected, style)` |
+| Mermaid, Structurizr, JSON Canvas, AI diagram | [`prepare(size)`](widgets/rich-rendering.md#diagramview) | `layer.view().offset(position)` |
+| Conversation | [`Transcript::new(messages, width)`](agent-ui.md#scroll-a-prepared-conversation-or-tool-result) | `history.view(&scroll)` |
+| Single message | Use the same transcript | `history.message(index)` |
+| Tool result | `ToolDocument::new(&part, width)` | `doc.view().open(true).scroll_rows(top)` |
+
+Run both the first-draw and inspector checks with allocation and timing
+limits enabled. On a shared host, avoid overlapping these wall-clock
+measurements with builds.
+
+```sh
+RSTUI_CHECK_FRAMES=1 cargo test --release -p rstui-devtools --all-features --test prepared --test panels -- --nocapture
+```
 
 ## Use the fast paths
 
