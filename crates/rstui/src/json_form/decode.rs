@@ -40,83 +40,41 @@ fn plain(text: &str) -> String {
     text.replace(char::is_control, " ")
 }
 
-pub(super) fn compile(schema: &Value, saved: Option<&Value>) -> Result<JsonForm, JsonFormError> {
-    use JsonFormError::{Object, Property as Error};
-    keywords(
-        schema,
-        &[
-            "$schema",
-            "$id",
-            "type",
-            "properties",
-            "required",
-            "additionalProperties",
-        ],
-    )
-    .map_err(Object)?;
-    if schema["type"] != "object"
-        || schema
-            .get("additionalProperties")
-            .is_some_and(|v| !v.is_boolean())
-    {
-        return Err(Object("expected an object with a fixed set of properties"));
-    }
-    let fields = schema["properties"]
-        .as_object()
-        .ok_or(Object("missing object properties"))?;
-    if fields.len() > MAX_CONTROLS {
-        return Err(Object("too many controls"));
-    }
-    let mut required = HashSet::new();
-    if let Some(keys) = schema.get("required") {
-        for key in keys
-            .as_array()
-            .ok_or(Object("required must be a list of property keys"))?
-        {
-            let name = key.as_str().ok_or(Object("required keys must be text"))?;
-            if !fields.contains_key(name) || !required.insert(name) {
-                return Err(Object("unknown or duplicate required property"));
-            }
+mod objects;
+pub(super) use objects::compile;
+
+#[derive(Default, Clone, Copy)]
+struct Section<'a> {
+    caption: &'a str,
+    presence: Option<u64>,
+}
+
+impl Section<'_> {
+    fn field(self, id: u64, title: &str, kind: FieldKind) -> FieldSpec {
+        let label = if self.caption.is_empty() {
+            title.to_owned()
+        } else {
+            format!("{title} · {}", self.caption)
+        };
+        let spec = FieldSpec::new(id, label, kind);
+        match self.presence {
+            Some(toggle) => spec.when_toggle(toggle, true),
+            None => spec,
         }
     }
-    if let Some(saved) = saved {
-        let map = saved
-            .as_object()
-            .ok_or(Object("saved values must be an object"))?;
-        if map.keys().any(|key| !fields.contains_key(key)) {
-            return Err(Object("saved values contain an unknown property"));
-        }
+}
+
+fn title(definition: &Value, key: &str) -> Check<String> {
+    let title = plain(
+        string(definition, "title")?
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(key),
+    );
+    if title.trim().is_empty() {
+        Err("needs a visible title")
+    } else {
+        Ok(title)
     }
-    let mut specs = Vec::with_capacity(fields.len());
-    let mut properties = Vec::with_capacity(fields.len());
-    for (name, definition) in fields {
-        let first = specs.len() as u64 + 1;
-        let required = required.contains(name.as_str());
-        let initial = saved
-            .and_then(|v| v.get(name))
-            .or_else(|| definition.get("default"));
-        let kind =
-            build(&mut specs, name, definition, initial, required).map_err(|reason| Error {
-                field: name.clone(),
-                reason,
-            })?;
-        properties.push(Property {
-            name: name.clone(),
-            first,
-            required,
-            kind,
-        });
-    }
-    // Keep the controls in map iteration order. A sorted index supports key
-    // lookup even if another crate enables serde_json's preserve_order feature.
-    properties.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    let mut model = FormModel::new(specs).map_err(JsonFormError::Controls)?;
-    for property in &properties {
-        for id in property.fields().skip(1) {
-            model.link(id, property.first);
-        }
-    }
-    Ok(JsonForm { model, properties })
 }
 
 fn build(
@@ -125,23 +83,17 @@ fn build(
     definition: &Value,
     initial: Option<&Value>,
     required: bool,
+    section: Section<'_>,
 ) -> Check<Kind> {
     if specs.len() >= MAX_CONTROLS {
         return Err("exceeds the control limit");
     }
     let id = specs.len() as u64 + 1;
-    let title = plain(
-        string(definition, "title")?
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or(key),
-    );
-    if title.trim().is_empty() {
-        return Err("needs a visible title");
-    }
+    let title = title(definition, key)?;
     let description = string(definition, "description")?.unwrap_or_default();
     let help = plain(description);
     let spec = |kind: FieldKind, value: &str| {
-        let field = FieldSpec::new(id, &title, kind).initial(value).hint(&help);
+        let field = section.field(id, &title, kind).initial(value).hint(&help);
         if required { field.required() } else { field }
     };
     let kind = definition
@@ -310,7 +262,8 @@ fn build(
                 let checked = selected.remove(value.as_str());
                 let next = specs.len() as u64 + 1;
                 specs.push(
-                    FieldSpec::new(next, format!("{title} · {label}"), FieldKind::Toggle)
+                    section
+                        .field(next, &format!("{title} · {label}"), FieldKind::Toggle)
                         .hint(&help)
                         .initial(if checked { "true" } else { "false" }),
                 );

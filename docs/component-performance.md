@@ -44,6 +44,11 @@ insertion and eviction at both ends of a 10,000-entry history, width
 changes, scrolling, labels for 10,000 rooms and the complete 400×120
 draw. The borrowed posts use storage reserved before the counter starts.
 
+The [nested form check](../scripts/components/json_nested.rs) exercises
+long escaped pointers, toggled sections, failed and successful selection
+checks, submission, JSON encoding into a reused buffer and a 400×120
+redraw. Schema compilation and storage I/O are separate.
+
 The [conditional form check](../scripts/components/conditional.rs) changes
 the visibility of 10,000 required controls, restores focus, validates,
 submits and draws a 400×120 form. It also moves and deletes 5,000 fields

@@ -209,6 +209,31 @@ async fn invalid_inputs_are_protocol_errors() {
             agent.link(53, target).await;
             assert_eq!(agent.read().await["error"]["code"], -32602);
         }
+        agent
+            .write(
+                json!({"jsonrpc":"2.0","id":54,"method":"elicitation/create","params":{
+                "sessionId":"first","mode":"form","message":"Tag",
+                "requestedSchema":{"type":"object","properties":{
+                    "release":{"type":"object","properties":{"tag":{"type":"string"}}}
+                }}}}),
+            )
+            .await;
+        assert_eq!(agent.read().await["error"]["code"], -32602);
+        for value in [
+            json!({"tag":{"nested":true}}),
+            json!({"tag":[1]}),
+            json!({"tag":null}),
+        ] {
+            agent.form(54).await;
+            let AcpEvent::Elicitation { id, .. } = agent.event().await else {
+                panic!("missing form")
+            };
+            agent.send(DriverCmd::Review {
+                id,
+                choice: Review::Answers(value),
+            });
+            assert_eq!(agent.read().await["error"]["code"], -32602);
+        }
         agent.form(54).await;
         let AcpEvent::Elicitation { id, .. } = agent.event().await else {
             panic!("missing form")

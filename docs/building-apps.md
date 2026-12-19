@@ -1179,6 +1179,24 @@ Pass `-- ./questions.json` to load your own schema. Change fields with Tab
 and Shift-Tab, cycle a choice with the arrow keys and toggle a check with
 Space. Enter validates and opens a confirmation. Y exits and prints the
 answers as JSON. N returns to editing and Esc cancels from the editor.
+F2 resets to the values loaded at startup or the last successful reload.
+
+To reopen saved answers, give the [questionnaire](../crates/rstui/examples/questionnaire.rs)
+one of these storage paths. Omit the schema filename to use the built-in
+notification example.
+
+```sh
+cargo run --release -p rstui --example questionnaire -- --answers prefs.json
+cargo run --release -p rstui --features sqlite --example questionnaire -- form.json --sqlite answers.db
+```
+
+With storage selected, Y saves in a worker and quits on success. Answers
+are omitted from stdout. Use JSON with a single writer or SQLite to
+coordinate writers across processes. The JSON file uses versioned
+`Document` storage. The SQLite example uses the `questionnaire` namespace
+and `answers` key. Use a separate file for each schema. If the stored
+revision changed, the local draft remains on screen. Press R then Y to
+discard it and reload. A load failure keeps the draft.
 
 `rstui::JsonForm` is part of the default `data` feature. Compile the schema
 once, draw `form.view()` as a [GeneratedForm](widgets/forms-and-data.md#generatedform)
@@ -1208,18 +1226,37 @@ to_writer(&mut payload, &form.answers()?)?;
 ```
 
 The adapter supports a [JSON Schema](https://json-schema.org/draft/2020-12/json-schema-validation)
-subset for flat objects. Use integer or finite number fields with inclusive
+subset for objects with named properties. Use integer or finite number fields with inclusive
 bounds, booleans, single-line strings with Unicode character limits, and
 string choices with `enum` or titled `oneOf` constants. Arrays take fixed
 string `items.enum` or `items.anyOf` constants. Each value can be checked
 once. `minItems` and `maxItems` apply to the whole group. A required boolean
 accepts an explicit No. Required text needs a nonblank value. Optional blank
 controls are omitted. The adapter treats `format` as a hint and rejects
-unsupported constraints such as patterns and nested objects. Check the
+unsupported constraints such as patterns and references. Check the
 result against application rules before acting on it.
 
-To restore a draft, use `JsonForm::from_values` with saved JSON. A missing
-key takes the schema default. To save asynchronously, serialize the
+An optional object gets an inclusion checkbox. Switching it off hides all
+descendants, stops their validation and omits the object from the answer.
+Switching it back on reveals the local drafts. Required objects group the
+controls without a checkbox. Use JSON Pointers to find nested IDs.
+Escape `~` as `~0` and `/` as `~1`. For example, with the built-in schema,
+
+```rust
+let include = form.presence("/email").unwrap();
+form.set(include, "true");
+let field = form.fields_at("/email/address").unwrap().start;
+form.set(field, "ops@example.org");
+```
+
+A group range includes all descendants and the inclusion checkbox, when
+present. An empty pointer returns the entire form range. The compiler
+accepts up to 32 nested object levels and 65,536 properties and controls
+each. Nested objects need at least one property.
+
+Use `JsonForm::from_values` to fill missing keys from schema defaults.
+Use `JsonForm::restore` to reopen a saved answer while preserving omitted
+optional fields. To save asynchronously, serialize the
 borrowed answers returned by `begin_submit` before sending bytes to a worker.
 Pass its ticket and result to `finish_submit`. Later edits stay dirty. Reuse
 the byte buffer with `clear` for repeated submissions. Compiling a form,

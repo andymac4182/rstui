@@ -153,9 +153,11 @@ cargo run --release -p rstui-acp-client -- --acp-v2 --cmd "node agent.mjs"
   [elicitation](https://agentclientprotocol.com/protocol/v2/elicitation)
   dialog. Tab moves between fields, the arrow keys change choices and
   Space toggles a box. Enter validates the answers. Review them with Tab,
-  then use N to edit or Y to send. The client uses the same flat
-  [JSON forms](../crates/rstui/src/json_form/mod.rs) as the questionnaire
-  example. It returns an invalid-parameters error for unsupported forms.
+  then use N to edit or Y to send. ACP v2 allows flat fields with scalar
+  values and string lists. The client rejects nested objects and other
+  unsupported forms with an invalid-parameters error. The standalone
+  [questionnaire](building-apps.md#build-a-form-from-json-schema) can use nested
+  objects outside ACP.
   Keep credentials and payment details out of forms.
 * **Review an external link** by checking the requesting agent and
   canonical HTTPS origin first. Y reveals the link for you to open

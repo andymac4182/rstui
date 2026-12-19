@@ -3071,6 +3071,29 @@ fn preview_form_reviews_answers_before_submission_and_keeps_draft_untouched() {
 }
 
 #[test]
+fn nested_question_is_rejected_before_acp_can_offer_to_send_it() {
+    use rstui_acp_client::acp::Elicitation;
+    let mut h = chatting(400, 120);
+    typ(&mut h, "untouched");
+    h.message(Msg::Acp(AcpEvent::Elicitation {
+        id: 18,
+        message: "Send release details?".into(),
+        prompt: Elicitation::Form(serde_json::json!({
+            "type":"object","properties":{
+                "release":{"type":"object","title":"Release","properties":{
+                    "note":{"type":"string","title":"Comment","minLength":2}
+                },"required":["note"]}
+            }
+        })),
+    }));
+    let screen = h.snapshot();
+    assert!(screen.contains("unsupported form"));
+    assert!(!screen.contains("Include Release"));
+    assert!(!screen.contains("Send release details?"));
+    assert_eq!(composer_text(&h), "untouched");
+}
+
+#[test]
 fn preview_url_needs_consent_and_is_dismissed_on_withdrawal() {
     use rstui_acp_client::acp::Elicitation;
     let mut h = chatting(100, 24);

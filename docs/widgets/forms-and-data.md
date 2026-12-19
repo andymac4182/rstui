@@ -621,7 +621,7 @@ let sorts = FilterBar::sorting(&model.columns, rules.sorts());
 
 ![GeneratedForm demo](media/generated_form_demo.gif)
 
-Generate editable text, masked inputs, choices, bounded integers, decimal numbers and checkboxes from a set of field definitions. [JsonForm](../building-apps.md#build-a-form-from-json-schema) accepts a flat JSON Schema and serializes typed answers. The form visits visible controls on the current wizard step and keeps the active field on screen.
+Generate editable text, masked inputs, choices, bounded integers, decimal numbers and checkboxes from a set of field definitions. [JsonForm](../building-apps.md#build-a-form-from-json-schema) builds nested forms from JSON Schema and serializes typed answers. The form visits visible controls on the current wizard step and keeps the active field on screen.
 
 - **Companion types** `FieldSpec`, `FieldKind`, `FormModel`, `FormAction`, `FieldPlacement`, `SchemaError`.
 - **State model** Keep the model in the reducer. Forward key events to `model.key`, use `focus` to resolve pointer or summary hits, and respond to `FormAction::Submit` with `begin_submit`. See [the runnable wizard](../building-apps.md#generate-a-settings-wizard).

@@ -47,6 +47,12 @@ async fn tanstack_adapter_round_trip() {
                             assert!(form.validate().is_err());
                             form.key(rstui_core::KeyCode::Char('v'));
                             form.key(rstui_core::KeyCode::Char('1'));
+                            let flag = form.fields_at("/verify").unwrap().start;
+                            let target = form.fields_at("/targets").unwrap().start;
+                            assert!(form.validate().is_err());
+                            assert!(form.set(flag, "No"));
+                            assert!(form.validate().is_err());
+                            assert!(form.set(target, "true"));
                             Review::Answers(serde_json::to_value(form.answers().unwrap()).unwrap())
                         }
                         Elicitation::Url { origin, .. } => {
@@ -76,7 +82,10 @@ async fn tanstack_adapter_round_trip() {
         assert_eq!(seen, ["hello", "approval", "form", "url"]);
         assert_eq!(resumed[0], "earlier");
         assert_eq!(resumed[1]["payload"], false);
-        assert_eq!(resumed[2]["payload"], json!({"tag":"v1"}));
+        assert_eq!(
+            resumed[2]["payload"],
+            json!({"tag":"v1","verify":false,"targets":["dev"]})
+        );
         assert_eq!(resumed[3]["status"], "cancelled");
         handle.send(DriverCmd::Shutdown);
         loop {

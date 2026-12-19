@@ -25,6 +25,19 @@ enum Reply {
     Review(Responder<acp::CreateElicitationResponse>, bool),
 }
 
+// Check the wire shape for custom drivers too. The Rust protocol
+// types have an open-ended fallback, while other SDKs reject extra kinds.
+fn flat_content(value: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    value.as_object().is_some_and(|fields| {
+        fields.values().all(|v| match v {
+            Value::String(_) | Value::Bool(_) | Value::Number(_) => true,
+            Value::Array(items) => items.iter().all(Value::is_string),
+            Value::Null | Value::Object(_) => false,
+        })
+    })
+}
+
 fn cancelled() -> acp::RequestPermissionOutcome {
     acp::RequestPermissionOutcome::Cancelled(acp::CancelledPermissionOutcome::new())
 }
@@ -140,6 +153,9 @@ impl Queue {
                 acp::ElicitationAction::Cancel,
             ));
         }
+        if matches!(&prompt, Elicitation::Form(schema) if !Elicitation::flat_form(schema)) {
+            return reply.respond_with_error(Error::invalid_params());
+        }
         let form = matches!(prompt, Elicitation::Form(_));
         self.enqueue(Reply::Review(reply, form), |id| AcpEvent::Elicitation {
             id,
@@ -195,7 +211,7 @@ impl Queue {
                 Review::AcceptUrl if !form => Some(acp::ElicitationAction::Accept(
                     acp::ElicitationAcceptAction::new(),
                 )),
-                Review::Answers(value) if form => {
+                Review::Answers(value) if form && flat_content(&value) => {
                     serde_json::from_value(value).ok().map(|content| {
                         let mut answer = acp::ElicitationAcceptAction::new();
                         answer.content = Some(content);

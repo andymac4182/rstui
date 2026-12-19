@@ -19,7 +19,10 @@ pub(crate) struct Dialog {
 impl Dialog {
     fn new(id: u64, message: String, prompt: Elicitation) -> Option<Self> {
         let kind = match prompt {
-            Elicitation::Form(schema) => Kind::Form(Box::new(JsonForm::new(&schema).ok()?)),
+            Elicitation::Form(schema) if Elicitation::flat_form(&schema) => {
+                Kind::Form(Box::new(JsonForm::new(&schema).ok()?))
+            }
+            Elicitation::Form(_) => return None,
             Elicitation::Url { origin, url } => Kind::Link { origin, url },
         };
         Some(Self {

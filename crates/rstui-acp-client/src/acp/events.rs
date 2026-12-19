@@ -471,7 +471,7 @@ pub struct RemoteSession {
 /// present the link or build a [`rstui::JsonForm`] from the schema.
 #[derive(Clone)]
 pub enum Elicitation {
-    /// JSON Schema with property definitions.
+    /// A flat object with string, number, integer, boolean or string list fields.
     Form(serde_json::Value),
     /// A link for an out-of-band interaction. No navigation is automatic.
     Url {
@@ -480,6 +480,24 @@ pub enum Elicitation {
         /// Target for the user to open on approval.
         url: String,
     },
+}
+
+impl Elicitation {
+    // The schema enums are open to extensions. ACP v2 content only
+    // accepts scalars and lists of strings, even for custom properties.
+    pub(crate) fn flat_form(schema: &serde_json::Value) -> bool {
+        schema
+            .get("properties")
+            .and_then(|p| p.as_object())
+            .is_some_and(|fields| {
+                fields.values().all(|def| {
+                    matches!(
+                        def.get("type").and_then(|t| t.as_str()),
+                        Some("string" | "number" | "integer" | "boolean" | "array")
+                    )
+                })
+            })
+    }
 }
 
 impl std::fmt::Debug for Elicitation {

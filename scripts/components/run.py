@@ -192,7 +192,8 @@ fn main() {
                                 ("../rstui-runtime/src/differential.rs", "replay"),
                                 ("src/bar_fill.rs", "bar_draws"),
                                 ("src/canvas/pixels.rs", "canvas_pixels"),
-                                ("src/form_state/schema/conditions.rs", "conditional")]:
+                                ("src/form_state/schema/conditions.rs", "conditional"),
+                                ("../rstui/src/json_form/decode/objects.rs", "json_nested")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

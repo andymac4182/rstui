@@ -7,7 +7,11 @@ const previous = { threadId: 'earlier', harness: harness.name, title: 'Earlier w
 const interrupts = [
   { id: 'approval', reason: 'tool_call', toolCallId: 'build', message: 'Run a build?' },
   { id: 'question', reason: 'form', message: 'Choose a build tag',
-    responseSchema: { type: 'object', properties: { tag: { type: 'string', minLength: 1 } }, required: ['tag'] },
+    responseSchema: { type: 'object', properties: {
+      tag: { type: 'string', minLength: 1 },
+      verify: { type: 'boolean' },
+      targets: { type: 'array', items: { type: 'string', enum: ['dev', 'prod'] }, minItems: 1 },
+    }, required: ['tag', 'verify', 'targets'] },
     metadata: { 'tanstack:interruptBinding': { v: 1, kind: 'generic', interruptId: 'question' } } },
   { id: 'sign-in', reason: 'auth_required', message: 'Connect',
     metadata: { [INTERRUPT_PAYLOAD_METADATA_KEY]: { request: { connector: 'test', url: 'https://example.invalid/connect' } } } },
