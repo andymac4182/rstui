@@ -1388,7 +1388,9 @@ value matters. Frame pacing independently limits drawing frequency.
 ## Inspect a running app
 
 The [interactive inspector](devtools.md#interactive-inspector) shows
-rolling frame timings alongside a bounded event log. Add an
+rolling frame timings alongside a bounded event log. Enable
+`rstui-devtools/data` for [service panels](devtools.md#inspect-data-services)
+including query dependencies, route matches and sync recovery. Add an
 `InspectorPanel` that borrows application state to display the selected
 worker, request or viewport. Keep it behind an application feature
 if only developers need it. The example accepts an optional path for

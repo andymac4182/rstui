@@ -34,6 +34,7 @@ uninlined_format_args = "warn"
 needless_pass_by_value = "warn"
 
 [features]
+data = ["dep:rstui-data"]
 cache-stats = ["rstui-widgets/cache-stats"]
 
 # First-party rstui crates + std only, mirroring `rstui-bench`/`xtask`
@@ -41,6 +42,7 @@ cache-stats = ["rstui-widgets/cache-stats"]
 # framework. The dependency direction is one-way — devtools depends on
 # core/widgets/runtime, never the reverse (ADR 0018 §1).
 [dependencies]
+rstui-data = { path = "../rstui-data", optional = true }
 rstui-core = { path = "../rstui-core" }
 rstui-widgets = { path = "../rstui-widgets" }
 rstui-runtime = { path = "../rstui-runtime" }

@@ -175,3 +175,38 @@ fn zero_ttl_and_deep_chains_complete_in_one_round_without_recursion() {
     assert_eq!(g.step(&0), Some(Queued));
     assert_eq!(g.step(&(N - 1)), Some(Waiting));
 }
+
+#[test]
+fn inspect_a_blocked_graph_without_advancing_or_touching_the_cache() {
+    let mut g = diamond();
+    let now = Instant::now();
+    g.set_limit(1);
+    g.watch(&[3], now).unwrap();
+    g.set_online(false, now);
+    assert!(!g.online());
+    assert_eq!(g.limit(), 1);
+    assert_eq!(g.inputs(&3).len(), 2);
+    assert_eq!(g.inputs(&0).len(), 0);
+    assert_eq!(g.inputs(&42).len(), 0);
+    assert!(g.request(now).is_none());
+    assert_eq!((g.queued(), g.in_flight()), (1, 0));
+    g.set_online(true, now);
+    finish(&mut g, now, 0);
+    assert_eq!(g.queued(), 2);
+    let job = g.request(now).unwrap();
+    assert_eq!((g.queued(), g.in_flight()), (1, 1));
+    let stats = g.cache().stats();
+    let later = now + Duration::from_millis(20);
+    for item in g.cache().inspect(later) {
+        let found = g.cache().info(item.key, later).unwrap();
+        assert!(std::ptr::eq(item.key, found.key));
+        assert_eq!((item.age, item.idle), (found.age, found.idle));
+        assert_eq!(item.resource.pending, found.resource.pending);
+    }
+    assert_eq!(stats, g.cache().stats());
+    assert_eq!(
+        g.cache().info(&0, later).unwrap().idle,
+        Duration::from_millis(20)
+    );
+    assert!(g.apply(job.finish(Ok(1)), later));
+}

@@ -97,6 +97,41 @@ For a separate 400×120 check of each adapter, run
 RSTUI_CHECK_FRAMES=1 cargo test --release -p rstui-devtools --features cache-stats --test panels -- --nocapture
 ```
 
+### Inspect data services
+
+Enable `rstui-devtools/data` in a developer build. The same `Inspector`
+can borrow several services. Capture a single `Instant` in the view so
+age and retry timings describe the same moment. The example assumes
+a graph of string keys and route names that are safe to show.
+
+```rust
+use rstui_devtools::{Inspector, InspectorPanel, panels::{QueryPanel, RoutePanel}};
+
+let queries = QueryPanel::graph(&graph, now)
+    .labels(|key| key)
+    .connection(&health);
+let routes = RoutePanel::new(&router, |route| route);
+let pace = pacer.stats();
+let panels: &[&dyn InspectorPanel] = &[&queries, &routes, &pages, &pace, &sync];
+frame.render_widget(Inspector::new(panels, &navigation), frame.area());
+```
+
+| Panel | What to look for |
+|---|---|
+| `QueryPanel::graph` | A star marks an explicit watch. Compare the dependency step with data freshness, pending workers, queued jobs, reachability and the next probe deadline. A failed refresh may still have data. |
+| `QueryPanel::cache` | Supply a stable slice of keys. Inspecting a visible entry leaves its idle time and eviction priority alone. A missing key stays in its place. |
+| `RoutePanel` | Compare the previous, current, next and pending route names with the guard, preload and history state. Use `RoutePanel::history` for a plain stack. |
+| `PageLoader` | Check loading and error flags for the initial page and both edges, cursor availability and retained item counts. |
+| `PacerStats` | Check queue depth, cooldowns, throttling, rejection, retries, cancellation and stale replies. |
+| `SyncQueue` | Diagnose local checkpoint failures separately from delivery failures. Inspect outstanding edits, retry and discard state and whether it is safe to close. |
+
+These panels never print stored values, cursors, error bodies, local
+navigation state or mutation keys. Choose route and query labels that
+exclude private parameters. With opaque cache keys, omit `labels` and
+use the index. The [service checks](../crates/rstui-devtools/tests/panels.rs)
+exercise 100,000 queries, 100,000 paged records and 10,000 offline edits.
+Run the panel check above with `--all-features` to include them.
+
 ### Add a panel
 
 A panel borrows the model. The inspector asks for one summary per visible

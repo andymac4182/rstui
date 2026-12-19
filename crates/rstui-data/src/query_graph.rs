@@ -198,12 +198,30 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
     pub fn inspect(&self) -> impl ExactSizeIterator<Item = (&K, bool, QueryStep)> {
         self.nodes.iter().map(|n| (&n.key, n.watched, n.step))
     }
-    /// Direct input keys. An unknown key has no inputs.
-    pub fn inputs(&self, key: &K) -> impl Iterator<Item = &K> {
-        self.index
+    /// Direct input keys. An unknown key has no inputs. Reading the
+    /// count does not traverse the dependency edges.
+    pub fn inputs(&self, key: &K) -> impl ExactSizeIterator<Item = &K> {
+        let parents = self
+            .index
             .get(key)
-            .into_iter()
-            .flat_map(|&i| self.nodes[i].parents.iter().map(|&p| &self.nodes[p].key))
+            .map_or(&[][..], |&i| self.nodes[i].parents.as_slice());
+        parents.iter().map(|&p| &self.nodes[p].key)
+    }
+    /// Whether new requests can start when worker slots are free.
+    #[must_use]
+    pub fn online(&self) -> bool {
+        self.online
+    }
+    /// Queries waiting for an online worker slot, excluding queries
+    /// that still need a successful dependency.
+    #[must_use]
+    pub fn queued(&self) -> usize {
+        self.ready.len()
+    }
+    /// Worker slots available to this graph, including occupied slots.
+    #[must_use]
+    pub fn limit(&self) -> usize {
+        self.limit
     }
     /// Outstanding requests including cancelled jobs and queued replies.
     #[must_use]

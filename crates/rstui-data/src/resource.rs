@@ -401,17 +401,36 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
         )
     }
 
-    /// Inspect the working set without touching recency, rehashing keys or
-    /// allocating a snapshot. Iteration order is unspecified.
-    pub fn inspect(&self, now: Instant) -> impl ExactSizeIterator<Item = QueryInfo<'_, K, V, E>> {
-        self.entries.iter().map(move |(key, entry)| QueryInfo {
+    /// Inspect one key in constant expected time. This does not update
+    /// recency or hit counts. The returned key belongs to this cache.
+    #[must_use]
+    pub fn info(&self, key: &K, now: Instant) -> Option<QueryInfo<'_, K, V, E>> {
+        let (key, entry) = self.entries.get_key_value(key)?;
+        Some(self.entry_info(key, entry, now))
+    }
+
+    fn entry_info<'a>(
+        &self,
+        key: &'a K,
+        entry: &'a Entry<V, E>,
+        now: Instant,
+    ) -> QueryInfo<'a, K, V, E> {
+        QueryInfo {
             key,
             resource: entry.resource(now, self.policy.fresh_for),
             age: entry
                 .updated
                 .map(|then| now.saturating_duration_since(then)),
             idle: now.saturating_duration_since(entry.used),
-        })
+        }
+    }
+
+    /// Inspect the working set without touching recency, rehashing keys or
+    /// allocating a snapshot. Iteration order is unspecified.
+    pub fn inspect(&self, now: Instant) -> impl ExactSizeIterator<Item = QueryInfo<'_, K, V, E>> {
+        self.entries
+            .iter()
+            .map(move |(key, entry)| self.entry_info(key, entry, now))
     }
 
     /// Mark a key as recently used for capacity and idle eviction.

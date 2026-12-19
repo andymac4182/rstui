@@ -97,6 +97,9 @@ fn active_panel_draws_without_allocations() {
         });
     }
 
+    #[cfg(feature = "data")]
+    services(&mut terminal);
+
     #[cfg(feature = "cache-stats")]
     {
         use rstui_widgets::{Markdown, RenderCache};
@@ -111,6 +114,75 @@ fn active_panel_draws_without_allocations() {
                     .draw(|f| f.render_widget(Inspector::new(&[&stats], &nav), AREA))
                     .unwrap();
             });
+        });
+    }
+}
+
+#[cfg(feature = "data")]
+fn services(terminal: &mut Terminal<TestBackend>) {
+    use rstui_data::{
+        CachePolicy, Document, JsonFile, Location, PacerStats, Page, PageLoader, QueryGraph, Retry,
+        RouteStack, Router, SyncQueue,
+    };
+    use rstui_devtools::panels::{QueryPanel, RoutePanel};
+    let size = 100_000;
+    let mut graph = QueryGraph::<usize, usize, ()>::new(
+        CachePolicy {
+            capacity: size,
+            ..Default::default()
+        },
+        0..size,
+        (1..size).map(|i| (i / 2, i)),
+    )
+    .unwrap();
+    graph.watch(&[size - 1], Instant::now()).unwrap();
+    let health =
+        rstui_data::Reachability::new(2, Duration::from_millis(100), Duration::from_secs(5));
+    let routes = Router::new(RouteStack::new(
+        Location::new("orders", ()),
+        8.try_into().unwrap(),
+    ));
+    let mut pages = PageLoader::<u64, &str, ()>::new(16.try_into().unwrap());
+    pages.reset(Page {
+        items: (0..100_000).collect(),
+        previous: None,
+        next: Some("continue"),
+    });
+    let stats = PacerStats {
+        running: 8,
+        pending: 256,
+        coalesced: 1_000_000,
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let doc = Document::json(JsonFile::new(dir.path().join("queue.json"), 1));
+    let mut sync = SyncQueue::<u64, u64, ()>::load(&doc, 10_000, Retry::default()).unwrap();
+    sync.set_online(false);
+    for i in 0..10_000 {
+        sync.enqueue(i, i).unwrap();
+    }
+    let mut nav = InspectorState::default();
+    for (tab, name) in ["Queries", "Routes", "Pages", "Pacer", "Sync"]
+        .into_iter()
+        .enumerate()
+    {
+        nav.select_panel(tab);
+        measure(name, |i| {
+            let panels: &[&dyn InspectorPanel] = &[
+                &QueryPanel::graph(&graph, Instant::now()).connection(&health),
+                &RoutePanel::new(&routes, |route| route),
+                &pages,
+                &stats,
+                &sync,
+            ];
+            nav.select(if tab == 0 {
+                size - 1 - i
+            } else {
+                i % panels[tab].len()
+            } as u64);
+            terminal
+                .draw(|f| f.render_widget(Inspector::new(panels, &nav), AREA))
+                .unwrap();
         });
     }
 }

@@ -71,6 +71,16 @@ impl<R, S> RouteStack<R, S> {
     pub fn state_mut(&mut self) -> &mut S {
         &mut self.current.state
     }
+    /// Number of previous locations retained in history.
+    #[must_use]
+    pub fn back_len(&self) -> usize {
+        self.back.len()
+    }
+    /// Number of later locations currently reachable by going forward.
+    #[must_use]
+    pub fn forward_len(&self) -> usize {
+        self.forward.len()
+    }
     /// Target of [`Self::back`]. Inspect it before allowing navigation.
     #[must_use]
     pub fn previous(&self) -> Option<&Location<R, S>> {

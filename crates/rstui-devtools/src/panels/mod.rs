@@ -22,7 +22,15 @@
 
 #[cfg(feature = "cache-stats")]
 mod cache;
+#[cfg(feature = "data")]
+mod query;
+#[cfg(feature = "data")]
+mod services;
 mod widgets;
+#[cfg(feature = "data")]
+pub use query::QueryPanel;
+#[cfg(feature = "data")]
+pub use services::RoutePanel;
 
 pub use widgets::{FormPanel, TablePanel, ViewportPanel};
 

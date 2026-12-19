@@ -30,6 +30,10 @@
 //!   projection of the [`PerfMeter`] (Performance / Memory / Events /
 //!   Inspect tabs), built only from existing `rstui-widgets` primitives.
 //!
+//! - [`panels`] — ready-made adapters for viewports, table projections
+//!   and form validation. Enable `cache-stats` for render cache lookups
+//!   or `data` for queries, route matches, page loading, pacing and sync.
+//!
 //! # Allocation tracking
 //!
 //! Install the [counting allocator](alloc#install-in-your-binary) in the
