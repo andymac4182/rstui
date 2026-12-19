@@ -208,6 +208,24 @@ fn bindings(terminal: &mut Terminal<TestBackend>) {
             .draw(|f| f.render_widget(Inspector::new(&[&keys], &nav), AREA))
             .unwrap();
     });
+    // Reuse the same 10,000 registrations across changing scopes and
+    // labels long enough to cross both sides of the clipped column.
+    let mut profile = Keymap::with_capacity("Commands", 10_001);
+    for i in 0..10_000 {
+        let seq = format!("g {} {} {} {}", i / 1000, i / 100 % 10, i / 10 % 10, i % 10);
+        profile.bind(Action::Goto((i % 256) as u8), &[&seq]);
+    }
+    profile.bind_in("draft", Action::Help, &["f1"]);
+    let mut keys = Keymaps::from_maps(vec![profile]);
+    keys.set_context("draft");
+    let mut prefs = rstui_keymap::ShortcutPreferences::new(&keys);
+    measure("Preferences", |i| {
+        keys.set_context(if i % 2 == 0 { Some("draft") } else { None });
+        prefs.refresh(&keys);
+        assert_eq!(prefs.len(), if i % 2 == 0 { 257 } else { 256 });
+        prefs.select(i % 256);
+        terminal.draw(|f| f.render_widget(&prefs, AREA)).unwrap();
+    });
 }
 
 #[cfg(feature = "ai")]

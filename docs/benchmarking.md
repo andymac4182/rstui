@@ -264,6 +264,26 @@ The [allocation gate](../scripts/components/configure_keys.rs) also checks
 reserved registration, refreshes, conflict detection for unique global
 bindings and 400×120 draws.
 
+#### Changing focus on the preferences screen
+
+```sh
+RSTUI_CHECK_FRAMES=1 cargo test -p rstui-devtools --release --features keymap --test panels -- --nocapture
+```
+
+The preferences row in this [release test](../crates/rstui-devtools/tests/panels.rs)
+updates the active context, refreshes 10,000 shortcuts grouped into 256
+global actions plus a scoped Help entry, changes selection and draws the
+400×120 terminal. The first visible use of each group formats its label.
+Changing focus reuses it. Profiles and edits have distinct revisions even
+for cloned registries and profiles with the same name. Each prepared
+profile now costs eight more bytes than the setup table above.
+
+A 1,000-frame M1 Pro run with all features enabled measured 16,044 FPS
+and 149.4 µs p99 with zero allocations. The former implementation rebuilt
+all labels on every focus change. The new one also clips text by run,
+replacing control characters with spaces and preserving the columns of
+adjacent fields.
+
 ### Sparse updates on a full screen
 
 ```sh

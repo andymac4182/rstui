@@ -184,7 +184,7 @@ fn refresh_groups_nonadjacent_actions_and_replaces_old_scope_labels() {
     maps.set_context("editor");
     let mut view = ShortcutPreferences::new(&maps);
     let label = |panel: &ShortcutPreferences, i: usize| {
-        panel.labels[panel.rows[i].keys.clone()].to_string()
+        panel.labels[panel.rows[panel.visible[i]].keys.clone()].to_string()
     };
     assert_eq!(view.len(), 4);
     assert_eq!(label(&view, 0), "π / J");
@@ -199,15 +199,73 @@ fn refresh_groups_nonadjacent_actions_and_replaces_old_scope_labels() {
     assert!(maps.set_override_in("editor", Action::Help, "none"));
     maps.set_override(Action::Help, "b");
     view.refresh(&maps);
-    assert!(view.rows[0].modified);
+    assert!(view.rows[view.visible[0]].modified);
     assert!(label(&view, 0).is_empty());
     maps.pop_context();
     view.refresh(&maps);
     assert_eq!(view.len(), 2);
-    assert!(view.rows[0].modified);
+    assert!(view.rows[view.visible[0]].modified);
     assert_eq!(label(&view, 0), "B");
     maps.clear_overrides();
     view.refresh(&maps);
-    assert!(!view.rows[0].modified);
+    assert!(!view.rows[view.visible[0]].modified);
     assert_eq!(label(&view, 0), "A / X / Y");
+}
+
+#[test]
+fn focus_names_clones_and_edits_keep_exact_live_labels() {
+    fn keys(panel: &ShortcutPreferences) -> Vec<(&str, &str, bool)> {
+        panel
+            .visible
+            .iter()
+            .map(|&id| {
+                let r = &panel.rows[id];
+                (
+                    &panel.labels[r.label.clone()],
+                    &panel.labels[r.keys.clone()],
+                    r.modified,
+                )
+            })
+            .collect()
+    }
+    let profile = |key: &str| {
+        Keymap::new("Editor")
+            .bound(Action::Help, &[key])
+            .bound_in("text", Action::Help, &["b"])
+    };
+    let mut first = Keymaps::from_maps(vec![profile("a"), profile("z")]);
+    let mut second = first.clone();
+    let mut view = ShortcutPreferences::new(&first);
+    for step in 0..120 {
+        let maps = if step % 3 == 0 {
+            &mut second
+        } else {
+            &mut first
+        };
+        match step % 11 {
+            0 => {
+                maps.cycle();
+            }
+            1 => maps.set_context("text"),
+            2 => maps.register_context("text", Capture::Text),
+            3 => maps.register_context("text", Capture::Layer),
+            4 => maps.set_override(Action::Help, "j"),
+            5 => maps.set_context(None),
+            6 => {
+                maps.set_override_in("text", Action::Help, "x y");
+            }
+            7 => maps.clear_overrides(),
+            8 => maps.bind_in("other", Action::Quit, "z"),
+            9 => maps.push_context("other"),
+            _ => {
+                maps.pop_context();
+            }
+        }
+        view.refresh(maps);
+        let fresh = ShortcutPreferences::new(maps);
+        assert_eq!(keys(&view), keys(&fresh), "step {step}");
+        view.set_filter("xyz");
+        assert!(view.is_empty());
+        view.set_filter("");
+    }
 }

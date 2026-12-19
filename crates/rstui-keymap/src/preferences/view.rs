@@ -32,17 +32,37 @@ struct Column<'a> {
 }
 impl Write for Column<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        let end = self.area.right();
-        for c in text.chars().take(usize::from(self.area.width)) {
-            if self.area.x >= end {
-                break;
+        // Keep the remaining logical width even when the buffer clips a run.
+        let start = self.area.x;
+        let capacity = self.area.right() - start;
+        let bytes = &text.as_bytes()[..text.len().min(usize::from(capacity))];
+        if bytes.iter().all(|b| (b' '..=b'~').contains(b)) {
+            self.area.x = self
+                .buf
+                .set_str_clipped(
+                    Position::new(start, self.area.y),
+                    capacity,
+                    text,
+                    self.style,
+                )
+                .x;
+        } else {
+            let skip = self.buf.area().left().saturating_sub(start);
+            let cells = self
+                .buf
+                .row_slice_mut(self.area.y, start..start + bytes.len() as u16);
+            let mut cells = cells.iter_mut();
+            for ch in text.chars().take(bytes.len()) {
+                if self.area.x - start >= skip {
+                    if let Some(cell) = cells.next() {
+                        cell.symbol = if ch.is_control() { ' ' } else { ch };
+                        cell.apply_style(self.style);
+                    }
+                }
+                self.area.x += 1;
             }
-            let c = if c.is_control() { ' ' } else { c };
-            self.buf
-                .set_cell(Position::new(self.area.x, self.area.y), c, self.style);
-            self.area.x += 1;
-            self.area.width -= 1;
         }
+        self.area.width -= self.area.x - start;
         Ok(())
     }
 }
@@ -72,7 +92,11 @@ impl ShortcutPreferences {
     fn header(&self, area: Rect, buf: &mut Buffer) {
         let style = self.style.normal.patch(self.style.heading);
         buf.set_style(area, style);
-        let mut out = Column { area, style, buf };
+        let mut out = Column {
+            area,
+            style: Style::new(),
+            buf,
+        };
         let caption = match self.mode {
             Mode::Search => "Find",
             Mode::Append if !self.quote => "Add alternative",
@@ -146,7 +170,12 @@ impl Widget for &ShortcutPreferences {
                         width.saturating_sub(u16::from(w > 2 && w != u16::MAX)),
                         1,
                     );
-                    let _ = Column { area, style, buf }.write_str(text);
+                    let _ = Column {
+                        area,
+                        style: Style::new(),
+                        buf,
+                    }
+                    .write_str(text);
                     x += width;
                 }
             };
@@ -195,6 +224,55 @@ impl Widget for &ShortcutPreferences {
                 buf,
             }
             .write_str(hint);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_clipping_and_controls_match_the_scalar_writer() {
+        use rstui_core::Modifier;
+        for origin in [0, 3, u16::MAX - 7] {
+            for width in 0..21 {
+                let x = origin.saturating_sub(2u16);
+                let clip = Rect::new(origin, 3, 13, 2);
+                let style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+                let area = Rect::new(x, 3, width, 1);
+                for parts in [
+                    ["A\0\t\né", "⌘Q λ", "π\u{7f}\u{85}"],
+                    ["A", "BCDEFGHIJKLMNOPQRST", "X"],
+                    ["⌘A β", "π", "abc"],
+                ] {
+                    let mut want = Buffer::empty(clip);
+                    want.paint_region(clip, '•', Style::new().bg(Color::Blue));
+                    let mut actual = want.clone();
+                    let mut col = Column {
+                        area,
+                        buf: &mut actual,
+                        style,
+                    };
+                    let mut pos = x;
+                    for text in parts {
+                        col.write_str(text).unwrap();
+                        for ch in text.chars() {
+                            if pos >= area.right() {
+                                break;
+                            }
+                            want.set_cell(
+                                Position::new(pos, area.y),
+                                if ch.is_control() { ' ' } else { ch },
+                                style,
+                            );
+                            pos += 1;
+                        }
+                        assert_eq!(pos, col.area.x);
+                    }
+                    assert_eq!(actual.cells(), want.cells());
+                }
+            }
         }
     }
 }

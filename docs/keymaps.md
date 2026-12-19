@@ -192,7 +192,9 @@ For generated keymaps, reserve the registration count with
 `Keymap::with_capacity("Commands", count)`. Each single shortcut fits in
 its action entry. Multi-key sequences up to `MAX_CHORDS` count as one
 shortcut. Multiple alternatives can use extra storage. A preferences
-screen keeps space for grouped actions and labels. Call
+screen keeps space for grouped actions and labels. Each group is
+formatted on first use within a profile revision. Moving focus can reuse
+its labels. Call
 `ShortcutPreferences::refresh` on profile, scope or binding changes.
 The [setup benchmark](benchmarking.md#profile-construction-and-preference-changes)
 covers both first use and repeated changes.

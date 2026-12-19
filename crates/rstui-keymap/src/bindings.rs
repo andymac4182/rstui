@@ -34,7 +34,7 @@ impl fmt::Display for BindingInfo<'_> {
 }
 
 // Evaluate the active capture mode once, even when iterating many entries.
-struct Scope<'a> {
+pub(super) struct Scope<'a> {
     stack: &'a [&'static str],
     text: Option<&'static str>,
 }
@@ -49,7 +49,7 @@ impl Scope<'_> {
             leader,
         }
     }
-    fn allows(&self, context: Option<&'static str>) -> bool {
+    pub(super) fn allows(&self, context: Option<&'static str>) -> bool {
         if let Some(top) = self.text {
             context == Some(top)
         } else {
@@ -59,7 +59,7 @@ impl Scope<'_> {
 }
 
 impl Keymaps {
-    fn scope(&self) -> Scope<'_> {
+    pub(super) fn scope(&self) -> Scope<'_> {
         Scope {
             stack: &self.ctx,
             text: self
@@ -69,9 +69,6 @@ impl Keymaps {
     }
 
     pub(super) fn eligible(&self) -> impl Iterator<Item = &Bind> {
-        self.eligible_indexed().map(|(_, b)| b)
-    }
-    pub(super) fn eligible_indexed(&self) -> impl Iterator<Item = (usize, &Bind)> {
         let map = self.effective_ref();
         let scope = self.scope();
         let all = map.binds.as_slice();
@@ -79,14 +76,8 @@ impl Keymaps {
         let scoped = if scope.stack.is_empty() { &[] } else { all };
         scoped
             .iter()
-            .enumerate()
-            .filter(move |(_, b)| b.context.is_some() && scope.allows(b.context))
-            .chain(
-                globals
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, b)| b.context.is_none()),
-            )
+            .filter(move |b| b.context.is_some() && scope.allows(b.context))
+            .chain(globals.iter().filter(|b| b.context.is_none()))
     }
 
     /// Resolve a single entry by registration index without inspecting

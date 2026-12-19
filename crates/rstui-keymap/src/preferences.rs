@@ -36,6 +36,8 @@ struct Row {
     label: Range<usize>,
     keys: Range<usize>,
     modified: bool,
+    active: bool,
+    formatted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +67,7 @@ enum Mode {
 /// ```
 #[derive(Debug)]
 pub struct ShortcutPreferences {
+    revision: Option<rstui_core::RequestId>,
     rows: Vec<Row>,
     // Slot and tail registration per action within a context.
     groups: HashMap<(Option<&'static str>, Action), (usize, usize)>,
@@ -88,6 +91,7 @@ impl ShortcutPreferences {
     #[must_use]
     pub fn new(maps: &Keymaps) -> Self {
         let mut panel = Self {
+            revision: None,
             rows: Vec::new(),
             groups: HashMap::new(),
             next: Vec::new(),
@@ -113,7 +117,9 @@ impl ShortcutPreferences {
     pub fn descriptions(mut self, describe: fn(Action) -> &'static str) -> Self {
         self.describe = describe;
         for row in &mut self.rows {
-            row.name = describe(row.action)
+            if row.active {
+                row.name = describe(row.action)
+            }
         }
         self.filter();
         self
@@ -136,13 +142,7 @@ impl ShortcutPreferences {
     pub fn held(&self) -> &HeldKeys {
         &self.held
     }
-    /// Rebuild labels after profile, scope or binding changes. Preserve
-    /// selection by action and scope where possible. A draft for an action
-    /// that is no longer visible is cancelled.
-    pub fn refresh(&mut self, maps: &Keymaps) {
-        let previous = self.selected();
-        self.profile = maps.active_name();
-        let map = maps.effective_ref();
+    fn group(&mut self, maps: &Keymaps, map: &crate::Keymap) {
         self.rows.clear();
         self.labels.clear();
         self.groups.clear();
@@ -151,7 +151,14 @@ impl ShortcutPreferences {
         // the end of the map marks the end of that row.
         self.next.clear();
         self.next.resize(map.binds.len(), map.binds.len());
-        for (pos, binding) in maps.eligible_indexed() {
+        // Scoped registrations precede globals, including after later
+        // focus changes. Only visible groups pay for label formatting.
+        let bindings = map.binds.iter().enumerate();
+        for (pos, binding) in bindings
+            .clone()
+            .filter(|(_, b)| b.context.is_some())
+            .chain(bindings.filter(|(_, b)| b.context.is_none()))
+        {
             let action = binding.action;
             let scope = binding.context;
             let (_, tail) = self.groups.entry((scope, action)).or_insert_with(|| {
@@ -159,7 +166,9 @@ impl ShortcutPreferences {
                 self.rows.push(Row {
                     action,
                     scope,
-                    name: (self.describe)(action),
+                    name: "",
+                    active: false,
+                    formatted: false,
                     first: pos,
                     label: 0..0,
                     keys: 0..0,
@@ -184,7 +193,30 @@ impl ShortcutPreferences {
         // One string holds all labels, including generated jump targets.
         // Leave space for the stock profiles so cycling them never grows it.
         self.labels.reserve(self.rows.len().min(24) * 24);
+    }
+    /// Refresh after profile, scope or binding changes. Switching focus can
+    /// reuse labels from the same profile. A group is formatted the first
+    /// time its context becomes active. Preserve selection by action and
+    /// scope where possible. Cancel drafts for actions no longer visible.
+    pub fn refresh(&mut self, maps: &Keymaps) {
+        let previous = self.selected();
+        self.profile = maps.active_name();
+        let profile = maps.prepared();
+        let map = &profile.map;
+        if self.revision != Some(profile.revision) {
+            self.group(maps, map);
+            self.revision = Some(profile.revision);
+        }
+        let scope = maps.scope();
         for row in &mut self.rows {
+            row.active = scope.allows(row.scope);
+            if !row.active {
+                continue;
+            }
+            row.name = (self.describe)(row.action);
+            if row.formatted {
+                continue;
+            }
             let start = self.labels.len();
             self.labels.push_str(row.action.id());
             if let Action::Goto(n) = row.action {
@@ -203,6 +235,7 @@ impl ShortcutPreferences {
                 pos = self.next[pos];
             }
             row.keys = keys..self.labels.len();
+            row.formatted = true;
         }
 
         self.visible
@@ -275,7 +308,8 @@ impl ShortcutPreferences {
         };
         self.visible.clear();
         for (i, row) in self.rows.iter().enumerate() {
-            if (!self.modified_only || row.modified)
+            if row.active
+                && (!self.modified_only || row.modified)
                 && (matches(&self.labels[row.label.clone()])
                     || matches(row.name)
                     || matches(row.scope.unwrap_or("global"))

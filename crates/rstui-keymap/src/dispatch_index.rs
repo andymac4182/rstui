@@ -64,6 +64,9 @@ impl Index {
 #[derive(Clone, Debug)]
 pub(super) struct Prepared {
     pub map: Keymap,
+    // A clone can reuse the same labels until either branch is edited.
+    // Never rely on the address of a profile or its display name.
+    pub revision: rstui_core::RequestId,
     index: Option<Box<Index>>,
     count: usize,
 }
@@ -77,6 +80,7 @@ impl Prepared {
         let count = map.binds.iter().map(weight).sum();
         let mut out = Self {
             map,
+            revision: rstui_core::RequestId::next(),
             index: None,
             count,
         };
@@ -112,6 +116,7 @@ impl Prepared {
     }
 
     pub fn append(&mut self, context: Option<&'static str>, action: Action, keys: &str) {
+        self.revision = rstui_core::RequestId::next();
         let i = self.map.binds.len();
         self.map.bind_ctx(context, action, keys.split(','));
         let binding = &self.map.binds[i];
