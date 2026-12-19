@@ -159,7 +159,7 @@ impl Widget for &ShortcutPreferences {
                     _ => "  ",
                 },
             );
-            column(label, &row.label);
+            column(label, &self.labels[row.label.clone()]);
             column(scope, row.scope.unwrap_or("global"));
             column(desc, row.name);
             column(
@@ -167,7 +167,7 @@ impl Widget for &ShortcutPreferences {
                 if row.keys.is_empty() {
                     "Disabled"
                 } else {
-                    &row.keys
+                    &self.labels[row.keys.clone()]
                 },
             );
         }

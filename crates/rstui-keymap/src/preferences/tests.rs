@@ -170,3 +170,44 @@ fn filtering_scrolling_mouse_and_empty_viewports() {
     assert_eq!(p.len(), count);
     assert_eq!(press(&mut p, &mut m, &[Esc]), PreferenceChange::Close);
 }
+
+#[test]
+fn refresh_groups_nonadjacent_actions_and_replaces_old_scope_labels() {
+    let source = Keymap::new("Test")
+        .bound(Action::Help, &["a"])
+        .bound_in("editor", Action::Help, &["π"])
+        .bound(Action::Goto(12), &["g 1 2"])
+        .bound_in("editor", Action::Quit, &["esc"])
+        .bound(Action::Help, &["x", "y"])
+        .bound_in("editor", Action::Help, &["j"]);
+    let mut maps = Keymaps::from_maps(vec![source]);
+    maps.set_context("editor");
+    let mut view = ShortcutPreferences::new(&maps);
+    let label = |panel: &ShortcutPreferences, i: usize| {
+        panel.labels[panel.rows[i].keys.clone()].to_string()
+    };
+    assert_eq!(view.len(), 4);
+    assert_eq!(label(&view, 0), "π / J");
+    assert_eq!(label(&view, 2), "A / X / Y");
+    view.set_filter("goto.12");
+    assert_eq!(view.selected(), Some((None, Action::Goto(12))));
+    maps.register_context("editor", Capture::Text);
+    view.refresh(&maps);
+    assert!(view.is_empty());
+    view.set_filter("");
+    assert_eq!(view.len(), 2);
+    assert!(maps.set_override_in("editor", Action::Help, "none"));
+    maps.set_override(Action::Help, "b");
+    view.refresh(&maps);
+    assert!(view.rows[0].modified);
+    assert!(label(&view, 0).is_empty());
+    maps.pop_context();
+    view.refresh(&maps);
+    assert_eq!(view.len(), 2);
+    assert!(view.rows[0].modified);
+    assert_eq!(label(&view, 0), "B");
+    maps.clear_overrides();
+    view.refresh(&maps);
+    assert!(!view.rows[0].modified);
+    assert_eq!(label(&view, 0), "A / X / Y");
+}

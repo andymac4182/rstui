@@ -231,6 +231,39 @@ also sends 100,000 events, including nested focus, missing keys and
 recovery from unfinished commands. See [large profiles](keymaps.md#large-profiles)
 for index construction and lookup costs.
 
+#### Profile construction and preference changes
+
+```sh
+cargo run --release -p rstui-devtools --features keymap,ai --example input_cpu -- setup
+```
+
+The same setup driver on an M1 Pro compares `52eb0d9` with the inline
+shortcut storage and shared preferences text buffer. It prepares input
+strings before counting. The allocator counts new allocations separately
+from total bytes, which include increases in capacity during reallocation.
+For example, the unreserved 10,000-entry profile still grows as it fills.
+Use `Keymap::with_capacity` to reserve once.
+
+| Operation | Before calls | After calls | Before bytes | After bytes |
+|---|---:|---:|---:|---:|
+| Build three stock profiles | 86 | 20 | 20,103 | 11,716 |
+| Register 10,000 single shortcuts | 10,001 | 1 | 5,048,576 | 2,359,296 |
+| Build that dispatch index | 16 | 9 | 4,226,860 | 2,129,780 |
+| Override one action and compile | 10,018 | 10 | 5,867,314 | 3,569,834 |
+| Group the bindings into 256 preference rows | 524 | 14 | 215,812 | 314,716 |
+| Refresh those rows five times | 2,600 | 0 | 923,540 | 0 |
+| Audit that global profile for conflicts | 9,962 | 0 | 2,336,216 | 0 |
+| Cycle the stock profiles and refresh 30 times | 1,200 | 0 | 103,320 | 0 |
+
+Grouping retains links between repeated registrations and space for labels.
+That costs more bytes on first use. The separate 10,000-alternatives
+case uses four allocations and 2,001,240 bytes, up from two allocations
+and 1,638,656 bytes. A temporary set keeps duplicate detection linear
+on average. The before and after runs took 115 ms and 1.95 ms respectively.
+The [allocation gate](../scripts/components/configure_keys.rs) also checks
+reserved registration, refreshes, conflict detection for unique global
+bindings and 400×120 draws.
+
 ### Sparse updates on a full screen
 
 ```sh

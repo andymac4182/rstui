@@ -110,7 +110,9 @@
 //! app whose vocabulary is entirely its own can instead build complete
 //! maps with [`Keymap::new`]/[`Keymap::bound`] and [`Keymaps::from_maps`].
 
+mod alternatives;
 mod bindings;
+use alternatives::Alternatives;
 mod dispatch_index;
 use dispatch_index::Prepared;
 mod held;
@@ -469,7 +471,7 @@ pub enum Trigger {
 #[derive(Debug, Clone)]
 struct Bind {
     action: Action,
-    triggers: Vec<KeySequence>,
+    triggers: Alternatives,
     context: Option<&'static str>,
 }
 
@@ -514,11 +516,18 @@ impl Keymap {
     ///     .bound(SAVE, &["ctrl+s"]);
     /// ```
     pub fn new(name: &'static str) -> Self {
+        Self::with_capacity(name, 0)
+    }
+
+    /// Start a leaderless profile with space for at least `bindings` actions.
+    /// Single shortcuts are stored inline. This avoids growing the profile
+    /// when the number of registrations is known in advance.
+    pub fn with_capacity(name: &'static str, bindings: usize) -> Self {
         Self {
             name,
             leader: None,
             leader_timeout_ms: 0,
-            binds: Vec::new(),
+            binds: Vec::with_capacity(bindings),
         }
     }
 
@@ -544,13 +553,13 @@ impl Keymap {
     /// focus or mode change; outside it this binding does not exist. A
     /// context binding **shadows** a global one for the same chord.
     pub fn bind_in(&mut self, context: &'static str, action: Action, specs: &[&str]) {
-        self.bind_ctx(Some(context), action, specs);
+        self.bind_ctx(Some(context), action, specs.iter().copied());
     }
 
     /// Builder form of [`Keymap::bind_in`] (chainable).
     #[must_use]
     pub fn bound_in(mut self, context: &'static str, action: Action, specs: &[&str]) -> Self {
-        self.bind_ctx(Some(context), action, specs);
+        self.bind_ctx(Some(context), action, specs.iter().copied());
         self
     }
 
@@ -564,23 +573,19 @@ impl Keymap {
     /// `"<leader> p"`), **globally** (eligible in every context).
     /// Per-keymap-leader-safe and de-duped; call once per action.
     pub fn bind(&mut self, action: Action, specs: &[&str]) {
-        self.bind_ctx(None, action, specs);
+        self.bind_ctx(None, action, specs.iter().copied());
     }
 
     /// Shared implementation of [`bind`](Self::bind) /
     /// [`bind_in`](Self::bind_in): a global (`context == None`) or
     /// context-scoped binding.
-    fn bind_ctx(&mut self, context: Option<&'static str>, action: Action, specs: &[&str]) {
-        let mut triggers: Vec<KeySequence> = Vec::new();
-        for s in specs {
-            if let Some(t) = KeySequence::parse(s, self.leader) {
-                // De-dupe (a per-OS chord that equals the portable one,
-                // e.g. `ctrl+c` on Linux) and never shadow the leader.
-                if self.keeps(&t) && !triggers.contains(&t) {
-                    triggers.push(t);
-                }
-            }
-        }
+    fn bind_ctx<'a>(
+        &mut self,
+        context: Option<&'static str>,
+        action: Action,
+        specs: impl Iterator<Item = &'a str>,
+    ) {
+        let triggers = self.alternatives(specs);
         self.binds.push(Bind {
             action,
             triggers,
@@ -592,14 +597,12 @@ impl Keymap {
     /// `resolve` returns the right screen (one help row, see `keys_for`).
     fn bind_goto(&mut self) {
         for n in 1u8..=9 {
-            let d = char::from(b'0' + n).to_string();
-            if let Some(t) = KeySequence::parse(&d, self.leader) {
-                self.binds.push(Bind {
-                    action: Action::Goto(n),
-                    triggers: vec![t],
-                    context: None,
-                });
-            }
+            let chord = Chord::norm(KeyCode::Char(char::from(b'0' + n)), KeyModifiers::NONE);
+            self.binds.push(Bind {
+                action: Action::Goto(n),
+                triggers: Alternatives::One(Trigger::Key(chord).into()),
+                context: None,
+            });
         }
     }
 
@@ -660,7 +663,7 @@ impl std::fmt::Display for KeyLabels<'_> {
                 .binds
                 .iter()
                 .filter(|b| matches!(b.action, Action::Goto(_)))
-                .flat_map(|b| b.triggers.iter());
+                .flat_map(|b| b.triggers.as_slice().iter());
             if digits
                 .clone()
                 .map(|t| match t.chords() {
@@ -684,7 +687,7 @@ impl std::fmt::Display for KeyLabels<'_> {
                 last = Some(t);
             }
         } else if let Some(b) = self.map.binds.iter().find(|b| b.action == self.action) {
-            for t in &b.triggers {
+            for t in b.triggers.as_slice() {
                 emit(t)?;
             }
         }
@@ -764,12 +767,16 @@ impl Keymaps {
     /// index out of bounds (a config typo can't blank the keymap).
     pub fn from_maps(maps: Vec<Keymap>) -> Self {
         let sets = if maps.is_empty() {
-            vec![default_map(), vim_map(), leader_map()]
+            vec![
+                Prepared::new(default_map()),
+                Prepared::new(vim_map()),
+                Prepared::new(leader_map()),
+            ]
         } else {
-            maps
+            maps.into_iter().map(Prepared::new).collect()
         };
         Self {
-            sets: sets.into_iter().map(Prepared::new).collect(),
+            sets,
             active: 0,
             customized: std::sync::OnceLock::new(),
             overrides: Vec::new(),
@@ -850,15 +857,10 @@ impl Keymaps {
     /// // help/footer — same as any built-in, in every map.
     /// ```
     pub fn bind(&mut self, action: Action, keys: &str) {
-        let specs: Vec<&str> = keys
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
         self.customized.take();
         self.pending = None;
         for km in &mut self.sets {
-            km.append(None, action, &specs);
+            km.append(None, action, keys);
         }
     }
 
@@ -867,15 +869,10 @@ impl Keymaps {
     /// the few commands that must still fire inside a [`Capture::Text`]
     /// context (e.g. `Ctrl+S`/clipboard chords while a field is focused).
     pub fn bind_in(&mut self, context: &'static str, action: Action, keys: &str) {
-        let specs: Vec<&str> = keys
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
         self.customized.take();
         self.pending = None;
         for km in &mut self.sets {
-            km.append(Some(context), action, &specs);
+            km.append(Some(context), action, keys);
         }
     }
 
@@ -976,7 +973,7 @@ impl Keymaps {
         }
         let mut out = Vec::new();
         for b in self.eligible() {
-            for t in &b.triggers {
+            for t in b.triggers.as_slice() {
                 if let Some(rest) = t.chords().strip_prefix(prefix) {
                     if !rest.is_empty() {
                         out.push((
@@ -991,29 +988,40 @@ impl Keymaps {
         out
     }
 
-    /// Bindings that are **ambiguous** in the active (effective) map: a
-    /// trigger bound to more than one distinct action (first-declared
-    /// wins at resolve time, so the rest are dead). The audit
-    /// opencode/Vim/VS Code surface and a typo'd config or a copy-paste
-    /// can introduce — empty for a well-formed map. Cheap; call it from a
-    /// test/guard or surface it in the keymap editor.
+    /// Exact shortcuts used by multiple actions anywhere in the active
+    /// profile, including unrelated contexts. The first registration
+    /// determines report order. Use [`Self::conflict_for`] when editing in
+    /// the current scope or when shorter and longer sequences matter.
+    /// Unique indexed global profiles can return immediately. A detailed
+    /// report owns its labels and lists of actions.
     pub fn conflicts(&self) -> Vec<(String, Vec<Action>)> {
-        let km = self.effective_ref();
-        let mut seen: Vec<(KeySequence, Vec<Action>)> = Vec::new();
+        use std::collections::{BTreeMap, HashMap};
+        let prepared = self.prepared();
+        if prepared.known_unique() {
+            return Vec::new();
+        }
+        let km = &prepared.map;
+        let mut seen = HashMap::new();
+        let mut collisions = BTreeMap::new();
         for b in &km.binds {
-            for t in &b.triggers {
-                if let Some(slot) = seen.iter_mut().find(|(tr, _)| tr == t) {
-                    if !slot.1.contains(&b.action) {
-                        slot.1.push(b.action);
+            for seq in b.triggers.as_slice() {
+                // Report in order of the first registration, even when
+                // duplicates are discovered later in the opposite order.
+                let pos = seen.len();
+                let (order, first) = *seen.entry(seq).or_insert((pos, b.action));
+                if first != b.action {
+                    let (_, actions) = collisions
+                        .entry(order)
+                        .or_insert_with(|| (seq, vec![first]));
+                    if !actions.contains(&b.action) {
+                        actions.push(b.action);
                     }
-                } else {
-                    seen.push((*t, vec![b.action]));
                 }
             }
         }
-        seen.into_iter()
-            .filter(|(_, acts)| acts.len() > 1)
-            .map(|(t, acts)| (t.display(km.leader), acts))
+        collisions
+            .into_values()
+            .map(|(seq, actions)| (seq.display(km.leader), actions))
             .collect()
     }
 
@@ -1201,7 +1209,7 @@ fn default_map() -> Keymap {
         name: "Default",
         leader: None,
         leader_timeout_ms: 0,
-        binds: Vec::new(),
+        binds: Vec::with_capacity(18),
     };
     km.bind(Action::Quit, &["q", "esc"]);
     km.bind(Action::Help, &["?"]);
@@ -1223,7 +1231,7 @@ fn vim_map() -> Keymap {
         name: "Vim",
         leader: None,
         leader_timeout_ms: 900,
-        binds: Vec::new(),
+        binds: Vec::with_capacity(18),
     };
     km.bind(Action::Quit, &["esc", "Z Z"]);
     km.bind(Action::Help, &["g ?"]);
@@ -1246,7 +1254,7 @@ fn leader_map() -> Keymap {
         name: "Leader",
         leader: lead,
         leader_timeout_ms: 2000,
-        binds: Vec::new(),
+        binds: Vec::with_capacity(18),
     };
     km.bind(Action::Quit, &["esc", "<leader> q"]);
     km.bind(Action::Help, &["?", "<leader> ?"]);

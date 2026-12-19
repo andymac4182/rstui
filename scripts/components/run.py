@@ -187,7 +187,8 @@ fn main() {
                                 ("../rstui-ai/tests/ag_ui.rs", "ag_ui"),
                                 ("../rstui/src/json_form", "json_form"),
                                 ("../rstui-devtools/src/inspector", "inspector_actions"),
-                                ("../rstui-keymap/src/dispatch_index.rs", "key_dispatch")]:
+                                ("../rstui-keymap/src/dispatch_index.rs", "key_dispatch"),
+                                ("../rstui-keymap/src/alternatives.rs", "configure_keys")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

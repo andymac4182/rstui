@@ -15,12 +15,13 @@ const PREFIX: usize = usize::MAX;
 struct Index {
     entries: HashMap<(Option<&'static str>, KeySequence), usize>,
     scoped: bool,
+    duplicate: bool,
 }
 
 impl Index {
     fn insert(&mut self, position: usize, binding: &Bind) {
         self.scoped |= binding.context.is_some();
-        for keys in &binding.triggers {
+        for keys in binding.triggers.as_slice() {
             let mut prefix = KeySequence::default();
             for chord in keys.chords() {
                 prefix.push(*chord);
@@ -28,8 +29,12 @@ impl Index {
                     .entries
                     .entry((binding.context, prefix))
                     .or_insert(PREFIX);
-                if prefix.chords().len() == keys.chords().len() && *entry == PREFIX {
-                    *entry = position;
+                if prefix.chords().len() == keys.chords().len() {
+                    if *entry == PREFIX {
+                        *entry = position;
+                    } else {
+                        self.duplicate = true;
+                    }
                 }
             }
         }
@@ -64,7 +69,7 @@ pub(super) struct Prepared {
 }
 
 fn weight(b: &Bind) -> usize {
-    b.triggers.len().max(1)
+    b.triggers.as_slice().len().max(1)
 }
 
 impl Prepared {
@@ -79,20 +84,36 @@ impl Prepared {
         out
     }
 
+    // Conflict reports span contexts. The index answers this directly
+    // only when all shortcuts share the same global namespace.
+    pub fn known_unique(&self) -> bool {
+        self.index
+            .as_ref()
+            .is_some_and(|i| !i.scoped && !i.duplicate)
+    }
+
     fn prepare(&mut self) {
         if self.count <= LINEAR_LIMIT {
             return;
         }
         let mut table = Index::default();
         for (i, b) in self.map.binds.iter().enumerate() {
+            // Reserve for likely unique prefixes after a small sample.
+            // Hundreds of disabled or duplicate bindings can share zero
+            // or one entry. Don't reserve space for each of them.
+            if i == LINEAR_LIMIT && table.entries.len() >= LINEAR_LIMIT {
+                table
+                    .entries
+                    .reserve(self.count.saturating_sub(table.entries.len()));
+            }
             table.insert(i, b);
         }
         self.index = Some(Box::new(table));
     }
 
-    pub fn append(&mut self, context: Option<&'static str>, action: Action, specs: &[&str]) {
+    pub fn append(&mut self, context: Option<&'static str>, action: Action, keys: &str) {
         let i = self.map.binds.len();
-        self.map.bind_ctx(context, action, specs);
+        self.map.bind_ctx(context, action, keys.split(','));
         let binding = &self.map.binds[i];
         self.count += weight(binding);
         if let Some(index) = &mut self.index {

@@ -1,6 +1,6 @@
 //! Scoped overrides and preference editing.
 
-use crate::{Action, Bind, KeySequence, Keymap, Keymaps};
+use crate::{Action, Alternatives, Bind, KeySequence, Keymap, Keymaps};
 
 impl Keymap {
     pub(super) fn override_binding(
@@ -9,16 +9,11 @@ impl Keymap {
         action: Action,
         keys: &str,
     ) {
-        let mut triggers = Vec::new();
-        if !keys.trim().eq_ignore_ascii_case("none") {
-            for spec in keys.split(',') {
-                if let Some(seq) = KeySequence::parse(spec, self.leader) {
-                    if self.keeps(&seq) && !triggers.contains(&seq) {
-                        triggers.push(seq);
-                    }
-                }
-            }
-        }
+        let triggers = if keys.trim().eq_ignore_ascii_case("none") {
+            Alternatives::Disabled
+        } else {
+            self.alternatives(keys.split(','))
+        };
         let mut matches = self
             .binds
             .iter_mut()
@@ -26,7 +21,7 @@ impl Keymap {
         if let Some(first) = matches.next() {
             first.triggers = triggers;
             for same in matches {
-                same.triggers.clear();
+                same.triggers = Alternatives::Disabled;
             }
         } else if scope.is_none() {
             self.binds.push(Bind {
@@ -150,7 +145,7 @@ impl Keymaps {
             .binds
             .iter()
             .filter(|b| b.action == action && b.context == scope)
-            .flat_map(|b| &b.triggers)
+            .flat_map(|b| b.triggers.as_slice())
         {
             if !out.is_empty() {
                 out.push(',')

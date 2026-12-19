@@ -44,7 +44,7 @@ impl Scope<'_> {
         BindingInfo {
             action: b.action,
             context: b.context,
-            sequences: &b.triggers,
+            sequences: b.triggers.as_slice(),
             in_scope: self.allows(b.context),
             leader,
         }
@@ -69,6 +69,9 @@ impl Keymaps {
     }
 
     pub(super) fn eligible(&self) -> impl Iterator<Item = &Bind> {
+        self.eligible_indexed().map(|(_, b)| b)
+    }
+    pub(super) fn eligible_indexed(&self) -> impl Iterator<Item = (usize, &Bind)> {
         let map = self.effective_ref();
         let scope = self.scope();
         let all = map.binds.as_slice();
@@ -76,8 +79,14 @@ impl Keymaps {
         let scoped = if scope.stack.is_empty() { &[] } else { all };
         scoped
             .iter()
-            .filter(move |b| b.context.is_some() && scope.allows(b.context))
-            .chain(globals.iter().filter(|b| b.context.is_none()))
+            .enumerate()
+            .filter(move |(_, b)| b.context.is_some() && scope.allows(b.context))
+            .chain(
+                globals
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| b.context.is_none()),
+            )
     }
 
     /// Resolve a single entry by registration index without inspecting

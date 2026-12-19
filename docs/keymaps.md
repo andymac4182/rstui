@@ -188,6 +188,15 @@ the top context. Changing focus clears an unfinished prefix and keeps
 the same index. Keep the number of active layers small. See the
 [CPU and allocation checks](benchmarking.md#input-and-request-handling).
 
+For generated keymaps, reserve the registration count with
+`Keymap::with_capacity("Commands", count)`. Each single shortcut fits in
+its action entry. Multi-key sequences up to `MAX_CHORDS` count as one
+shortcut. Multiple alternatives can use extra storage. A preferences
+screen keeps space for grouped actions and labels. Call
+`ShortcutPreferences::refresh` on profile, scope or binding changes.
+The [setup benchmark](benchmarking.md#profile-construction-and-preference-changes)
+covers both first use and repeated changes.
+
 ### Which-key: discoverable leaders
 
 A leader is only good if you can *find* what follows it.

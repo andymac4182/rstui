@@ -1,6 +1,7 @@
 //! Isolate dispatch and completion handling from terminal drawing.
 //! Run `python3 scripts/bench-cpu.py --input` on macOS, or run the
 //! example with one workload name for portable timing and allocation checks.
+//! Use `setup` to report allocations during configuration separately.
 
 use rstui_ai::{PendingQueue, PendingTask};
 use rstui_core::{KeyCode, KeyEvent, RequestId};
@@ -61,6 +62,67 @@ fn requests() {
     assert_eq!(queue.len(), 10_000);
 }
 
+fn setup_cost<T>(name: &str, f: impl FnOnce() -> T) -> T {
+    let start = snapshot();
+    let now = Instant::now();
+    let x = black_box(f());
+    let cost = now.elapsed();
+    let delta = snapshot().delta(&start);
+    println!(
+        "{name:<25} {:>7} calls {:>10} bytes {:?}",
+        delta.allocs, delta.bytes, cost
+    );
+    x
+}
+
+fn setup() {
+    setup_cost("default profiles", Keymaps::new);
+    let labels: Vec<_> = (0..10_000)
+        .map(|i| format!("g {} {} {} {}", i / 1000, i / 100 % 10, i / 10 % 10, i % 10))
+        .collect();
+    let keys = setup_cost("build 10k", || {
+        let mut map = Keymap::new("Large");
+        for (i, seq) in labels.iter().enumerate() {
+            map.bind(Action::Goto((i % 256) as u8), &[seq]);
+        }
+        map
+    });
+    let mut config = setup_cost("prepare", || Keymaps::from_maps(vec![keys]));
+    setup_cost("customize", || {
+        config.set_override(Action::Goto(2), "ctrl+p");
+        assert_eq!(config.bindings().len(), 10_000);
+    });
+    let refs: Vec<_> = labels.iter().map(String::as_str).collect();
+    setup_cost("10k alternatives", || {
+        Keymap::new("Single").bound(Action::Help, &refs)
+    });
+    setup_cost("1k duplicate triggers", || {
+        let mut map = Keymap::new("Same");
+        for i in 0..1000 {
+            map.bind(Action::Goto((i % 256) as u8), &["y"]);
+        }
+        Keymaps::from_maps(vec![map])
+    });
+    let mut panel = setup_cost("256 grouped rows", || {
+        rstui_keymap::ShortcutPreferences::new(&config)
+    });
+    assert_eq!(panel.len(), 256);
+    setup_cost("5 refreshes", || {
+        for _ in 0..5 {
+            panel.refresh(&config)
+        }
+    });
+    setup_cost("conflict scan", || assert!(config.conflicts().is_empty()));
+    let mut defaults = Keymaps::new();
+    let mut prefs = rstui_keymap::ShortcutPreferences::new(&defaults);
+    setup_cost("30 profile switches", || {
+        for _ in 0..30 {
+            defaults.cycle();
+            prefs.refresh(&defaults);
+        }
+    });
+}
+
 fn digit(n: usize) -> KeyEvent {
     KeyEvent::from_code(KeyCode::Char(char::from(b'0' + (n % 10) as u8)))
 }
@@ -69,6 +131,9 @@ fn main() {
     let mode = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "sequence".to_owned());
+    if mode == "setup" {
+        return setup();
+    }
     if mode == "reply" {
         return requests();
     }

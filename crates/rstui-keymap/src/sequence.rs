@@ -179,7 +179,7 @@ impl Keymaps {
             return Some(BindingConflict::Leader);
         }
         for binding in self.eligible().filter(|b| Some(b.action) != replace) {
-            for other in &binding.triggers {
+            for other in binding.triggers.as_slice() {
                 if other == candidate {
                     return Some(BindingConflict::Exact(binding.action));
                 }
@@ -218,7 +218,7 @@ impl Keymaps {
     ) -> Resolved {
         let mut result = Resolved::Fall;
         for binding in bindings {
-            for binding_keys in &binding.triggers {
+            for binding_keys in binding.triggers.as_slice() {
                 if binding_keys.chords().starts_with(candidate.chords()) {
                     if binding_keys.len == candidate.len {
                         return Resolved::Act(binding.action);

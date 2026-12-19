@@ -2,7 +2,7 @@
 
 use crate::{Action, BindingConflict, Chord, HeldKeys, Keymaps, Recording, ShortcutRecorder};
 use rstui_core::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Position, Rect};
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt::Write, ops::Range};
 
 mod view;
 pub use view::ShortcutStyle;
@@ -32,8 +32,9 @@ struct Row {
     action: Action,
     scope: Option<&'static str>,
     name: &'static str,
-    label: String,
-    keys: String,
+    first: usize,
+    label: Range<usize>,
+    keys: Range<usize>,
     modified: bool,
 }
 
@@ -65,6 +66,10 @@ enum Mode {
 #[derive(Debug)]
 pub struct ShortcutPreferences {
     rows: Vec<Row>,
+    // Slot and tail registration per action within a context.
+    groups: HashMap<(Option<&'static str>, Action), (usize, usize)>,
+    next: Vec<usize>,
+    labels: String,
     visible: Vec<usize>,
     selected: usize,
     profile: &'static str,
@@ -84,6 +89,9 @@ impl ShortcutPreferences {
     pub fn new(maps: &Keymaps) -> Self {
         let mut panel = Self {
             rows: Vec::new(),
+            groups: HashMap::new(),
+            next: Vec::new(),
+            labels: String::new(),
             visible: Vec::new(),
             selected: 0,
             profile: "",
@@ -134,36 +142,69 @@ impl ShortcutPreferences {
     pub fn refresh(&mut self, maps: &Keymaps) {
         let previous = self.selected();
         self.profile = maps.active_name();
+        let map = maps.effective_ref();
         self.rows.clear();
-        let mut index = HashMap::new();
-        let leader = maps.effective_ref().leader;
-        for binding in maps.eligible() {
+        self.labels.clear();
+        self.groups.clear();
+        // Each scope and action has one row, even if registered more than
+        // once. Link all its registrations in dispatch order. A link past
+        // the end of the map marks the end of that row.
+        self.next.clear();
+        self.next.resize(map.binds.len(), map.binds.len());
+        for (pos, binding) in maps.eligible_indexed() {
             let action = binding.action;
             let scope = binding.context;
-            let i = *index.entry((scope, action)).or_insert_with(|| {
-                let label = match action {
-                    Action::Goto(n) => format!("{}.{n}", action.id()),
-                    _ => action.id().to_owned(),
-                };
+            let (_, tail) = self.groups.entry((scope, action)).or_insert_with(|| {
                 let idx = self.rows.len();
                 self.rows.push(Row {
                     action,
                     scope,
-                    label,
                     name: (self.describe)(action),
-                    keys: String::new(),
-                    modified: maps.override_for(scope, action).is_some(),
+                    first: pos,
+                    label: 0..0,
+                    keys: 0..0,
+                    modified: false,
                 });
-                idx
+                (idx, pos)
             });
-            let keys = &mut self.rows[i].keys;
-            for sequence in &binding.triggers {
-                if !keys.is_empty() {
-                    keys.push_str(" / ")
-                }
-                sequence.append_display(leader, keys);
+            if *tail != pos {
+                self.next[*tail] = pos;
+                *tail = pos;
             }
         }
+        for id in maps
+            .overrides()
+            .map(|(a, _)| (None, a))
+            .chain(maps.scoped_overrides().map(|(s, a, _)| (Some(s), a)))
+        {
+            if let Some(&(row, _)) = self.groups.get(&id) {
+                self.rows[row].modified = true;
+            }
+        }
+        // One string holds all labels, including generated jump targets.
+        // Leave space for the stock profiles so cycling them never grows it.
+        self.labels.reserve(self.rows.len().min(24) * 24);
+        for row in &mut self.rows {
+            let start = self.labels.len();
+            self.labels.push_str(row.action.id());
+            if let Action::Goto(n) = row.action {
+                write!(self.labels, ".{n}").expect("writing to String");
+            }
+            row.label = start..self.labels.len();
+            let keys = self.labels.len();
+            let mut pos = row.first;
+            while let Some(binding) = map.binds.get(pos) {
+                for sequence in binding.triggers.as_slice() {
+                    if self.labels.len() != keys {
+                        self.labels.push_str(" / ");
+                    }
+                    sequence.append_display(map.leader, &mut self.labels);
+                }
+                pos = self.next[pos];
+            }
+            row.keys = keys..self.labels.len();
+        }
+
         self.visible
             .reserve(self.rows.len().saturating_sub(self.visible.len()));
         self.filter();
@@ -235,10 +276,10 @@ impl ShortcutPreferences {
         self.visible.clear();
         for (i, row) in self.rows.iter().enumerate() {
             if (!self.modified_only || row.modified)
-                && (matches(&row.label)
+                && (matches(&self.labels[row.label.clone()])
                     || matches(row.name)
                     || matches(row.scope.unwrap_or("global"))
-                    || matches(&row.keys))
+                    || matches(&self.labels[row.keys.clone()]))
             {
                 self.visible.push(i);
             }
