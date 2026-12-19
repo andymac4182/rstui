@@ -525,3 +525,67 @@ hierarchy, iterate `TreeRows`, skip detail entries and use the depth
 from `CellSource::outline`.
 
 **Demo** `cargo run -p rstui-widgets --example sunburst_demo`
+
+### Hex bins and density contours
+
+![Two layers prepared from the same observations](media/field_demo.gif)
+
+`PlotField` stores one numeric value per terminal cell. Pick a method
+according to the question you want the chart to answer.
+
+| Method | Result |
+|---|---|
+| `hex_bins(layout, points, pitch)` | Number of observations in each bin. The horizontal pitch is in columns. Cells belong to the nearest center in a [staggered grid](https://www.redblobgames.com/grids/hexagons/). |
+| `density(layout, points, radius)` | Local concentration. A radius of zero counts each cell. Positive radii apply two rectangular smoothing passes with zero padding beyond the viewport. |
+| `sample(layout, f)` | A scalar function evaluated in data coordinates. Nonfinite values leave holes. |
+
+```rust
+field.hex_bins(plot.layout(area), samples.iter().copied(), 6);
+let palette = [
+    FieldBand::new(1., '░', low_style),
+    FieldBand::new(8., '█', high_style),
+];
+assert!(field.palette(&palette, FieldMode::Filled));
+let layers = [PlotLayer::new(PlotMark::Field(&field), Style::new())];
+frame.render_widget(plot.layers(&layers), area);
+```
+
+Pass increasing thresholds to `palette`. Invalid thresholds preserve the
+current palette. Recolor without recomputing the samples. Use
+`FieldMode::Contours` to outline bands where the neighboring value falls
+into a lower band. `hit_test` returns the visible band's index and
+`value_at` returns the underlying value, even between contour lines.
+Recompute on changes to the data, bounds or plot scales.
+
+**Demo** `cargo run -p rstui-widgets --example field_demo`
+
+### Offline map projections
+
+![A Pacific survey crossing the date line](media/map_demo.gif)
+
+Use `MapProjection::plate_carree()` for a grid of equally spaced
+parallels or `MapProjection::web_mercator()` for a square world.
+Pass longitude first, then latitude in degrees. Supply your own
+coordinates and labels. The math follows the spherical forms of
+[Plate Carrée](https://proj.org/en/stable/operations/projections/eqc.html)
+and [Web Mercator](https://proj.org/en/stable/operations/projections/webmerc.html)
+with X and Y scaled to degrees for the plot axes. The latter clamps
+the polar regions at the edge of the square.
+
+```rust
+let map = MapProjection::web_mercator().centered(180.);
+let [x, y] = map.scales();
+let plot = Plot::new(x, y);
+segments.clear();
+map.append(route.iter().copied(), &mut segments);
+let layers = [PlotLayer::new(PlotMark::Segments(&segments), route_style)];
+frame.render_widget(plot.layers(&layers), area);
+let geo = plot.layout(area).value_at(pointer)
+    .and_then(|(x, y)| map.inverse(x, y));
+```
+
+`append` splits paths across the two map edges. Add intermediate
+coordinates when following a curve. Use a text list of geographic
+locations for small viewports.
+
+**Demo** `cargo run -p rstui-widgets --example map_demo`

@@ -19,24 +19,29 @@
 
 mod cloud;
 mod cursor;
+mod field;
+mod geo;
 mod geometry;
 mod legend;
 mod marks;
+mod polar;
 mod region;
 mod scale;
+mod series;
 mod sunburst;
-pub use sunburst::{SunError, SunNode, Sunburst};
-mod polar;
+mod transform;
+
 pub use cloud::{Dodge, DotLayout, PlotDot};
 pub use cursor::{CrosshairStyle, PlotCursor};
-pub use legend::{LegendAction, LegendItem, PlotLegend};
-pub use polar::{PolarArea, PolarLayer, PolarMark, PolarPlot};
-mod series;
-pub use series::{PlotSample, SampleError, SampledLine, TimeSeries};
-mod transform;
+pub use field::{FieldBand, FieldMode, PlotField};
+pub use geo::MapProjection;
 pub use geometry::PlotArea;
+pub use legend::{LegendAction, LegendItem, PlotLegend};
 pub use marks::{BandPoint, PlotLayer, PlotMark, PlotVector};
+pub use polar::{PolarArea, PolarLayer, PolarMark, PolarPlot};
 pub use scale::{PlotScale, ScaleKind};
+pub use series::{PlotSample, SampleError, SampledLine, TimeSeries};
+pub use sunburst::{SunError, SunNode, Sunburst};
 pub use transform::{AreaMode, AreaStack, StackError, TrendLine};
 
 use rstui_core::{Buffer, Position, Rect, Style, Widget};

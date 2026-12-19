@@ -70,6 +70,8 @@ pub enum PlotMark<'a> {
     Points(&'a [(f64, f64)]),
     /// Variable-radius or collision-resolved points from the same projection.
     Dots(&'a super::DotLayout),
+    /// A scalar field of values, densities or hexagonal bin counts.
+    Field(&'a super::PlotField),
     /// Independent clipped segments, e.g. edges in a graph.
     Segments(&'a [PlotVector]),
     /// Segments with directional arrowheads. A clipped head has no arrow.
@@ -163,6 +165,7 @@ impl PlotArea {
                     crate::stamp_label(buf, text, style, p.x, p.y, rect.right());
                 }
             }
+            PlotMark::Field(field) => field.paint(self, buf, style),
             PlotMark::Dots(layout) => layout.paint(self, buf, symbol, style),
             PlotMark::Segments(segments) | PlotMark::Arrows(segments) => {
                 let project = |(x, y)| self.x.project(x).zip(self.y.project(y));
