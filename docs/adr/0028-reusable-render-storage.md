@@ -93,6 +93,18 @@ changing content from projecting existing content into a viewport.
     might scroll the whole row instead. See also the
     [xterm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html).
 
+14. [Frame coverage](../../crates/rstui-core/src/buffer/damage.rs)
+    stores 16 masks of 32 bits inside each buffer. Terminal grids of
+    at least 2,048 cells track writes and mutable borrows. A zero bit
+    proves that a tile still contains the frame's base fill. When base
+    fills agree, ordinary diffs can skip tiles untouched in **both**
+    frames. A sparse reset clears just the previously touched runs on a
+    blank base. Range clipping, style-only edits, copies and erasures use
+    the same rules. Dense writes fall back to a linear scan. Memory
+    surfaces copy the affected spans directly. Streaming backends
+    continue to emit only the individual changes. An independent test
+    compares these indexes to a complete scan.
+
 ## Consequences
 
 The [facade](../building-apps.md) scopes reusable storage to a run.

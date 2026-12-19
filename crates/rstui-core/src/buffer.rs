@@ -13,6 +13,8 @@
 use crate::geometry::{Position, Rect};
 use crate::style::{Color, Modifier, Style};
 
+mod damage;
+use damage::Damage;
 mod rows;
 use rows::Origin;
 pub use rows::RowCache;
@@ -102,6 +104,7 @@ pub struct Buffer {
     // A proof of cell equality for one opaque viewport. Kept private so
     // no presenter can incorrectly promise that a row is still intact.
     origin: Option<Origin>,
+    damage: Damage,
 }
 
 impl PartialEq for Buffer {
@@ -140,6 +143,7 @@ impl Buffer {
             area,
             cells: vec![cell; len],
             origin: None,
+            damage: Damage::OFF,
         }
     }
 
@@ -178,7 +182,10 @@ impl Buffer {
         if self.origin.is_some_and(|o| o.area.contains(position)) {
             self.origin = None;
         }
-        self.index_of(position).map(|i| &mut self.cells[i])
+        let i = self.index_of(position)?;
+        self.damage
+            .point(position.x - self.area.x, position.y - self.area.y);
+        Some(&mut self.cells[i])
     }
 
     /// The in-bounds portion of an absolute row span, clipped to this buffer.
@@ -199,15 +206,20 @@ impl Buffer {
     /// pairs each row with the span to pass here.
     #[must_use]
     pub fn row_slice_mut(&mut self, y: u16, x_range: core::ops::Range<u16>) -> &mut [Cell] {
-        if self.origin.is_some() {
-            self.invalidate(Rect::new(
-                x_range.start,
-                y,
-                x_range.end.saturating_sub(x_range.start),
-                1,
-            ));
+        let range = self.row_indices(y, x_range.clone());
+        if !range.is_empty() {
+            if self.origin.is_some_and(|o| {
+                y >= o.area.y
+                    && y < o.area.bottom()
+                    && x_range.start < o.area.right()
+                    && x_range.end > o.area.x
+            }) {
+                self.origin = None;
+            }
+            if self.damage.enabled() {
+                self.damage.row(self.area, y, x_range.start, x_range.end);
+            }
         }
-        let range = self.row_indices(y, x_range);
         &mut self.cells[range]
     }
 
@@ -246,7 +258,13 @@ impl Buffer {
         // still lands in column `position.x + N`. The returned `x` is
         // computed by the same saturating advance regardless of whether a
         // cell was written, preserving the out-of-bounds return value.
-        let mut cells = self.row_slice_mut(position.y, position.x..right).iter_mut();
+        // A byte count is an upper bound on the touched character cells.
+        // Keep short writes from marking the rest of a wide row.
+        let end = position
+            .x
+            .saturating_add(text.len().min(usize::from(u16::MAX)) as u16)
+            .min(right);
+        let mut cells = self.row_slice_mut(position.y, position.x..end).iter_mut();
         let mut x = position.x;
         for ch in text.chars() {
             if x >= right {
@@ -287,6 +305,14 @@ impl Buffer {
         let clip = area.intersection(self.area);
         if clip.is_empty() {
             return;
+        }
+        if clip == self.area {
+            if let Some(mut cell) = self.damage.uniform() {
+                cell.symbol = symbol;
+                cell.apply_style(style);
+                self.fill_region(clip, cell);
+                return;
+            }
         }
         self.invalidate(clip);
         let stride = usize::from(self.area.width);
@@ -331,6 +357,13 @@ impl Buffer {
         let clipped = area.intersection(self.area);
         if clipped.is_empty() {
             return;
+        }
+        if clipped == self.area {
+            if let Some(mut cell) = self.damage.uniform() {
+                cell.apply_style(style);
+                self.fill_region(clipped, cell);
+                return;
+            }
         }
         self.invalidate(clipped);
         let stride = usize::from(self.area.width);
@@ -392,6 +425,12 @@ impl Buffer {
         if clip.is_empty() {
             return;
         }
+        if clip == self.area {
+            self.origin = None;
+            self.damage.filled(self.area, cell);
+            fill_cells(&mut self.cells, cell);
+            return;
+        }
         self.invalidate(clip);
         let width = usize::from(clip.width);
         let stride = usize::from(self.area.width);
@@ -414,7 +453,16 @@ impl Buffer {
     /// Resets every cell to [`Cell::EMPTY`] without changing the area.
     pub fn reset(&mut self) {
         self.origin = None;
-        fill_cells(&mut self.cells, Cell::EMPTY);
+        if let Some(spans) = self.damage.clear_spans(self.area) {
+            for span in spans {
+                fill_cells(&mut self.cells[span], Cell::EMPTY);
+            }
+        } else {
+            fill_cells(&mut self.cells, Cell::EMPTY);
+        }
+        if self.damage.tracked() {
+            self.damage = Damage::blank(self.area);
+        }
     }
 
     /// Reuse this buffer for a new rectangle, discarding all content.
@@ -423,6 +471,9 @@ impl Buffer {
     pub fn reset_area(&mut self, area: Rect) {
         self.area = area;
         self.origin = None;
+        if self.damage.tracked() {
+            self.damage = Damage::blank(self.area);
+        }
         self.cells.clear();
         self.cells.resize(area.area() as usize, Cell::EMPTY);
     }
@@ -453,8 +504,9 @@ impl Buffer {
     /// The cells that differ from `previous`, as absolute positions.
     ///
     /// This is the unit of work a backend flushes each frame, and the single
-    /// hottest per-frame operation (a full-frame diff scans every cell — see
-    /// `docs/benchmarking.md`). Both buffers store their cells in the same
+    /// hottest per-frame operation. A full scan examines every cell. Terminal
+    /// frames with a common base fill can skip untouched tiles. Both buffers
+    /// store their cells in the same
     /// row-major order over [`Buffer::area`], so the two flat `cells` slices
     /// are walked in lockstep and the changed cell's [`Position`] is recovered
     /// from its linear index. This avoids the per-cell `Rect::contains` bounds
@@ -474,17 +526,28 @@ impl Buffer {
         previous: &Buffer,
     ) -> impl Iterator<Item = (Position, &'a Cell)> {
         let position = self.position_mapper();
-        // Split once so a regular frame never tests for resize per cell.
-        let (shared, fresh) = self.cells.split_at(if self.area == previous.area {
-            self.cells.len()
+        let same = self.area == previous.area;
+        let spans = if same {
+            self.damage.ranges(&previous.damage, self.area, 2)
         } else {
-            0
-        });
-        shared
-            .iter()
-            .zip(&previous.cells)
-            .enumerate()
-            .filter_map(|(i, (current, prev))| (current != prev).then_some((i, current)))
+            None
+        };
+        let full = (same && spans.is_none()).then_some(0..self.cells.len());
+        let fresh = if same { &[][..] } else { &self.cells[..] };
+        spans
+            .into_iter()
+            .flatten()
+            .chain(full)
+            .flat_map(move |range| {
+                let start = range.start;
+                self.cells[range.clone()]
+                    .iter()
+                    .zip(&previous.cells[range])
+                    .enumerate()
+                    .filter_map(move |(i, (current, prev))| {
+                        (current != prev).then_some((i + start, current))
+                    })
+            })
             .chain(fresh.iter().enumerate())
             .map(move |(i, current)| (position(i), current))
     }
@@ -523,12 +586,16 @@ impl Buffer {
         }
     }
 
-    /// Apply just the differences to an identically positioned memory
-    /// surface. Zip the flat rows directly, avoiding a coordinate round trip.
+    /// Present to an identically positioned memory surface displaying the
+    /// previous frame. The display supports span copies, so transfer affected
+    /// runs directly. Streamed backends still receive exact cell changes.
     pub(crate) fn apply_diff(&mut self, previous: &Self, current: &Self, unchanged: Rect) {
         debug_assert_eq!(previous.area, current.area);
         debug_assert_eq!(self.area, current.area);
         self.origin = None;
+        // A destination may be an arbitrary surface. Drawing through this
+        // internal bulk path has no per-cell writes to track.
+        self.damage = Damage::OFF;
         let mut regions = [unchanged, Rect::ZERO];
         if let Some((source, target)) = current.reused_rows(previous) {
             // A memory display can issue a rectangular scroll while a
@@ -539,19 +606,17 @@ impl Buffer {
             regions[1] = target;
         }
         let area = self.area;
-        let mut compare = |range: std::ops::Range<usize>| {
-            for ((out, old), new) in self.cells[range.clone()]
-                .iter_mut()
-                .zip(&previous.cells[range.clone()])
-                .zip(&current.cells[range])
-            {
-                if new != old {
-                    *out = *new;
-                }
-            }
+        let mut transfer = |range: std::ops::Range<usize>| {
+            self.cells[range.clone()].copy_from_slice(&current.cells[range]);
         };
         if regions.iter().all(|r| r.is_empty()) {
-            compare(0..current.cells.len());
+            if let Some(spans) = current.damage.ranges(&previous.damage, area, 2) {
+                for span in spans {
+                    transfer(span);
+                }
+            } else {
+                transfer(0..current.cells.len());
+            }
             return;
         }
         if regions[1].x < regions[0].x {
@@ -564,13 +629,13 @@ impl Buffer {
             for region in regions {
                 if y >= region.top() && y < region.bottom() {
                     if x < region.left() {
-                        compare(index(x)..index(region.left()));
+                        transfer(index(x)..index(region.left()));
                     }
                     x = x.max(region.right());
                 }
             }
             if x < area.right() {
-                compare(index(x)..index(area.right()));
+                transfer(index(x)..index(area.right()));
             }
             offset += usize::from(area.width);
         }

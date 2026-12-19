@@ -117,11 +117,23 @@ terminal and any multiplexer support DEC mode 69, DECSLRM and SU/SD.
 `TERM=xterm-256color` alone does not establish this. Leave the variable
 unset for the default full-width path. `RSTUI_NO_SCROLL=1` disables both.
 
-In a three-run M1 Pro test, rectangular scrolls cut split chat output from
-11.01 MB to 0.75 MB and Markdown from 2.08 MB to 0.65 MB per 1,101 frames.
-The split chat median was 8,368 fps and Markdown reached 6,442 fps with
-the PTY reader. A separate replay checked all 4,404 frames against plain
-diffs at 400×120. These are host and capability specific throughput figures.
+After the [frame coverage changes](#sparse-updates-on-a-full-screen),
+five unpaced runs per workload on the M1 Pro gave the following median
+frames per second at 400×120. Every run reported zero warmed allocation
+calls and bytes. The split test produces 50 messages per frame.
+
+| Workload | Default PTY | PTY with column margins |
+|---|---:|---:|
+| Scrolling Markdown | 4,466.5 | 6,785.1 |
+| Chat, distributed | 8,183.1 | 10,108.0 |
+| Chat, busy room | 5,509.4 | 8,794.6 |
+| Chat, two rooms | 1,954.4 | 8,712.3 |
+
+Rectangular scrolls cut split chat output from 11.01 MB to 0.75 MB
+and Markdown from 2.08 MB to 0.65 MB per 1,101 frames. An independent
+replay compared 4,404 frames against plain diffs and passed. The PTY
+reader drains bytes without displaying them. Background builds, emulator
+throughput and terminal capabilities all affect live results.
 
 ### Headless checks
 
@@ -169,9 +181,47 @@ and drains output. The counters belong to the app process alone.
 
 An earlier 400×120 headless measurement with terminal scrolling but before
 the opaque viewport cache used 5,947,229 instructions per Markdown frame.
-The current path uses about 77% fewer. Chat copies unchanged rows from
+The opaque cache cut that by about 77% in the table above. The [later frame coverage measurements](#sparse-updates-on-a-full-screen) include further changes to the memory display. Chat copies unchanged rows from
 the previous buffer and draws the exposed edge. A write invalidates any
 overlapping reuse hint. See [ADR 0028](adr/0028-reusable-render-storage.md).
+
+### Sparse updates on a full screen
+
+```sh
+python3 scripts/bench-cpu.py --draw --size 400x120 --runs 5
+```
+
+[draw_cpu](../crates/rstui-kitchen-sink/examples/draw_cpu.rs) changes a
+channel label and moves a marker on each of 1,000 draws. The `frame` case
+adds a border. The `dense` case paints the same full-screen blue pattern
+before drawing the two changing elements. These medians compare the
+same benchmark on the Apple M1 Pro at `5d163a1` and with frame coverage
+enabled. Each number counts CPU instructions per completed draw.
+
+| Workload | Memory before | Memory after | ANSI before | ANSI after |
+|---|---:|---:|---:|---:|
+| Field | 1,826,059 | 4,565 | 1,827,927 | 16,940 |
+| Border | 1,884,193 | 266,070 | 1,885,520 | 614,115 |
+| Uniform background | 1,912,379 | 291,775 | 1,914,322 | 304,234 |
+
+A 300-repeat 400×120 run with these changes covered 152 widgets and
+483 fixture/component pairs. The slowest mean was 199.6 µs (VirtualTable)
+and the largest p99 was 421.4 µs (a complete bar chart draw). The profiler
+recorded 16 samples above 1 ms out of 911,700, counting nested widgets.
+Concurrent builds produced occasional misses on earlier runs. Read these
+as measurements on this machine, without a real-time scheduling guarantee.
+
+The memory backend copies affected spans into the display. The ANSI
+backend compares individual cells inside those spans and encodes changes
+to a sink. This isolates encoding cost from the terminal emulator and OS
+writes. Use the PTY benchmark above for output volume and throughput.
+A changing fill, dense writes and untracked grids can still require
+examining every cell.
+
+The same change reduced 400×120 headless Markdown from 1,342,313 to
+945,990 instructions per frame, distributed chat from 677,470 to
+469,060, busy-room chat from 902,438 to 610,286 and split chat from
+807,753 to 544,467. These include the faster in-memory presentation.
 
 ### Chart instructions on a full screen
 

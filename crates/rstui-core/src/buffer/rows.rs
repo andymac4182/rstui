@@ -31,6 +31,7 @@ pub(super) struct Origin {
 impl Buffer {
     #[inline]
     pub(super) fn invalidate(&mut self, area: Rect) {
+        self.damage.mark(self.area, area);
         if self.origin.is_some_and(|o| o.area.intersects(area)) {
             self.origin = None;
         }

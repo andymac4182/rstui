@@ -230,7 +230,7 @@ impl<B: Backend> Terminal<B> {
         let area = Rect::from_size(backend.size()?);
         Ok(Self {
             backend,
-            buffers: [Buffer::empty(area), Buffer::empty(area)],
+            buffers: [Buffer::frame(area), Buffer::frame(area)],
             current: 0,
             last_known_area: area,
             frame_count: 0,
@@ -388,7 +388,7 @@ impl<B: Backend> Terminal<B> {
     /// fails.
     pub fn resize(&mut self, area: Rect) -> Result<(), B::Error> {
         for buffer in &mut self.buffers {
-            buffer.resize(area);
+            buffer.resize_frame(area);
         }
         self.last_known_area = area;
         self.clear()

@@ -52,12 +52,15 @@ def main():
     parser.add_argument("--size", action="append", help="COLSxROWS. Repeat for multiple grids.")
     parser.add_argument("--basic", action="store_true", help="skip --hot and --split for older comparison builds")
     parser.add_argument("--charts", action="store_true", help="count chart drawing instructions including buffer reset")
+    parser.add_argument("--draw", action="store_true", help="compare sparse and dense draws with memory and ANSI backends")
     parser.add_argument("--terminal", action="store_true",
                         help="include input polling, ANSI encoding and pseudo-terminal writes")
     parser.add_argument("--csv", type=Path, help="write each sample to this CSV file")
     args = parser.parse_args()
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
+    if args.draw and (args.charts or args.basic or args.terminal):
+        parser.error("--draw runs standalone")
     if args.charts and (args.basic or args.terminal):
         parser.error("--charts requires headless mode without --basic")
     grids = args.size or [os.getenv("RSTUI_BENCH_SIZE", "284x92")]
@@ -69,8 +72,10 @@ def main():
             parser.error("select a terminal grid of at least 80x24 and at most one million cells")
     targets = ["-p", "rstui-bench", "--example", "chart_cpu"] if args.charts else [
         "-p", "rstui-kitchen-sink", "--examples"]
+    if args.draw:
+        targets = ["-p", "rstui-kitchen-sink", "--example", "draw_cpu"]
     if args.bin_dir:
-        binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate", "chart_cpu")}
+        binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate", "chart_cpu", "draw_cpu")}
     else:
         build = subprocess.check_output(
             ["cargo", "build", "--release", *targets, "--message-format=json-render-diagnostics"],
@@ -97,8 +102,11 @@ def main():
         if args.charts:
             workloads = [("chart_cpu", [case]) for case in
                          ("bullet", "vertical", "pie", "donut", "sankey")]
+        if args.draw:
+            workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
+                         for pattern in ("field", "frame", "dense")]
         for name, flags in workloads:
-            label = flags[0] if args.charts else " ".join([name, *flags[1:]])
+            label = " ".join(flags if args.charts or args.draw else [name, *flags[1:]])
             results = [measure(binaries[name], flags, grid) for _ in range(args.runs)]
             for index, result in enumerate(results, 1):
                 records.append([grid, label, index, 1000, *result])
