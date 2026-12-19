@@ -589,3 +589,37 @@ coordinates when following a curve. Use a text list of geographic
 locations for small viewports.
 
 **Demo** `cargo run -p rstui-widgets --example map_demo`
+
+### Nearest observations and triangulation
+
+![Voronoi boundaries and Delaunay links for eight stations](media/mesh_demo.gif)
+
+Use `PlotMesh` when the user should be able to click anywhere in the plot,
+including space between observations. For a hit *inside* a visible dot,
+use [DotLayout](#swarm-plots-and-vectors) instead.
+
+```rust
+mesh.prepare(plot.layout(area), observations.iter().copied());
+mesh.triangulate(); // optional for picking and Voronoi outlines
+let layers = [
+    PlotLayer::new(PlotMark::Delaunay(&mesh), line_style).symbol('·'),
+    PlotLayer::new(PlotMark::Points(&points), point_style),
+];
+frame.render_widget(plot.layers(&layers), area);
+let selected_id = mesh.nearest(pointer);
+```
+
+The sites are `PlotDot` centers, in displayed cells. Duplicate cells keep
+the first visible sample. Distance treats a terminal row as two columns.
+Ties prefer the topmost site and then the leftmost. `nearest_index` gives
+the input index for a tooltip. After preparation, both lookups take constant
+time. The index uses a [separable distance transform](https://theoryofcomputing.org/articles/v008a019/).
+Use `PlotMark::Voronoi(&mesh)` to show the boundaries.
+
+Call `triangulate` after preparation for [Delaunay](https://doc.cgal.org/latest/Triangulation_2/index.html)
+links. `edges` and `triangles` return stable IDs. Collinear sites form a
+chain. For sites on the same circle the coordinate order breaks the tie.
+Both layers replay precomputed row runs, so redraws cost the same even
+when many sites occupy each cell.
+
+**Demo** `cargo run -p rstui-widgets --example mesh_demo`

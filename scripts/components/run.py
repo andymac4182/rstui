@@ -138,7 +138,8 @@ fn main() {
                                 ("../rstui-code/examples/code_block_demo.rs", "code_block"),
                                 ("../rstui-keymap/examples/shortcut_preferences_demo.rs", "shortcut_preferences"),
                                 ("tests/calendar_layout.rs", "calendar"),
-                                ("examples/field_demo.rs", "field")]:
+                                ("examples/field_demo.rs", "field"),
+                                ("examples/mesh_demo.rs", "mesh")]:
             if (crates / "rstui-widgets" / required).exists():
                 modules.append((HERE / f"{probe}.rs").read_text())
                 body = body.replace("    prepared();", f"    {probe}_updates();\n    prepared();")

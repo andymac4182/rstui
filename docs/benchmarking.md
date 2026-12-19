@@ -287,6 +287,20 @@ before merging overlapping column runs and skipping repeated line cells.
 the optimized fill against per-sample and per-column interpolation with
 duplicates, reversed coordinates, gaps and different viewport sizes.
 
+The same `--plots` command measures prepared data layers. The following
+five-run medians include buffer clearing and rendering at 400×120. The
+local baseline clipped and marked damage for each separate run of cells.
+The optimized path does this once per occupied row and patches the same
+glyphs and styles within that row. The [clipping tests](../crates/rstui-widgets/src/plot/region.rs)
+compare the two implementations on nonzero origins and partially visible
+surfaces. Building the geometry is an update cost outside this measurement.
+
+| Prepared layer | Instructions per frame before | After | Reduction |
+|---|---:|---:|---:|
+| 8,192 sites with boundaries and links | 1,629,917 | 561,775 | 65.5% |
+| Hex bins at three-column pitch | 1,592,349 | 632,575 | 60.3% |
+| 10,000-node sunburst | 2,216,961 | 822,296 | 62.9% |
+
 ### Live telemetry with a linked table
 
 ```sh

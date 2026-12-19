@@ -72,6 +72,10 @@ pub enum PlotMark<'a> {
     Dots(&'a super::DotLayout),
     /// A scalar field of values, densities or hexagonal bin counts.
     Field(&'a super::PlotField),
+    /// Nearest-site borders for a projected set of observations.
+    Voronoi(&'a super::PlotMesh),
+    /// Edges from the most recent triangulation of those sites.
+    Delaunay(&'a super::PlotMesh),
     /// Independent clipped segments, e.g. edges in a graph.
     Segments(&'a [PlotVector]),
     /// Segments with directional arrowheads. A clipped head has no arrow.
@@ -165,6 +169,13 @@ impl PlotArea {
                     crate::stamp_label(buf, text, style, p.x, p.y, rect.right());
                 }
             }
+            PlotMark::Voronoi(mesh) | PlotMark::Delaunay(mesh) => mesh.paint(
+                self,
+                buf,
+                matches!(mark, PlotMark::Delaunay(_)),
+                symbol,
+                style,
+            ),
             PlotMark::Field(field) => field.paint(self, buf, style),
             PlotMark::Dots(layout) => layout.paint(self, buf, symbol, style),
             PlotMark::Segments(segments) | PlotMark::Arrows(segments) => {
@@ -419,6 +430,10 @@ pub(super) fn draw_line(
         );
         return;
     }
+    line_cells(from, to, |pos| buf.set_cell(pos, symbol, style));
+}
+
+pub(super) fn line_cells(from: Position, to: Position, mut paint: impl FnMut(Position)) {
     let (mut x, mut y) = (i32::from(from.x), i32::from(from.y));
     let (x1, y1) = (i32::from(to.x), i32::from(to.y));
     let dx = (x1 - x).abs();
@@ -427,7 +442,7 @@ pub(super) fn draw_line(
     let sy = (y1 - y).signum();
     let mut error = dx + dy;
     loop {
-        buf.set_cell(Position::new(x as u16, y as u16), symbol, style);
+        paint(Position::new(x as u16, y as u16));
         if x == x1 && y == y1 {
             break;
         }

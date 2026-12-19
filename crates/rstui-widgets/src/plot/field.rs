@@ -214,10 +214,10 @@ impl PlotField {
         if self.plot != Some(plot) {
             return;
         }
-        for &(rect, i) in self.map.runs() {
+        self.map.paint(buf, |i| {
             let b = self.bands[i];
-            buf.paint_region(rect, b.symbol, style.patch(b.style));
-        }
+            (b.symbol, style.patch(b.style))
+        });
     }
 }
 

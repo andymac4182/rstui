@@ -33,6 +33,31 @@ pub struct Cell {
 }
 
 impl Cell {
+    /// Set a common symbol and patch the style of each cell. This preserves
+    /// unspecified attributes and works with [`Buffer::row_slice_mut`].
+    #[inline]
+    pub fn paint_slice(cells: &mut [Self], symbol: char, style: Style) {
+        let plain =
+            style.bg.is_none() && style.add_modifier.is_empty() && style.sub_modifier.is_empty();
+        if plain {
+            if let Some(fg) = style.fg {
+                for cell in cells {
+                    cell.symbol = symbol;
+                    cell.fg = fg;
+                }
+            } else {
+                for cell in cells {
+                    cell.symbol = symbol;
+                }
+            }
+        } else {
+            for cell in cells {
+                cell.symbol = symbol;
+                cell.apply_style(style);
+            }
+        }
+    }
+
     /// A blank cell: a space with reset colors and no attributes.
     pub const EMPTY: Self = Self {
         symbol: ' ',
@@ -319,30 +344,11 @@ impl Buffer {
         let start = usize::from(clip.y - self.area.y) * stride;
         let x = usize::from(clip.x - self.area.x);
         let end = x + usize::from(clip.width);
-        let plain =
-            style.bg.is_none() && style.add_modifier.is_empty() && style.sub_modifier.is_empty();
         for row in self.cells[start..]
             .chunks_exact_mut(stride)
             .take(usize::from(clip.height))
         {
-            let cells = &mut row[x..end];
-            if plain {
-                if let Some(fg) = style.fg {
-                    for cell in cells {
-                        cell.symbol = symbol;
-                        cell.fg = fg;
-                    }
-                } else {
-                    for cell in cells {
-                        cell.symbol = symbol;
-                    }
-                }
-            } else {
-                for cell in cells {
-                    cell.symbol = symbol;
-                    cell.apply_style(style);
-                }
-            }
+            Cell::paint_slice(&mut row[x..end], symbol, style);
         }
     }
 
@@ -720,6 +726,31 @@ mod tests {
         let cell = buf.get(Position::new(0, 0)).unwrap();
         assert_eq!(cell.fg, Color::Red);
         assert!(cell.modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn paint_slice_matches_individual_style_patches() {
+        let mut colored = Cell::new('y');
+        colored.fg = Color::Blue;
+        colored.bg = Color::Red;
+        colored.modifier = Modifier::BOLD;
+        for patch in [
+            Style::new(),
+            Style::new().fg(Color::Yellow),
+            Style::new().bg(Color::Green),
+            Style::new()
+                .add_modifier(Modifier::ITALIC)
+                .remove_modifier(Modifier::BOLD),
+        ] {
+            let mut cells = [colored, Cell::EMPTY, Cell::new('z'), colored];
+            let mut expected = cells;
+            for cell in &mut expected[1..] {
+                cell.symbol = '@';
+                cell.apply_style(patch);
+            }
+            Cell::paint_slice(&mut cells[1..], '@', patch);
+            assert_eq!(cells, expected);
+        }
     }
 
     #[test]

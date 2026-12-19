@@ -193,6 +193,7 @@
 //! - [`candlestick`]: [`Candlestick`]/[`Candle`] — an OHLC financial chart
 //!   with eighth-block sub-cell bodies and a price axis; a pure projection of
 //!   a caller-owned `&[Candle]`.
+//! - [`PlotMesh`] supports nearest-site queries, Voronoi outlines and Delaunay edges.
 //! - [`PlotField`] prepares density, contour and hexagonal bin layers.
 //!   [`MapProjection`] projects coordinates and splits paths at the map seam.
 //! - [`PolarPlot`] layers radial axes, marks and [`Sunburst`] hierarchies.
@@ -594,9 +595,9 @@ pub use pie_chart::{PieChart, Slice};
 pub use plot::{
     AreaMode, AreaStack, BandPoint, CrosshairStyle, Dodge, DotLayout, FieldBand, FieldMode,
     LegendAction, LegendItem, MapProjection, Plot, PlotArea, PlotCursor, PlotDot, PlotField,
-    PlotLayer, PlotLegend, PlotMark, PlotSample, PlotScale, PlotTick, PlotVector, PolarArea,
-    PolarLayer, PolarMark, PolarPlot, SampleError, SampledLine, ScaleKind, StackError, SunError,
-    SunNode, Sunburst, TimeSeries, TrendLine,
+    PlotLayer, PlotLegend, PlotMark, PlotMesh, PlotSample, PlotScale, PlotTick, PlotVector,
+    PolarArea, PolarLayer, PolarMark, PolarPlot, SampleError, SampledLine, ScaleKind, StackError,
+    SunError, SunNode, Sunburst, TimeSeries, TrendLine,
 };
 pub use radar_chart::{RadarAxis, RadarChart, RadarSeries};
 pub use sankey::{Sankey, SankeyLink, SankeyNode};

@@ -213,14 +213,14 @@ impl Sunburst {
         if self.area != Some(area) {
             return;
         }
-        for &(rect, i) in self.map.runs() {
+        self.map.paint(buf, |i| {
             let row = self.nodes[i].row;
             let ink = if focus == Some(row.id) {
                 row.style.patch(style)
             } else {
                 row.style
             };
-            buf.paint_region(rect, row.symbol, ink);
-        }
+            (row.symbol, ink)
+        });
     }
 }

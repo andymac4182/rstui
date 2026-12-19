@@ -116,7 +116,7 @@ def main():
         if args.telemetry:
             workloads = [("apps", ["--cpu-" + stage]) for stage in ("ingest", "sample", "live")]
         if args.plots:
-            workloads = [("chart_cpu", [case]) for case in ("area", "ribbon", "overlay")]
+            workloads = [("chart_cpu", [case]) for case in ("area", "ribbon", "overlay", "mesh", "bins", "sunburst")]
         if args.tables:
             workloads = [("chart_cpu", [case]) for case in ("table", "sheet", "narrow", "labels")]
         if args.calendar:

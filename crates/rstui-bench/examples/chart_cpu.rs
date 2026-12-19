@@ -147,6 +147,66 @@ fn run() {
         PlotLayer::new(PlotMark::RuleY(80.), Style::new().fg(Color::Red)),
         PlotLayer::new(PlotMark::RuleX(2300.), Style::new().fg(Color::Yellow)),
     ];
+    use rstui_widgets::{
+        FieldBand, FieldMode, PlotDot, PlotField, PlotMesh, PolarLayer, PolarMark, PolarPlot,
+        SunNode, Sunburst,
+    };
+    let diagram = Plot::new(PlotScale::linear(0., 399.), PlotScale::linear(0., 119.)).axes(false);
+    let mut mesh = PlotMesh::default();
+    let mut field = PlotField::default();
+    let mut tree = Sunburst::default();
+    let unit = PlotScale::linear(0., 1.);
+    let polar = PolarPlot::new(unit, unit).hole(0.12);
+    let points = || {
+        (0..8192).map(|i| {
+            PlotDot::new(
+                i,
+                ((i * 337) % 400) as f64,
+                ((i * 13 + i / 400 * 27) % 120) as f64,
+                0,
+            )
+        })
+    };
+    if mode == "mesh" {
+        mesh.prepare(diagram.layout(area), points());
+        mesh.triangulate();
+    }
+    if mode == "bins" {
+        field.hex_bins(diagram.layout(area), points().map(|p| (p.x, p.y)), 3);
+        assert!(field.palette(
+            &[
+                FieldBand::new(1., '░', Style::new().fg(Color::Blue)),
+                FieldBand::new(2., '▒', Style::new().fg(Color::Cyan)),
+                FieldBand::new(3., '█', Style::new().fg(Color::Yellow))
+            ],
+            FieldMode::Filled
+        ));
+    }
+    if mode == "sunburst" {
+        let rows = (0..10_000).map(|i| {
+            let depth = match (i % 2000, i % 100) {
+                (0, _) => 0,
+                (_, 1) => 1,
+                _ => 2,
+            };
+            SunNode::new(
+                i,
+                depth,
+                1,
+                Style::new().fg(if i % 2 == 0 { Color::Blue } else { Color::Cyan }),
+            )
+        });
+        tree.prepare(polar.layout(area), rows, None).unwrap();
+    }
+    let mesh_layers = [
+        PlotLayer::new(PlotMark::Voronoi(&mesh), Style::new().fg(Color::Cyan)).symbol('·'),
+        PlotLayer::new(PlotMark::Delaunay(&mesh), Style::new().fg(Color::Yellow)).symbol('•'),
+    ];
+    let fields = [PlotLayer::new(PlotMark::Field(&field), Style::new())];
+    let hierarchy = [PolarLayer::new(
+        PolarMark::Sunburst(&tree, None),
+        Style::new(),
+    )];
     let mut draw = || {
         buf.reset();
         match mode.as_str() {
@@ -193,6 +253,11 @@ fn run() {
                 .today(Some(3))
                 .selected(Some(4))
                 .render(area, &mut buf),
+            "mesh" => diagram
+                .layers(black_box(&mesh_layers))
+                .render(area, &mut buf),
+            "bins" => diagram.layers(black_box(&fields)).render(area, &mut buf),
+            "sunburst" => polar.layers(black_box(&hierarchy)).render(area, &mut buf),
             "area" => plot.layers(black_box(&[area_layer])).render(area, &mut buf),
             "ribbon" => plot.layers(black_box(&[ribbon])).render(area, &mut buf),
             "overlay" => plot.layers(black_box(&overlay)).render(area, &mut buf),
