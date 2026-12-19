@@ -637,6 +637,34 @@ Choose a retention window long enough for offline readers. Keep callbacks
 short because they hold a read snapshot. SQLite may allocate internally.
 The zero-allocation checks cover Rust allocations for the measured payloads.
 
+### Keep a reader anchored
+
+Use [`ChannelList`](widgets/overlays-and-control.md#channellist) with a
+filtered index for rooms. Give each visible conversation a bounded
+[`FeedHistory`](widgets/overlays-and-control.md#messagefeed). Your own
+message type can implement `FeedEntry` and return a borrowed `MessageRow`.
+Keep the stable ID and the delivery state in the record.
+
+```rust
+use rstui::prelude::{FeedHistory, MessageFeed, MessageRow};
+
+let mut history = FeedHistory::new(10_000);
+history.push(MessageRow::Post { heading: "Operations", text: "Deploy complete" });
+history.prepare(360, 120);
+let timeline = MessageFeed::new(&history);
+```
+
+Append a batch before preparing the new viewport. Insert older pages
+with `prepend` from newest to oldest. Both methods return displaced
+records, which you can move to persistent history. Call `prepare` again
+after editing a record via `get_mut` or resizing the pane. Each item keeps
+its last measured width so resize work stays close to the visible page.
+
+Scroll with `scroll_by` and resume following with `latest`. For mouse input,
+use `hit_test` against the same rectangle used to render, then handle
+`FeedHit::Older`, `Retry` or `Latest` in the reducer. Capture the application
+key from `get(index)` before scheduling work. The index can change on eviction.
+
 ## Navigation and scheduling
 
 [`RouteStack`](../crates/rstui-data/src/route.rs) keeps a bounded history

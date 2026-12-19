@@ -477,6 +477,7 @@ measured axis uses a Fenwick tree for logarithmic lookups and point updates.
 ```rust
 VirtualAxis::uniform(count: usize, size: usize)
 VirtualAxis::measured(impl IntoIterator<Item = usize>)
+VirtualAxis::bounded(capacity: usize)
 .gap(usize) .padding(leading: usize, trailing: usize)
 .total() -> usize
 .start(index: usize) -> Option<usize>
@@ -484,10 +485,20 @@ VirtualAxis::measured(impl IntoIterator<Item = usize>)
 .measure(index: usize, size: usize) -> bool
 .replace_sizes(sizes: impl IntoIterator<Item = usize>)
 .push(size: usize) -> bool
+.push_front(size: usize) -> bool
+.pop_front() .pop_back() -> Option<usize>
+.measure_window(&mut scroll, extent, overscan, measure) -> usize
 .visible(offset: usize, extent: usize) -> Placements<'_>
 .range(offset: usize, extent: usize, overscan: usize) -> Range<usize>
 .offset_for(index: usize, align: Reveal, current: usize, extent: usize) -> Option<usize>
 ```
+
+A bounded axis reserves a circular index. Push and pop at either end
+without moving existing entries. A full axis refuses new items until
+the caller removes one. `measure_window` takes a callback returning
+`Some(height)` to update a visible estimate, or `None` for a cache hit.
+It preserves the first visible item and returns the number of changed
+heights. See [MessageFeed](widgets/overlays-and-control.md#messagefeed).
 
 After filtering or reordering, `replace_sizes` rebuilds a measured axis
 in linear time. It keeps padding, gaps and the existing vector capacities.

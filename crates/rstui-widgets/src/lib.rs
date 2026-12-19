@@ -53,6 +53,9 @@
 //!   [`Table`]'s aligned rows; change events surface as pure
 //!   [`hit`](DataTable::hit) accessors, never callbacks (ADR 0012).
 //! - [`Checkbox`] displays a two-state choice or a mixed [`CheckState`].
+//! - [`VirtualMasonry`] arranges measured cards across balanced lanes using [`LaneLayout`].
+//! - [`MessageFeed`] and [`ChannelList`] provide a wrapping timeline and room directory.
+//! - [`VirtualMasonry`] arranges measured cards across lanes.
 //! - [`VirtualList`] and [`VirtualGrid`] visit visible items through
 //!   [`AxisWindow`], with measurements in [`rstui_core::VirtualAxis`].
 //! - [`VirtualTable`] and [`ColumnMenu`] display a borrowed [`CellSource`]
@@ -407,6 +410,7 @@ pub mod markdown_cache;
 pub mod masked_input;
 pub mod menu;
 pub mod mermaid;
+pub mod message_feed;
 pub mod modal;
 pub mod month_view;
 pub mod number_input;
@@ -553,6 +557,10 @@ pub use calendar_heatmap::CalendarHeatmap;
 pub use candlestick::{Candle, Candlestick};
 pub use funnel::{Funnel, FunnelStage};
 pub use gantt::{Gantt, GanttTask};
+pub use message_feed::{
+    Channel, ChannelList, ChannelStyle, FeedEntry, FeedHistory, FeedHit, FeedStyle, MessageFeed,
+    MessageRow,
+};
 pub use pie_chart::{PieChart, Slice};
 pub use radar_chart::{RadarAxis, RadarChart, RadarSeries};
 pub use sankey::{Sankey, SankeyLink, SankeyNode};
@@ -565,7 +573,7 @@ pub use virtual_table::{
     Columns, DuplicateColumn, Facets, GroupError, GroupHeader, GroupView, Pin, Predicate, SortKey,
     TableGroups, TableHit, TableModel, TableQuery, TableStyle, VirtualTable,
 };
-pub use virtual_view::{AxisWindow, VirtualGrid, VirtualList};
+pub use virtual_view::{AxisWindow, LaneLayout, VirtualGrid, VirtualList, VirtualMasonry};
 pub use waterfall::{Waterfall, WaterfallDirection, WaterfallKind, WaterfallStep};
 // The calendar-app widget family — a later additive export wave (the pattern
 // the observability and business-dashboard clusters use). Every view is a

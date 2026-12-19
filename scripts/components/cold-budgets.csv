@@ -62,6 +62,7 @@ rstui-widgets,CalendarHeatmap,0
 rstui-widgets,Candlestick,0
 rstui-widgets,Canvas,0
 rstui-widgets,Card,0
+rstui-widgets,ChannelList,0
 rstui-widgets,Checkbox,0
 rstui-widgets,ColumnMenu,0
 rstui-widgets,Combobox,0
@@ -100,6 +101,7 @@ rstui-widgets,Markdown,986
 rstui-widgets,MaskedInput,0
 rstui-widgets,Menu,0
 rstui-widgets,Mermaid,99
+rstui-widgets,MessageFeed,0
 rstui-widgets,Modal,0
 rstui-widgets,MonthView,0
 rstui-widgets,NumberInput,0
@@ -139,6 +141,7 @@ rstui-widgets,Treemap,0
 rstui-widgets,ViolinChart,0
 rstui-widgets,VirtualGrid,0
 rstui-widgets,VirtualList,0
+rstui-widgets,VirtualMasonry,0
 rstui-widgets,VirtualTable,0
 rstui-widgets,Waterfall,0
 rstui-widgets,WeekView,0

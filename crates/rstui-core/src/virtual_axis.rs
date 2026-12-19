@@ -11,6 +11,8 @@
 //! assert_eq!(rows.start(2), Some(6));
 //! ```
 
+mod window;
+
 use crate::ScrollState;
 use std::ops::Range;
 
@@ -141,10 +143,10 @@ impl Measurements {
         self.sums.push(self.total - start);
     }
     // Largest number of complete strides (item and following gap).
-    fn before(&self, cell: usize, gap: usize) -> usize {
+    fn before(&self, cell: u128, gap: usize) -> usize {
         let mut step = self.sizes.len().next_power_of_two();
         let mut n = 0;
-        let mut remaining = cell as u128;
+        let mut remaining = cell;
         while step > 0 {
             let next = n + step;
             if next < self.sums.len() {
@@ -164,6 +166,7 @@ impl Measurements {
 enum Sizes {
     Uniform { count: usize, size: usize },
     Measured(Measurements),
+    Window(window::Window),
 }
 
 /// A horizontal or vertical virtualizer. A uniform axis needs no allocation
@@ -204,6 +207,7 @@ impl VirtualAxis {
     /// Replace the measured values in linear time, retaining existing
     /// measured storage, gaps and padding. Zero sizes occupy one cell.
     /// Useful when filtering or reordering a view in the reducer.
+    /// A bounded window becomes an ordinary growable measured axis.
     pub fn replace_sizes(&mut self, sizes: impl IntoIterator<Item = usize>) {
         let values = sizes.into_iter().map(|n| n.max(1));
         if let Sizes::Measured(current) = &mut self.sizes {
@@ -234,6 +238,7 @@ impl VirtualAxis {
         match &self.sizes {
             Sizes::Uniform { count, .. } => *count,
             Sizes::Measured(m) => m.sizes.len(),
+            Sizes::Window(w) => w.len,
         }
     }
     /// Whether this axis is empty.
@@ -247,6 +252,7 @@ impl VirtualAxis {
         let size = match &self.sizes {
             Sizes::Uniform { count, size } => count.saturating_mul(*size),
             Sizes::Measured(m) => narrow(m.total),
+            Sizes::Window(w) => narrow(w.tree.total),
         };
         size.saturating_add(self.leading)
             .saturating_add(self.trailing)
@@ -258,6 +264,7 @@ impl VirtualAxis {
         match &self.sizes {
             Sizes::Uniform { count, size } => (index < *count).then_some(*size),
             Sizes::Measured(m) => m.sizes.get(index).copied(),
+            Sizes::Window(w) => w.size(index),
         }
     }
     /// Point update on a measured axis. Returns false for a uniform axis,
@@ -266,10 +273,11 @@ impl VirtualAxis {
         match &mut self.sizes {
             Sizes::Uniform { .. } => false,
             Sizes::Measured(m) => m.set(index, size.max(1)),
+            Sizes::Window(w) => w.set(index, size.max(1)),
         }
     }
     /// Append a measured item or extend a uniform axis of the same size.
-    /// Returns false on a size mismatch or a full uniform axis.
+    /// Returns false on a size mismatch or a full uniform or bounded axis.
     pub fn push(&mut self, size: usize) -> bool {
         let size = size.max(1);
         match &mut self.sizes {
@@ -280,6 +288,7 @@ impl VirtualAxis {
                 *count += 1;
             }
             Sizes::Measured(m) => m.push(size),
+            Sizes::Window(w) => return w.append(size, false),
         }
         true
     }
@@ -292,6 +301,7 @@ impl VirtualAxis {
         let prefix = match &self.sizes {
             Sizes::Uniform { size, .. } => index.saturating_mul(*size),
             Sizes::Measured(m) => narrow(m.prefix(index)),
+            Sizes::Window(w) => w.prefix(index),
         };
         Some(
             self.leading
@@ -305,7 +315,8 @@ impl VirtualAxis {
             Sizes::Uniform { count, size } => size
                 .checked_add(self.gap)
                 .map_or(0, |step| (inner / step).min(*count)),
-            Sizes::Measured(m) => m.before(inner, self.gap),
+            Sizes::Measured(m) => m.before(inner as u128, self.gap),
+            Sizes::Window(w) => w.before(inner, self.gap),
         }
     }
     /// Hit test an absolute content cell. Spacing and padding have no owner.
@@ -366,6 +377,60 @@ impl VirtualAxis {
                 .saturating_add(1)
                 .saturating_add(overscan)
                 .min(self.len())
+    }
+
+    /// Refine visible estimates plus an item-count overscan in the reducer.
+    /// Preserve the first visible row and line or the follower's tail. As
+    /// shorter rows reveal neighbours, measure only the newly exposed
+    /// indices. Each requested index is visited at most once in this call.
+    /// Return `None` from the callback for an already-current measurement.
+    /// A uniform axis does not measure any rows. Returns the number changed.
+    ///
+    /// ```
+    /// use rstui_core::{ScrollState, VirtualAxis};
+    /// let mut rows = VirtualAxis::measured([4; 100]);
+    /// let mut scroll = ScrollState::new();
+    /// rows.measure_window(&mut scroll, 12, 2, |_| Some(1));
+    /// assert_eq!(rows.visible(scroll.offset(), 12).count(), 12);
+    /// assert_eq!(rows.item_at(scroll.offset()), Some(88));
+    /// ```
+    pub fn measure_window(
+        &mut self,
+        scroll: &mut ScrollState,
+        extent: usize,
+        overscan: usize,
+        mut measure: impl FnMut(usize) -> Option<usize>,
+    ) -> usize {
+        scroll.on_content_change(self.total(), extent);
+        if extent == 0 || matches!(self.sizes, Sizes::Uniform { .. }) {
+            return 0;
+        }
+        let anchor = self.anchor(scroll, extent, |i| i);
+        let mut done = self.len()..self.len();
+        let mut changed = 0;
+        loop {
+            let range = self.range(scroll.offset(), extent, overscan);
+            if range.is_empty() || (done.start <= range.start && done.end >= range.end) {
+                return changed;
+            }
+            let prior = changed;
+            for i in
+                (range.start..range.end.min(done.start)).chain(range.start.max(done.end)..range.end)
+            {
+                if let Some(size) = measure(i) {
+                    changed += usize::from(self.measure(i, size));
+                }
+            }
+            if changed == prior {
+                return changed;
+            }
+            if done.is_empty() {
+                done = range;
+            } else {
+                done = done.start.min(range.start)..done.end.max(range.end);
+            }
+            self.restore(scroll, extent, &anchor, |&i| Some(i));
+        }
     }
 
     /// Capture the first visible key or tail intent before changing the data.
@@ -509,7 +574,7 @@ mod tests {
         compare(&axis, &[3, 1, 5, 4]);
         let capacity = |a: &VirtualAxis| match &a.sizes {
             Sizes::Measured(m) => (m.sizes.capacity(), m.sums.capacity()),
-            Sizes::Uniform { .. } => panic!("expected measurements"),
+            _ => panic!("expected measurements"),
         };
         let reserved = capacity(&axis);
         for sizes in [&[1, 2, 3][..], &[], &[2, 1, 6, 3]] {
@@ -592,5 +657,39 @@ mod tests {
         new.restore(&mut scroll, 17, &end, |_| panic!());
         assert_eq!(scroll.offset() + 17, new.total());
         assert!(scroll.following());
+    }
+
+    #[test]
+    fn refining_estimates_keeps_the_same_content_and_measures_each_row_once() {
+        for off in [None, Some(802), Some(0), Some(995), Some(usize::MAX)] {
+            let mut axis = VirtualAxis::measured([10; 100]);
+            let mut scroll = ScrollState::new();
+            if let Some(n) = off {
+                scroll.set_offset(n);
+            }
+            let mut seen = [false; 100];
+            axis.measure_window(&mut scroll, 20, 2, |i| {
+                assert!(!seen[i]);
+                seen[i] = true;
+                Some(if i == 80 { 8 } else { 1 })
+            });
+            for row in axis.range(scroll.offset(), 20, 2) {
+                assert!(seen[row]);
+            }
+            assert!(seen.into_iter().filter(|seen| *seen).count() <= 30);
+            if off == Some(802) {
+                let p = axis.visible(scroll.offset(), 20).next().unwrap();
+                assert_eq!((p.index, p.skipped), (80, 2));
+            }
+            if off.is_none() {
+                assert_eq!(scroll.offset() + 20, axis.total());
+                assert!(scroll.following());
+            }
+        }
+        let mut empty = VirtualAxis::bounded(0);
+        assert_eq!(
+            empty.measure_window(&mut ScrollState::new(), 3, 1, |_| unreachable!()),
+            0
+        );
     }
 }

@@ -276,13 +276,14 @@ how they compose into a real screen in
 ![VirtualList demo](media/virtual_list_demo.gif)
 
 Draw a window of fixed or variable sized items with optional pinned ends.
+Use `reversed()` to count from the bottom or right. Lines within a card retain their reading order.
 
 - **Companion types** [`VirtualAxis`](../core-reference.md#virtualaxis), `AxisWindow`, `Placement`
 - **State model** The caller owns the axis and cell offset. The paint function receives a clipped rectangle and placement for each visible item. Honor `Placement::skipped` when drawing a partially visible item.
 
 ```rust
 VirtualList::new(&VirtualAxis, paint: impl FnMut(Placement, Rect, &mut Buffer))
-.offset(usize) .pinned(first: usize, last: usize) .horizontal()
+.offset(usize) .pinned(first: usize, last: usize) .horizontal() .reversed()
 .hit_test(area: Rect, pos: Position) -> Option<usize>
 ```
 
@@ -331,3 +332,67 @@ ShortcutRecorder::new(Action)
 ```
 
 **Demo** `cargo run -p rstui-keymap --example shortcut_recorder_demo`
+
+---
+
+## VirtualMasonry
+
+![VirtualMasonry demo](media/virtual_masonry_demo.gif)
+
+Pack variable-height cards into lanes. A new card goes into the shortest lane. After a measurement changes it stays in its assigned lane.
+
+- **Companion types** `LaneLayout`, `Placement`, `Reveal`
+- **State model** Keep the layout in the model. Respect `Placement::skipped` for a partial card and use the same layout for pointer targets.
+
+```rust
+LaneLayout::new(count: u16, gap: usize, heights: impl IntoIterator<Item = usize>)
+.push(height: usize) -> usize
+.measure(index: usize, height: usize) -> bool
+.total() .locate(index) .offset_for(index, Reveal, offset, extent)
+VirtualMasonry::new(&LaneLayout, paint: impl FnMut(Placement, usize, Rect, &mut Buffer))
+.offset(usize) .hit_test(area, position) -> Option<usize>
+```
+
+**Demo** `cargo run -p rstui-widgets --example virtual_masonry_demo`
+
+---
+
+## ChannelList
+
+![ChannelList demo](media/channel_list_demo.gif)
+
+Display a directory of rooms with unread counts, mentions and mute state. Only visible rows call the supplied function.
+
+- **Companion types** `Channel`, `ChannelStyle`, optional [`ComboState`](forms-and-data.md#combobox)
+- **State model** Pass the length and index lookup of a filtered view. Resolve the displayed index to your stable room key before replacing or sorting the view.
+
+```rust
+ChannelList::new(len: usize, row: impl Fn(usize) -> Channel<'_>)
+.offset(usize) .selected(usize) .style(ChannelStyle)
+.hit_test(area: Rect, pos: Position) -> Option<usize>
+```
+
+**Demo** `cargo run -p rstui-widgets --example channel_list_demo`
+
+---
+
+## MessageFeed
+
+![MessageFeed demo](media/message_feed_demo.gif)
+
+Render a wrapping timeline with day and unread dividers, a jump to latest action and history loading, progress and retry rows.
+
+- **Companion types** `FeedHistory<T>`, `FeedEntry`, `MessageRow`, `FeedStyle`, `FeedHit`
+- **State model** The caller owns a bounded history and handles `Older`, `Retry` and `Latest` actions. Call `prepare` after a batch or a resize. A visible post keeps its line under the cursor when older posts arrive. An evicted post yields to the next surviving post.
+
+```rust
+FeedHistory::<T>::new(capacity: usize)
+.push(T) .prepend(T) -> Option<T> // evicted record
+.get(index) .get_mut(index) .clear()
+.prepare(width: u16, height: u16) -> usize
+.scroll_by(isize) .reveal(index, Reveal) .latest()
+MessageFeed::new(&FeedHistory<T>).style(FeedStyle).latest_label(&str)
+.hit_test(area: Rect, pos: Position) -> Option<FeedHit>
+```
+
+**Demo** `cargo run -p rstui-widgets --example message_feed_demo`

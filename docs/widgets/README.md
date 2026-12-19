@@ -45,7 +45,7 @@ caller-owned state it projects — this is the part that matters most), the
 | **Forms & data** | Slider, Switch, Form, MaskedInput, Sparkline, BarChart, Calendar, DatePicker, DescriptionList, Badge, Alert, Divider, DataTable, ColumnMenu, Combobox, ErrorSummary, FieldFeedback, NumberInput, RangeSlider, ResourceStatus, VirtualTable | [forms-and-data.md](forms-and-data.md) |
 | **Calendar app** | MonthView, WeekView, DayView, AgendaView, YearView, TimePicker, EventCard, EventEditor, DateNavigator | [calendar-app.md](calendar-app.md) |
 | **Navigation & layout** | Menu, CommandPalette, Tooltip, Breadcrumb, SplitPane, Accordion, Card, Sidebar, Stepper, Pagination | [navigation-and-layout.md](navigation-and-layout.md) |
-| **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder | [overlays-and-control.md](overlays-and-control.md) |
+| **Overlays & control** | ScrollView, Grid, Align, Popover, Drawer, Skeleton, Avatar, Kbd, HelpOverlay, KeymapView, WhichKey, Flow, VirtualList, VirtualGrid, ShortcutRecorder, VirtualMasonry, ChannelList, MessageFeed | [overlays-and-control.md](overlays-and-control.md) |
 | **Observability** | LineChart, Heatmap, Histogram, StatPanel, FlameGraph, TraceWaterfall, LogStream | [observability.md](observability.md) |
 | **Charts & visualization** | Canvas, ScatterPlot, PieChart, RadarChart, BoxPlot, ViolinChart, Candlestick, Waterfall, Funnel, BulletChart, Treemap, Sankey, Gantt, CalendarHeatmap, StackedBarChart | [charts.md](charts.md) |
 
@@ -71,6 +71,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [Candlestick](charts.md#candlestick) | charts | `candlestick_demo` |
 | [Canvas](charts.md#canvas) | charts | `canvas_demo` |
 | [Card](navigation-and-layout.md#card) | nav/layout | `card_demo` |
+| [ChannelList](overlays-and-control.md#channellist) | overlays | `channel_list_demo` |
 | [Checkbox](core-set.md#checkbox) | core | `checkbox_demo` |
 | [ColumnMenu](forms-and-data.md#columnmenu) | forms/data | `column_menu_demo` |
 | [Combobox](forms-and-data.md#combobox) | forms/data | `combobox_demo` |
@@ -114,6 +115,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [MaskedInput](forms-and-data.md#maskedinput) | forms/data | `masked_input_demo` |
 | [Menu](navigation-and-layout.md#menu) | nav/layout | `menu_demo` |
 | [Mermaid](rich-rendering.md#mermaid) | rich | `mermaid_demo` |
+| [MessageFeed](overlays-and-control.md#messagefeed) | overlays | `message_feed_demo` |
 | [Modal](core-set.md#modal) | core | `modal_demo` |
 | [MonthView](calendar-app.md#monthview) | calendar | `month_view_demo` |
 | [NumberInput](forms-and-data.md#numberinput) | forms/data | `number_input_demo` |
@@ -154,6 +156,7 @@ caller-owned state it projects — this is the part that matters most), the
 | [ViolinChart](charts.md#violinchart) | charts | `violin_chart_demo` |
 | [VirtualGrid](overlays-and-control.md#virtualgrid) | overlays | `virtual_grid_demo` |
 | [VirtualList](overlays-and-control.md#virtuallist) | overlays | `virtual_list_demo` |
+| [VirtualMasonry](overlays-and-control.md#virtualmasonry) | overlays | `virtual_masonry_demo` |
 | [VirtualTable](forms-and-data.md#virtualtable) | forms/data | `virtual_table_demo` |
 | [Waterfall](charts.md#waterfall) | charts | `waterfall_demo` |
 | [WeekView](calendar-app.md#weekview) | calendar | `week_view_demo` |

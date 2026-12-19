@@ -96,7 +96,7 @@ pub struct Paragraph<'a> {
     block: Option<Block<'a>>,
     style: Style,
     wrap: Option<Wrap>,
-    scroll: Position,
+    scroll: (u16, usize),
     alignment: Option<Alignment>,
 }
 
@@ -168,7 +168,16 @@ impl<'a> Paragraph<'a> {
     /// the top. Accepts a [`Position`] or an `(x, y)` tuple.
     #[must_use]
     pub fn scroll(mut self, offset: impl Into<Position>) -> Self {
-        self.scroll = offset.into();
+        let offset = offset.into();
+        self.scroll = (offset.x, usize::from(offset.y));
+        self
+    }
+
+    /// Skip logical rows, including offsets beyond the terminal coordinate range.
+    /// Keeps any horizontal offset set by [`scroll`](Self::scroll).
+    #[must_use]
+    pub fn scroll_rows(mut self, rows: usize) -> Self {
+        self.scroll.1 = rows;
         self
     }
 
@@ -411,7 +420,7 @@ impl Paragraph<'_> {
         }
         let mut rows = Rows {
             area,
-            scroll: Position::ORIGIN,
+            scroll: (0, 0),
             wrap,
             buf,
         };
@@ -440,7 +449,7 @@ impl Paragraph<'_> {
         if !area.is_empty() {
             Rows {
                 area,
-                scroll: Position::ORIGIN,
+                scroll: (0, 0),
                 wrap,
                 buf,
             }
@@ -451,7 +460,7 @@ impl Paragraph<'_> {
 
 struct Rows<'a> {
     area: Rect,
-    scroll: Position,
+    scroll: (u16, usize),
     wrap: Option<Wrap>,
     buf: &'a mut Buffer,
 }
@@ -467,8 +476,8 @@ impl Rows<'_> {
         // whitespace and horizontally clipped columns between rows.
         let mut consumed = 0;
         let mut paint = |range: Range<usize>| {
-            if self.scroll.y > 0 {
-                self.scroll.y -= 1;
+            if self.scroll.1 > 0 {
+                self.scroll.1 -= 1;
                 return true;
             }
             let drawn = range.len().min(width) as u16;
@@ -501,7 +510,7 @@ impl Rows<'_> {
             );
         } else {
             let len = runs.map(|(text, _)| text.chars().count()).sum();
-            paint(usize::from(self.scroll.x).min(len)..len);
+            paint(usize::from(self.scroll.0).min(len)..len);
         }
     }
 }

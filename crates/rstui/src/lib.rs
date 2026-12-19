@@ -69,11 +69,13 @@ pub mod prelude {
     pub use crate::keymap::{Action, Dispatch, KeySequence, Keymaps, Recording, ShortcutRecorder};
     pub use crate::runtime::{App, Cmd, Harness};
     pub use crate::widgets::{
-        AxisWindow, Block, Borders, Button, CellSource, CellValue, CheckState, Checkbox, Choice,
-        Column, ComboAction, ComboState, Combobox, ErrorSummary, FieldFeedback, Form, FormState,
-        Input, List, ListItem, Markdown, MarkdownDocument, NumberField, NumberInput, Paragraph,
-        RangeSlider, RangeState, RenderCache, ResourcePhase, ResourceStatus, Row, Table,
-        TableModel, Tabs, VirtualGrid, VirtualList, VirtualTable, Wrap,
+        AxisWindow, Block, Borders, Button, CellSource, CellValue, Channel, ChannelList,
+        ChannelStyle, CheckState, Checkbox, Choice, Column, ComboAction, ComboState, Combobox,
+        ErrorSummary, FeedEntry, FeedHistory, FeedHit, FeedStyle, FieldFeedback, Form, FormState,
+        Input, LaneLayout, List, ListItem, Markdown, MarkdownDocument, MessageFeed, MessageRow,
+        NumberField, NumberInput, Paragraph, RangeSlider, RangeState, RenderCache, ResourcePhase,
+        ResourceStatus, Row, Table, TableModel, Tabs, VirtualGrid, VirtualList, VirtualMasonry,
+        VirtualTable, Wrap,
     };
 }
 

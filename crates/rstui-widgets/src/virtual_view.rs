@@ -14,6 +14,9 @@
 //! assert_eq!(calls, 20);
 //! ```
 
+mod lanes;
+pub use lanes::{LaneLayout, VirtualMasonry};
+
 use rstui_core::{Buffer, Placement, Position, Rect, VirtualAxis, Widget};
 
 /// The same scrolled and pinned axis for layout and hit testing. Pins
@@ -140,6 +143,7 @@ pub struct VirtualList<'a, F> {
     first: usize,
     last: usize,
     horizontal: bool,
+    reverse: bool,
 }
 impl<'a, F: FnMut(Placement, Rect, &mut Buffer)> VirtualList<'a, F> {
     /// Provide indexed sizes and a callback for each visible item.
@@ -151,6 +155,7 @@ impl<'a, F: FnMut(Placement, Rect, &mut Buffer)> VirtualList<'a, F> {
             first: 0,
             last: 0,
             horizontal: false,
+            reverse: false,
         }
     }
     /// Scroll by this many content cells.
@@ -172,6 +177,14 @@ impl<'a, F: FnMut(Placement, Rect, &mut Buffer)> VirtualList<'a, F> {
         self.horizontal = true;
         self
     }
+    /// Place item zero at the bottom (or right). Offset and pin counts
+    /// still start at item zero. Text within each item reads normally.
+    #[must_use]
+    pub fn reversed(mut self) -> Self {
+        self.reverse = true;
+        self
+    }
+
     fn window(&self, area: Rect) -> AxisWindow<'a> {
         let size = if self.horizontal {
             area.width
@@ -191,7 +204,12 @@ impl<'a, F: FnMut(Placement, Rect, &mut Buffer)> VirtualList<'a, F> {
         } else {
             pos.y - area.y
         };
-        self.window(area).hit(cell as usize)
+        let window = self.window(area);
+        window.hit(if self.reverse {
+            window.extent - cell as usize - 1
+        } else {
+            cell as usize
+        })
     }
 }
 impl<F> Widget for VirtualList<'_, F>
@@ -209,7 +227,16 @@ where
             (clip.y - area.y, clip.height)
         };
         let window = self.window(area);
-        for p in window.visible_in(from as usize, from as usize + len as usize) {
+        let start = if self.reverse {
+            window.extent - usize::from(from) - usize::from(len)
+        } else {
+            usize::from(from)
+        };
+        for mut p in window.visible_in(start, start + usize::from(len)) {
+            if self.reverse {
+                p.offset = window.extent - p.offset - p.visible;
+                p.skipped = p.size - p.skipped - p.visible;
+            }
             let rect = if self.horizontal {
                 Rect::new(
                     area.x + p.offset as u16,
@@ -375,5 +402,51 @@ mod tests {
             parts,
             [(0, 3, Rect::new(4, 2, 2, 3)), (1, 0, Rect::new(7, 2, 5, 3))]
         );
+    }
+
+    #[test]
+    fn reverse_clipping_preserves_reading_order_inside_items_and_hits() {
+        let axis = VirtualAxis::measured([2, 7, 2, 3, 4]).gap(1);
+        for offset in 0..=20 {
+            let area = Rect::new(2, 4, 5, 12);
+            let mut buf = Buffer::empty(Rect::new(3, 6, 2, 9));
+            let list = VirtualList::new(&axis, |row, rect, buf| {
+                for p in rect.positions() {
+                    let line = row.skipped + usize::from(p.y - rect.y);
+                    let n = (row.index * 10 + line) as u8;
+                    buf.set_cell(p, char::from(b'!' + n), rstui_core::Style::new());
+                }
+            })
+            .reversed()
+            .pinned(1, 1)
+            .offset(offset);
+            let expected: Vec<_> = buf
+                .area()
+                .positions()
+                .map(|p| list.hit_test(area, p))
+                .collect();
+            list.render(area, &mut buf);
+            for (i, pos) in buf.area().positions().enumerate() {
+                let symbol = buf.get(pos).unwrap().symbol;
+                let val = (symbol as usize).checked_sub('!' as usize);
+                assert_eq!(val.map(|n| n / 10), expected[i]);
+                if let Some(n) = val {
+                    let cell = 11 - usize::from(pos.y - area.y);
+                    let logical = cell
+                        + if cell < 3 {
+                            0
+                        } else if cell >= 8 {
+                            axis.total() - 12
+                        } else {
+                            offset.min(axis.total() - 12)
+                        };
+                    let index = n / 10;
+                    assert_eq!(
+                        n % 10,
+                        axis.size(index).unwrap() - 1 - (logical - axis.start(index).unwrap())
+                    );
+                }
+            }
+        }
     }
 }

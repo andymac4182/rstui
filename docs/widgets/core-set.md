@@ -49,7 +49,7 @@ Paragraph::new(impl Into<Text>)
 Paragraph::from_lines(&lines)         // borrow a slice of styled rows
 Paragraph::render_wrapped(text, wrap, style, area, buf) // plain, left aligned
 Paragraph::from_text(&text)          // borrow a prepared Text across frames
-.block(Block) .wrap(Wrap) .scroll(impl Into<Position>) .alignment(Alignment)
+.block(Block) .wrap(Wrap) .scroll(impl Into<Position>) .scroll_rows(usize) .alignment(Alignment)
 .line_count(width: u16) -> usize     // wrapped line count, for scroll math
 Paragraph::plain(&str)
 ```
