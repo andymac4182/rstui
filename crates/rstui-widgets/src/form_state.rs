@@ -13,7 +13,7 @@
 //! ```
 
 use crate::Paragraph;
-use crate::request_id::RequestId;
+use rstui_core::RequestId;
 use rstui_core::{Alignment, Buffer, Color, Modifier, Position, Rect, Style, Widget};
 use std::collections::HashMap;
 use std::{fmt, time::Instant};

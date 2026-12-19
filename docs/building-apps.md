@@ -439,6 +439,19 @@ and 3,200,000 bytes at `0d21386` to zero on the M1 Pro after priming the
 entry. This measures cache bookkeeping with integer keys and values.
 Owned strings, background closures, I/O and decoding have separate costs.
 
+For a custom reducer, tag a job with [`RequestId::next()`](../crates/rstui-core/src/request_id.rs).
+Keep the ID alongside the active job and compare it with the reply before
+applying the result. IDs are process-local. Use an application record key
+for durable operations. The app benchmark creates 10,000 stores and page
+windows and performs 10,000 retries followed by acknowledgments with stale
+reply checks. Using inline IDs dropped that loop from 50,000 allocations
+and 800,000 requested bytes at `46aac24` to zero on the M1 Pro. The numeric
+outbox queue was reserved by the first enqueue before measurement.
+
+```sh
+cargo bench -p rstui --bench apps -- --identities
+```
+
 ### Follow a resource while its screen is active
 
 Keep a [`QueryObserver`](../crates/rstui-data/src/observer.rs) alongside

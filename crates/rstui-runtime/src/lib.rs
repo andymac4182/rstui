@@ -97,4 +97,4 @@ pub use run::{AsyncEventSource, run_async};
 
 // Re-exported so an `App` implementor needs only `rstui_runtime` in scope for
 // the trait's own signatures.
-pub use rstui_core::{Event, Frame};
+pub use rstui_core::{Event, Frame, RequestId};

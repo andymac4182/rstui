@@ -432,7 +432,6 @@ pub mod radio;
 pub mod range_slider;
 mod raster_cache;
 pub mod render_cache;
-mod request_id;
 pub mod resource_status;
 pub mod resource_view;
 pub mod sankey;

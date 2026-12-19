@@ -60,9 +60,9 @@ pub mod prelude {
     pub use crate::core::{
         Alignment, Buffer, Cell, Color, Constraint, Direction, Event, FocusId, FocusRing, Frame,
         KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Layout, Line, Margin, Modifier, MouseButton,
-        MouseEvent, MouseEventKind, Placement, Position, Rect, Reveal, RowCache, ScrollState, Size,
-        Span, Style, Stylize, Text, TextArea, TextEdit, ViewAnchor, VirtualAxis, Widget,
-        WidgetCache,
+        MouseEvent, MouseEventKind, Placement, Position, Rect, RequestId, Reveal, RowCache,
+        ScrollState, Size, Span, Style, Stylize, Text, TextArea, TextEdit, ViewAnchor, VirtualAxis,
+        Widget, WidgetCache,
     };
     #[cfg(feature = "http")]
     pub use crate::data::HttpClient;

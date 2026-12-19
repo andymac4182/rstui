@@ -11,8 +11,8 @@
 //! Combobox::new(&state).render(buf.area(), &mut buf);
 //! ```
 
-use crate::request_id::RequestId;
 use crate::{CheckState, Input, Paragraph};
+use rstui_core::RequestId;
 use rstui_core::{
     Alignment, Buffer, Color, KeyCode, Modifier, Position, Rect, Style, TextEdit, Widget,
 };

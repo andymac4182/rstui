@@ -25,11 +25,11 @@
 mod durable;
 pub use durable::{DeliveryReply, DeliveryRequest, DurableOutbox};
 
+use rstui_runtime::RequestId;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     collections::{HashSet, VecDeque},
     hash::Hash,
-    sync::Arc,
 };
 
 /// Durable fields of an ordered edit.
@@ -55,7 +55,7 @@ pub enum EnqueueError<K, T> {
 /// Unique identity of a single delivery attempt. Late acknowledgments
 /// for earlier attempts are ignored, even when the durable ID matches.
 #[derive(Debug, Clone)]
-pub struct Ticket(Arc<()>);
+pub struct Ticket(RequestId);
 
 /// A borrowed job. Clone or copy just what the worker needs.
 #[derive(Debug)]
@@ -164,7 +164,7 @@ impl<K, T> Outbox<K, T> {
         }
         let job = self.queue.front_mut()?;
         job.attempts = job.attempts.saturating_add(1);
-        let ticket = Ticket(Arc::new(()));
+        let ticket = Ticket(RequestId::next());
         self.active = Some(ticket.clone());
         Some(Delivery {
             mutation: job,
@@ -180,9 +180,7 @@ impl<K, T> Outbox<K, T> {
         true
     }
     fn owns(&self, ticket: &Ticket) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|t| Arc::ptr_eq(&t.0, &ticket.0))
+        self.active.as_ref().is_some_and(|t| t.0 == ticket.0)
     }
     /// Commit a successful attempt, or ignore a stale completion.
     pub fn acknowledge(&mut self, ticket: &Ticket) -> Option<Mutation<K, T>> {

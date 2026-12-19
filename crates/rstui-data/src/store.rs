@@ -10,33 +10,27 @@
 //! assert!(count.select(&messages).is_current(&before));
 //! ```
 
-use std::sync::Arc;
+use rstui_runtime::RequestId;
 
 /// Opaque, comparable snapshot of one store's identity and generation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Revision {
-    identity: Arc<()>,
+    identity: RequestId,
     generation: u64,
 }
-impl PartialEq for Revision {
-    fn eq(&self, other: &Self) -> bool {
-        self.generation == other.generation && Arc::ptr_eq(&self.identity, &other.identity)
-    }
-}
-impl Eq for Revision {}
 impl Revision {
     /// A distinct starting revision. Independent stores never compare equal.
     #[must_use]
     pub fn initial() -> Self {
         Self {
-            identity: Arc::default(),
+            identity: RequestId::next(),
             generation: 0,
         }
     }
     // Only comparable for revisions of the same source. A wrapped
     // generation gets a new identity in advance().
     pub(crate) fn changes_since(&self, previous: &Self) -> Option<usize> {
-        if !Arc::ptr_eq(&self.identity, &previous.identity) {
+        if self.identity != previous.identity {
             return None;
         }
         self.generation

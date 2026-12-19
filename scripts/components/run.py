@@ -125,7 +125,8 @@ fn main() {
                                 ("examples/sheet_demo.rs", "sheet"),
                                 ("examples/filter_bar_demo.rs", "filters"),
                                 ("examples/tree_table_demo.rs", "tree_rows"),
-                                ("src/request_id.rs", "form_inputs"),
+                                ("src/request_id.rs" if (crates / "rstui-widgets/src/request_id.rs").exists()
+                                 else "../rstui-core/src/request_id.rs", "form_inputs"),
                                 ("examples/generated_form_demo.rs", "schema"),
                                 ("examples/document_outline_demo.rs", "outline"),
                                 ("examples/example_tabs_demo.rs", "examples"),

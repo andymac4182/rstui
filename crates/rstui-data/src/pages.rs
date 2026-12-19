@@ -1,8 +1,9 @@
 //! Bidirectional, bounded cursor pagination. Keep pages intact and borrow
 //! visible items by index without flattening the whole result after a fetch.
 
+use crate::Revision as Edge;
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, num::NonZeroUsize, sync::Arc};
+use std::{collections::VecDeque, num::NonZeroUsize};
 
 /// One server page. A missing cursor means the end of that direction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,26 +75,6 @@ struct Segment<T, C> {
     page: Page<T, C>,
 }
 
-// A token belongs to one end of one window. Moving an edge invalidates
-// outstanding requests without allocating a new identity for each page.
-#[derive(Debug, Clone, Default)]
-struct Edge {
-    identity: Arc<()>,
-    revision: u64,
-}
-impl Edge {
-    fn advance(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
-        if self.revision == 0 {
-            self.identity = Arc::default();
-        }
-    }
-
-    fn matches(&self, prior: &Self) -> bool {
-        self.revision == prior.revision && Arc::ptr_eq(&self.identity, &prior.identity)
-    }
-}
-
 /// Bounded contiguous page window with logarithmic row lookup.
 /// Each nonempty extension evicts from the opposite edge when full.
 /// An empty continuation only updates the cursor it was fetched from.
@@ -115,8 +96,8 @@ impl<T, C> Pages<T, C> {
             segments: VecDeque::new(),
             count: 0,
             capacity: capacity.get(),
-            before: Edge::default(),
-            after: Edge::default(),
+            before: Edge::initial(),
+            after: Edge::initial(),
         }
     }
     /// Begin a new query with its first result.
@@ -205,7 +186,7 @@ impl<T, C> Pages<T, C> {
     where
         C: PartialEq,
     {
-        if !self.token(request.direction).matches(&request.edge) {
+        if self.token(request.direction) != &request.edge {
             return None;
         }
         let mut shift = PageShift::default();

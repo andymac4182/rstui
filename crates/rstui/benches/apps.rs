@@ -32,6 +32,28 @@ fn measure(label: &str, run: &mut dyn FnMut()) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut queue = Outbox::new(2);
+    queue.enqueue(1, 42).unwrap();
+    measure(
+        "10,000 store and page initializations with retried deliveries",
+        &mut || {
+            for i in 0..10_000 {
+                let store = Store::new(i);
+                std::hint::black_box(store.revision());
+                std::hint::black_box(Pages::<u32, u32>::new(std::num::NonZeroUsize::MIN));
+                let t = queue.begin().unwrap().ticket;
+                assert!(queue.retry(&t));
+                let next = queue.begin().unwrap().ticket;
+                assert!(!queue.retry(&t));
+                assert_eq!(queue.acknowledge(&next).unwrap().value, 42);
+                queue.enqueue(i, 42).unwrap();
+            }
+        },
+    );
+    if std::env::args().any(|arg| arg == "--identities") {
+        return Ok(());
+    }
+
     if std::env::args().any(|arg| arg == "--projection") {
         projection_checks();
         relation_checks();
