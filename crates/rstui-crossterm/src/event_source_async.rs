@@ -38,7 +38,7 @@
 //! Mirroring [`CrosstermEventSource`](crate::CrosstermEventSource) being
 //! generic over a private `RawEventReader`, this is generic over a private
 //! `AsyncEventReader` stream seam. The real reader
-//! ([`CrosstermEventStream`]) is the only part that touches the terminal
+//! ([`CrosstermEventStream`]) owns one input source for the terminal
 //! device (ADR 0001 testing layer L4c); every decision branch — translate,
 //! skip-unmodeled, error, end-of-stream — is asserted in memory against a
 //! scripted reader with no terminal and no async runtime.
@@ -74,6 +74,8 @@ trait AsyncEventReader {
 
 /// Native input for [`CrosstermAsyncEventSource`]. On Unix TTYs, keep
 /// decoding on the UI thread and delegate only the wait for new input.
+/// A raw terminal uses the same reader settings as
+/// [`CrosstermEventSource::prepare`](crate::CrosstermEventSource::prepare).
 /// A redirected stdin or unavailable watcher uses crossterm's stream.
 #[derive(Debug)]
 pub struct CrosstermEventStream(Driver);

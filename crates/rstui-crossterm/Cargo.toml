@@ -20,7 +20,7 @@ workspace = true
 # `rstui-runtime/async` (the `AsyncEventSource`/`run_async` seam). The caller
 # supplies the tokio runtime (`#[tokio::main]`), so this crate takes **no**
 # direct tokio dependency.
-async = ["rustix/event", "dep:futures-util", "crossterm/event-stream", "rstui-runtime/async"]
+async = ["dep:futures-util", "crossterm/event-stream", "rstui-runtime/async"]
 
 [dependencies]
 # `version` + `path` so this crate is publishable (a bare path dep makes a
@@ -43,7 +43,7 @@ crossterm = "0.29"
 # *transitively* in the tree — crossterm's `events` feature pulls
 # `signal-hook-registry`/`signal-hook-mio` for its own SIGWINCH/resize handling
 # — but those are the low-level registry, not the safe blocking iterator. The
-# async Unix source also uses its self-pipe for resize notifications.
+# Unix sources also use its self-pipe for resize notifications.
 # The direct dependency stays inside this ADR 0001 backend crate so
 # `rstui-core` keeps zero dependencies, and buys the `iterator::Signals` thread
 # API specifically so the restore runs *off* the async-signal handler with no
@@ -55,9 +55,14 @@ signal-hook = "0.3"
 futures-util = { version = "0.3", optional = true, default-features = false }
 
 # Already used on Unix by crossterm. Query the same terminal descriptor
-# across draws instead of opening /dev/tty for each size check.
+# across draws and wait on it for raw input and resize notifications.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.6", default-features = false, features = ["std", "termios"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "termios", "event"] }
+
+# Crossterm already uses mio on macOS. Its kqueue timeout preserves
+# sub-millisecond precision for ambiguous Escape and short polls.
+[target.'cfg(target_os = "macos")'.dependencies]
+mio = { version = "1", default-features = false, features = ["os-poll", "os-ext"] }
 
 [dev-dependencies]
 # Example-only (the `data_table_e2e` real-terminal VHS fixture). A

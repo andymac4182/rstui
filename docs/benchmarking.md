@@ -346,15 +346,40 @@ process while switching between 240×80 and 400×120. The two
 first full repaint. Their `_event_update` rows stop at the handler.
 Growing beyond the original terminal capacity can still allocate.
 
-The synchronous shell now prepares crossterm's queue after entering
-raw mode, before drawing. Its zero-time poll leaves pending events
-queued. On the M1 Pro the first input in the reader and board used to
-include 20 allocator calls and 13,408 bytes of lazy queue setup. Preparing
-the queue moved that work to startup. Direct users can call
-`CrosstermEventSource::prepare()` once. The async driver uses
-[terminal readiness](adr/0011-async-event-loop.md#terminal-readiness)
-when stdin is a Unix TTY. Both drivers drain buffered motion on the UI
-thread.
+The shell prepares its reader after entering raw mode and before
+drawing. Direct sync users should call `CrosstermEventSource::prepare`
+before any reads. The previous lazy queue setup used 20 allocator
+calls and 13,408 bytes on the first input on the M1 Pro. Setup now
+happens at startup. On a Unix TTY the sync and async loops use the
+same [raw reader](adr/0011-async-event-loop.md#raw-input-on-unix).
+
+#### Split mouse reports
+
+```sh
+python3 scripts/bench-input.py --split-mouse --count 240 --check-allocations --summary
+python3 scripts/bench-input.py --async --split-mouse --count 240 --check-allocations --summary
+RSTUI_ESC_DELAY_US=4500 python3 scripts/bench-input.py --inbox --split-mouse 1500 --count 135 --check-allocations --summary
+```
+
+The driver splits the motion and release sequences immediately after
+Escape, the only byte shared with a bare cancellation key. It waits
+150 µs by default between writes and verifies the emitted report kinds,
+the moving preview, committed pin and a real cancelled drag. The first
+write starts the timer. The CSV includes `_wire_gap` through the start of
+the second write and `_after_gap` from there to handler completion.
+
+On a Unix TTY a lone Escape waits up to 500 µs by default for a
+continuation. This applies to standalone Escape only, including the
+first byte of a split sequence. An explicit Escape key report such as
+CSI 27 u is unambiguous. With an unusually slow transport, raise
+`RSTUI_ESC_DELAY_US` at startup. Values from 0 to 1,000,000 are accepted.
+Zero dispatches a lone Escape immediately. A continuation arriving
+after a cancellation has already been delivered cannot be recovered.
+
+Both the nominal split and the actual send times matter. A preempted
+writer can exceed the selected delay. The replay reports measured gaps
+and the duration of the continuation write on timeout. Use the default
+continuous motion checks to measure unsplit input separately.
 
 #### Comparing the sync and async loops
 

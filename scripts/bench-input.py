@@ -181,9 +181,11 @@ def board(binary, count, column_scroll=False, stages=None):
     return {"board_" + key: values for key, values in timings.items()}
 
 
-def pin(binary, count, column_scroll=False, stages=None):
+def pin(binary, count, column_scroll=False, stages=None, *, split=None):
     """Pin by dragging a room, then click a different room during live delivery."""
     timings = {stage: [] for stage in ("press", "move", "target", "drop", "click")}
+    if split:
+        timings["cancel"] = []
 
     def drive(screen, wait_for, send):
         wait_for("LIVE", 0)
@@ -194,14 +196,42 @@ def pin(binary, count, column_scroll=False, stages=None):
                 stale = expected in line if x is None else line.startswith(expected, x)
                 if stale:
                     raise RuntimeError(f"Stale pin {stage} at {x}, {row}")
-                sent = send(keys)
-                arrived = wait_for(expected, row, column=x)
+                # Release the cancelled drag and press again in one
+                # write. Account for both handlers even if they share a repaint.
+                if split and stage == "press" and i:
+                    keys = pointer(257, 83, "drop") + keys
+                resumed = completed = None
+                if split and stage in ("move", "drop"):
+                    # Separate ESC from the rest of a mouse report. The
+                    # wire gap contributes to the measured input delay.
+                    sent = send(keys[:1])
+                    while monotonic_ns() < sent + split * 1000:
+                        pass
+                    resumed = send(keys[1:])
+                    completed = monotonic_ns()
+                else:
+                    sent = send(keys)
+                try:
+                    arrived = wait_for(expected, row, column=x)
+                except TimeoutError as exc:
+                    if resumed is not None:
+                        gap = (resumed - sent) / 1e3
+                        write = (completed - resumed) / 1e3
+                        raise TimeoutError(f"Split pin {stage} on cycle {i} had a {gap:.0f} µs write gap "
+                                           f"and {write:.0f} µs continuation write") from exc
+                    raise
                 if arrived <= sent:
                     raise RuntimeError(f"Stale pin {stage} frame")
                 if i >= WARMUP:
                     timings[stage].append(arrived - sent)
                     if stages:
-                        stages.record("pin_" + stage, sent, arrived, 2 if stage == "click" else 1)
+                        pair = stage == "click" or (split and stage == "press")
+                        kinds = None
+                        if split:
+                            kinds = {"press": ["release", "press"], "move": ["drag"], "target": ["drag"],
+                                     "drop": ["release"], "click": ["press", "release"], "cancel": ["key"]}[stage]
+                        stages.record("pin_" + stage, sent, arrived, 2 if pair else 1,
+                                      resumed=resumed, expected=kinds)
 
             name, row = ("engineering", 6) if i % 2 == 0 else ("design", 7)
             active, click_y = ("announcements", 5) if i % 2 == 0 else ("general", 4)
@@ -219,6 +249,14 @@ def pin(binary, count, column_scroll=False, stages=None):
             step("click", click, "# " + active, 2, 26)
             if not screen.line(2).startswith("PINNED  # " + name, 214):
                 raise RuntimeError("Click replaced the pinned transcript")
+            if split:
+                send(pointer(5, row, "press"))
+                wait_for("Drag to the right half to pin", -1)
+                send(pointer(89, 31, "move"))
+                wait_for("Drag # " + name, 31, column=90)
+                step("cancel", b"\x1b", "p unpin", -1)
+                if "Drag # " in screen.line(31) or not screen.line(2).startswith("PINNED  # " + name, 214):
+                    raise RuntimeError("Escape did not cancel just the new drag")
         if "LIVE" not in screen.line(0) or start == screen.line(0):
             raise RuntimeError("Chat traffic stalled while dragging")
         send(b"q")
@@ -295,7 +333,16 @@ def main():
     parser.add_argument("--p99-update-ms", type=float, help="enable stages and enforce p99 for each event and through the last handler")
     parser.add_argument("--p99-ms", type=float, help="fail if any action exceeds this p99 in ms")
     parser.add_argument("--bin-dir", type=Path, help="use a directory with prebuilt binaries")
+    parser.add_argument("--split-mouse", type=int, nargs="?", const=150, metavar="GAP_US",
+                        help="split SGR motion and release after Escape, then cancel a drag (default gap 150 µs)")
     args = parser.parse_args()
+    if args.split_mouse is not None:
+        if not 1 <= args.split_mouse <= 10_000:
+            parser.error("--split-mouse needs a gap from 1 to 10000 µs")
+        if args.only not in (None, "pin") or args.drag_hz is not None:
+            parser.error("--split-mouse needs discrete pin actions")
+        args.only = "pin"
+        args.stages = True
     if args.inbox:
         args.async_runtime = True
         if args.only is None:
@@ -314,6 +361,8 @@ def main():
             parser.error("--drag-hz needs a drag gesture at 125 to 8000 Hz")
         args.stages = True
     limit = min(10000, 10 * args.drag_hz) if args.drag_hz else 2000
+    if args.split_mouse:
+        limit = 1200
     if not 100 <= args.count <= limit:
         parser.error(f"--count must be between 100 and {limit}")
     if args.p99_ms is not None and (not math.isfinite(args.p99_ms) or args.p99_ms <= 0):
@@ -370,7 +419,7 @@ def main():
             elif name == "chat":
                 results[name] = chat(exe, args.count, args.column_scroll, stages)
             elif name == "pin":
-                results.update(pin(exe, args.count, args.column_scroll, stages))
+                results.update(pin(exe, args.count, args.column_scroll, stages, split=args.split_mouse))
             else:
                 results.update(board(exe, args.count, args.column_scroll, stages))
             if stages:
@@ -403,6 +452,11 @@ def main():
               f" p95 {p95 / 1e6:.3f} ms, p99 {p99 / 1e6:.3f} ms, max {max(times) / 1e6:.3f} ms")
     if args.summary:
         print(summary(results))
+        if args.split_mouse:
+            for stage in ("pin_move", "pin_drop"):
+                gaps = sorted(results[stage + "_wire_gap"])
+                print(f"{stage} includes a write gap of {statistics.median(gaps)/1e3:.1f} µs at p50, "
+                      f"{gaps[math.ceil(.99 * len(gaps)) - 1]/1e3:.1f} µs at p99, max {gaps[-1]/1e3:.1f} µs")
     if args.csv:
         with args.csv.open("w", newline="") as f:
             writer = csv.writer(f)

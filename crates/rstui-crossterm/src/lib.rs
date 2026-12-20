@@ -114,14 +114,11 @@
 //!
 //! [`CrosstermEventSource`] implements `rstui-core`'s
 //! [`EventSource`](rstui_core::event_source::EventSource) — the input dual of
-//! [`CrosstermBackend`]. It folds crossterm's `poll`/`read` into one timed call
-//! and translates each native event through [`from_crossterm`]. The blocking
-//! mode **skips** input rstui does not model (so a CapsLock press is ignored,
-//! not read as end-of-input that would stop the app); the timed mode does one
-//! poll and at most one read so an animation tick can never be starved. Only
-//! the real reader's two `crossterm::event::{poll, read}` calls touch a TTY;
-//! every decision branch is asserted in memory. See the [`event_source`] module
-//! for the full rationale.
+//! [`CrosstermBackend`]. A prepared Unix terminal reads and decodes in a
+//! fixed buffer. Other configurations use crossterm's event queue. Both
+//! translate through [`from_crossterm`]. Blocking reads skip unmodeled
+//! input and timed polls respect the caller's deadline. See
+//! [`CrosstermEventSource::prepare`] for configuration and ownership.
 //!
 //! ```no_run
 //! use rstui_core::event_source::EventSource;
@@ -179,6 +176,8 @@ mod scroll;
 mod scroll_pane;
 pub mod shell;
 pub mod signal;
+#[cfg(unix)]
+mod unix_input;
 
 pub use backend::{CrosstermBackend, print_snapshot};
 pub use event::from_crossterm;

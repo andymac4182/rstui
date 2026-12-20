@@ -1626,6 +1626,7 @@ version = "0.0.1"
 dependencies = [
  "crossterm",
  "futures-util",
+ "mio",
  "rstui-core",
  "rstui-runtime",
  "rstui-widgets",

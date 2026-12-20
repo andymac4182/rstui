@@ -1,62 +1,22 @@
-//! The crossterm [`EventSource`]: blocking/timed reads, unmodeled input skipped.
+//! Synchronous terminal events, translated through [`from_crossterm`].
 //!
-//! [`CrosstermEventSource`] is the production side of the
-//! [`EventSource`] seam `rstui-core`
-//! defines — the input dual of [`CrosstermBackend`](crate::CrosstermBackend).
-//! It folds crossterm's `poll`-then-`read` pair into the single timed
-//! [`poll_event`](EventSource::poll_event) call the runtime loop wants, and
-//! translates each native event through the already-tested
-//! [`from_crossterm`] map.
+//! Use [`CrosstermEventSource::prepare`] once after entering raw mode,
+//! before reading input. The application shell calls it automatically.
+//! On a Unix terminal connected to stdin, the prepared source buffers
+//! raw bytes across reads. It owns the input stream for that session.
+//! The compatibility reader uses crossterm's poll/read pair. Setting
+//! `RSTUI_CROSSTERM_INPUT=1` selects it even on a raw Unix TTY.
 //!
-//! With this slice the whole framework composes end to end: the same
-//! `rstui_runtime::run` the headless harness tests drive now runs an
-//! unmodified [`App`](https://docs.rs/rstui-runtime) on a real terminal over a
-//! [`TerminalGuard`](crate::TerminalGuard) + this source. See the
-//! `run_app` example.
+//! A timed call can return `Ok(None)` for a timeout or an unmodeled
+//! event. A zero timeout never waits for a partial control sequence.
+//! A blocking call skips unmodeled input, such as a CapsLock report.
+//! Only end-of-input can return `Ok(None)` to the blocking caller.
+//! The raw Unix reader detects EOF. Crossterm's blocking reader may
+//! instead wait indefinitely on a closed descriptor.
 //!
-//! # Two poll modes, two meanings of `Ok(None)`
-//!
-//! The [`EventSource`] contract overloads
-//! `Ok(None)` and disambiguates it by the caller's `timeout`:
-//!
-//! - **`Some(timeout)` — a bounded wait.** Exactly one `poll`, then *at most
-//!   one* `read`. It never loops: a second `read` after the single
-//!   poll-guaranteed event could block past the deadline and break the timed
-//!   contract. If `poll` times out, or the one event read is input rstui does
-//!   not model, the result is `Ok(None)` — which a timed caller correctly reads
-//!   as "nothing this tick", does its periodic work, and polls again.
-//! - **`None` — block until a *modeled* event.** This path **loops**: input
-//!   rstui deliberately does not model (a Kitty-only `CapsLock`, media key, …)
-//!   is *skipped* and the next `read` is issued. It must **never** return
-//!   `Ok(None)` here, because the runtime reads `poll_event(None) == Ok(None)`
-//!   as end-of-input and would *stop the application* — pressing CapsLock would
-//!   quit the app. The only exits are a modeled event or an `Err`.
-//!
-//! ## Why blocking-mode end-of-input is not a real concern
-//!
-//! `poll_event(None) == Ok(None)` is the runtime's clean-stop signal, and it
-//! stays exercised by [`TestEventSource`](rstui_core::TestEventSource) (a
-//! drained script) — but it is effectively *unreachable* for this live source,
-//! by design. Verified against crossterm 0.29's source: its blocking
-//! `event::read()` does not surface terminal EOF — on a closed tty the unix
-//! reader breaks its inner read loop on a zero-length read while the outer poll
-//! loop has no deadline, so it busy-spins rather than returning `Ok`/`Err`. A
-//! real terminal does not reach EOF anyway: closing it delivers `SIGHUP` to the
-//! process. So the contract is honored (a scripted source ends; an app quits
-//! via `Cmd::quit`) while the live source's blocking loop legitimately only
-//! ever yields a modeled event or an error.
-//!
-//! # Testability: the one PTY-only surface is two crossterm calls
-//!
-//! Mirroring [`CrosstermBackend`](crate::CrosstermBackend) being generic over
-//! [`std::io::Write`], the source is generic over a private `RawEventReader`
-//! seam. The real reader ([`CrosstermReader`]) is the *only* part that touches
-//! the terminal device — its two `crossterm::event::{poll, read}` calls are the
-//! sole ADR 0001 testing-layer L4c (PTY) surface. Every branch of the decision
-//! logic (timeout vs. block, modeled vs. skipped, error propagation, and the
-//! "CapsLock does not quit the app" property) is asserted in memory with a
-//! scripted reader and **no terminal**, keeping the deterministic test story
-//! intact for the one non-deterministic crate.
+//! Unit tests exercise the byte decoder, socket readiness and a scripted
+//! [`CrosstermReader`] substitute. The PTY replay also checks both paths
+//! against actual applications at 400×120.
 
 use std::io;
 use std::time::Duration;
@@ -116,6 +76,8 @@ impl RawEventReader for CrosstermReader {
 #[derive(Debug)]
 pub struct CrosstermEventSource<R = CrosstermReader> {
     reader: R,
+    #[cfg(unix)]
+    direct: Option<Box<crate::unix_input::Blocking>>,
 }
 
 impl CrosstermEventSource {
@@ -127,18 +89,38 @@ impl CrosstermEventSource {
     pub fn new() -> Self {
         Self {
             reader: CrosstermReader,
+            #[cfg(unix)]
+            direct: None,
         }
     }
 
-    /// Initialize crossterm's synchronous input queue without waiting for
-    /// a report or consuming a pending event. Use after entering raw mode,
-    /// before drawing the initial frame. The synchronous shell does this
-    /// automatically. Do not mix with an asynchronous event stream.
+    /// Prepare the input queue without waiting for a report or discarding
+    /// pending input. Call once after entering raw mode, before any other
+    /// reads. The synchronous shell does this automatically. Do not mix
+    /// readers, event streams or terminal queries during the session.
+    ///
+    /// On Unix the raw reader normally waits up to 500 µs for the
+    /// continuation of a lone Escape. Set `RSTUI_ESC_DELAY_US` at startup
+    /// to choose a different delay (0 through 1,000,000 µs). Complete
+    /// sequences are delivered immediately. Other platforms, redirected
+    /// stdin and setup failures use crossterm's input queue.
     ///
     /// # Errors
     ///
     /// Returns the underlying I/O error if polling the terminal fails.
     pub fn prepare(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            if self.direct.is_some() {
+                return Ok(());
+            }
+            if crate::unix_input::enabled() {
+                if let Ok(reader) = crate::unix_input::Blocking::start() {
+                    self.direct = Some(Box::new(reader));
+                    return Ok(());
+                }
+            }
+        }
         prepare_reader(&mut self.reader)
     }
 }
@@ -167,7 +149,11 @@ impl<R> CrosstermEventSource<R> {
     /// real terminal one.
     #[cfg(test)]
     fn with_reader(reader: R) -> Self {
-        Self { reader }
+        Self {
+            reader,
+            #[cfg(unix)]
+            direct: None,
+        }
     }
 }
 
@@ -175,6 +161,16 @@ impl<R: RawEventReader> EventSource for CrosstermEventSource<R> {
     type Error = io::Error;
 
     fn poll_event(&mut self, timeout: Option<Duration>) -> Result<Option<Event>, Self::Error> {
+        #[cfg(unix)]
+        if let Some(direct) = &mut self.direct {
+            while let Some(native) = direct.read(timeout)? {
+                let event = from_crossterm(native);
+                if timeout.is_some() || event.is_some() {
+                    return Ok(event);
+                }
+            }
+            return Ok(None);
+        }
         match timeout {
             // Bounded wait: one poll, then at most one read. Deliberately does
             // not loop — after the single poll-guaranteed event a further read

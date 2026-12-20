@@ -282,6 +282,13 @@ for the portable fallback and cancellation behavior.
 See [input timing](devtools.md#match-state-changes-to-external-input)
 for first-use costs.
 
+On Unix the prepared source owns raw terminal input for the session.
+Avoid simultaneous reads and other terminal queries that consume replies.
+Set `RSTUI_CROSSTERM_INPUT=1` before launching to use crossterm's parser
+instead. For a fragmented link, [adjust the Escape delay](benchmarking.md#split-mouse-reports).
+Keys, drags and focus changes fit in the prepared buffer. Paste events
+own their strings, so a paste can allocate.
+
 The [Events tab](devtools.md#explore-a-long-history) shows p50 and p99
 through the handlers, paint readiness and flush. A custom wrapper around
 `DevToolsAdapter` should forward `on_input_batch` to keep all three

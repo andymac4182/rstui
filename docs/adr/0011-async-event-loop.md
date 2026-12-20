@@ -144,8 +144,8 @@ seam keeps it non-breaking later). The async loop does not require it.
 
 On a Unix terminal connected to stdin, a dedicated worker waits in
 `rustix::event::poll` for readable input or a resize. The worker
-never consumes a byte. The foreground task drains crossterm's parser
-and reads each event in order. This avoids sending a new job down a
+never consumes terminal bytes. The foreground task drains the input
+buffer and decodes each event in order. This avoids sending a new job down a
 thread channel for each wait, including lazy channel allocations that
 could otherwise occur on the very first gesture.
 
@@ -155,7 +155,7 @@ task resumes the read. A notification remains ready until consumed,
 even when a timer or message wins the current turn. The wake socket
 also receives SIGWINCH through `signal-hook`. When a timer or inbox
 wakes the UI first, the foreground reader updates its waker and makes
-one nonblocking probe of crossterm. A successful read leaves the
+one nonblocking probe of the input queue. A successful read leaves the
 descriptor worker armed while the UI drains pending input. The worker
 can signal readiness or closure during that drain. The reader handles
 that notification after the last buffered event. Dropping the source
@@ -166,3 +166,45 @@ initialize it use crossterm's `EventStream`. A subscription survives
 cancelled polls so a timer need not contend with its active reader.
 Both paths translate through `from_crossterm` and share the runtime's
 ordering and fairness budgets.
+
+## Raw input on Unix
+
+The prepared sync source and the async source share a
+[decoder](../../crates/rstui-crossterm/src/unix_input/decode.rs)
+on a raw terminal connected to stdin. Direct reads avoid creating a
+temporary I/O error for every unmodified function or navigation key.
+On macOS, opening and closing DevTools with legacy F12 each triggered
+three allocations and three frees in the previous parser. A prepared
+reader handles both without heap activity.
+
+Only the foreground reader owns input. It waits for readiness before
+reading, leaves terminal status flags untouched and retains partial
+UTF-8 and control sequences between polls. A 4 KiB buffer holds many
+reports. A separate limit of 256 bytes bounds a control header. Oversized
+headers are skipped through their final byte. A bracketed paste owns
+its text and can grow beyond the input buffer. Pending text is omitted
+from debugging output. The decoder follows the
+[Xterm mouse formats](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-Mouse-Tracking)
+and the modeled keys and actions of the
+[Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/).
+It emits the same event vocabulary for `from_crossterm`.
+
+A lone Escape can begin a mouse report or cancel a drag. The reader
+holds just that ambiguous prefix for up to 500 µs by default. A complete
+report has no added delay. A timed caller can return before this window
+expires, including with a zero timeout. Pending bytes and the deadline
+survive a cancelled read. If another task wakes the UI and it finds the
+prefix before the worker does, a socket notification interrupts the
+indefinite wait. The next wait includes the deadline. Before reporting
+Escape the reader checks once more for a readable continuation.
+
+macOS rounds a positive poll timeout up to whole milliseconds. The
+driver uses the existing `mio` dependency directly for kqueue precision
+on short waits. A level check covers unread data across edge-triggered
+wakes. Failure to initialize the timer falls back to ordinary polling.
+Resizes use a nonblocking self-pipe registered for SIGWINCH and a fresh
+window-size query. Shutdown unregisters the signal and joins the worker.
+
+Use `RSTUI_ESC_DELAY_US` to change the ambiguity window or
+`RSTUI_CROSSTERM_INPUT=1` to use crossterm's input parser for a session.
+See the [split input replay](../benchmarking.md#split-mouse-reports).

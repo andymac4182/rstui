@@ -167,8 +167,8 @@ class InputStages:
         counts["rate"] = counts["received"] * 1e9 / counts["elapsed_ns"]
         return counts
 
-    def record(self, action, sent, arrived, reports=1):
-        self.steps.append((action, sent, arrived, reports))
+    def record(self, action, sent, arrived, reports=1, *, resumed=None, expected=None):
+        self.steps.append((action, sent, arrived, reports, resumed, expected))
 
     def batches(self):
         with self.path.open(newline="") as trace:
@@ -191,7 +191,7 @@ class InputStages:
         resolution = round(time.clock_getres(time.CLOCK_MONOTONIC) * 1e9)
         results = {}
         end = 0
-        for step, (stage, sent, arrived, reports) in enumerate(self.steps):
+        for step, (stage, sent, arrived, reports, resumed, expected) in enumerate(self.steps):
             first = bisect_left(times, sent - resolution - 1000, lo=end)
             i = first
             resize = stage.startswith("board_resize_") and batches and "event_kinds" in batches[0]
@@ -224,6 +224,15 @@ class InputStages:
                 i += 1
             end = i
             last = batches[end - 1]
+            if expected is not None:
+                actual = [kind for batch in batches[first:end] for kind in batch.get("event_kinds", [])]
+                if actual != expected:
+                    raise RuntimeError(f"Expected {expected} for {stage}, saw {actual}")
+            if resumed is not None:
+                if not sent <= resumed < arrived or times[first] + resolution + 1000 < resumed:
+                    raise RuntimeError(f"Report decoded before the second {stage} write")
+                results.setdefault(stage + "_wire_gap", []).append(resumed - sent)
+                results.setdefault(stage + "_after_gap", []).append(max(0, last["updated_ns"] - resumed))
             if not last["produced"] or (not resize and last["ready_ns"] > arrived + resolution + 1000):
                 raise RuntimeError(f"Missing {stage} update before verified screen change")
             # A writer can return from flush after the PTY read completes.

@@ -104,6 +104,23 @@ class InputTests(unittest.TestCase):
                     with self.subTest(stamps=stamps), self.assertRaisesRegex(RuntimeError, "handler time"):
                         stages.totals()
 
+    def test_split_input_matches_the_report_kind_and_both_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "batches.csv"
+            header = "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns,event_kinds,event_updates_ns\n"
+            for tag, sent in [("drag", 41000), ("key", 41000), ("drag", 66000)]:
+                path.write_text(header + f"1,1,1,52000,55000,57000,61000,100,{tag},55000\n")
+                stages = InputStages(path)
+                stages.record("move", 10000, 80000, resumed=sent, expected=["drag"])
+                if tag == "drag" and sent == 41000:
+                    totals = stages.totals()
+                    self.assertEqual(totals["move_wire_gap"], [31000])
+                    self.assertEqual(totals["move_after_gap"], [14000])
+                    self.assertEqual(totals["move_event_update"], [45000])
+                else:
+                    with self.subTest(tag=tag, sent=sent), self.assertRaises(RuntimeError):
+                        stages.totals()
+
     def test_tick_can_reflow_before_resize_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "batches.csv"
