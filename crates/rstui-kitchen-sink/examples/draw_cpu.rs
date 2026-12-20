@@ -47,6 +47,10 @@ enum Pattern {
     Syntax,
     Code,
     A2ui,
+    Manual,
+    ManualWindow,
+    Patch,
+    PatchWindow,
 }
 fn run<B: Backend>(backend: B, pattern: Pattern) {
     let mut terminal = Terminal::new(backend).unwrap();
@@ -119,11 +123,53 @@ fn run<B: Backend>(backend: B, pattern: Pattern) {
         rstui_widgets::Slice::new(15, Color::Yellow, "/var"),
         rstui_widgets::Slice::new(10, Color::Green, "swap"),
     ];
+    let manual = matches!(pattern,Pattern::Manual|Pattern::ManualWindow).then(||{
+        let source=(0..10_000)
+            .map(|id|format!("- **Task-{id:05}** Verify [build {id}](#build) and review `src/lib.rs` before release.\n"))
+            .collect::<String>();
+        rstui_widgets::Markdown::new(source).prepare(area.width)
+    });
+    let patch = matches!(pattern, Pattern::Patch | Pattern::PatchWindow).then(|| {
+        let source = (0..2_500)
+            .map(|id| {
+                format!("@@ -{id},2 +{id},2 @@\n let n = {id};\n-let id = {id};\n+let id = n;\n")
+            })
+            .collect::<String>();
+        rstui_code::Diff::new(source)
+            .side_by_side()
+            .prepare(area.width)
+    });
+    let window = rstui_core::RowCache::default();
     let mut draw = |i: u16| {
         let frame = terminal
             .draw(|frame| {
                 let area = frame.area();
                 match pattern {
+                    // Documents scroll instead of painting a marker over
+                    // the page. Both variants show exactly the same content.
+                    Pattern::Manual
+                    | Pattern::ManualWindow
+                    | Pattern::Patch
+                    | Pattern::PatchWindow => {
+                        let tick = usize::from(i % 64);
+                        let top = (tick + 1).min(63 - tick);
+                        if let Some(doc) = &manual {
+                            let view = doc.view(top);
+                            if matches!(pattern, Pattern::ManualWindow) {
+                                view.render_opaque(area, frame.buffer_mut(), &window);
+                            } else {
+                                frame.render_widget(view, area);
+                            }
+                        } else {
+                            let view = patch.as_ref().unwrap().view(top);
+                            if matches!(pattern, Pattern::PatchWindow) {
+                                view.render_opaque(area, frame.buffer_mut(), &window);
+                            } else {
+                                frame.render_widget(view, area);
+                            }
+                        }
+                        return;
+                    }
                     Pattern::Field => (),
                     Pattern::Editor | Pattern::Jump | Pattern::Syntax => {
                         let offset = if matches!(pattern, Pattern::Jump) {
@@ -418,14 +464,23 @@ fn main() {
         Some("syntax") => Pattern::Syntax,
         Some("code") => Pattern::Code,
         Some("a2ui") => Pattern::A2ui,
+        Some("manual") => Pattern::Manual,
+        Some("manual-window") => Pattern::ManualWindow,
+        Some("patch") => Pattern::Patch,
+        Some("patch-window") => Pattern::PatchWindow,
         Some("snapshot") => return snapshot(size),
         _ => panic!(
-            "expected field, frame, dense, wash, flip, stripe, drawer, modal, popup, event, content, shimmer, loading, ring, keymap, help, paragraph, labels, wrapped, log, editor, jump, syntax, code, a2ui or snapshot"
+            "expected field, frame, dense, wash, flip, stripe, drawer, modal, popup, event, content, shimmer, loading, ring, keymap, help, paragraph, labels, wrapped, log, editor, jump, syntax, code, a2ui, manual, manual-window, patch, patch-window or snapshot"
         ),
     };
     if args.any(|a| a == "--ansi") {
         run(
-            CrosstermBackend::new(io::sink()).with_fixed_size(size),
+            CrosstermBackend::new(io::sink())
+                .with_fixed_size(size)
+                .with_scroll_regions(matches!(
+                    pattern,
+                    Pattern::Manual | Pattern::ManualWindow | Pattern::Patch | Pattern::PatchWindow
+                )),
             pattern,
         );
     } else {

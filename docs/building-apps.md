@@ -287,6 +287,21 @@ Prepare `TextMarks` for the active width, once per change. Use
 of character cells. Marks patch in insertion order. Scrolling searches
 the row index and visits only marks in the viewport.
 
+### Reuse rows in an opaque pane
+
+The [reader](../crates/rstui/examples/reader.rs) keeps one `RowCache` for its
+body. Create it with `RowCache::with_size(body.size())` outside the draw
+loop. In the view call
+`doc.view(row).render_opaque(body, frame.buffer_mut(), &cache)`.
+Use the same method for a [prepared patch](widgets/code.md#diffview).
+
+Each cache holds at most 262,144 cells plus a row index. Larger panes
+paint directly. The document owns its original styled lines, so replacing
+the document takes effect on the next paint even when its size is unchanged.
+For a custom viewer, `PreparedRows::new(lines)` takes a vector of owned
+lines and exposes the same scrolling operation. A change in size may grow
+the cache. Use `cache.clear()` to release its backing storage.
+
 ### Group examples and navigate footnotes
 
 Pass the body of an example group to `Markdown::prepare_examples`.

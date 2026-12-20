@@ -17,7 +17,7 @@ mod damage;
 use damage::Damage;
 mod rows;
 use rows::Origin;
-pub use rows::RowCache;
+pub use rows::{PreparedRows, RowCache};
 
 /// A single addressable terminal cell: one symbol plus its styling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -865,6 +865,17 @@ impl Buffer {
         // A destination may be an arbitrary surface. Drawing through this
         // internal bulk path has no per-cell writes to track.
         self.damage = Damage::OFF;
+        let area = self.area;
+        // Sparse copies can cost less than a rectangular scroll. Account
+        // for both frames so old marks in newly empty columns are erased.
+        if unchanged.is_empty() {
+            if let Some(spans) = current.damage.ranges(&previous.damage, area, 2) {
+                for span in spans {
+                    self.cells[span.clone()].copy_from_slice(&current.cells[span]);
+                }
+                return;
+            }
+        }
         let mut regions = [unchanged, Rect::ZERO];
         if let Some((source, target)) = current.reused_rows(previous) {
             // A memory display can issue a rectangular scroll while a
@@ -874,18 +885,11 @@ impl Buffer {
             }
             regions[1] = target;
         }
-        let area = self.area;
         let mut transfer = |range: std::ops::Range<usize>| {
             self.cells[range.clone()].copy_from_slice(&current.cells[range]);
         };
         if regions.iter().all(|r| r.is_empty()) {
-            if let Some(spans) = current.damage.ranges(&previous.damage, area, 2) {
-                for span in spans {
-                    transfer(span);
-                }
-            } else {
-                transfer(0..current.cells.len());
-            }
+            transfer(0..current.cells.len());
             return;
         }
         if regions[1].x < regions[0].x {

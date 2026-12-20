@@ -9,7 +9,9 @@ use rstui_ai::{
     Role, StreamState, ToolDocument, ToolState, ToolUiPart, Transcript, UiMessage, UiPart,
 };
 use rstui_code::Diff;
-use rstui_core::{Color, Frame, Position, ScrollState, Size, Style, Terminal, TestBackend};
+use rstui_core::{
+    Color, Frame, Position, RowCache, ScrollState, Size, Style, Terminal, TestBackend,
+};
 use rstui_widgets::{JsonCanvas, Markdown, Mermaid, Structurizr};
 
 const WIDTH: u16 = 400;
@@ -35,6 +37,12 @@ fn fresh_draw_and_scroll() {
     let markdown = Markdown::new(text.as_str()).prepare(WIDTH);
     frames("Markdown", |f, i| {
         f.render_widget(markdown.view(i), f.area())
+    });
+    let rows = RowCache::with_size(Size::new(WIDTH, HEIGHT));
+    frames("Markdown opaque", |f, i| {
+        markdown
+            .view(i)
+            .render_opaque(f.area(), f.buffer_mut(), &rows)
     });
     let tool = ToolDocument::from_owned(
         ToolUiPart {
@@ -74,6 +82,12 @@ fn fresh_draw_and_scroll() {
 
     let patch = "@@ -1 +1 @@\n-let n = 100;\n+let n = 110;\n".repeat(5000);
     let doc = Diff::new(patch).side_by_side().prepare(WIDTH);
+    let rows = RowCache::with_size(Size::new(WIDTH, HEIGHT));
+    frames("Diff opaque", |f, i| {
+        doc.view(i)
+            .highlight_row(i + i % 120, Style::new().bg(Color::Blue))
+            .render_opaque(f.area(), f.buffer_mut(), &rows)
+    });
     frames("Diff", |f, i| {
         f.render_widget(
             doc.view(i)

@@ -237,6 +237,19 @@ Markdown::new(source).prepare(width: u16) -> MarkdownDocument
 .view(scroll: usize) -> DocumentView<'_>
 ```
 
+When the document owns the entire pane, keep a `RowCache` in app state.
+The first call at the reserved size fills the viewport. Scrolling one row
+then rasterizes only the exposed line. When you need to retain cells
+beneath the document, use `frame.render_widget` for a transparent view.
+
+```rust
+// Once, when the initial body size is known
+let cache = RowCache::with_size(body.size());
+
+// In each view
+doc.view(top).marks(&marks).render_opaque(body, frame.buffer_mut(), &cache);
+```
+
 **Demo** `cargo run -p rstui-widgets --example document_view_demo`
 
 ---

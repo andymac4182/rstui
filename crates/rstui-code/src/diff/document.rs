@@ -1,7 +1,7 @@
 //! A fixed-width projection. Collect hit targets while laying out the
 //! lines to keep split alignment, wrapping and narrow fallback in sync.
 use super::{ChangeKind, Diff, DiffLayout, DiffRow};
-use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
+use rstui_core::{Buffer, Cell, Line, Position, PreparedRows, Rect, RowCache, Style, Widget};
 use std::ops::Range;
 
 /// What occupies a display row. A split replacement shares one row.
@@ -138,7 +138,7 @@ impl Index {
 pub struct DiffDocument {
     width: u16,
     style: Style,
-    lines: Vec<Line<'static>>,
+    lines: PreparedRows,
     index: Index,
 }
 
@@ -155,7 +155,7 @@ impl Diff<'_> {
         DiffDocument {
             width,
             style: self.style,
-            lines,
+            lines: PreparedRows::new(lines),
             index,
         }
     }
@@ -175,12 +175,12 @@ impl DiffDocument {
     /// Prepared display rows.
     #[must_use]
     pub fn lines(&self) -> &[Line<'static>] {
-        &self.lines
+        self.lines.lines()
     }
     /// Total height, independent of the terminal coordinate range.
     #[must_use]
     pub fn row_count(&self) -> usize {
-        self.lines.len()
+        self.lines.lines().len()
     }
     /// Sorted display rows of file labels. A binary-only patch or a
     /// fragment without a file header can have none.
@@ -242,6 +242,27 @@ pub struct DiffView<'a> {
     highlight: Option<(usize, Style)>,
 }
 impl DiffView<'_> {
+    /// Paint a pane owned by this diff. This replaces its background
+    /// up to the prepared width. Reuse one [`RowCache`] across frames.
+    /// The selected row is painted over the cache and never baked into it.
+    pub fn render_opaque(self, area: Rect, buf: &mut Buffer, cache: &RowCache) {
+        let area = Rect {
+            width: area.width.min(self.doc.width),
+            ..area
+        };
+        let mut base = Cell::EMPTY;
+        base.apply_style(self.doc.style);
+        self.doc
+            .lines
+            .render_opaque(cache, self.scroll, area, buf, base);
+        if let Some((index, style)) = self.highlight {
+            if self.window(area).contains(&index) {
+                let y = area.y.saturating_add((index - self.scroll) as u16);
+                buf.set_style(Rect::new(area.x, y, area.width, 1), style);
+            }
+        }
+    }
+
     /// Overlay a style on one absolute display row.
     #[must_use]
     pub fn highlight_row(mut self, row: usize, style: Style) -> Self {
@@ -307,7 +328,7 @@ impl Widget for DiffView<'_> {
         buf.set_style(Rect { width, ..area }, self.doc.style);
         for (i, index) in self.window(area).enumerate() {
             let row = Rect::new(area.x, area.y.saturating_add(i as u16), width, 1);
-            self.doc.lines[index].render_with_style(row, buf, self.doc.style);
+            self.doc.lines()[index].render_with_style(row, buf, self.doc.style);
             if let Some((selected, style)) = self.highlight {
                 if index == selected {
                     buf.set_style(row, style);

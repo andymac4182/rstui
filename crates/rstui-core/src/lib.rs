@@ -111,7 +111,7 @@ pub mod widget_cache;
 pub use widget_cache::WidgetCache;
 
 pub use backend::{Backend, TestBackend};
-pub use buffer::{Buffer, Cell, RowCache};
+pub use buffer::{Buffer, Cell, PreparedRows, RowCache};
 pub use doc_selection::{DocSelection, SelKind};
 pub use event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,

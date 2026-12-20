@@ -535,6 +535,41 @@ comparing the same workload on `537100c` and the optimized code.
 | Word wrap, ANSI sink | 7,772,425 | 3,062,753 | 60.6% |
 | Log jump, ANSI sink | 8,122,874 | 2,118,770 | 73.9% |
 
+### One-row moves in a long document
+
+```sh
+python3 scripts/bench-cpu.py --documents --size 400x120 --runs 5
+```
+
+This compares the ordinary transparent view with the same view using
+[`render_opaque` and a row cache](building-apps.md#reuse-rows-in-an-opaque-pane).
+Each process prepares 10,000 Markdown tasks or 2,500 split diff hunks.
+The viewport moves one row at a time and reverses direction every 32
+frames. Both variants include a complete draw. The ANSI sink enables
+full-width scroll regions. The memory variant presents to `TestBackend`.
+
+| View at 400×120 | Ordinary instructions/frame | Opaque instructions/frame | Reduction |
+|---|---:|---:|---:|
+| Markdown, memory | 401,578 | 225,432 | 43.9% |
+| Split diff, memory | 823,944 | 455,685 | 44.7% |
+| Markdown, ANSI | 850,867 | 284,372 | 66.6% |
+| Split diff, ANSI | 3,244,169 | 399,288 | 87.7% |
+
+These are medians of five runs of 1,000 frames each on the M1 Pro.
+The cache tracks styled padding. It can skip blank columns only when
+the destination already has the required background. That matters on
+wide terminals with short lines. A full-width raster still has to move
+all its cells. For the split diff in memory, cycles per frame were close
+at 203,522 ordinary and 202,503 opaque.
+
+A separate PTY replay of the reader with one frame at startup and 120
+arrow keys produced 706,827 bytes at `13e0009`. With the cache and
+full-width scroll detection it produced 110,481 bytes. The detector
+varies the sampled columns by row to catch fixed-position counters.
+Samples select an optimization. Every region without an exact reuse
+proof still gets a cell comparison. Enabling left and right margins on
+a compatible terminal reduced output to 81,801 bytes.
+
 ### Long rows, editing and syntax highlighting
 
 ```sh

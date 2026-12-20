@@ -32,6 +32,7 @@ Press q to save and return to the shell.
 struct Reader {
     session: ReadingSession,
     doc: MarkdownDocument,
+    rows: RowCache,
     cursor: DocumentCursor,
     size: Size,
     focus: Option<usize>,
@@ -54,6 +55,7 @@ impl Reader {
     fn new(session: ReadingSession, size: Size) -> Self {
         Self {
             doc: session.prepare(panes(size).1.width),
+            rows: RowCache::with_size(panes(size).1.size()),
             cursor: session.cursor(),
             session,
             size,
@@ -209,7 +211,9 @@ impl App for Reader {
             frame.render_widget(panel, nav);
             frame.render_widget(DocumentOutline::new(&self.doc).follow(self.row()), inner);
         }
-        frame.render_widget(self.doc.view(self.row()), body);
+        self.doc
+            .view(self.row())
+            .render_opaque(body, frame.buffer_mut(), &self.rows);
         let hint = if let Some(i) = self.focus {
             for run in self
                 .doc

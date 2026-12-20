@@ -66,6 +66,7 @@ def main():
     suite.add_argument("--shapes", action="store_true", help="count funnel, bar, waterfall, violin and mixed-marker scatter drawing")
     suite.add_argument("--charts", action="store_true", help="count chart drawing instructions including buffer reset")
     suite.add_argument("--text", action="store_true", help="measure text rows, labels, word wrap and indexed log jumps")
+    suite.add_argument("--documents", action="store_true", help="compare prepared and opaque Markdown and diff scrolling")
     suite.add_argument("--draw", action="store_true", help="compare sparse and dense draws with memory and ANSI backends")
     parser.add_argument("--terminal", action="store_true",
                         help="include input polling, ANSI encoding and pseudo-terminal writes")
@@ -74,7 +75,7 @@ def main():
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
     batched = args.input or args.queries
-    specialized = any((batched, args.source, args.strips, args.text, args.telemetry,
+    specialized = any((batched, args.documents, args.source, args.strips, args.text, args.telemetry,
                        args.plots, args.tables, args.calendar, args.draw, args.charts, args.shapes, args.pixels))
     if specialized and (args.basic or args.terminal):
         parser.error("use --basic and --terminal only with the default playback suite")
@@ -87,7 +88,7 @@ def main():
             parser.error("select a terminal grid of at least 80x24 and at most one million cells")
     targets = ["-p", "rstui-bench", "--example", "chart_cpu"] if (args.pixels or args.shapes or args.charts or args.calendar or args.tables or args.plots or args.strips) else [
         "-p", "rstui-kitchen-sink", "--examples"]
-    if args.draw or args.text or args.source:
+    if args.draw or args.text or args.source or args.documents:
         targets = ["-p", "rstui-kitchen-sink", "--example", "draw_cpu"]
     if args.telemetry or args.queries:
         targets = ["-p", "rstui", "--bench", "apps"]
@@ -123,6 +124,9 @@ def main():
             workloads.append(("chat", ["--bench", "--split"]))
         if args.telemetry:
             workloads = [("apps", ["--cpu-" + stage]) for stage in ("ingest", "sample", "live")]
+        if args.documents:
+            workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
+                         for pattern in ("manual", "manual-window", "patch", "patch-window")]
         if args.source:
             workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
                          for pattern in ("editor", "jump", "syntax", "code", "a2ui")]

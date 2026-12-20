@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{Buffer, Cell, Position, Rect, Style};
-use crate::Line;
+use crate::{Line, Size};
 
 // Created for new layouts and frame copies. Exhaustion disables the hint
 // rather than recycling an identity that might survive in a cloned buffer.
@@ -126,16 +126,119 @@ impl Buffer {
     }
 }
 
+/// Fixed, owned display rows with an identity for use by [`RowCache`].
+///
+/// Takes the original vector without copying it. The rows cannot change
+/// while the same identity is in use. A cache needs only the identity,
+/// so it can be reused after the document is replaced or dropped.
+#[derive(Debug)]
+pub struct PreparedRows {
+    lines: Vec<Line<'static>>,
+    identity: Option<NonZeroUsize>,
+}
+
+impl PreparedRows {
+    /// Take ownership of styled lines without allocating a second copy.
+    #[must_use]
+    pub fn new(lines: Vec<Line<'static>>) -> Self {
+        Self {
+            lines,
+            identity: next_identity(),
+        }
+    }
+
+    /// Borrow the original styled lines for selection, search or rendering.
+    #[must_use]
+    pub fn lines(&self) -> &[Line<'static>] {
+        &self.lines
+    }
+
+    /// Replace `area` with the visible rows over `base`. The cache retains
+    /// a single viewport. A move by one row only rasterizes the new line.
+    /// Oversized views paint directly without growing the cache.
+    pub fn render_opaque(
+        &self,
+        cache: &RowCache,
+        scroll: usize,
+        area: Rect,
+        buf: &mut Buffer,
+        base: Cell,
+    ) {
+        if let Some(id) = self.identity {
+            if cache.paint_rows(Owner::Prepared(id), &self.lines, scroll, area, buf, base) {
+                return;
+            }
+        }
+        let clip = area.intersection(buf.area());
+        if clip.is_empty() {
+            return;
+        }
+        buf.fill_region(clip, base);
+        for y in clip.top()..clip.bottom() {
+            let index = scroll.saturating_add(usize::from(y - area.y));
+            let Some(line) = self.lines.get(index) else {
+                break;
+            };
+            line.render_with_style(Rect::new(area.x, y, area.width, 1), buf, Style::new());
+        }
+    }
+}
+
+// The weak pointer protects an Rc allocation against address reuse.
+// Owned documents get a fresh ID once, without an additional allocation.
+#[derive(Debug)]
+enum Owner {
+    Shared(std::rc::Weak<[Line<'static>]>),
+    Prepared(NonZeroUsize),
+}
+
+impl Owner {
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Shared(a), Self::Shared(b)) => a.ptr_eq(b),
+            (Self::Prepared(a), Self::Prepared(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+const MAX_CELLS: usize = 262_144;
+
 /// One viewport, indexed by document row modulo viewport height. A one-row
 /// move rasterises just the exposed row. Every output cell still belongs to
 /// the new frame, so overlays, backend diffs and hit testing remain ordinary.
+#[derive(Debug, Clone, Copy)]
+struct CachedRow {
+    index: usize,
+    width: u16,
+}
+
+impl CachedRow {
+    const EMPTY: Self = Self {
+        index: usize::MAX,
+        width: 0,
+    };
+}
+
 #[derive(Debug)]
 struct Window {
-    layout: std::rc::Weak<[Line<'static>]>,
+    layout: Option<Owner>,
     cells: Buffer,
     base: Cell,
-    tags: Vec<usize>,
+    tags: Vec<CachedRow>,
     identity: Option<NonZeroUsize>,
+}
+
+impl Window {
+    fn blank(bounds: Rect) -> Self {
+        Self {
+            layout: None,
+            cells: Buffer::empty(bounds),
+            base: Cell::EMPTY,
+            tags: vec![CachedRow::EMPTY; usize::from(bounds.height)],
+            identity: None,
+        }
+    }
 }
 
 /// Bounded raster cache for a scrolling opaque viewport of immutable lines.
@@ -148,6 +251,18 @@ pub struct RowCache {
 }
 
 impl RowCache {
+    /// Allocate the viewport now so the first paint at this size does
+    /// not allocate. Empty and oversized views fall back to direct output.
+    #[must_use]
+    pub fn with_size(size: Size) -> Self {
+        let bounds = Rect::from_size(size);
+        let window = (!bounds.is_empty() && bounds.area() as usize <= MAX_CELLS)
+            .then(|| Window::blank(bounds));
+        Self {
+            window: RefCell::new(window),
+        }
+    }
+
     /// Release the raster and forget the source.
     pub fn clear(&self) {
         self.window.borrow_mut().take();
@@ -165,7 +280,25 @@ impl RowCache {
         buf: &mut Buffer,
         base: Cell,
     ) -> bool {
-        const MAX_CELLS: usize = 262_144;
+        self.paint_rows(
+            Owner::Shared(Rc::downgrade(rows)),
+            rows,
+            scroll,
+            area,
+            buf,
+            base,
+        )
+    }
+
+    fn paint_rows(
+        &self,
+        owner: Owner,
+        rows: &[Line<'static>],
+        scroll: usize,
+        area: Rect,
+        buf: &mut Buffer,
+        base: Cell,
+    ) -> bool {
         let height = usize::from(area.height);
         if area.is_empty() || usize::from(area.width) * height > MAX_CELLS {
             return false;
@@ -176,24 +309,26 @@ impl RowCache {
         }
         let bounds = Rect::new(0, 0, area.width, area.height);
         let mut slot = self.window.borrow_mut();
-        let window = slot.get_or_insert_with(|| Window {
-            layout: Rc::downgrade(rows),
-            cells: Buffer::empty(bounds),
-            base,
-            tags: vec![usize::MAX; height],
-            identity: next_identity(),
-        });
-        let owner = Rc::downgrade(rows);
-        if window.cells.area() != bounds || window.base != base || !window.layout.ptr_eq(&owner) {
+        let window = slot.get_or_insert_with(|| Window::blank(bounds));
+        if window.cells.area() != bounds
+            || window.base != base
+            || !window
+                .layout
+                .as_ref()
+                .is_some_and(|prev| prev.matches(&owner))
+        {
             if window.cells.area() != bounds {
                 window.cells.reset_area(bounds);
-                window.tags.resize(height, usize::MAX);
+                window.tags.resize(height, CachedRow::EMPTY);
             }
             window.identity = next_identity();
-            window.layout = owner;
+            window.layout = Some(owner);
             window.base = base;
-            window.tags.fill(usize::MAX);
+            window.tags.fill(CachedRow::EMPTY);
         }
+        // The right padding is already in place when the destination is
+        // still blank. Track the widest painted row, including attributes.
+        let mut width = 0;
         let first = scroll % height;
         for y in visible.top()..visible.bottom() {
             let delta = usize::from(y - area.top());
@@ -203,25 +338,38 @@ impl RowCache {
             if slot >= height {
                 slot -= height;
             }
-            if window.tags[slot] != tag {
+            if window.tags[slot].index != tag {
                 let row = Rect::new(0, slot as u16, area.width, 1);
                 window.cells.row_slice_mut(row.y, 0..row.width).fill(base);
                 if let Some(line) = rows.get(tag) {
                     line.render_with_style(row, &mut window.cells, Style::new());
                 }
-                window.tags[slot] = tag;
+                let used = window
+                    .cells
+                    .row_slice(row.y, 0..row.width)
+                    .iter()
+                    .rposition(|c| *c != base)
+                    .map_or(0, |last| (last + 1) as u16);
+                window.tags[slot] = CachedRow {
+                    index: tag,
+                    width: used,
+                };
             }
+            width = width.max(window.tags[slot].width);
+        }
+        if buf.origin.is_some() || !buf.damage.matches_fill(visible, base) {
+            width = area.width;
         }
         let head = area.height - first as u16;
         buf.blit(
             &window.cells,
-            Rect::new(0, first as u16, area.width, head),
+            Rect::new(0, first as u16, width, head),
             area.position(),
         );
         if first != 0 {
             buf.blit(
                 &window.cells,
-                Rect::new(0, 0, area.width, first as u16),
+                Rect::new(0, 0, width, first as u16),
                 Position::new(area.x, area.y.saturating_add(head)),
             );
         }
@@ -252,6 +400,69 @@ mod tests {
         let mut buf = Buffer::filled(SCREEN, Cell::new('.'));
         assert!(cache.paint(rows, top, VIEW, &mut buf, Cell::EMPTY));
         buf
+    }
+
+    #[test]
+    fn owned_rows_keep_the_viewport_but_never_an_unrelated_scroll_hint() {
+        fn check_traits<T: Send + Sync>() {}
+        check_traits::<PreparedRows>();
+        let make =
+            |s: &str| PreparedRows::new((0..24).map(|i| Line::from(format!("{s} {i}"))).collect());
+        let a = make("first");
+        let b = make("second");
+        let cache = RowCache::with_size(VIEW.size());
+        let mut old = Buffer::empty(SCREEN);
+        let mut new = Buffer::empty(SCREEN);
+        a.render_opaque(&cache, 7, VIEW, &mut old, Cell::EMPTY);
+        a.render_opaque(&cache, 8, VIEW, &mut new, Cell::EMPTY);
+        let (src, dst) = new.reused_rows(&old).unwrap();
+        assert_eq!(
+            (src.y, dst.y, src.height),
+            (VIEW.y + 1, VIEW.y, VIEW.height - 1)
+        );
+        b.render_opaque(&cache, 8, VIEW, &mut new, Cell::EMPTY);
+        assert!(new.reused_rows(&old).is_none());
+        assert_eq!(new.get(VIEW.position()).unwrap().symbol, 's');
+        let other = draw(&cache, &document(), 8);
+        assert!(new.reused_rows(&other).is_none());
+        a.render_opaque(&cache, 7, VIEW, &mut new, Cell::EMPTY);
+        assert!(new.reused_rows(&old).is_none());
+        assert_eq!(old, new);
+        let mut base = Cell::new('~');
+        base.bg = Color::Red;
+        a.render_opaque(&cache, 7, VIEW, &mut new, base);
+        assert!(new.reused_rows(&old).is_none());
+        assert_eq!(new.get(VIEW.position()).unwrap().bg, Color::Red);
+    }
+
+    #[test]
+    fn oversized_or_unidentified_layouts_use_the_clipped_direct_path() {
+        let full = Rect::new(2, 3, 1024, 400);
+        let cache = RowCache::with_size(full.size());
+        let mut doc =
+            PreparedRows::new((0..20).map(|i| Line::from(format!("line {i} •"))).collect());
+        let mut base = Cell::new('~');
+        base.fg = Color::Blue;
+        for area in [full, VIEW] {
+            let clip = Rect::new(area.x + 2, area.y + 1, 17, 5);
+            if area == VIEW {
+                doc.identity = None;
+            }
+            for top in [0, 15, usize::MAX] {
+                let mut actual = Buffer::empty(clip);
+                doc.render_opaque(&cache, top, area, &mut actual, base);
+                let mut expected = Buffer::filled(clip, base);
+                for (y, line) in (area.y..area.bottom()).zip(doc.lines().iter().skip(top)) {
+                    line.render_with_style(
+                        Rect::new(area.x, y, area.width, 1),
+                        &mut expected,
+                        Style::new(),
+                    );
+                }
+                assert_eq!(actual, expected);
+                assert!(cache.window.borrow().is_none());
+            }
+        }
     }
 
     #[test]
@@ -361,6 +572,90 @@ mod tests {
         });
         changed(|b| b.apply_diff(&Buffer::empty(SCREEN), &Buffer::empty(SCREEN), Rect::ZERO));
         assert!(next.reused_rows(&prev).is_some());
+    }
+
+    #[test]
+    fn padding_and_style_survive_moves_repaints_and_sparse_transfers() {
+        use crate::{Alignment, Span};
+        let screen = Rect::new(0, 0, 400, 120);
+        let pane = Rect::new(7, 2, 390, 116);
+        let cache = RowCache::with_size(pane.size());
+        let colors = Style::new().bg(Color::Blue).add_modifier(Modifier::BOLD);
+        let mut lines = vec![
+            Line::from("full row").style(colors),
+            Line::from("right").alignment(Alignment::Right),
+            Line::from(vec![Span::raw("title"), Span::styled("  ", colors)]),
+            Line::from("·界").alignment(Alignment::Center),
+            Line::from("X".repeat(500)),
+        ];
+        lines.extend((0..256).map(|n| Line::from(format!("item {n}"))));
+        let rows = PreparedRows::new(lines);
+        let mut display = Buffer::empty(screen);
+        let mut prev = Buffer::frame(screen);
+        for (i, top) in [
+            0,
+            1,
+            4,
+            5,
+            6,
+            7,
+            6,
+            30,
+            40,
+            39,
+            3,
+            2,
+            3,
+            4,
+            5,
+            261,
+            262,
+            260,
+            usize::MAX,
+            5,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut current = Buffer::frame(screen);
+            let mut expected = Buffer::empty(screen);
+            if i == 4 || i == 8 {
+                current.set_cell((390, 14).into(), '!', colors);
+            } else if i == 7 {
+                current.fill_region(screen, Cell::new('?'));
+                expected.fill_region(screen, Cell::new('?'));
+            }
+            let mut base = Cell::EMPTY;
+            if (9..14).contains(&i) {
+                base.apply_style(colors);
+            }
+            rows.render_opaque(&cache, top, pane, &mut current, base);
+            expected.fill_region(pane, base);
+            for (y, line) in rows
+                .lines()
+                .iter()
+                .skip(top)
+                .take(usize::from(pane.height))
+                .enumerate()
+            {
+                line.render_with_style(
+                    Rect::new(pane.x, pane.y + y as u16, pane.width, 1),
+                    &mut expected,
+                    Style::new(),
+                );
+            }
+            assert_eq!(current, expected, "paint {i}");
+            display.apply_diff(&prev, &current, Rect::ZERO);
+            assert_eq!(display, expected, "present {i}");
+            let mut check = prev.clone();
+            for (pos, c) in current.diff_iter(&prev) {
+                *check.get_mut(pos).unwrap() = *c;
+            }
+            assert_eq!(check, expected, "ANSI {i}");
+            prev.reset();
+            assert_eq!(prev, Buffer::empty(screen));
+            prev = current;
+        }
     }
 
     #[test]

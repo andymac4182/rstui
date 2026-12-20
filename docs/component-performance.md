@@ -319,6 +319,11 @@ that each resulting screen contains text.
 | Single message | Use the same transcript | `history.message(index)` |
 | Tool result | `ToolDocument::new(&part, width)` | `doc.view().open(true).scroll_rows(top)` |
 
+The test also covers two opaque scrolling paths. It reserves the viewport
+with `RowCache::with_size` before counting and includes rasterization of the
+first page in the first frame. See [row reuse](building-apps.md#reuse-rows-in-an-opaque-pane)
+for Markdown and split or unified diffs.
+
 Run both the first-draw and inspector checks with allocation and timing
 limits enabled. On a shared host, avoid overlapping these wall-clock
 measurements with builds.

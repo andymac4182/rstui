@@ -147,4 +147,11 @@ let target = view.hit_test(area, pointer);
 frame.render_widget(view, area);
 ```
 
+For an opaque review pane use
+`view.render_opaque(area, frame.buffer_mut(), &cache)`. Reserve a
+`RowCache::with_size(area.size())` when preparing the patch. The diff
+replaces the pane up to its prepared width. The selected row receives
+its highlight after the cached rows are copied. Changing the selection
+cannot leave an old highlight in the raster.
+
 **Demo** `cargo run -p rstui-code --example diff_view_demo`

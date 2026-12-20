@@ -30,11 +30,22 @@ fn projection_matches_styles_and_windows_including_narrow_fallback() {
                 assert_eq!(doc.row_count(), build().row_count(width));
                 assert_eq!(doc.lines(), &build().lines(width));
                 let area = Rect::new(7, 4, width, 3);
+                let cache = RowCache::with_size(area.size());
                 for y in (0..=doc.row_count()).chain([usize::MAX]) {
                     let mut expected = Buffer::empty(area);
                     let mut actual = Buffer::empty(area);
                     build().scroll(y).render(area, &mut expected);
                     doc.view(y).render(area, &mut actual);
+                    let mut opaque = Buffer::filled(area, Cell::new('x'));
+                    doc.view(y).render_opaque(area, &mut opaque, &cache);
+                    assert_eq!(opaque, expected);
+                    let view = doc
+                        .view(y)
+                        .highlight_row(y.saturating_add(1), Style::new().bg(Color::Blue));
+                    view.render_opaque(area, &mut opaque, &cache);
+                    let mut highlighted = Buffer::empty(area);
+                    view.render(area, &mut highlighted);
+                    assert_eq!(opaque, highlighted);
                     assert_eq!(
                         actual, expected,
                         "{layout:?} width {width} offset {y} {text:?}"

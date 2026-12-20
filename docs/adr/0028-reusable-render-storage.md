@@ -34,9 +34,11 @@ changing content from projecting existing content into a viewport.
    directly. The cache keeps source text until eviction or disposal.
 4. With `Markdown::opaque(true)`, the document replaces every interior
    cell over an explicit base style. A [row cache](../../crates/rstui-core/src/buffer/rows.rs)
-   holds at most one viewport of painted cells, capped at 262,144. A weak
-   reference identifies the immutable lines. Width, height, base cell or
-   source changes invalidate the raster. The default transparent path
+   holds at most one viewport of painted cells, capped at 262,144. Shared
+   slices use weak references. Prepared Markdown and diff views use an
+   immutable vector with a unique ID, so the cache holds no document alive.
+   ID exhaustion selects direct painting. Width, height, base cell or source
+   changes invalidate the raster. The default transparent path
    keeps style composition with earlier widgets.
 5. A private origin on a complete opaque rectangle proves where the same
    cells were painted in the previous frame. It is discarded on mutation

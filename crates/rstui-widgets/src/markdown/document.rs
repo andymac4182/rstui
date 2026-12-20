@@ -3,7 +3,7 @@
 
 use super::{Callout, DocumentTask, Inline, LinkRegion, Markdown};
 use crate::{Link, TextMarks};
-use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
+use rstui_core::{Buffer, Cell, Line, Position, PreparedRows, Rect, RowCache, Style, Widget};
 use std::{collections::HashMap, ops::Range};
 
 /// Category of a top-level block in the source and display indexes.
@@ -139,7 +139,7 @@ struct Run {
 pub struct MarkdownDocument {
     width: u16,
     style: Style,
-    rows: Vec<Line<'static>>,
+    rows: PreparedRows,
     links: Vec<Link<'static>>,
     navigation: Navigation,
 }
@@ -233,7 +233,7 @@ impl Markdown<'_> {
         MarkdownDocument {
             width,
             style: self.style,
-            rows,
+            rows: PreparedRows::new(rows),
             links,
             navigation,
         }
@@ -249,12 +249,12 @@ impl MarkdownDocument {
     /// Display rows at the prepared width.
     #[must_use]
     pub fn lines(&self) -> &[Line<'static>] {
-        &self.rows
+        self.rows.lines()
     }
     /// Height without terminal coordinate truncation.
     #[must_use]
     pub fn line_count(&self) -> usize {
-        self.rows.len()
+        self.rows.lines().len()
     }
     /// All top-level blocks with source and row ranges in reading order.
     #[must_use]
@@ -393,6 +393,31 @@ pub struct DocumentView<'a> {
 }
 
 impl<'a> DocumentView<'a> {
+    /// Paint a document pane that owns its background, reusing rasterized
+    /// rows as it scrolls. Unstyled cells replace the previous content.
+    /// Preallocate one [`RowCache::with_size`] per visible pane.
+    /// The ordinary [`Widget`] render path preserves underlying styles.
+    ///
+    /// ```
+    /// use rstui_core::{Buffer, Rect, RowCache};
+    /// use rstui_widgets::Markdown;
+    /// let area = Rect::new(0, 0, 80, 24);
+    /// let doc = Markdown::new("# Activity").prepare(area.width);
+    /// let cache = RowCache::with_size(area.size());
+    /// let mut screen = Buffer::empty(area);
+    /// doc.view(0).render_opaque(area, &mut screen, &cache);
+    /// ```
+    pub fn render_opaque(self, area: Rect, buf: &mut Buffer, cache: &RowCache) {
+        let mut base = Cell::EMPTY;
+        base.apply_style(self.document.style);
+        self.document
+            .rows
+            .render_opaque(cache, self.scroll, area, buf, base);
+        if let Some(marks) = self.marks {
+            marks.paint(area, self.scroll, 0, buf);
+        }
+    }
+
     /// Overlay annotations prepared for the same document width.
     #[must_use]
     pub fn marks(mut self, marks: &'a TextMarks) -> Self {
@@ -407,7 +432,7 @@ impl Widget for DocumentView<'_> {
             return;
         }
         buf.set_style(area, self.document.style);
-        super::paint_rows(&self.document.rows, self.scroll, area, buf);
+        super::paint_rows(self.document.lines(), self.scroll, area, buf);
         if let Some(marks) = self.marks {
             marks.paint(area, self.scroll, 0, buf);
         }
@@ -493,6 +518,7 @@ mod tests {
         for width in [1, 4, 8, 10, 13, 25, 40] {
             let doc = Markdown::new(text).prepare(width);
             assert_eq!(doc.links().len(), 5);
+            let cache = RowCache::default();
             for scroll in 0..=doc.line_count() {
                 let area = Rect::new(5, 4, width, 5);
                 let mut buf = Buffer::empty(area);
@@ -502,6 +528,9 @@ mod tests {
                     .scroll_rows(scroll)
                     .render(area, &mut original);
                 assert_eq!(buf, original);
+                let mut cached = Buffer::filled(area, Cell::new('x'));
+                doc.view(scroll).render_opaque(area, &mut cached, &cache);
+                assert_eq!(cached, original);
                 for x in area.left()..area.right() {
                     for y in area.top()..area.bottom() {
                         let p = Position::new(x, y);
@@ -511,6 +540,42 @@ mod tests {
                             "ABCDE".find(ch),
                             "{width} {p:?} {ch:?} scroll={scroll}"
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_scrolling_handles_marks_widths_and_different_sources() {
+        let cache = RowCache::default();
+        let marks = TextMarks::new(vec![crate::TextMark::line(
+            2,
+            Style::new().fg(rstui_core::Color::Cyan),
+        )]);
+        let screen = Rect::new(2, 4, 38, 9);
+        for text in [
+            "# First\n\n> A **test**\n\nTail",
+            "# Second\n\n- [ ] Test\n- [x] Fine",
+        ] {
+            let doc = Markdown::new(text)
+                .style(Style::new().bg(rstui_core::Color::Blue))
+                .prepare(23);
+            for area in [
+                Rect::new(1, 3, 23, 6),
+                Rect::new(8, 6, 16, 7),
+                Rect::new(0, 0, 65, 20),
+            ] {
+                for top in [0, 1, 2, 0, usize::MAX, 0] {
+                    for marked in [true, false] {
+                        let view = doc.view(top);
+                        let view = if marked { view.marks(&marks) } else { view };
+                        let mut expected = Buffer::filled(screen, Cell::new('x'));
+                        expected.clear_region(area);
+                        view.render(area, &mut expected);
+                        let mut actual = Buffer::filled(screen, Cell::new('x'));
+                        view.render_opaque(area, &mut actual, &cache);
+                        assert_eq!(actual, expected, "{text:?} {area:?} {top}");
                     }
                 }
             }

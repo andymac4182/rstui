@@ -46,7 +46,48 @@ impl Band {
     }
 }
 
+const STEP: usize = 16;
+
 impl Scroll {
+    // A proven one-row move needs just one scan of the old cells. Estimate
+    // savings inside the pane against the cost of repairing its sidebars.
+    // Change the sample phase on each row to catch fixed-column counters.
+    fn from_reuse(previous: &Buffer, current: &Buffer, width: usize) -> Option<Self> {
+        let (source, target) = current.reused_rows(previous)?;
+        if source.y.abs_diff(target.y) != 1
+            || source.height < 4
+            || usize::from(source.width) * 2 < width
+        {
+            return None;
+        }
+
+        let pane = usize::from(target.x)..usize::from(target.right());
+        let mut score = 0i32;
+        let mut useful = 0;
+        let cells = previous.cells();
+        for row in 0..usize::from(target.height) {
+            let from = (usize::from(source.y) + row) * width;
+            let to = (usize::from(target.y) + row) * width;
+            let a = &cells[from..from + width];
+            let b = &cells[to..to + width];
+            let mut saved = 0i32;
+            let phase = (row * 5 + STEP / 2) % STEP;
+            for x in (phase..width).step_by(STEP) {
+                if a[x].symbol != b[x].symbol {
+                    saved += if pane.contains(&x) { 1 } else { -1 };
+                }
+            }
+            useful += i32::from(saved > 0);
+            score += saved;
+        }
+        // Disjoint changes also cost cursor moves. Accept a smaller
+        // glyph saving than for a move inferred only from samples.
+        (useful >= 3 && score > (width / (4 * STEP)) as i32 + 3).then_some(Self {
+            top: source.y.min(target.y),
+            bottom: source.bottom().max(target.bottom()) - 1,
+            up: target.y < source.y,
+        })
+    }
     pub(crate) fn detect(previous: &Buffer, current: &Buffer) -> Option<Self> {
         let area = current.area();
         if area != previous.area()
@@ -58,13 +99,15 @@ impl Scroll {
             return None;
         }
         let width = usize::from(area.width);
+        if let Some(scroll) = Self::from_reuse(previous, current, width) {
+            return Some(scroll);
+        }
         let mut up = Band::default();
         let mut down = Band::default();
         // A changed sample matching a neighbour is one potential saving.
         // Moving an unchanged sample away from its match costs one. Equal
         // neighbours contribute nothing in either direction. Sample glyphs
         // only: actual glyphs AND attributes are compared in changes().
-        const STEP: usize = 16;
         for y in 0..area.height - 1 {
             let start = usize::from(y) * width;
             let a = &previous.cells()[start..start + width * 2];
@@ -212,6 +255,61 @@ mod tests {
             assert!(!plain.writer().windows(3).any(|w| w == b"\x1b[r"));
             assert!(bytes.len() < plain.writer().len());
         }
+    }
+
+    #[test]
+    fn sparse_counters_between_probe_columns_use_the_cached_band() {
+        use rstui_core::{Line, PreparedRows, RowCache};
+        let bounds = Rect::new(0, 0, 400, 120);
+        let pane = Rect::new(40, 2, 360, 116);
+        let rows = PreparedRows::new(
+            (0..128)
+                .map(|n| Line::from(format!("Task-{n:02} code {n:02}")))
+                .collect(),
+        );
+        let cache = RowCache::with_size(pane.size());
+        let draw = |top, rail| {
+            let mut buf = Buffer::empty(bounds);
+            if rail {
+                for y in 0..120 {
+                    buf.fill_region(
+                        Rect::new(0, y, 40, 1),
+                        Cell::new(if y % 2 == 0 { 'A' } else { 'B' }),
+                    );
+                }
+            }
+            rows.render_opaque(&cache, top, pane, &mut buf, Cell::EMPTY);
+            buf
+        };
+        for (start, end) in [(1, 2), (2, 1)] {
+            let before = draw(start, false);
+            let after = draw(end, false);
+            let motion = Scroll::detect(&before, &after).unwrap();
+            assert_eq!(
+                motion,
+                Scroll {
+                    top: 2,
+                    bottom: 117,
+                    up: start < end
+                }
+            );
+            let mut surface = before.clone();
+            surface.blit(
+                &before,
+                Rect::new(0, 2 + u16::from(motion.up), 400, 115),
+                Position::new(0, 2 + u16::from(!motion.up)),
+            );
+            surface
+                .row_slice_mut(if motion.up { 117 } else { 2 }, 0..400)
+                .fill(Cell::new('?'));
+            for (pos, cell) in motion.changes(&before, &after) {
+                *surface.get_mut(pos).unwrap() = *cell;
+            }
+            assert_eq!(surface, after);
+        }
+        assert!(Scroll::detect(&draw(2, false), &draw(2, false)).is_none());
+        assert!(Scroll::detect(&draw(1, true), &draw(2, true)).is_none());
+        assert!(Scroll::detect(&draw(128, false), &draw(129, false)).is_none());
     }
 
     #[test]
