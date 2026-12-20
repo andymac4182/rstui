@@ -113,6 +113,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         telemetry_cpu(&stage);
         return Ok(());
     }
+    if let Some(stage) =
+        std::env::args().find_map(|a| a.strip_prefix("--network-").map(str::to_owned))
+    {
+        assert!(matches!(stage.as_str(), "nodes" | "regions"));
+        network_frames(cpu_size(), stage == "regions", true);
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--network") {
         network_checks();
         return Ok(());
@@ -1200,9 +1207,10 @@ fn report_frames(label: &str, times: &mut [u64]) {
     let mean = times.iter().sum::<u64>() as f64 / times.len() as f64;
     let p99 = times[(times.len() * 99).div_ceil(100) - 1];
     println!(
-        "{label} {:.1} fps, mean {:.2} us, p99 {:.2} us",
+        "{label} {:.1} fps, mean {:.2} us, p50 {:.2} us, p99 {:.2} us",
         1e9 / mean,
         mean / 1e3,
+        times[(times.len() - 1) / 2] as f64 / 1e3,
         p99 as f64 / 1e3
     );
     if std::env::var_os("RSTUI_CHECK_FRAMES").is_some() {
@@ -1210,12 +1218,19 @@ fn report_frames(label: &str, times: &mut [u64]) {
     }
 }
 
+fn cpu_size() -> Size {
+    let size = std::env::var("RSTUI_BENCH_SIZE").unwrap_or_else(|_| "400x120".into());
+    let (cols, rows) = size.split_once('x').unwrap();
+    Size::new(cols.parse().unwrap(), rows.parse().unwrap())
+}
+
 fn telemetry_cpu(stage: &str) {
     use rstui::core::{Terminal, TestBackend};
     use std::time::Instant;
-    let size = std::env::var("RSTUI_BENCH_SIZE").unwrap_or_else(|_| "400x120".into());
-    let (cols, rows) = size.split_once('x').unwrap();
-    let (cols, rows) = (cols.parse().unwrap(), rows.parse().unwrap());
+    let Size {
+        width: cols,
+        height: rows,
+    } = cpu_size();
     let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
     let mut app = telemetry::Monitor::new(Size::new(cols, rows));
     let mut tick = || {
@@ -1244,42 +1259,50 @@ fn telemetry_cpu(stage: &str) {
 }
 
 fn network_checks() {
+    for regions in [false, true] {
+        network_frames(Size::new(400, 120), regions, false);
+    }
+}
+
+fn network_frames(size: Size, regions: bool, counters: bool) {
     use rstui::core::{Terminal, TestBackend};
     use std::time::Instant;
-    let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
-    for regions in [false, true] {
-        let mut app = network::Network::new(Size::new(400, 120));
-        if regions {
-            let _ = app.update(network::Msg::Input(KeyEvent::char('v').into()));
-        }
-        let mut step = |i: usize| {
-            let t = (i % 100) as f64 * std::f64::consts::TAU / 100.;
-            app.pin(0.5 + t.cos() * 0.35, 0.5 + t.sin() * 0.35);
-            let _ = app.update(network::Msg::Tick);
-            terminal.draw(|frame| app.view(frame)).unwrap();
-        };
-        for i in 0..100 {
-            step(i);
-        }
-        let mut times = [0u64; 1000];
-        let label = if regions {
-            "Network with Voronoi regions"
-        } else {
-            "Network"
-        };
-        measure(label, &mut || {
-            for (i, t) in times.iter_mut().enumerate() {
-                let start = Instant::now();
-                step(i);
-                *t = start.elapsed().as_nanos() as u64;
-            }
-        });
-        times.sort_unstable();
-        println!(
-            "{label}, 128 moving nodes at 400x120, {:.1} FPS, p50 {:.1} us, p99 {:.1} us",
-            1e12 / times.iter().sum::<u64>() as f64,
-            times[499] as f64 / 1e3,
-            times[989] as f64 / 1e3
-        );
+    let mut terminal = Terminal::new(TestBackend::new(size.width, size.height)).unwrap();
+    let mut app = network::Network::new(size);
+    if regions {
+        let _ = app.update(network::Msg::Input(KeyEvent::char('v').into()));
     }
+    let mut step = |i: usize| {
+        let t = (i % 100) as f64 * std::f64::consts::TAU / 100.;
+        app.pin(0.5 + t.cos() * 0.35, 0.5 + t.sin() * 0.35);
+        let _ = app.update(network::Msg::Tick);
+        terminal.draw(|frame| app.view(frame)).unwrap();
+    };
+    for i in 0..100 {
+        step(i);
+    }
+    let mut times = [0u64; 1000];
+    let label = if regions {
+        "Network with Voronoi regions"
+    } else {
+        "Network"
+    };
+    cpu_checkpoint(counters, "start");
+    let before = snapshot();
+    for (i, t) in times.iter_mut().enumerate() {
+        let start = Instant::now();
+        step(i);
+        *t = start.elapsed().as_nanos() as u64;
+    }
+    let cost = snapshot().delta(&before);
+    cpu_checkpoint(counters, "finish");
+    if counters {
+        println!("1000 frames in {} ns", times.iter().sum::<u64>());
+    }
+    assert_eq!((cost.allocs, cost.bytes), (0, 0), "{label}");
+    println!(
+        "{label}, 128 moving nodes at {}x{}, 0 allocations and 0 bytes",
+        size.width, size.height
+    );
+    report_frames(label, &mut times);
 }

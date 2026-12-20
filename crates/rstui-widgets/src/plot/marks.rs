@@ -455,12 +455,45 @@ pub(super) fn draw_line(
             Rect::new(
                 from.x.min(to.x),
                 from.y.min(to.y),
-                from.x.abs_diff(to.x) + 1,
-                from.y.abs_diff(to.y) + 1,
+                from.x.abs_diff(to.x).saturating_add(1),
+                from.y.abs_diff(to.y).saturating_add(1),
             ),
             symbol,
             style,
         );
+        return;
+    }
+    let dx = u32::from(from.x.abs_diff(to.x));
+    let dy = u32::from(from.y.abs_diff(to.y));
+    if dx >= 2 * dy {
+        // A shallow Bresenham line advances one row after column k when
+        // floor((k*dy + dx/2) / dx) changes. Invert this expression to
+        // paint a full run with one clip and one damage update. Count from
+        // the starting endpoint so half-cell ties keep their direction.
+        let x = |i: u32| {
+            if from.x < to.x {
+                from.x + i as u16
+            } else {
+                from.x - i as u16
+            }
+        };
+        let mut first = 0;
+        for row in 0..=dy {
+            let y = if from.y < to.y {
+                from.y + row as u16
+            } else {
+                from.y - row as u16
+            };
+            let end = if row == dy {
+                dx + 1
+            } else {
+                ((row + 1) * dx - dx / 2).div_ceil(dy)
+            };
+            let (a, b) = (x(first), x(end - 1));
+            let cells = buf.row_slice_mut(y, a.min(b)..a.max(b).saturating_add(1));
+            rstui_core::Cell::paint_slice(cells, symbol, style);
+            first = end;
+        }
         return;
     }
     line_cells(from, to, |pos| buf.set_cell(pos, symbol, style));

@@ -1022,23 +1022,39 @@ did not reduce median cycles in this run.
 ### Moving service graph
 
 ```sh
-cargo bench -p rstui --bench apps -- --network
+RSTUI_CHECK_FRAMES=1 cargo bench -p rstui --bench apps -- --network
+python3 scripts/bench-cpu.py --network --size 400x120 --runs 7
 ```
 
-This exercises the [network example](../crates/rstui/examples/network.rs)
-with 128 nodes and a moving anchor at 400×120. Each sample includes the
-update, physics, optional nearest-site boundaries and a complete in-memory
-terminal draw. After 100 warmup frames the allocator checks 1,000 updates.
-For sparse graphs, the nearest-site pass fills whole row intervals directly
-from the sorted sites. Dense graphs use the two-pass distance transform.
-[Tests](../crates/rstui-widgets/src/plot/mesh_tests.rs) compare every owner
-between both paths and with a brute-force search on small grids.
+The [network example](../crates/rstui/examples/network.rs) connects 128
+nodes and moves one pinned node along a circle. Each sample includes the
+reducer, physics, optional Voronoi boundaries and full in-memory terminal
+draw. The allocator measures 1,000 updates after 100 warmup frames.
 
-On an Apple M1 Pro one unpaced run reached 10,917 FPS without boundaries
-and 2,527 FPS with them, with zero allocation calls or bytes and p99 of
-117 and 531 µs respectively. With the two-pass transform on the same
-sparse chart the overlay run reached 1,576 FPS with 860 µs p99. These
-wall-clock measurements vary with other applications on the machine.
+| 400×120 on an M1 Pro | Instructions before | Instructions after | Cycles before | Cycles after |
+|---|---:|---:|---:|---:|
+| Nodes and links | 853,269 | 648,160 | 345,768 | 314,084 |
+| With Voronoi boundaries | 4,224,763 | 1,545,538 | 1,334,174 | 717,039 |
+
+These are per-frame medians across seven alternating trials of the same
+workload with the plotting code at `9aa9baa` and with the optimizations.
+For shallow lines, each intersected row gets a single clipped run with
+the same tie rules as plotting one cell at a time. In a sparse mesh the
+renderer compares adjacent rows of intervals, skipping sites that cannot
+win in a row. Dense meshes use the two-pass distance transform. Both use
+32-bit ownership indices, saving 192,000 bytes per 400×120 grid on 64-bit
+systems. Source IDs stay 64-bit and input indices keep their native width.
+
+[Mesh tests](../crates/rstui-widgets/src/plot/mesh_tests.rs) compare every
+owner and boundary with a cell scan, including ties, resize and coordinates
+near the `u16` limit. [Line tests](../crates/rstui-widgets/src/plot/tests.rs)
+compare both traversal directions, clipped endpoints and patched styles.
+
+The release app benchmark at 400×120 measured 11,524 fps for nodes and
+links (137 µs p99) and 4,782 fps with boundaries (264 µs p99). Both
+1,000-frame runs used zero heap allocations and zero growth bytes.
+Running the CPU driver separately gave medians of 643,585 and 1,532,756
+instructions per frame over five trials of that build.
 
 ### Live telemetry with a linked table
 

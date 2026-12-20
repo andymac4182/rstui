@@ -712,3 +712,44 @@ fn clipped_cloud_only_paints_the_cells_with_owners() {
         }
     }
 }
+
+#[test]
+fn shallow_lines_preserve_ties_clip_and_style_in_both_directions() {
+    use super::marks::{draw_line, line_cells};
+    let style = Style::new()
+        .fg(Color::Cyan)
+        .remove_modifier(Modifier::ITALIC);
+    let background = Style::new()
+        .bg(Color::Blue)
+        .add_modifier(Modifier::ITALIC | Modifier::BOLD);
+    let compare = |area: Rect, a: Position, b: Position| {
+        let mut expected = Buffer::empty(area);
+        expected.paint_region(area, '-', background);
+        let mut actual = expected.clone();
+        draw_line(&mut actual, a, b, '·', style);
+        line_cells(a, b, |p| expected.set_cell(p, '·', style));
+        assert_eq!(actual, expected, "{a:?} -> {b:?} clipped to {area:?}");
+    };
+    for area in [
+        Rect::new(5, 4, 39, 22),
+        Rect::new(16, 0, 7, 9),
+        Rect::new(15, 12, 1, 1),
+    ] {
+        for dx in 0..=48 {
+            for dy in 0..=26 {
+                let a = Position::new(2, 2);
+                let b = Position::new(2 + dx, 2 + dy);
+                let c = Position::new(2 + dx, 2);
+                let d = Position::new(2, 2 + dy);
+                for (start, end) in [(a, b), (b, a), (c, d), (d, c)] {
+                    compare(area, start, end);
+                }
+            }
+        }
+    }
+    let a = Position::new(0, 30_000);
+    let b = Position::new(u16::MAX, 0);
+    let corner = Rect::new(65_500, 0, 35, 30);
+    compare(corner, a, b);
+    compare(corner, b, a);
+}

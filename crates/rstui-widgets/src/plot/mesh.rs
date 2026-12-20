@@ -3,13 +3,17 @@ use super::{PlotArea, PlotDot, marks::line_cells, region::RegionMap};
 use rstui_core::{Buffer, Position, Rect, Style};
 use std::collections::HashMap;
 
-const NONE: usize = usize::MAX;
+// Every visible site occupies a unique cell. Even a u16::MAX square
+// fits below this sentinel. Original input indices and IDs stay wide.
+const NONE: u32 = u32::MAX;
 
 #[derive(Debug, Clone, Copy)]
 struct Site {
     at: Position,
     id: u64,
     order: usize,
+    top: u16,
+    bottom: u16,
 }
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
@@ -32,8 +36,9 @@ struct Candidate {
 pub struct PlotMesh {
     area: Option<PlotArea>,
     sites: Vec<Site>,
-    owners: Vec<usize>,
+    owners: Vec<u32>,
     envelope: Vec<Candidate>,
+    previous: Vec<Candidate>,
     borders: RegionMap,
     lines: RegionMap,
     faces: HashMap<(usize, usize), usize>,
@@ -70,11 +75,13 @@ impl PlotMesh {
             };
             let slot = &mut self.owners[index(area, at)];
             if *slot == NONE {
-                *slot = self.sites.len();
+                *slot = self.sites.len() as u32;
                 self.sites.push(Site {
                     at,
                     id: p.id,
                     order,
+                    top: 0,
+                    bottom: u16::MAX,
                 });
             }
         }
@@ -84,9 +91,9 @@ impl PlotMesh {
         self.sites.sort_unstable_by_key(|s| (s.at.x, s.at.y));
         if self.sites.len() <= width {
             self.sparse_owners(rect);
-        } else {
-            self.dense_owners(area);
+            return;
         }
+        self.dense_owners(area);
         let owners = &self.owners;
         self.borders.prepare(rect, |p| {
             let i = index(area, p);
@@ -97,16 +104,64 @@ impl PlotMesh {
         });
     }
 
+    // A site cannot own any cell of a row if a site to its left and a
+    // site to its right both beat it at its own column. Each competitor
+    // only improves relative to it as we move in that direction. For a
+    // neighbor dx columns away and dy rows towards the scanline, this
+    // happens strictly beyond (dx² + 4dy²)/(8dy) rows. Keep ties. A small
+    // neighborhood gives conservative bounds in linear preprocessing time.
+    fn bound_rows(&mut self) {
+        const NEIGHBORS: usize = 6;
+        for i in 0..self.sites.len() {
+            let p = self.sites[i].at;
+            let mut above = [u16::MAX; 2];
+            let mut below = [u16::MAX; 2];
+            let start = i.saturating_sub(NEIGHBORS);
+            let end = (i + NEIGHBORS + 1).min(self.sites.len());
+            for s in &self.sites[start..end] {
+                let dy = u64::from(p.y.abs_diff(s.at.y));
+                if dy == 0 {
+                    continue;
+                }
+                let dx = u64::from(p.x.abs_diff(s.at.x));
+                let reach = ((dx * dx + 4 * dy * dy) / (8 * dy)).min(u64::from(u16::MAX)) as u16;
+                let limit = if s.at.y < p.y { &mut above } else { &mut below };
+                if s.at.x <= p.x {
+                    limit[0] = limit[0].min(reach);
+                }
+                if s.at.x >= p.x {
+                    limit[1] = limit[1].min(reach);
+                }
+            }
+            self.sites[i].top = p.y.saturating_sub(above[0].max(above[1]));
+            self.sites[i].bottom = p.y.saturating_add(below[0].max(below[1]));
+        }
+    }
+
     // When there are fewer sites than columns, compute the envelope
     // directly at each scanline. This avoids the horizontal sweeps and
     // strided writes of the dense transform. Each interval fills a slice.
     fn sparse_owners(&mut self, rect: Rect) {
+        if rect.height >= 24 && self.sites.len() >= 12 {
+            self.bound_rows();
+        }
         let width = usize::from(rect.width);
         let stack = &mut self.envelope;
+        let previous = &mut self.previous;
+        self.borders.clear();
+        // Either envelope can be first on the next draw. Reserve for all
+        // the sites once so changing ownership or odd heights cannot grow it.
+        stack.clear();
+        stack.reserve(self.sites.len());
+        previous.clear();
+        previous.reserve(self.sites.len());
         for (row, cells) in self.owners.chunks_exact_mut(width).enumerate() {
             stack.clear();
             let y = rect.y + row as u16;
             'points: for (site, s) in self.sites.iter().enumerate() {
+                if y < s.top || y > s.bottom {
+                    continue;
+                }
                 let x = i64::from(s.at.x - rect.x);
                 let dy = i64::from(s.at.y) - i64::from(y);
                 let constant = x * x + 4 * dy * dy;
@@ -121,12 +176,16 @@ impl PlotMesh {
                     } else {
                         // At equal distances the upper site owns the cell.
                         let bias = i64::from(s.at.y < self.sites[prev.site].at.y);
-                        let start = (diff - bias).div_euclid(2 * (x - prev.coord)) + 1;
-                        if start > prev.first {
-                            if start >= width as i64 {
+                        // Only divide for a breakpoint inside this row.
+                        // Ties are resolved above, so the first winning
+                        // column is floor(threshold / distance) + 1.
+                        let threshold = diff - bias;
+                        let distance = 2 * (x - prev.coord);
+                        if threshold >= prev.first * distance {
+                            if threshold >= (width as i64 - 1) * distance {
                                 continue 'points;
                             }
-                            first = start;
+                            first = threshold / distance + 1;
                             break;
                         }
                     }
@@ -142,10 +201,22 @@ impl PlotMesh {
             let mut end = width;
             for best in stack.iter().rev() {
                 let start = best.first as usize;
-                cells[start..end].fill(best.site);
+                cells[start..end].fill(best.site as u32);
                 end = start;
             }
+            if row != 0 {
+                border_row(&mut self.borders, rect, y - 1, previous, stack);
+            }
+            std::mem::swap(previous, stack);
         }
+        // No lower neighbor on the last scanline.
+        border_row(
+            &mut self.borders,
+            rect,
+            rect.bottom() - 1,
+            previous,
+            previous,
+        );
     }
 
     fn dense_owners(&mut self, area: PlotArea) {
@@ -153,7 +224,7 @@ impl PlotMesh {
         let width = usize::from(rect.width);
         let height = usize::from(rect.height);
         for (i, s) in self.sites.iter().enumerate() {
-            self.owners[index(area, s.at)] = i;
+            self.owners[index(area, s.at)] = i as u32;
         }
 
         // At a fixed row the closest site is either immediately to
@@ -170,10 +241,12 @@ impl PlotMesh {
             let mut right = NONE;
             for (x, cell) in row.iter_mut().enumerate().rev() {
                 let x = rect.x + x as u16;
-                if *cell != NONE && self.sites[*cell].at.x == x {
+                if *cell != NONE && self.sites[*cell as usize].at.x == x {
                     right = *cell;
                 } else if right != NONE
-                    && (*cell == NONE || x - self.sites[*cell].at.x > self.sites[right].at.x - x)
+                    && (*cell == NONE
+                        || x - self.sites[*cell as usize].at.x
+                            > self.sites[right as usize].at.x - x)
                 {
                     *cell = right;
                 }
@@ -192,6 +265,7 @@ impl PlotMesh {
                 if site == NONE {
                     continue;
                 }
+                let site = site as usize;
                 let dx = i64::from(self.sites[site].at.x - rect.x) - x as i64;
                 let y = y as i64;
                 let constant = dx * dx + 4 * y * y;
@@ -217,7 +291,7 @@ impl PlotMesh {
                 while pos + 1 < stack.len() && stack[pos + 1].first <= y as i64 {
                     pos += 1;
                 }
-                self.owners[y * width + x] = stack[pos].site;
+                self.owners[y * width + x] = stack[pos].site as u32;
             }
         }
     }
@@ -247,7 +321,7 @@ impl PlotMesh {
         if !plot.rect.contains(pos) || self.sites.is_empty() {
             return None;
         }
-        self.sites.get(self.owners[index(plot, pos)])
+        self.sites.get(self.owners[index(plot, pos)] as usize)
     }
 
     /// Triangulate the currently visible sites. Uses exact integer
@@ -369,6 +443,36 @@ impl PlotMesh {
         }
         let runs = if mesh { &self.lines } else { &self.borders };
         runs.paint(buf, |_| (symbol, style));
+    }
+}
+
+// Both envelopes list sites in increasing x order. Each site owns one
+// interval or none at all. Its intersection with the same site below
+// has no vertical boundary. The last cell of the interval still marks a
+// horizontal boundary unless it is the last column of the plot.
+fn border_row(borders: &mut RegionMap, rect: Rect, y: u16, row: &[Candidate], below: &[Candidate]) {
+    let mut j = 0;
+    for (i, interval) in row.iter().enumerate() {
+        let start = interval.first as u16;
+        let end = row.get(i + 1).map_or(rect.width, |n| n.first as u16);
+        while j < below.len() && below[j].site < interval.site {
+            j += 1;
+        }
+        if j < below.len() && below[j].site == interval.site {
+            let left = start.max(below[j].first as u16);
+            let right = (end - u16::from(end < rect.width))
+                .min(below.get(j + 1).map_or(rect.width, |n| n.first as u16));
+            if left < right {
+                if start < left {
+                    borders.push_strip(Rect::new(rect.x + start, y, left - start, 1), 0);
+                }
+                if right < end {
+                    borders.push_strip(Rect::new(rect.x + right, y, end - right, 1), 0);
+                }
+                continue;
+            }
+        }
+        borders.push_strip(Rect::new(rect.x + start, y, end - start, 1), 0);
     }
 }
 

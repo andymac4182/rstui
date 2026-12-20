@@ -58,6 +58,7 @@ def main():
     suite.add_argument("--input", action="store_true", help="count keyboard dispatch, form edits and request completion without drawing")
     suite.add_argument("--windows", action="store_true", help="compare ordered table windows with full scans")
     suite.add_argument("--queries", action="store_true", help="measure cache reads, evictions and live graph updates")
+    suite.add_argument("--network", action="store_true", help="measure moving dependency graphs with and without Voronoi regions")
     suite.add_argument("--telemetry", action="store_true", help="measure ingestion, live sampling and the linked plot/table")
     suite.add_argument("--source", action="store_true", help="count full editor, highlighted code and A2UI preview draws")
     suite.add_argument("--strips", action="store_true", help="count sparkline, stat panel, tab strip, agenda, radar and dot plot instructions including buffer reset")
@@ -77,7 +78,7 @@ def main():
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
     batched = args.input or args.queries or args.windows
-    specialized = any((batched, args.documents, args.source, args.strips, args.text, args.telemetry,
+    specialized = any((batched, args.documents, args.source, args.strips, args.text, args.telemetry, args.network,
                        args.plots, args.tables, args.calendar, args.draw, args.charts, args.shapes, args.pixels))
     if specialized and (args.basic or args.terminal):
         parser.error("use --basic and --terminal only with the default playback suite")
@@ -89,7 +90,7 @@ def main():
         "-p", "rstui-kitchen-sink", "--examples"]
     if args.draw or args.text or args.source or args.documents:
         targets = ["-p", "rstui-kitchen-sink", "--example", "draw_cpu"]
-    if args.telemetry or args.queries or args.windows:
+    if args.telemetry or args.network or args.queries or args.windows:
         targets = ["-p", "rstui", "--bench", "apps"]
     if batched:
         grids = ["n/a"]
@@ -123,6 +124,8 @@ def main():
             workloads.append(("chat", ["--bench", "--hot"]))
         if not specialized and not args.basic and int(grid.split("x")[0]) >= 180:
             workloads.append(("chat", ["--bench", "--split"]))
+        if args.network:
+            workloads = [("apps", ["--network-" + stage]) for stage in ("nodes", "regions")]
         if args.telemetry:
             workloads = [("apps", ["--cpu-" + stage]) for stage in ("ingest", "sample", "live")]
         if args.documents:
@@ -168,7 +171,7 @@ def main():
         unit = "batch" if batched else "frame"
         for name, flags in workloads:
             label = " ".join(flags if specialized else [name, *flags[1:]])
-            if args.telemetry or args.queries or args.windows:
+            if args.telemetry or args.network or args.queries or args.windows:
                 label = flags[0].split("-", 3)[-1]
             results = [measure(binaries[name], flags, grid) for _ in range(args.runs)]
             for index, result in enumerate(results, 1):

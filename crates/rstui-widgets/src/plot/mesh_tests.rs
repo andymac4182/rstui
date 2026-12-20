@@ -49,6 +49,11 @@ fn distance_transform_agrees_with_brute_force_including_ties() {
                         })
                         .map(|(i, _)| i);
                     assert_eq!(mesh.nearest_index(p), expected);
+                    let right = x + 1 < plot.rect.right()
+                        && mesh.nearest_index(Position::new(x + 1, y)) != expected;
+                    let down = y + 1 < plot.rect.bottom()
+                        && mesh.nearest_index(Position::new(x, y + 1)) != expected;
+                    assert_eq!(mesh.borders.hit_test(p), (right || down).then_some(0));
                     assert_eq!(mesh.nearest(p), expected.map(|i| i as u64));
                 }
             }
@@ -171,6 +176,21 @@ fn one_pass_and_two_pass_regions_choose_identical_ids() {
             );
             mesh.sparse_owners(plot.rect);
             let sparse = mesh.owners.clone();
+            let mut expected = RegionMap::default();
+            let rect = plot.rect;
+            expected.prepare(rect, |p| {
+                let owner = mesh.nearest_index(p);
+                let right = p.x + 1 < rect.right()
+                    && mesh.nearest_index(Position::new(p.x + 1, p.y)) != owner;
+                let down = p.y + 1 < rect.bottom()
+                    && mesh.nearest_index(Position::new(p.x, p.y + 1)) != owner;
+                (right || down).then_some(0)
+            });
+            assert_eq!(
+                mesh.borders.runs(),
+                expected.runs(),
+                "outlines for {w}x{h}, sequence {seed}"
+            );
             mesh.owners.fill(NONE);
             mesh.dense_owners(plot);
             assert!(
@@ -178,5 +198,43 @@ fn one_pass_and_two_pass_regions_choose_identical_ids() {
                 "different owners for {w}x{h}, sequence {seed}"
             );
         }
+    }
+}
+
+#[test]
+fn sparse_and_dense_match_at_large_coordinates_and_after_resize() {
+    let mut mesh = PlotMesh::default();
+    for (w, h) in [
+        (u16::MAX, 24),
+        (24, u16::MAX),
+        (400, 119),
+        (119, 400),
+        (24, 24),
+    ] {
+        let mut plot = view(w, h);
+        plot.rect = Rect::new(u16::MAX - w, u16::MAX - h, w, h);
+        // Repeated columns and rows, both vertical extremes and a duplicate
+        // at the origin. Check the full raster without a large brute-force scan.
+        let dots = (0..4)
+            .flat_map(|i| {
+                (0..5).map(move |j| {
+                    sample(
+                        5 * i + j,
+                        (u32::from(w - 1) * i as u32 / 3) as u16,
+                        (u32::from(h - 1) * j as u32 / 4) as u16,
+                    )
+                })
+            })
+            .chain([sample(99, 0, 0)]);
+        mesh.prepare(plot, dots);
+        assert_eq!(mesh.len(), 20);
+        assert_eq!(mesh.nearest(plot.position(0., 0.).unwrap()), Some(0));
+        let expected = mesh.owners.clone();
+        mesh.owners.fill(NONE);
+        mesh.dense_owners(plot);
+        assert!(
+            mesh.owners == expected,
+            "different nearest sites on {w}x{h}"
+        );
     }
 }

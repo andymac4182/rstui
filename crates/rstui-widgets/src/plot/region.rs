@@ -39,6 +39,27 @@ impl RegionMap {
         }
     }
 
+    // Already ordered single-row runs. Merge adjacent pieces produced by
+    // neighboring intervals before painting or hit testing.
+    pub(super) fn push_strip(&mut self, rect: Rect, id: usize) {
+        if rect.is_empty() {
+            return;
+        }
+        debug_assert_eq!(rect.height, 1);
+        let start = self.runs.len();
+        if let Some((last, owner)) = self.runs.last_mut().filter(|(r, _)| r.y == rect.y) {
+            debug_assert!(last.right() <= rect.x);
+            if *owner == id && last.right() == rect.x {
+                last.width += rect.width;
+                return;
+            }
+            self.rows.last_mut().unwrap().end = start + 1;
+        } else {
+            self.rows.push(start..start + 1);
+        }
+        self.runs.push((rect, id));
+    }
+
     pub fn hit_test(&self, p: Position) -> Option<usize> {
         let i = self.runs.partition_point(|(r, _)| (r.y, r.x) <= (p.y, p.x));
         let &(r, id) = self.runs.get(i.checked_sub(1)?)?;
