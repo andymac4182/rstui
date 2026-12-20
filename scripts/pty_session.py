@@ -31,7 +31,8 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     This sends scheduled reports while draining output, returning write
     timestamps and an iterator over received frames for offline checks.
     When supplied, launch is a fresh dict populated with the first
-    synchronized output time and this process's peak memory use.
+    synchronized output, first input write and peak memory use. The
+    two timestamps are relative to the start of the launch.
     """
     if launch is not None:
         started = clock()
@@ -138,6 +139,8 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
                 raise RuntimeError(f"{binary.name} exited with pending input")
             if record_read is not None and len(capture) > old:
                 record_read()
+        if launch is not None and "first_input_ns" not in launch:
+            launch["first_input_ns"] = start - started
         return start
 
     def resize(cols, rows):

@@ -38,10 +38,12 @@ os.write(1, b"\033[?1049l")
         def drive(screen, wait_for, send):
             first = wait_for("first")
             self.assertEqual(launch["first_frame_ns"], first - stamps[0])
-            send(b"a")
+            sent = send(b"a")
+            self.assertEqual(launch["first_input_ns"], sent - stamps[0])
             wait_for("second")
             self.assertEqual(launch["first_frame_ns"], first - stamps[0])
             send(b"q")
+            self.assertEqual(launch["first_input_ns"], sent - stamps[0])
 
         frames = run_session(Path(sys.executable), ["-c", child], drive, launch=launch, clock=clock)
         self.assertEqual(frames, 2)
@@ -65,6 +67,7 @@ os.write(1, b"\033[?1049l")
                        "event_updates_ns,allocations,allocated_bytes,deallocations,net_live_bytes,reallocations")
             stages.path.write_text(f"{columns}\n1,20,2,30,31,35,1,1,24 30,0,0,0,0,0\n")
             launch["first_frame_ns"] = 1000 + n
+            launch["first_input_ns"] = 2000 + n
             stages.record("board_burst", 10, 40 + n, 2)
             return {"board_burst": [30 + n]}
 

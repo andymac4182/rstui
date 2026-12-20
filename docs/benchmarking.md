@@ -410,6 +410,15 @@ includes the program, trace, buffers and any data touched through exit.
 Startup and residency have their own units and stay out of the input
 budget. OS page caches can be warm between launches.
 
+Both `first_frame_ns` and `first_input_ns` in the startup file are
+relative to process launch. Their difference includes decoding and
+checking the initial screen in Python. The driver reports this delay
+separately. For the gallery the first input opens the requested demo,
+while the channel test presses the room directly. The driver timestamps
+each read before replay, caches parsed terminal parameters and shares
+the immutable glyph and style of repeated cells. It still checks screen
+contents before sending the next discrete action.
+
 For chat, `--observe-ms` keeps reading frames until at least that many
 milliseconds have elapsed since the opening display. The drag still
 starts immediately. This lets the first wave of messages reach the

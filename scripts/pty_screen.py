@@ -1,5 +1,6 @@
 """Replay the single-column fixtures and control sequences used by rstui's PTY tests."""
 
+from functools import lru_cache
 from itertools import zip_longest
 import re
 
@@ -39,6 +40,16 @@ def style_after(style, params):
     return fg, bg, flags
 
 
+@lru_cache(maxsize=1024)
+def parameters(raw):
+    return tuple(map(int, raw.split(";"))) if raw else ()
+
+
+@lru_cache(maxsize=512)
+def sgr(style, params):
+    return style_after(style, parameters(params))
+
+
 class Screen:
     """Keep one grid across updates. A read may end in the middle of a control."""
 
@@ -76,31 +87,41 @@ class Screen:
         # Each batch starts with an absolute address or scroll and restores
         # both SGR and the scrolling margins before ending the update.
         x = y = -1
-        top = prev = 0
+        top = 0
         bottom = self.height
         columns = False
         left, right = 0, self.width
         style = DEFAULT
-        for match in self.csi.finditer(body):
-            text = body[prev:match.start()]
-            prev = match.end()
+        # Each complete control gives one triple of preceding text,
+        # parameters and command. A trailing literal is incomplete.
+        parts = self.csi.split(body)
+        tail = parts.pop()
+        fields = iter(parts)
+        for text, params, command in zip(fields, fields, fields):
             back = 0
-            if match.group(2) == "B":
+            if command == "B":
                 literal = text.rstrip("\b")
                 back, text = len(text) - len(literal), literal
             if text:
                 if ("\b" in text or "\x1b" in text or not 0 <= x <= self.width - len(text)
                         or not 0 <= y < self.height):
                     raise ValueError(f"Invalid text at {x}, {y}: {text!r}")
-                self.rows[y][x:x + len(text)] = [(char, style) for char in text]
+                # Share an immutable tuple across all cells in
+                # a run of blanks or the same border character.
+                if len(text) >= 8 and text.count(text[0]) == len(text):
+                    self.rows[y][x:x + len(text)] = [(text[0], style)] * len(text)
+                else:
+                    self.rows[y][x:x + len(text)] = [(char, style) for char in text]
                 x += len(text)
-            params, command = match.groups()
+            if command == "m":
+                style = sgr(style, params)
+                continue
             if params == "?69" and command in ("h", "l"):
                 if columns == (command == "h") or (left, right) != (0, self.width):
                     raise ValueError("Unbalanced column margins")
                 columns = command == "h"
                 continue
-            args = list(map(int, params.split(";"))) if params else []
+            args = parameters(params)
             if command == "H":
                 y, x = args[0] - 1, args[1] - 1
             elif command == "b":
@@ -142,11 +163,9 @@ class Screen:
                     else:
                         self.rows.pop(top if command == "S" else bottom - 1)
                         self.rows.insert(bottom - 1 if command == "S" else top, [BLANK] * self.width)
-            elif command == "m":
-                style = style_after(style, args)
             else:
-                raise ValueError(f"Unsupported control {match[0]!r}")
-        if columns or body[prev:] or (top, bottom) != (0, self.height) or style != DEFAULT:
+                raise ValueError(f"Unsupported control {params}{command}")
+        if columns or tail or (top, bottom) != (0, self.height) or style != DEFAULT:
             raise ValueError("Incomplete terminal update")
 
 

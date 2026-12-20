@@ -18,6 +18,8 @@ def first_drags(name, folder, args, play, launches):
         samples.update(stages.totals())
         if launch.get("first_frame_ns", 0) <= 0:
             raise RuntimeError(f"{name} missing first frame time for process {n}")
+        if launch.get("first_input_ns", 0) < launch["first_frame_ns"]:
+            raise RuntimeError(f"{name} missing first input after startup for process {n}")
         if args.check_allocations:
             if not stages.checked_reports:
                 raise RuntimeError(f"No checked reports for process {n}")
@@ -31,10 +33,12 @@ def first_drags(name, folder, args, play, launches):
         trials.append(launch)
 
     starts = [r["first_frame_ns"] for r in trials]
+    gaps = [r["first_input_ns"] - r["first_frame_ns"] for r in trials]
     memory = [r["max_rss_bytes"] for r in trials if "max_rss_bytes" in r]
     detail = (f", median peak RSS {median(memory) / 2**20:.2f} MiB" if memory else "")
     print(f"{name} first frame in {len(starts)} fresh processes, "
           f"median {median(starts) / 1e6:.2f} ms, p99 {starts[percentile_index(starts)] / 1e6:.2f} ms{detail}")
+    print(f"Median delay in the driver before first input {median(gaps) / 1e6:.2f} ms")
     if args.check_allocations:
         reports = sum(t["checked_reports"] for t in trials)
         print(f"{reports:,} input reports checked, 0 heap calls during input")
