@@ -181,13 +181,15 @@ fn print_samples(label: &str, records: &[Record], samples: &mut [Vec<u64>]) {
         let n = times.len();
         assert_eq!(n as u64, r.full_screen);
         let total: u64 = times.iter().sum();
+        let max = times.iter().max().copied().unwrap_or_default();
+        let slow = times.iter().filter(|&&ns| ns > 1_000_000).count();
         let p99 = if n == 0 {
             0
         } else {
             *times.select_nth_unstable(n - 1 - n / 100).1
         };
         eprintln!(
-            "RSTUI_SAMPLE,{label},{id},{},{},{},{},{},{},{},{},{},{},{},{total},{p99}",
+            "RSTUI_SAMPLE,{label},{id},{},{},{},{},{},{},{},{},{},{},{},{total},{p99},{max},{slow}",
             r.n,
             r.allocs,
             r.max_allocs,

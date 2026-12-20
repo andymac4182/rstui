@@ -215,6 +215,17 @@ own layout within the terminal. Of 65,620 measured renders, 64,460 ran
 on the large surface. The other 1,160 used separate, smaller buffers.
 All 4,260 draws used the large terminal.
 
+[CI](../.github/workflows/ci.yml) runs the full-screen allocation check
+on pushes to main and pull requests. A widget must appear in the budget
+file exactly once and have actual full-screen samples. Warm budgets must
+be zero, including complete terminal draws. An allocation or growth in
+any individual fixture fails the check. Run the strict timing checks on
+a quiet machine to include the CPU cost without shared-runner noise.
+The combined `--check --check-frames` command compares the number
+of samples for each fixture and widget in both 400×120 passes, scaled
+to the requested repetitions. It checks nested calls and full draws.
+Losing or double counting samples across rounds fails the run.
+
 The driver writes `components.csv`, `components-cold.csv` and
 `components-400x120.csv` under `target` or `CARGO_TARGET_DIR`. These
 include timings, calls and bytes by fixture, counts with child widget
@@ -284,6 +295,21 @@ every raw sample for the same fixture and component before selecting
 the percentile. Short system load spikes still count. The three
 allocation profiles in a combined run remain separate. The default
 is a single batch.
+
+To compare the slowest workloads for each implementation, save a summary
+alongside the detailed times.
+
+```sh
+python3 scripts/components/run.py --check --check-frames --repeats 2000 --rounds 20 \
+    --summary target/component-frames.csv
+```
+
+The summary has a row for each widget and one for `Terminal::draw`. It
+picks the slowest mean, highest p99 and longest single call independently,
+naming the fixture for each. The rate is the reciprocal of the slowest
+mean. The sample count and number over 1 ms include all 400×120 samples
+for that component. A few slow calls can occur in a passing run. The
+summary is written only after the frame and allocation checks pass.
 
 The separate `total_ns_400x120` and `p99_ns_400x120` columns record inclusive
 time. Timing storage is reserved after warmup and cannot grow under the

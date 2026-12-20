@@ -47,6 +47,7 @@ the inner loop would tax every slice (ADR 0003 §7/§8, Phase 3). A green
 | CI job | Catches | Run locally |
 |--------|---------|-------------|
 | `msrv` | new-language-feature creep past the declared `rust-version` | `rustup toolchain install 1.85.0 && cargo +1.85.0 check --locked --workspace --exclude rstui-acp-client --all-targets --features rstui/http,rstui/async,rstui/code,rstui-bench/alloc` |
+| `allocations` | untested widgets, nonzero warm allocations and growth bytes at 400×120 | `cargo fetch --locked && python3 scripts/components/run.py --check --full-screen` |
 | `unused-deps` | dependencies declared but unused | `cargo install cargo-machete && cargo machete` |
 | `supply-chain` | RustSec advisories, disallowed licenses, foreign registries/git, yanked crates — all gating (`deny.toml` `ignore` is the reviewed escape hatch) | `cargo install cargo-deny && cargo deny check` |
 | `package` | release-packaging breakage (missing crates.io-required field, mis-included file) before a release tag | `cargo xtask publish-check` |

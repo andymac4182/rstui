@@ -17,10 +17,11 @@ ROOT = HERE.parent.parent
 TARGET = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 IMPL = re.compile(r"^impl[^\n]*?\bWidget for (&?\w+)[^\n]*\n(?:where\n[^{}]*\{\n)?    fn render\((?:mut )?self, area: Rect, buf: &mut Buffer\) \{", re.M)
 DRAW = "        self.autoresize()?;"
+ALLOCATION_REPEATS = 20
 FIELDS = ["fixture", "crate", "component", "samples", "allocations", "max_calls",
           "allocated_bytes", "total_ns", "min_ns", "own_allocations", "own_bytes",
           "max_ns", "over_1ms", "samples_400x120", "total_ns_400x120",
-          "p99_ns_400x120"]
+          "p99_ns_400x120", "max_ns_400x120", "over_1ms_400x120"]
 
 
 def prepare(source, folder, repeats):
@@ -121,7 +122,7 @@ fn main() {
     let wide = std::env::args().any(|arg| arg == "--full-screen");
     rstui_core::probe::FULL_SCREEN.store(wide, std::sync::atomic::Ordering::Relaxed);
     let repeats = if std::env::args().any(|arg| arg == "--allocation-profile") {
-        20
+        PROFILE_COUNT
     } else {
         REPEATS
     };
@@ -223,6 +224,7 @@ fn main() {
     if (crates / "rstui-ai/src/transcript.rs").exists():
         modules.append((HERE / "indexed.rs").read_text())
         body = body.replace("    prepared();", "    prepared();\n    indexed();")
+    body = body.replace("PROFILE_COUNT", str(ALLOCATION_REPEATS))
     body = body.replace("PROFILE", profile)
     body = body.replace("FIXTURES", "\n".join(runs)).replace("SLOTS", str(len(names))).replace("REPEATS", str(repeats))
     (runner / "examples").mkdir(exist_ok=True)
@@ -232,18 +234,33 @@ fn main() {
 
 
 def check_budgets(path, cold):
-    """Keep every previously allocation-free widget at zero, including growth."""
+    """Require an exact component inventory and zero warm allocations."""
+    budgets = {}
     with (HERE / ("cold-budgets.csv" if cold else "budgets.csv")).open() as f:
-        budgets = {(r["crate"], r["component"]): int(r["max_calls"])
-                   for r in csv.DictReader(f)}
+        for row in csv.DictReader(f):
+            item = row["crate"], row["component"]
+            calls = int(row["max_calls"])
+            if item in budgets or calls < 0 or (not cold and calls != 0):
+                sys.exit(f"Duplicate or invalid allocation budget for {item}: {calls}")
+            budgets[item] = calls
     failures = []
+    seen = set()
     with path.open() as f:
         for row in csv.DictReader(f):
             item = row["crate"], row["component"]
+            seen.add(item)
             allowed = budgets.get(item, -1)
-            if int(row["max_calls"]) > allowed or (allowed == 0 and int(row["allocated_bytes"])):
-                failures.append(f"{row['fixture']} / {item}: {row['max_calls']} calls, "
-                                f"{row['allocated_bytes']} bytes total, budget {allowed} calls/draw")
+            peak = int(row["max_calls"])
+            total = int(row["allocations"])
+            count = int(row["samples"])
+            size = int(row["allocated_bytes"])
+            if (count < 1 or peak > allowed or total > allowed * count
+                    or (allowed == 0 and size)):
+                failures.append(f"{row['fixture']} / {item}: {peak} peak calls, "
+                                f"{total} calls and {size} bytes across {count} samples, "
+                                f"budget {allowed} calls/draw")
+    for missing in sorted(budgets.keys() - seen):
+        failures.append(f"Missing component {missing}")
     if failures:
         sys.exit("Component allocation regressions or missing budgets\n" + "\n".join(failures))
     print("Component allocation budgets passed")
@@ -276,6 +293,41 @@ def check_frame_times(path):
           f"highest p99 {tail[1]/1000:.1f} µs ({tail[2]})")
 
 
+def write_summary(source, output):
+    """Keep the slowest mean and p99 for each implementation independently."""
+    if output.resolve() == source.resolve():
+        sys.exit("Use separate paths for --summary and --out")
+    groups = {}
+    with source.open() as f:
+        for row in csv.DictReader(f):
+            n = int(row["samples_400x120"])
+            if n:
+                groups.setdefault((row["crate"], row["component"]), []).append(row)
+    with output.open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["crate", "component", "fixtures", "samples_400x120",
+                         "max_calls", "allocated_bytes", "slowest_mean_us",
+                         "min_calls_per_second", "mean_fixture", "highest_p99_us", "p99_fixture",
+                         "over_1ms_400x120", "max_us", "max_fixture"])
+        for (crate, component), rows in sorted(groups.items()):
+            def mean(row):
+                return int(row["total_ns_400x120"]) / int(row["samples_400x120"])
+
+            slow = max(rows, key=mean)
+            tail = max(rows, key=lambda r: int(r["p99_ns_400x120"]))
+            peak = max(rows, key=lambda r: int(r["max_ns_400x120"]))
+            per_second = int(1e9 / mean(slow)) if mean(slow) else ""
+            writer.writerow([crate, component, len(rows),
+                             sum(int(r["samples_400x120"]) for r in rows),
+                             max(int(r["max_calls"]) for r in rows),
+                             sum(int(r["allocated_bytes"]) for r in rows),
+                             f"{mean(slow) / 1000:.3f}", per_second, slow["fixture"],
+                             f"{int(tail['p99_ns_400x120']) / 1000:.3f}", tail["fixture"],
+                             sum(int(r["over_1ms_400x120"]) for r in rows),
+                             f"{int(peak['max_ns_400x120']) / 1000:.3f}", peak["fixture"]])
+    print(f"Full-screen component summary in {output}")
+
+
 def profile_order(*, cold=False, wide=False, check=False, timed=False):
     """Return (no shared cache, full size, enforce timing) per process."""
     sizes = [(False, False, False), (True, False, False), (False, True, False)]
@@ -301,11 +353,15 @@ def main():
     parser.add_argument("--full-screen", action="store_true",
                         help="use a 400x120 test terminal and check actual surface coverage")
     parser.add_argument("--out", type=Path, help="CSV path (default target/components[-cold].csv)")
+    parser.add_argument("--summary", type=Path,
+                        help="write one row per component after a passing --check-frames run")
     args = parser.parse_args()
+    if args.summary and not args.check_frames:
+        parser.error("--summary requires --check-frames")
     combined = args.check and args.check_frames
     cached = (args.source / "crates/rstui-widgets/src/render_cache.rs").exists()
     if args.repeats is None:
-        args.repeats = 100 if args.check_frames else 20
+        args.repeats = 100 if args.check_frames else ALLOCATION_REPEATS
     if args.check_frames and (args.repeats < 100 or args.cold or not cached):
         parser.error("--check-frames requires a warmed cache and at least 100 repeats")
     if args.repeats < 1:
@@ -327,6 +383,7 @@ def main():
         # allocation results on a busy host. Each pass gets a fresh process.
         profiles = profile_order(cold=cold, wide=args.full_screen, check=args.check,
                                  timed=args.check_frames)
+        reference = None
         for position, (uncached, wide, timed) in enumerate(profiles):
             flags = ["--cold"] if uncached else []
             if timed:
@@ -347,9 +404,15 @@ def main():
                 suffix += "-frames"
             use_out = timed if combined else position == 0
             path = args.out if args.out and use_out else TARGET / f"components{suffix}.csv"
-            save_samples(run.stderr, names, path, args.check or timed, uncached, wide)
+            counts = save_samples(run.stderr, names, path, args.check or timed, uncached, wide)
+            if combined and wide and not timed:
+                reference = counts
             if timed:
+                if combined:
+                    check_repeats(reference, counts, args.repeats)
                 check_frame_times(path)
+                if args.summary:
+                    write_summary(path, args.summary)
     print("Verified cached diagram replay and Markdown / Diff / Conversation scrolling")
 
 
@@ -358,6 +421,7 @@ def save_samples(result, names, path, check, cold, wide):
           "400x120" if wide else "demo dimensions")
     seen = set()
     full = set()
+    counts = {}
     with path.open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(FIELDS)
@@ -371,7 +435,13 @@ def save_samples(result, names, path, check, cold, wide):
                 sys.exit(f"Unexpected probe fields for {fixture} / {item}")
             writer.writerow(sample)
             seen.add(item)
-            if int(sample[FIELDS.index("samples_400x120")]):
+            n = int(sample[FIELDS.index("samples")])
+            large = int(sample[FIELDS.index("samples_400x120")])
+            key = (fixture, *item)
+            if key in counts or not 0 <= large <= n or not n:
+                sys.exit(f"Duplicate or invalid sample counts for {key}")
+            counts[key] = (n, large)
+            if large:
                 full.add(item)
     print(f"Covered {len(seen)-1}/{len(names)-1} widgets. Results in {path}")
     if set(names) != seen:
@@ -384,6 +454,21 @@ def save_samples(result, names, path, check, cold, wide):
             sys.exit(1)
     if check:
         check_budgets(path, cold)
+    return counts
+
+
+def check_repeats(reference, timed, repeats):
+    """Every timed fixture must do the same work as in the allocation pass."""
+    if reference is None or not timed:
+        sys.exit("Missing full-screen component samples")
+    different = reference.keys() ^ timed.keys()
+    if different:
+        sys.exit(f"Full-screen fixtures changed between passes: {sorted(different)}")
+    for key, counts in timed.items():
+        for actual, base in zip(counts, reference[key]):
+            if actual * ALLOCATION_REPEATS != base * repeats:
+                sys.exit(f"Wrong sample count for {key}: {counts} at {repeats} repeats "
+                         f"vs {reference[key]} at {ALLOCATION_REPEATS}")
 
 
 if __name__ == "__main__":
