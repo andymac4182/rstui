@@ -160,6 +160,14 @@ lenient (an unparseable line is skipped, never a panic). Embeds **inline**
 in a [Markdown](#markdown) document — a fenced ` ```structurizr ` block —
 when the document is built with `.diagrams(true)`.
 
+Direct draws borrow the workspace text while parsing. The scanner keeps
+128 logical lines, 512 tokens and 8,192 bytes of decoded text inline.
+The model has inline space for 32 elements, 48 relationships and eight
+views. Large inputs and long names or tag lists use dynamic storage.
+`Structurizr::parse` returns an owned workspace for callers that need to
+inspect or edit the model. Use [`prepare`](#diagramview) to keep the
+same rendered view while its position or clip changes.
+
 - **Companion types:** `StructurizrError`, `StructurizrTheme`, `Workspace`
   (C4 model AST: `Element`/`ElementKind`/`Relationship`/`View`/`ViewKind`)
 - **State model:** pure projection of caller-owned DSL source + an optional

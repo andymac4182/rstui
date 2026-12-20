@@ -72,7 +72,6 @@
 //! ```
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 
 use crate::block::Block;
 use crate::diagram::{BoxStyle, Surface};
@@ -152,6 +151,7 @@ pub struct Element {
     pub parent: Option<usize>,
 }
 
+#[cfg(test)]
 impl Element {
     /// Whether the element carries the conventional `External` tag.
     fn is_external(&self) -> bool {
@@ -263,34 +263,10 @@ pub struct Workspace {
     pub views: Vec<View>,
 }
 
+#[cfg(test)]
 impl Workspace {
-    /// The index of the element whose id matches `id` (case-sensitive, the
-    /// DSL's rule), falling back to a unique case-insensitive name match so a
-    /// `source -> "Some Name"` style reference still resolves.
     fn resolve(&self, id: &str) -> Option<usize> {
-        if let Some(i) = self.elements.iter().position(|e| e.id == id) {
-            return Some(i);
-        }
-        let mut hit = None;
-        for (i, e) in self.elements.iter().enumerate() {
-            if e.name.eq_ignore_ascii_case(id) {
-                if hit.is_some() {
-                    return None;
-                }
-                hit = Some(i);
-            }
-        }
-        hit
-    }
-
-    /// Direct children of element `idx`, in declaration order.
-    fn children(&self, idx: usize) -> Vec<usize> {
-        self.elements
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.parent == Some(idx))
-            .map(|(i, _)| i)
-            .collect()
+        Model::from(self).resolve(id)
     }
 }
 
@@ -533,12 +509,14 @@ impl Structurizr<'_> {
         // directly (the R3-3 seam), byte-identical to the parse path's Ok
         // arm. Otherwise parse the DSL as before.
         if let Some(ws) = self.workspace {
-            lay_out(ws, self.view, &self.theme, |surface| {
+            lay_out(&Model::from(ws), self.view, &self.theme, |surface| {
                 surface.blit(inner, buf, self.style)
             });
             return;
         }
-        match parse_workspace(self.source.as_ref()) {
+        let mut input = Script::default();
+        input.read(&self.source);
+        match parse(&input) {
             Ok(ws) => {
                 lay_out(&ws, self.view, &self.theme, |surface| {
                     surface.blit(inner, buf, self.style)
@@ -561,58 +539,24 @@ impl Structurizr<'_> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tokenizer
-// ---------------------------------------------------------------------------
+mod model;
+mod scan;
+use crate::inline_vec::InlineVec;
+use model::{Edge, Item, Model, Panel};
+use rstui_core::InlineText;
+use scan::{Line, Script};
 
-/// Splits one already comment-stripped line into whitespace-separated tokens,
-/// honouring `"quoted strings"` (with `\"`), per `structurizr-dsl`'s
-/// `Tokenizer`. A trailing `{` / lone `}` survive as their own tokens.
-fn tokenize(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut has = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        if quoted {
-            if c == '\\' && chars.peek() == Some(&'"') {
-                cur.push('"');
-                chars.next();
-            } else if c == '"' {
-                quoted = false;
-                out.push(std::mem::take(&mut cur));
-                has = false;
-            } else {
-                cur.push(c);
-            }
-        } else if c == '"' {
-            quoted = true;
-            has = true;
-        } else if c.is_whitespace() {
-            if has {
-                out.push(std::mem::take(&mut cur));
-                has = false;
-            }
-        } else {
-            cur.push(c);
-            has = true;
-        }
-    }
-    if has {
-        out.push(cur);
-    }
-    out
+fn parse_workspace(src: &str) -> Result<Workspace, StructurizrError> {
+    let mut input = Script::default();
+    input.read(src);
+    parse(&input).map(|model| Workspace::from(&model))
 }
 
-// ---------------------------------------------------------------------------
-// Parser
-// ---------------------------------------------------------------------------
-
 /// What brace context the parser is currently inside.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Ctx {
     /// Top, before/around `workspace`.
+    #[default]
     Top,
     /// Inside `workspace { … }`.
     Workspace,
@@ -631,121 +575,62 @@ enum Ctx {
 
 /// Parses `src` into a [`Workspace`]. Brace-context state machine, lenient:
 /// an unrecognised line is skipped, never a panic.
-fn parse_workspace(src: &str) -> Result<Workspace, StructurizrError> {
-    // Phase 1: a quote/comment-aware scan flattening the source into logical
-    // lines — declaration text with `//`/`#`/`/* … */` comments removed and
-    // every *unquoted* `{` / `}` as its own line. Single-line blocks
-    // (`model { a = person "A" }`), same-line braces, and Allman braces all
-    // normalise to the same shape; a brace inside `"…"` is preserved.
-    let mut logical: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut in_quote = false;
-    let mut in_block = false;
-    let mut chars = src.chars().peekable();
-    fn flush(cur: &mut String, logical: &mut Vec<String>) {
-        let t = cur.trim();
-        if !t.is_empty() {
-            logical.push(t.to_string());
-        }
-        cur.clear();
-    }
-    while let Some(c) = chars.next() {
-        if in_block {
-            if c == '*' && chars.peek() == Some(&'/') {
-                chars.next();
-                in_block = false;
-            }
-            continue;
-        }
-        if in_quote {
-            cur.push(c);
-            if c == '\\' {
-                if let Some(&n) = chars.peek() {
-                    cur.push(n);
-                    chars.next();
-                }
-            } else if c == '"' {
-                in_quote = false;
-            }
-            continue;
-        }
-        match c {
-            '"' => {
-                in_quote = true;
-                cur.push(c);
-            }
-            '/' if chars.peek() == Some(&'/') => {
-                while chars.peek().is_some_and(|&n| n != '\n') {
-                    chars.next();
-                }
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                in_block = true;
-            }
-            '#' => {
-                while chars.peek().is_some_and(|&n| n != '\n') {
-                    chars.next();
-                }
-            }
-            '{' | '}' => {
-                flush(&mut cur, &mut logical);
-                logical.push(c.to_string());
-            }
-            '\n' => flush(&mut cur, &mut logical),
-            _ => cur.push(c),
-        }
-    }
-    flush(&mut cur, &mut logical);
-
+fn parse(input: &Script) -> Result<Model<'_>, StructurizrError> {
+    let text = input.text.as_str();
     // Phase 2: walk the logical lines through the brace-context stack. `{`
     // opens the context the immediately-preceding declaration announced via
     // `pending`; `}` closes; any other line is a declaration/property
     // handled in the current context. A body-less declaration's `pending`
     // is harmlessly reset by the next line, so it never leaks a context.
-    let mut ws = Workspace::default();
-    let mut stack: Vec<Ctx> = vec![Ctx::Top];
+    let mut ws = Model::default();
+    let mut stack = InlineVec::<Ctx, 16>::default();
+    stack.push(Ctx::Top);
     let mut pending: Option<Ctx> = None;
     let mut next_id = 0usize;
     let mut header_seen = false;
 
-    for line in &logical {
-        if line == "}" {
-            if stack.len() > 1 {
-                stack.pop();
+    for &line in &input.lines {
+        let toks: InlineVec<&str, 16> = match line {
+            Line::Close => {
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+                pending = None;
+                continue;
             }
-            pending = None;
-            continue;
-        }
-        if line == "{" {
-            stack.push(pending.take().unwrap_or(Ctx::Skip));
-            continue;
-        }
-        let toks = tokenize(line);
-        if toks.is_empty() {
-            continue;
-        }
-        let ctx = stack.last().cloned().unwrap_or(Ctx::Top);
+            Line::Open => {
+                stack.push(pending.take().unwrap_or(Ctx::Skip));
+                continue;
+            }
+            Line::Words(start, end) => (start..end)
+                .map(|at| {
+                    let left = if at == 0 { 0 } else { input.ends[at - 1] };
+                    &text[left..input.ends[at]]
+                })
+                .collect(),
+        };
+        let ctx = stack.last().copied().unwrap_or(Ctx::Top);
         pending = None;
 
         if !header_seen && toks[0] == "workspace" {
             header_seen = true;
-            let args: Vec<&String> = toks[1..]
+            let args: InlineVec<&str, 16> = toks[1..]
                 .iter()
-                .filter(|t| t.as_str() != "extends")
+                .filter(|t| **t != "extends")
+                .copied()
                 .collect();
             if let Some(n) = args.first() {
-                ws.name = Some((*n).clone());
+                ws.name = Some(*n);
             }
             if let Some(d) = args.get(1) {
-                ws.description = Some((*d).clone());
+                ws.description = Some(*d);
             }
             pending = Some(Ctx::Workspace);
             continue;
         }
         match &ctx {
             Ctx::Workspace => {
-                pending = Some(match toks[0].as_str() {
+                pending = Some(match toks[0] {
                     "model" => Ctx::Model,
                     "views" => Ctx::Views,
                     _ => Ctx::Skip,
@@ -796,16 +681,16 @@ fn element_kind(kw: &str) -> Option<(ElementKind, bool)> {
 /// Parses one line inside `model { … }` or an element body: an element
 /// declaration (optionally `id = `), a relationship, `group`,
 /// `deploymentEnvironment`, or an in-block `description`/`technology`/`tags`.
-fn parse_model_line(
-    toks: &[String],
-    ws: &mut Workspace,
+fn parse_model_line<'a>(
+    toks: &[&'a str],
+    ws: &mut Model<'a>,
     parent: Option<usize>,
     next_id: &mut usize,
     pending: &mut Option<Ctx>,
 ) {
     // `id = <keyword> …`
-    let (id, rest): (Option<String>, &[String]) = if toks.len() >= 3 && toks[1] == "=" {
-        (Some(toks[0].clone()), &toks[2..])
+    let (id, rest): (Option<&'a str>, &[&'a str]) = if toks.len() >= 3 && toks[1] == "=" {
+        (Some(toks[0]), &toks[2..])
     } else {
         (None, toks)
     };
@@ -820,26 +705,26 @@ fn parse_model_line(
         let (src_tok, dst_at) = if rest[0] == "->" {
             (None, 1usize)
         } else {
-            (Some(rest[0].clone()), 2usize)
+            (Some(rest[0]), 2usize)
         };
         let src = match src_tok {
-            Some(s) if s != "this" => ws.resolve(&s),
+            Some(s) if s != "this" => ws.resolve(s),
             _ => parent,
         };
         let Some(dst_id) = rest.get(dst_at) else {
             return;
         };
         // `this` (either endpoint) is the enclosing element.
-        let dst = if dst_id == "this" {
+        let dst = if *dst_id == "this" {
             parent
         } else {
             ws.resolve(dst_id)
         };
         let Some(src) = src else { return };
         let Some(dst) = dst else { return };
-        let description = rest.get(dst_at + 1).filter(|s| s.as_str() != "{").cloned();
-        let technology = rest.get(dst_at + 2).filter(|s| s.as_str() != "{").cloned();
-        ws.relationships.push(Relationship {
+        let description = rest.get(dst_at + 1).filter(|s| **s != "{").copied();
+        let technology = rest.get(dst_at + 2).filter(|s| **s != "{").copied();
+        ws.relationships.push(Edge {
             source: src,
             destination: dst,
             description,
@@ -853,13 +738,13 @@ fn parse_model_line(
 
     // In-block property of the current element.
     if let Some(p) = parent {
-        match rest[0].as_str() {
+        match rest[0] {
             "description" if rest.len() >= 2 => {
-                ws.elements[p].description = Some(rest[1].clone());
+                ws.elements[p].description = Some(rest[1]);
                 return;
             }
             "technology" if rest.len() >= 2 => {
-                ws.elements[p].technology = Some(rest[1].clone());
+                ws.elements[p].technology = Some(rest[1]);
                 return;
             }
             "tags" if rest.len() >= 2 => {
@@ -867,7 +752,7 @@ fn parse_model_line(
                     for t in t.split(',') {
                         let t = t.trim();
                         if !t.is_empty() {
-                            ws.elements[p].tags.push(t.to_string());
+                            ws.elements[p].tags.push(t);
                         }
                     }
                 }
@@ -888,19 +773,25 @@ fn parse_model_line(
         } else {
             ElementKind::DeploymentNode
         };
-        let name = rest.get(1).cloned().unwrap_or_else(|| rest[0].clone());
+        let name = rest.get(1).copied().unwrap_or(rest[0]);
         let idx = push_element(ws, id, kind, name, parent, next_id);
         *pending = Some(Ctx::Element(idx));
         return;
     }
 
     // `<keyword> <name> [description] [technology] [tags]`.
-    if let Some((kind, has_tech)) = element_kind(&rest[0]) {
-        let name = rest.get(1).cloned().unwrap_or_else(|| rest[0].clone());
-        let args: Vec<&String> = rest[2..].iter().filter(|t| t.as_str() != "{").collect();
-        let description = args.first().map(|s| (*s).clone());
+    if let Some((kind, has_tech)) = element_kind(rest[0]) {
+        let name = rest.get(1).copied().unwrap_or(rest[0]);
+        let args: InlineVec<&str, 16> = rest
+            .get(2..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|t| **t != "{")
+            .copied()
+            .collect();
+        let description = args.first().copied();
         let (technology, tags_at) = if has_tech {
-            (args.get(1).map(|s| (*s).clone()), 2)
+            (args.get(1).copied(), 2)
         } else {
             (None, 1)
         };
@@ -916,42 +807,41 @@ fn parse_model_line(
 }
 
 /// Comma-splits a `tags` argument into trimmed, non-empty tags.
-fn split_tags(s: &str) -> Vec<String> {
+fn split_tags(s: &str) -> InlineVec<&str, 4> {
     s.split(',')
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .map(str::to_string)
         .collect()
 }
 
 /// Appends an [`Element`], registering its id (explicit or generated `e<N>`).
-fn push_element(
-    ws: &mut Workspace,
-    id: Option<String>,
+fn push_element<'a>(
+    ws: &mut Model<'a>,
+    id: Option<&'a str>,
     kind: ElementKind,
-    name: String,
+    name: &'a str,
     parent: Option<usize>,
     next_id: &mut usize,
 ) -> usize {
-    let id = id.unwrap_or_else(|| {
+    let id = id.map(InlineText::from).unwrap_or_else(|| {
         *next_id += 1;
-        format!("e{next_id}")
+        InlineText::new(format_args!("e{next_id}"))
     });
-    ws.elements.push(Element {
+    ws.elements.push(Item {
         id,
         kind,
         name,
         description: None,
         technology: None,
-        tags: Vec::new(),
+        tags: InlineVec::default(),
         parent,
     });
     ws.elements.len() - 1
 }
 
 /// Parses a view-declaration line inside `views { … }`.
-fn parse_view_header(toks: &[String], ws: &mut Workspace, pending: &mut Option<Ctx>) {
-    let kw = toks[0].as_str();
+fn parse_view_header<'a>(toks: &[&'a str], ws: &mut Model<'a>, pending: &mut Option<Ctx>) {
+    let kw = toks[0];
     let (kind, takes_scope, takes_env) = match kw {
         "systemLandscape" => (ViewKind::SystemLandscape, false, false),
         "systemContext" => (ViewKind::SystemContext, true, false),
@@ -968,35 +858,36 @@ fn parse_view_header(toks: &[String], ws: &mut Workspace, pending: &mut Option<C
             return;
         }
     };
-    let args: Vec<&String> = toks[1..].iter().filter(|t| t.as_str() != "{").collect();
+    let args: InlineVec<&str, 16> = toks[1..].iter().filter(|t| **t != "{").copied().collect();
     let mut a = 0;
     let mut scope = None;
     let mut environment = None;
     if takes_scope {
         if let Some(s) = args.get(a) {
-            if s.as_str() != "*" {
+            if *s != "*" {
                 scope = ws.resolve(s);
             }
             a += 1;
         }
     }
     if takes_env {
-        environment = args.get(a).map(|s| (*s).clone());
+        environment = args.get(a).copied();
         a += 1;
     }
     let key = args
         .get(a)
-        .map(|s| (*s).clone())
-        .unwrap_or_else(|| format!("{kw}-{}", ws.views.len() + 1));
-    let description = args.get(a + 1).map(|s| (*s).clone());
-    ws.views.push(View {
+        .copied()
+        .map(InlineText::from)
+        .unwrap_or_else(|| InlineText::new(format_args!("{kw}-{}", ws.views.len() + 1)));
+    let description = args.get(a + 1).copied();
+    ws.views.push(Panel {
         kind,
         scope,
         key,
         title: None,
         description,
-        include: Vec::new(),
-        exclude: Vec::new(),
+        include: InlineVec::default(),
+        exclude: InlineVec::default(),
         autolayout: Autolayout::default(),
         environment,
         is_default: false,
@@ -1008,21 +899,21 @@ fn parse_view_header(toks: &[String], ws: &mut Workspace, pending: &mut Option<C
 }
 
 /// Parses one line inside a view body.
-fn parse_view_body(toks: &[String], ws: &mut Workspace, vi: usize, pending: &mut Option<Ctx>) {
+fn parse_view_body<'a>(toks: &[&'a str], ws: &mut Model<'a>, vi: usize, pending: &mut Option<Ctx>) {
     let v = &mut ws.views[vi];
-    match toks[0].as_str() {
-        "include" => v.include.extend(toks[1..].iter().cloned()),
-        "exclude" => v.exclude.extend(toks[1..].iter().cloned()),
+    match toks[0] {
+        "include" => v.include.extend(toks[1..].iter().copied()),
+        "exclude" => v.exclude.extend(toks[1..].iter().copied()),
         "autolayout" | "autoLayout" => {
-            v.autolayout = match toks.get(1).map(String::as_str) {
+            v.autolayout = match toks.get(1).copied() {
                 Some("bt") => Autolayout::BottomTop,
                 Some("lr") => Autolayout::LeftRight,
                 Some("rl") => Autolayout::RightLeft,
                 _ => Autolayout::TopBottom,
             };
         }
-        "title" if toks.len() >= 2 => v.title = Some(toks[1].clone()),
-        "description" if toks.len() >= 2 => v.description = Some(toks[1].clone()),
+        "title" if toks.len() >= 2 => v.title = Some(toks[1]),
+        "description" if toks.len() >= 2 => v.description = Some(toks[1]),
         "default" => v.is_default = true,
         // `animation { … }`, `properties { … }`, … inside a view — skipped.
         _ => *pending = Some(Ctx::Skip),
@@ -1036,9 +927,9 @@ fn parse_view_body(toks: &[String], ws: &mut Workspace, vi: usize, pending: &mut
 /// Resolves which element indices a view shows, honouring its scope kind and
 /// any explicit `exclude` (an explicit `include <id>` only adds ids; `include
 /// *` and the default are the kind's natural scope).
-fn scoped_elements(ws: &Workspace, v: &View) -> Vec<usize> {
-    let mut set: Vec<usize> = Vec::new();
-    let add = |set: &mut Vec<usize>, i: usize| {
+fn scoped_elements(ws: &Model<'_>, v: &Panel<'_>) -> InlineVec<usize, 64> {
+    let mut set: InlineVec<usize, 64> = InlineVec::default();
+    let add = |set: &mut InlineVec<usize, 64>, i: usize| {
         if !set.contains(&i) {
             set.push(i);
         }
@@ -1078,7 +969,7 @@ fn scoped_elements(ws: &Workspace, v: &View) -> Vec<usize> {
                 for c in ws.children(s) {
                     add(&mut set, c);
                 }
-                let inside: Vec<usize> = set.clone();
+                let inside: InlineVec<usize, 64> = set.clone();
                 for (i, e) in ws.elements.iter().enumerate() {
                     if e.parent.is_none() && i != s && inside.iter().any(|&x| related(i, x)) {
                         add(&mut set, i);
@@ -1092,7 +983,7 @@ fn scoped_elements(ws: &Workspace, v: &View) -> Vec<usize> {
                 for k in ws.children(c) {
                     add(&mut set, k);
                 }
-                let inside: Vec<usize> = set.clone();
+                let inside: InlineVec<usize, 64> = set.clone();
                 for (i, e) in ws.elements.iter().enumerate() {
                     if i != c && e.parent != Some(c) && inside.iter().any(|&x| related(i, x)) {
                         add(&mut set, i);
@@ -1115,7 +1006,7 @@ fn scoped_elements(ws: &Workspace, v: &View) -> Vec<usize> {
     }
     // Explicit `include <id>` (ignoring `*`) adds elements.
     for inc in &v.include {
-        if inc != "*" {
+        if *inc != "*" {
             if let Some(i) = ws.resolve(inc) {
                 add(&mut set, i);
             }
@@ -1132,11 +1023,11 @@ fn scoped_elements(ws: &Workspace, v: &View) -> Vec<usize> {
 
 /// The boundary element (the subject system/container drawn as an enclosing
 /// box) for a Container/Component view, if its children are in scope.
-fn boundary_of(ws: &Workspace, v: &View, scope: &[usize]) -> Option<usize> {
+fn boundary_of(ws: &Model<'_>, v: &Panel<'_>, scope: &[usize]) -> Option<usize> {
     match v.kind {
         ViewKind::Container | ViewKind::Component => {
             let s = v.scope?;
-            if ws.children(s).iter().any(|c| scope.contains(c)) {
+            if ws.children(s).any(|c| scope.contains(&c)) {
                 Some(s)
             } else {
                 None
@@ -1154,47 +1045,48 @@ struct Card {
     h: i32,
 }
 
-/// Card inner text width (clamped) and the wrapped description lines.
-fn card_lines(e: &Element) -> (Vec<String>, i32) {
-    let mut lines = vec![e.kind.stereotype().to_string(), e.name.clone()];
-    if let Some(t) = &e.technology {
-        lines.push(format!("[{t}]"));
-    }
-    if let Some(d) = &e.description {
-        lines.push(d.clone());
-    }
-    let w = lines
-        .iter()
-        .map(|l| l.chars().count() as i32)
-        .max()
-        .unwrap_or(4)
-        .clamp(8, 26);
-    (lines, w + 2)
+fn card_size(e: &Item<'_>) -> (i32, i32) {
+    let tech = e.technology.map_or(0, |s| s.chars().count() + 2);
+    let desc = e.description.map_or(0, |s| s.chars().count());
+    let longest = e
+        .kind
+        .stereotype()
+        .chars()
+        .count()
+        .max(e.name.chars().count())
+        .max(tech)
+        .max(desc);
+    (
+        longest.clamp(8, 26) as i32 + 2,
+        4 + i32::from(e.technology.is_some()) + i32::from(e.description.is_some()),
+    )
 }
 
-/// Longest-path rank of each scoped element along the relationship DAG
-/// (cycle-safe, like the flowchart ranker): a node with no in-scope incoming
-/// edge seeds rank 0; relaxation is bounded by the node count.
-fn rank(ws: &Workspace, scope: &[usize]) -> BTreeMap<usize, usize> {
-    let pos: BTreeMap<usize, usize> = scope.iter().enumerate().map(|(i, &e)| (e, i)).collect();
-    let mut rank: BTreeMap<usize, usize> = scope.iter().map(|&e| (e, 0usize)).collect();
-    let edges: Vec<(usize, usize)> = ws
-        .relationships
-        .iter()
-        .filter(|r| pos.contains_key(&r.source) && pos.contains_key(&r.destination))
-        .map(|r| (r.source, r.destination))
-        .collect();
-    let any_root = scope.iter().any(|&e| !edges.iter().any(|&(_, d)| d == e));
+/// Rank only visible endpoints. Element indices are already dense, so
+/// each relaxation can index a slice directly. Preserve declaration
+/// order on cycles and the original anchor rule for rootless graphs.
+fn rank(ws: &Model<'_>, scope: &[usize]) -> InlineVec<usize, 64> {
+    let mut ranks: InlineVec<usize, 64> =
+        std::iter::repeat_n(usize::MAX, ws.elements.len()).collect();
+    for &e in scope {
+        ranks[e] = 0;
+    }
+    let mut edges = InlineVec::<(usize, usize), 64>::default();
+    for r in &ws.relationships {
+        if ranks.get(r.source) == Some(&0) && ranks.get(r.destination) == Some(&0) {
+            edges.push((r.source, r.destination));
+        }
+    }
+    let any_root = scope.iter().any(|e| !edges.iter().any(|pair| pair.1 == *e));
     for _ in 0..scope.len() {
         let mut changed = false;
         for &(s, d) in &edges {
             if s == d {
                 continue;
             }
-            let cand = rank[&s] + 1;
-            let dr = rank.get_mut(&d).unwrap();
-            if cand > *dr && (any_root || pos[&d] != 0) {
-                *dr = cand;
+            let next = ranks[s] + 1;
+            if next > ranks[d] && (any_root || scope[0] != d) {
+                ranks[d] = next;
                 changed = true;
             }
         }
@@ -1202,12 +1094,12 @@ fn rank(ws: &Workspace, scope: &[usize]) -> BTreeMap<usize, usize> {
             break;
         }
     }
-    rank
+    ranks
 }
 
 /// Lays the workspace's selected view out onto a [`Surface`].
 fn lay_out(
-    ws: &Workspace,
+    ws: &Model<'_>,
     view: Option<usize>,
     theme: &StructurizrTheme,
     present: impl FnOnce(&Surface),
@@ -1215,14 +1107,14 @@ fn lay_out(
     if ws.views.is_empty() {
         // No explicit view: synthesize a System Landscape so a model-only
         // workspace still renders.
-        let synth = View {
+        let synth = Panel {
             kind: ViewKind::SystemLandscape,
             scope: None,
             key: "landscape".into(),
             title: None,
             description: None,
-            include: vec!["*".into()],
-            exclude: Vec::new(),
+            include: std::iter::once("*").collect(),
+            exclude: InlineVec::default(),
             autolayout: Autolayout::default(),
             environment: None,
             is_default: true,
@@ -1238,8 +1130,8 @@ fn lay_out(
 /// Renders one view: header band, ranked C4 cards, optional boundary box, and
 /// labelled relationship arrows.
 fn lay_out_view(
-    ws: &Workspace,
-    v: &View,
+    ws: &Model<'_>,
+    v: &Panel<'_>,
     idx: usize,
     total: usize,
     theme: &StructurizrTheme,
@@ -1256,29 +1148,23 @@ fn lay_out_view(
     let boundary = boundary_of(ws, v, &scope);
     // Lay out everything except the boundary element itself (it becomes the
     // enclosing box); rank the rest.
-    let laid: Vec<usize> = scope
+    let laid: InlineVec<usize, 64> = scope
         .iter()
         .copied()
         .filter(|&e| Some(e) != boundary)
         .collect();
     let ranks = rank(ws, &laid);
-    let max_rank = ranks.values().copied().max().unwrap_or(0);
-
-    // Group element indices by rank, in scope order (stable).
-    let mut by_rank: Vec<Vec<usize>> = vec![Vec::new(); max_rank + 1];
-    for &e in &laid {
-        by_rank[ranks[&e]].push(e);
-    }
-
-    // Card sizes.
-    let mut cards: BTreeMap<usize, Card> = BTreeMap::new();
-    let mut card_w: BTreeMap<usize, i32> = BTreeMap::new();
-    let mut card_h: BTreeMap<usize, i32> = BTreeMap::new();
-    for &e in &laid {
-        let (lines, w) = card_lines(&ws.elements[e]);
-        card_w.insert(e, w);
-        card_h.insert(e, lines.len() as i32 + 2);
-    }
+    // Sorting (rank, position) gives the same stable within-rank
+    // order without allocating a vector for every intermediate rank.
+    let mut rows: InlineVec<(usize, usize, usize), 64> = laid
+        .iter()
+        .enumerate()
+        .map(|(i, &e)| (ranks[e], i, e))
+        .collect();
+    rows.sort_unstable();
+    let mut cards: InlineVec<Option<Card>, 64> = std::iter::repeat_with(|| None)
+        .take(ws.elements.len())
+        .collect();
 
     let vertical = v.autolayout.is_vertical();
     let gap_major = 4; // between ranks (room for an arrow + label)
@@ -1291,21 +1177,18 @@ fn lay_out_view(
     let mut max_x = 0;
     let mut max_y = 0;
     let mut cursor_major = header_h + 1 + pad;
-    for row in &by_rank {
-        if row.is_empty() {
-            continue;
-        }
+    for row in rows.chunk_by(|a, b| a.0 == b.0) {
         // Extent of this rank on the minor axis.
         let mut cursor_minor = pad + 1;
         let mut rank_extent_major = 0;
-        for &e in row {
-            let (cw, ch) = (card_w[&e], card_h[&e]);
+        for &(_, _, e) in row {
+            let (cw, ch) = card_size(&ws.elements[e]);
             let (x, y, w, h) = if vertical {
                 (cursor_minor, cursor_major, cw, ch)
             } else {
                 (cursor_major, cursor_minor, cw, ch)
             };
-            cards.insert(e, Card { x, y, w, h });
+            cards[e] = Some(Card { x, y, w, h });
             if vertical {
                 cursor_minor += cw + gap_minor;
                 rank_extent_major = rank_extent_major.max(ch);
@@ -1337,7 +1220,7 @@ fn lay_out_view(
             &mut s,
             &hdr_left,
             hdr_pager.as_deref(),
-            v.description.as_deref(),
+            v.description,
             total_w,
             theme,
         );
@@ -1350,20 +1233,26 @@ fn lay_out_view(
             let bh = total_h - by0;
             s.rect(bx0, by0, bw, bh, BoxStyle::Dashed, theme.boundary);
             let be = &ws.elements[b];
-            let label = format!(" {} [{}] ", be.name, c4_label(be.kind));
+            let label = rstui_core::format_inline!(" {} [{}] ", be.name, c4_label(be.kind));
             s.text_clipped(bx0 + 2, by0, &label, bw - 4, theme.boundary);
         }
 
         // Relationship arrows (drawn before cards so card borders win overlaps).
         for r in &ws.relationships {
-            let (Some(a), Some(c)) = (cards.get(&r.source), cards.get(&r.destination)) else {
+            let (Some(a), Some(c)) = (
+                cards.get(r.source).and_then(Option::as_ref),
+                cards.get(r.destination).and_then(Option::as_ref),
+            ) else {
                 continue;
             };
             draw_relationship(&mut s, a, c, r, vertical, theme);
         }
 
         // Cards.
-        for (&e, card) in &cards {
+        for (e, slot) in cards.iter().enumerate() {
+            let Some(card) = slot else {
+                continue;
+            };
             draw_card(&mut s, card, &ws.elements[e], boundary, theme);
         }
 
@@ -1398,11 +1287,16 @@ fn view_kind_label(kind: ViewKind) -> &'static str {
 
 /// The header's left line (`Workspace — Kind: title`) and the optional
 /// `‹ k/n ›` pager — also used to size the surface so neither is truncated.
-fn header_parts(ws: &Workspace, v: &View, idx: usize, total: usize) -> (String, Option<String>) {
-    let name = ws.name.as_deref().unwrap_or("Workspace");
-    let titled = v.title.as_deref().unwrap_or(&v.key);
-    let left = format!("{name} — {}: {titled}", view_kind_label(v.kind));
-    let pager = (total > 1).then(|| format!("‹ {}/{} ›", idx + 1, total));
+fn header_parts(
+    ws: &Model<'_>,
+    v: &Panel<'_>,
+    idx: usize,
+    total: usize,
+) -> (InlineText, Option<InlineText>) {
+    let name = ws.name.unwrap_or("Workspace");
+    let titled = v.title.unwrap_or(&v.key);
+    let left = rstui_core::format_inline!("{name} — {}: {titled}", view_kind_label(v.kind));
+    let pager = (total > 1).then(|| rstui_core::format_inline!("‹ {}/{} ›", idx + 1, total));
     (left, pager)
 }
 
@@ -1434,14 +1328,20 @@ fn draw_header(
 fn draw_card(
     s: &mut Surface,
     c: &Card,
-    e: &Element,
+    e: &Item<'_>,
     boundary: Option<usize>,
     theme: &StructurizrTheme,
 ) {
     let external = e.is_external()
         || (boundary.is_some() && e.parent != boundary && !e.kind.is_container_like());
     let border = theme.element_style(e.kind, external);
-    let (lines, _) = card_lines(e);
+    let technology = e.technology.map(|t| rstui_core::format_inline!("[{t}]"));
+    let lines = [
+        Some(e.kind.stereotype()),
+        Some(e.name),
+        technology.as_deref(),
+        e.description,
+    ];
     // Fill the interior so a bg covers the card.
     for yy in (c.y + 1)..(c.y + c.h - 1) {
         for xx in (c.x + 1)..(c.x + c.w - 1) {
@@ -1455,7 +1355,7 @@ fn draw_card(
         s.set(c.x + c.w - 1, c.y, '╮', border);
     }
     let iw = c.w - 2;
-    for (i, ln) in lines.iter().enumerate() {
+    for (i, ln) in lines.into_iter().flatten().enumerate() {
         let yy = c.y + 1 + i as i32;
         if yy >= c.y + c.h - 1 {
             break;
@@ -1478,15 +1378,15 @@ fn draw_relationship(
     s: &mut Surface,
     a: &Card,
     b: &Card,
-    r: &Relationship,
+    r: &Edge<'_>,
     vertical: bool,
     theme: &StructurizrTheme,
 ) {
     let st = theme.relationship;
     let label = match (&r.description, &r.technology) {
-        (Some(d), Some(t)) => Some(format!("{d} [{t}]")),
-        (Some(d), None) => Some(d.clone()),
-        (None, Some(t)) => Some(format!("[{t}]")),
+        (Some(d), Some(t)) => Some(rstui_core::format_inline!("{d} [{t}]")),
+        (Some(d), None) => Some(InlineText::from(*d)),
+        (None, Some(t)) => Some(rstui_core::format_inline!("[{t}]")),
         (None, None) => None,
     };
     if vertical {
@@ -1715,16 +1615,14 @@ mod tests {
     #[test]
     fn system_context_scope_is_subject_plus_neighbours() {
         let ws = Structurizr::parse(BIGBANK).unwrap();
+        let ws = Model::from(&ws);
         let v = ws
             .views
             .iter()
             .find(|v| v.kind == ViewKind::SystemContext)
             .unwrap();
         let scope = scoped_elements(&ws, v);
-        let names: Vec<&str> = scope
-            .iter()
-            .map(|&i| ws.elements[i].name.as_str())
-            .collect();
+        let names: Vec<&str> = scope.iter().map(|&i| ws.elements[i].name).collect();
         assert!(names.contains(&"Internet Banking"));
         assert!(names.contains(&"Customer"));
         // Containers are NOT in a context view.
@@ -1734,6 +1632,7 @@ mod tests {
     #[test]
     fn container_view_boundaries_the_subject_and_shows_children() {
         let ws = Structurizr::parse(BIGBANK).unwrap();
+        let ws = Model::from(&ws);
         let v = ws
             .views
             .iter()
@@ -1742,10 +1641,7 @@ mod tests {
         let scope = scoped_elements(&ws, v);
         let b = boundary_of(&ws, v, &scope);
         assert_eq!(b, ws.resolve("bank"));
-        let names: Vec<&str> = scope
-            .iter()
-            .map(|&i| ws.elements[i].name.as_str())
-            .collect();
+        let names: Vec<&str> = scope.iter().map(|&i| ws.elements[i].name).collect();
         assert!(
             names.contains(&"Web App") && names.contains(&"API") && names.contains(&"Database")
         );
@@ -1847,6 +1743,68 @@ mod tests {
     /// parse) renders **byte-identical** to `new(src)` (which parses every
     /// frame), across sizes and the view pager. The cell-for-cell
     /// equivalence the `Mermaid::from_graph` test pins.
+    #[test]
+    fn spilled_tokens_nested_tags_and_multiple_ranks_match_owned_rows() {
+        let mut src = String::from("workspace \"Many\" {\nmodel {\n");
+        for i in 0..46 {
+            src.push_str(&format!(
+                "node{i} = softwareSystem \"System {i}\" \"{}\" \"A,B,C,D,E,External\"\n",
+                "note ".repeat(47)
+            ));
+            if i > 0 {
+                src.push_str(&format!(
+                    "node{} -> node{i} \"Request {i}\" \"HTTP\"\n",
+                    i - 1
+                ));
+                src.push_str(&format!("node{i} -> node0 \"Reply {i}\"\n"));
+            }
+        }
+        src.push_str("}\nviews {\n");
+        for i in 0..10 {
+            src.push_str(&format!(
+                "systemLandscape \"{i}\" {{include *\nexclude node{}\n}}\n",
+                i + 1
+            ));
+        }
+        src.push_str("}\n}");
+        let ws = Structurizr::parse(&src).unwrap();
+        assert_eq!(ws.elements.len(), 46);
+        assert_eq!(ws.elements[45].tags.len(), 6);
+        assert_eq!(ws.relationships.len(), 90);
+        assert_eq!(ws.views.len(), 10);
+        for index in [0, 4, 9] {
+            let area = Rect::new(2, 1, 130, 97);
+            let mut a = Buffer::empty(area);
+            let mut b = Buffer::empty(area);
+            Structurizr::new(src.as_str())
+                .view(index)
+                .render(area, &mut a);
+            Structurizr::from_workspace(&ws)
+                .view(index)
+                .render(area, &mut b);
+            assert_eq!(a.cells(), b.cells());
+        }
+    }
+
+    #[test]
+    fn incomplete_declarations_and_escaped_delimiters_preserve_context() {
+        let src = r#"workspace "w" {
+            model {
+                person
+                n = softwareSystem "A \"quoted\" # name" "/*keep*/"
+                n -> n "loop"
+            }
+            views { systemLandscape { include * } }
+        }"#;
+        let ws = Structurizr::parse(src).unwrap();
+        assert_eq!(ws.elements[0].name, "person");
+        assert_eq!(ws.elements[0].id, "e1");
+        assert_eq!(ws.elements[1].name, "A \"quoted\" # name");
+        assert_eq!(ws.elements[1].description.as_deref(), Some("/*keep*/"));
+        assert_eq!(ws.views[0].key, "systemLandscape-1");
+        assert_eq!(ws.relationships.len(), 1);
+    }
+
     #[test]
     fn from_workspace_is_byte_identical_to_new() {
         let ws = Structurizr::parse(BIGBANK).expect("BIGBANK parses");

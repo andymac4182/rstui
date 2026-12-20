@@ -87,6 +87,43 @@ fn direct_messages() {
 #[test]
 fn fresh_draw_and_scroll() {
     direct_messages();
+    const DSL: &str = r#"workspace "Big Bank plc" "Internet banking." {
+  model {
+    customer = person "Personal Customer" "A customer of the bank."
+    banking = softwareSystem "Internet Banking System" "Lets customers view accounts." {
+      web = container "Web Application" "Delivers the static content and SPA." "Java/Spring"
+      spa = container "Single-Page App" "The banking UI." "JavaScript/React"
+      api = container "API Application" "Banking logic over a JSON API." "Java/Spring"
+      db = container "Database" "Stores accounts, transactions." "Oracle"
+    }
+    mainframe = softwareSystem "Mainframe Banking" "The core banking system." "Existing System,External"
+    email = softwareSystem "E-mail System" "Microsoft Exchange." "External"
+
+    customer -> banking "Views accounts and makes payments using"
+    customer -> web "Visits bigbank.com using" "HTTPS"
+    web -> spa "Delivers"
+    spa -> api "Makes API calls to" "JSON/HTTPS"
+    api -> db "Reads from and writes to" "JDBC"
+    api -> mainframe "Makes API calls to" "XML/HTTPS"
+    api -> email "Sends e-mail using"
+    email -> customer "Sends e-mails to"
+  }
+  views {
+    systemContext banking "Context" "The system context for Internet Banking." {
+      include *
+      autolayout tb
+    }
+    container banking "Containers" "The containers of the Internet Banking System." {
+      include *
+      autolayout tb
+    }
+  }
+}"#;
+    let updated = DSL.replace("Web Application", "Client");
+    frames("C4 direct", |f, i| {
+        let src = if i % 2 == 0 { DSL } else { &updated };
+        f.render_widget(Structurizr::new(src).view(i / 2 % 2), f.area());
+    });
     // Count parsing and layout too. Change a node and an edge on every
     // draw so a cached raster cannot satisfy the next projection.
     const CANVAS: &str = r##"{"nodes":[
