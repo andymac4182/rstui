@@ -312,14 +312,25 @@ impl DevTools<'_> {
         );
         card(cells[3], buf, "input→frame p99", &display(paint.p99), &[]);
         let skipped = s.len().saturating_sub(totals.produced);
-        let msg = rstui_core::InlineText::<320>::new(format_args!(
-            "{} events, {} input frames, up to {} events per batch. Worst input→frame {}. \
-             RT-01 skipped {skipped} repaints. Only painted input batches count toward latency.",
+        use std::fmt::Write;
+        let mut msg = rstui_core::InlineText::<320>::from("");
+        if totals.handler_frames > 0 {
+            let handlers = s.phase(Phase::InputHandler);
+            let _ = write!(
+                msg,
+                "Input→handler p50 {} / p99 {}. ",
+                dur(handlers.median),
+                dur(handlers.p99)
+            );
+        }
+        let _ = write!(
+            msg,
+            "{} events, {} input frames, up to {} events per batch. Worst input→frame {}. RT-01 skipped {skipped} repaints.",
             totals.input,
             totals.input_frames,
             s.max_input(),
             display(paint.max)
-        ));
+        );
         note(&msg, hist, buf);
     }
 
@@ -474,10 +485,39 @@ mod tests {
         assert!(events.contains("RT-01"));
         assert!(events.contains("input→update p50"));
         assert!(events.contains("input→frame p99"));
+        assert!(!events.contains("Input→handler"));
         assert!(events.contains("40.00 µs"));
         assert!(events.contains("82.00 µs"));
         let inspect = render_tab(&meter, 3);
         assert!(inspect.contains("frames recorded"));
+    }
+
+    #[test]
+    fn events_show_handler_and_ready_times_separately() {
+        let meter = PerfMeter::with_capacity(4);
+        let mut dt = DevToolsAdapter::new(&meter);
+        for (i, micros) in [11, 24, 36].into_iter().enumerate() {
+            dt.on_input_batch(
+                std::time::Instant::now(),
+                Duration::from_micros(micros),
+                &FrameMetrics {
+                    frame: i as u64,
+                    logic: Duration::from_micros(40),
+                    view: Duration::from_micros(30),
+                    flush: Duration::from_micros(12),
+                    total: Duration::from_micros(82),
+                    produced: true,
+                    events_coalesced: 2,
+                    input_latency: Duration::from_micros(82),
+                },
+            );
+        }
+        let events = render_tab(&meter, 2);
+        assert!(
+            events.contains("Input→handler p50 24.00 µs / p99 36.00 µs"),
+            "{events}"
+        );
+        assert!(events.contains("40.00 µs"));
     }
 
     #[test]

@@ -299,18 +299,29 @@ perf.with_session(|s| {
 
 Use `PerfSession::phase(Phase::Total)` for exact duration statistics.
 The median uses the lower middle sample, p95 and p99 use nearest rank.
-For interactive latency the **Events** tab reports the time from the
-first decoded input until the new state is ready (`Phase::InputUpdate`)
-and through the backend flush (`Phase::InputLatency`). Both use one
-sample per input batch that produced a frame. Ignored mouse motion,
-standalone ticks and worker replies cannot lower these percentiles.
-The traces leave gaps for those iterations. The Frames inspector shows
-both times for the selected input batch, including sub-microsecond values.
+The **Events** tab measures from the first decoded input. Each painted
+input batch contributes one sample to each available distribution.
+
+| Phase | Where the timer stops |
+|---|---|
+| `Phase::InputHandler` | The last handler and its immediate commands have finished. |
+| `Phase::InputUpdate` | The final poll and any due tick have completed. State is ready to paint. |
+| `Phase::InputLatency` | The backend has flushed the frame. |
+
+Ignored motion, standalone ticks and worker replies cannot lower these
+percentiles. The traces leave gaps for those iterations. The Frames
+inspector shows the selected batch's times. Use `s.input_handler(index)`
+for its handler time. This is `None` when the batch skipped painting,
+had no input or came from a recording without a separate handler clock.
+`s.totals().handler_frames` counts the available handler samples.
 
 ```rust,ignore
 use rstui_devtools::Phase;
 
 meter.with_session(|s| {
+    if s.totals().handler_frames > 0 {
+        println!("input p99 through handlers {:?}", s.phase(Phase::InputHandler).p99);
+    }
     if s.totals().input_frames > 0 {
         let update = s.phase(Phase::InputUpdate);
         let frame = s.phase(Phase::InputLatency);
@@ -319,7 +330,10 @@ meter.with_session(|s| {
 });
 ```
 
-For a slow update, inspect batch size, command work and the reducer.
+For a slow handler, inspect batch size, command work and the reducer.
+A gap between handler completion and paint readiness for the same frame
+points to polling or a due tick. Inspect a matching pair of timestamps because the two p99 values
+can come from different batches.
 When only the flush percentile is high, check the View and Flush costs
 on those frames. The [pointer replay](benchmarking.md#pointer-latency-inside-the-runtime)
 times presses, moves, crossings and drops separately. A
@@ -405,7 +419,7 @@ Four panes, mirroring a browser's (`rstui_devtools::overlay::TABS`):
 |---|---|---|
 | **Performance** | Where does the frame go? Per-phase p50/p99 (`logic`≈Scripting, `view`≈Rendering, `flush`≈Painting), FPS, a frame-time history strip. | Performance |
 | **Memory** | Is the app leaking per frame? Live/peak heap, window alloc bytes, allocs-vs-frees, and a **LEAK SUSPECT** verdict when net-live keeps growing with allocs > frees. | Memory |
-| **Events** | Compare input→update and input→frame p50 and p99. See the slowest response, input and frame counts, largest batch and skipped repaints. | Input latency |
+| **Events** | Compare p50 and p99 through handlers, paint readiness and flush. See the slowest response, input and frame counts, largest batch and skipped repaints. | Input latency |
 | **Inspect** | A one-glance session summary: frames recorded vs all-time, repainted/skipped, fps, every phase's p50/p99. | (summary) |
 
 ## Relationship to `cargo xtask perf`

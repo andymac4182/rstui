@@ -69,7 +69,11 @@ fn rolling_history_draws_every_tab_without_heap_traffic() {
         let mut sequence = 0;
         let mut record = || {
             let metrics = sample(sequence);
-            adapter.on_batch(FrameCause::Input(metrics.events_coalesced), &metrics);
+            if metrics.events_coalesced == 0 {
+                adapter.on_batch(FrameCause::Tick, &metrics);
+            } else {
+                adapter.on_input_batch(Instant::now(), metrics.logic / 2, &metrics);
+            }
             sequence += 1;
         };
         let start = snapshot();
@@ -125,6 +129,15 @@ fn rolling_history_draws_every_tab_without_heap_traffic() {
         let start = snapshot();
         meter.with_session(|s| {
             assert_eq!(s.phase(Phase::Total), s.aggregate(|f| f.total));
+            let handlers = s.samples().filter(|f| f.input_to_frame().is_some()).count();
+            assert!(handlers > 0);
+            assert_eq!(s.totals().handler_frames, handlers);
+            for (index, frame) in s.samples().enumerate() {
+                assert_eq!(
+                    s.input_handler(index),
+                    frame.input_to_update().map(|t| t / 2)
+                );
+            }
             assert_eq!(s.len(), size);
             assert!(s.position(0).is_none());
         });

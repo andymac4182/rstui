@@ -64,6 +64,9 @@ impl InspectorPanel for PerfSession {
         fields.field("View", format_args!("{} µs", f.view.as_micros()));
         fields.field("Flush", format_args!("{} µs", f.flush.as_micros()));
         if let (Some(update), Some(frame)) = (f.input_to_update(), f.input_to_frame()) {
+            if let Some(handler) = self.input_handler(index) {
+                fields.field("Input→handler", crate::overlay::dur(handler).as_str());
+            }
             fields.field("Input→update", crate::overlay::dur(update).as_str());
             fields.field("Input→frame", crate::overlay::dur(frame).as_str());
         }

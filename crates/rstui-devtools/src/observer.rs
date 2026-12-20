@@ -85,7 +85,7 @@ impl PerfMeter {
     /// The runtime's `logic` phase maps to [`FrameSample::update`]; the
     /// idle `poll` wait is not a cost and is reported as zero `input`.
     pub fn record(&self, m: &FrameMetrics) {
-        self.record_from(m, None);
+        self.record_from(m, None, None);
     }
 
     /// Stop recording while keeping all samples available. Resuming resets
@@ -110,10 +110,10 @@ impl PerfMeter {
 
     /// Include the cause of a batch in the recorded history.
     pub fn record_batch(&self, m: &FrameMetrics, cause: FrameCause) {
-        self.record_from(m, Some(cause));
+        self.record_from(m, Some(cause), None);
     }
 
-    fn record_from(&self, m: &FrameMetrics, cause: Option<FrameCause>) {
+    fn record_from(&self, m: &FrameMetrics, cause: Option<FrameCause>, handler: Option<Duration>) {
         if self.paused.get() {
             return;
         }
@@ -134,6 +134,7 @@ impl PerfMeter {
                 alloc: delta,
             },
             cause,
+            handler,
         );
     }
 
@@ -169,6 +170,14 @@ impl FrameObserver for DevToolsAdapter<'_> {
     fn on_batch(&mut self, cause: FrameCause, metrics: &FrameMetrics) {
         self.meter.record_batch(metrics, cause);
     }
+
+    fn on_input_batch(&mut self, _: std::time::Instant, handled: Duration, metrics: &FrameMetrics) {
+        self.meter.record_from(
+            metrics,
+            Some(FrameCause::Input(metrics.events_coalesced)),
+            Some(handled),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +194,45 @@ mod tests {
             produced,
             events_coalesced: coalesced,
             input_latency: Duration::from_micros(total_us),
+        }
+    }
+
+    #[test]
+    fn handler_percentiles_survive_wrap_and_clone_without_poll_or_tick_time() {
+        use crate::Phase;
+        let start = std::time::Instant::now();
+        for cap in [8usize, 1024] {
+            let meter = PerfMeter::with_capacity(cap);
+            let mut dt = DevToolsAdapter::new(&meter);
+            for n in 1..=cap * 2 {
+                dt.on_input_batch(
+                    start,
+                    Duration::from_nanos(n as u64),
+                    &metrics(n as u64, 100, true, 32),
+                );
+            }
+            // A repaint without a separate timestamp and a skipped
+            // report must not manufacture zero-duration handler samples.
+            dt.on_batch(FrameCause::Input(1), &metrics(0, 100, true, 1));
+            dt.on_input_batch(start, Duration::ZERO, &metrics(0, 10, false, 1));
+            meter.with_session(|session| {
+                for s in [session, &session.clone()] {
+                    assert_eq!(s.totals().handler_frames, cap - 2);
+                    assert_eq!(
+                        s.input_handler(0),
+                        Some(Duration::from_nanos(cap as u64 + 3))
+                    );
+                    assert_eq!(s.input_handler(cap - 1), None);
+                    let handlers = s.phase(Phase::InputHandler);
+                    assert_eq!(handlers.min, Duration::from_nanos(cap as u64 + 3));
+                    assert_eq!(handlers.max, Duration::from_nanos(2 * cap as u64));
+                    let rank = (99 * (cap - 2)).div_ceil(100);
+                    assert_eq!(handlers.p99, Duration::from_nanos((cap + 2 + rank) as u64));
+                    assert_eq!(s.phase(Phase::InputUpdate).p99, Duration::from_micros(50));
+                }
+            });
+            meter.clear();
+            meter.with_session(|s| assert_eq!(s.totals().handler_frames, 0));
         }
     }
 

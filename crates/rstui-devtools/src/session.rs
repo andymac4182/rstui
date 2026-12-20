@@ -98,19 +98,23 @@ pub enum Phase {
     InputLatency,
     /// First input through state ready to paint for those same batches.
     InputUpdate,
+    /// Through the last input handler, before polling for another event.
+    /// Only available for painted batches with recorded handler timings.
+    InputHandler,
 }
 
 impl Phase {
-    const ALL: [Phase; 6] = [
+    const ALL: [Phase; 7] = [
         Self::Total,
         Self::Update,
         Self::View,
         Self::Flush,
         Self::InputLatency,
         Self::InputUpdate,
+        Self::InputHandler,
     ];
 
-    fn value(self, sample: &FrameSample) -> Option<Duration> {
+    fn value(self, sample: &FrameSample, handler: Option<Duration>) -> Option<Duration> {
         Some(match self {
             Self::Total => sample.total,
             Self::Update => sample.update,
@@ -118,6 +122,7 @@ impl Phase {
             Self::Flush => sample.flush,
             Self::InputLatency => sample.input_to_frame()?,
             Self::InputUpdate => sample.input_to_update()?,
+            Self::InputHandler => handler?,
         })
     }
 }
@@ -125,6 +130,7 @@ impl Phase {
 #[derive(Debug)]
 struct Entry {
     sample: FrameSample,
+    handler: Option<Duration>,
     cause: Option<FrameCause>,
 }
 
@@ -133,9 +139,10 @@ struct Entry {
 pub struct WindowTotals {
     /// Frames that reached the backend.
     pub produced: usize,
-    /// Number of input batches which produced a paint. Both input
-    /// percentiles use exactly these samples, counting a burst once.
+    /// Number of input batches which produced a paint, counting a burst once.
     pub input_frames: usize,
+    /// Painted input batches which included a separate handler measurement.
+    pub handler_frames: usize,
     /// Individual input events processed.
     pub input: u64,
     /// Worker and timer completions reported through the batch observer.
@@ -171,6 +178,7 @@ impl WindowTotals {
         adjust!(produced, usize::from(sample.produced));
         adjust!(input, u64::from(sample.events_coalesced));
         adjust!(input_frames, usize::from(sample.input_to_frame().is_some()));
+        adjust!(handler_frames, usize::from(entry.handler.is_some()));
         adjust!(allocs, u128::from(sample.alloc.allocs));
         adjust!(deallocs, u128::from(sample.alloc.deallocs));
         adjust!(bytes, u128::from(sample.alloc.bytes));
@@ -207,7 +215,7 @@ impl Clone for PerfSession {
         copy.count = self.count.wrapping_sub(self.len() as u64);
         for i in 0..self.len() {
             let e = self.entry(i).unwrap();
-            copy.push(e.sample, e.cause);
+            copy.push(e.sample, e.cause, e.handler);
         }
         copy
     }
@@ -254,15 +262,21 @@ impl PerfSession {
 
     /// Record one iteration with an automatically assigned frame number.
     pub fn record(&mut self, sample: FrameSample) {
-        self.push(sample, None);
+        self.push(sample, None, None);
     }
 
     /// Record an iteration including the event source supplied by the live loop.
     pub fn record_batch(&mut self, sample: FrameSample, cause: FrameCause) {
-        self.push(sample, Some(cause));
+        self.push(sample, Some(cause), None);
     }
 
-    pub(crate) fn push(&mut self, mut sample: FrameSample, cause: Option<FrameCause>) {
+    pub(crate) fn push(
+        &mut self,
+        mut sample: FrameSample,
+        cause: Option<FrameCause>,
+        handler: Option<Duration>,
+    ) {
+        let handler = handler.filter(|_| sample.input_to_frame().is_some());
         sample.frame = self.count;
         self.count = self.count.wrapping_add(1);
         let slot = if self.len() == self.cap {
@@ -281,7 +295,7 @@ impl PerfSession {
         };
         if let Some(indexes) = self.indexes.as_deref_mut() {
             for (index, phase) in indexes.iter_mut().zip(Phase::ALL) {
-                index.replace(slot, phase.value(&sample));
+                index.replace(slot, phase.value(&sample, handler));
             }
         }
         let n = sample.events_coalesced;
@@ -289,7 +303,11 @@ impl PerfSession {
             self.peak.pop_back();
         }
         self.peak.push_back((sample.frame, n));
-        let entry = Entry { sample, cause };
+        let entry = Entry {
+            sample,
+            cause,
+            handler,
+        };
         self.totals.adjust(&entry, true);
         if slot == self.len() {
             self.ring.push(entry);
@@ -332,6 +350,13 @@ impl PerfSession {
     #[must_use]
     pub fn cause(&self, index: usize) -> Option<FrameCause> {
         self.entry(index)?.cause
+    }
+
+    /// First input through the last handler, before the empty poll and
+    /// any tick. Only recorded by the runtime's input-batch observer.
+    #[must_use]
+    pub fn input_handler(&self, index: usize) -> Option<Duration> {
+        self.entry(index)?.handler
     }
 
     /// Retained frames, oldest first.
@@ -380,7 +405,11 @@ impl PerfSession {
         if let Some(indexes) = &self.indexes {
             return indexes[phase as usize].aggregate();
         }
-        inline(self.samples().filter_map(|s| phase.value(s)))
+        inline(
+            self.ring
+                .iter()
+                .filter_map(|e| phase.value(&e.sample, e.handler)),
+        )
     }
 
     /// Exact statistics for a custom selector. Use [`Self::phase`] for
@@ -687,7 +716,7 @@ mod rolling {
                 for phase in Phase::ALL {
                     let mut times: Vec<_> = oracle
                         .iter()
-                        .filter_map(|(sample, _)| phase.value(sample))
+                        .filter_map(|(sample, _)| phase.value(sample, None))
                         .collect();
                     assert_eq!(
                         s.phase(phase),

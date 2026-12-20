@@ -199,6 +199,10 @@ mod tests {
         assert!(b.finished_ns <= 42_000_000_000);
         meter.with_session(|session| {
             let frame = session.samples().next().unwrap();
+            let handler = session.input_handler(0).unwrap();
+            assert_eq!(b.updated_ns - b.received_ns, handler.as_nanos());
+            assert_eq!(session.phase(crate::Phase::InputHandler).median, handler);
+            assert_eq!(session.totals().handler_frames, 1);
             assert_eq!(b.ready_ns - b.received_ns, frame.update.as_nanos());
             assert_eq!(b.finished_ns - b.received_ns, frame.total.as_nanos());
         });

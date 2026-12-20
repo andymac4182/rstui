@@ -226,6 +226,12 @@ occurs after the measured draw. With `--bin-dir`, supply `board_input`
 for a staged board replay. Use `--p99-update-ms` for a per-action limit
 through the last handler, including transport, queueing and decode.
 
+In the app, the [Events tab](devtools.md#explore-a-long-history)
+reports handler, ready and flush times relative to the first decoded
+event. The Frames inspector shows those timings for one batch. For
+a burst over multiple batches use the external trace to measure from
+the first write through the final visible response.
+
 #### Live terminal size and cursor
 
 ```sh

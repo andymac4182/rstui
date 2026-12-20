@@ -265,8 +265,10 @@ It uses the same caches and four-worker pool as `rstui::run`. Use
 `rstui_crossterm::run_app_pooled_with_observer` for custom terminal
 options or a different worker limit.
 
-The [Events tab](devtools.md#explore-a-long-history) shows both
-distributions. To include input transport and decoding, run the
+The [Events tab](devtools.md#explore-a-long-history) shows p50 and p99
+through the handlers, paint readiness and flush. A custom wrapper around
+`DevToolsAdapter` should forward `on_input_batch` to keep all three
+measurements. To include input transport and decoding, run the
 [interactive PTY checks](benchmarking.md#input-to-matching-screen-update).
 Neither timer measures when a physical display lights up.
 
