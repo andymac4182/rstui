@@ -135,17 +135,116 @@ impl TimeSeries {
     }
     /// Append a new point. At capacity return the evicted sample.
     pub fn push(&mut self, sample: PlotSample) -> Result<Option<PlotSample>, SampleError> {
+        let previous = self.last();
+        Self::validate(previous, sample)?;
+        let (slot, evicted) = self.insert(sample, previous);
+        let n = self.capacity();
+        let mut parent = (n + slot) / 2;
+        while parent != 0 {
+            let old = self.tree[parent];
+            let next = self
+                .node(parent * 2)
+                .merge(self.node(parent * 2 + 1), &self.samples);
+            // If a retained extremum itself was overwritten, its value may
+            // have changed even when the physical index is unchanged.
+            if next == old && old.min != slot && old.max != slot {
+                break;
+            }
+            self.tree[parent] = next;
+            parent /= 2;
+        }
+        Ok(evicted)
+    }
+    /// Append an ordered batch and return the number of evicted observations,
+    /// including values displaced by later entries in the same batch.
+    ///
+    /// An invalid sample rejects the whole batch. The order and finite-value
+    /// requirements are the same as for [`Self::push`]. Storage does not grow.
+    /// Index maintenance takes O(batch length + log capacity) time.
+    ///
+    /// ```
+    /// use rstui_widgets::{PlotSample, TimeSeries};
+    /// let mut points = TimeSeries::new(2usize.try_into().unwrap());
+    /// let first = PlotSample::new(10, 0., 7.);
+    /// let peak = PlotSample::new(11, 1., 16.);
+    /// let last = PlotSample::new(12, 2., 4.);
+    /// assert_eq!(points.push_batch(&[first, peak, last]), Ok(1));
+    /// assert_eq!(points.extrema(0..2), Some((last, peak)));
+    /// ```
+    pub fn push_batch(&mut self, batch: &[PlotSample]) -> Result<usize, SampleError> {
+        match batch {
+            [] => return Ok(0),
+            [sample] => return self.push(*sample).map(|v| usize::from(v.is_some())),
+            _ => {}
+        }
+
+        let mut previous = self.last();
+        for &sample in batch {
+            Self::validate(previous, sample)?;
+            previous = Some(sample);
+        }
+        let n = self.capacity();
+        let start = self.physical(self.len());
+        let dropped = batch.len().saturating_sub(n - self.len());
+        for &sample in batch {
+            self.insert(sample, self.last());
+        }
+
+        if batch.len() >= n {
+            for parent in (1..n).rev() {
+                self.rebuild(parent);
+            }
+        } else {
+            let end = start + batch.len();
+            self.rebuild_range(start..end.min(n));
+            if end > n {
+                self.rebuild_range(0..end - n);
+            }
+        }
+        Ok(dropped)
+    }
+
+    fn rebuild(&mut self, parent: usize) {
+        self.tree[parent] = self
+            .node(2 * parent)
+            .merge(self.node(2 * parent + 1), &self.samples);
+    }
+
+    fn rebuild_range(&mut self, slots: Range<usize>) {
+        // Parents of a contiguous run are contiguous at every level.
+        // With an odd capacity the first and last leaves can differ
+        // in depth, so keep going until the last path reaches the root.
+        let mut first = self.capacity() + slots.start;
+        let mut last = self.capacity() + slots.end - 1;
+        while last > 1 {
+            first /= 2;
+            last /= 2;
+            for parent in first.max(1)..=last {
+                self.rebuild(parent);
+            }
+        }
+    }
+
+    fn validate(previous: Option<PlotSample>, sample: PlotSample) -> Result<(), SampleError> {
         if !sample.x.is_finite() || !sample.y.is_finite() {
             return Err(SampleError::Invalid);
         }
+        if previous.is_some_and(|prev| sample.id <= prev.id || sample.x < prev.x) {
+            return Err(SampleError::Order);
+        }
+        Ok(())
+    }
+
+    fn insert(
+        &mut self,
+        sample: PlotSample,
+        previous: Option<PlotSample>,
+    ) -> (usize, Option<PlotSample>) {
         let n = self.capacity();
         // Track the exact, equally spaced integer suffix. In this range
         // even the difference between the endpoints fits in a double.
         const EXACT: f64 = 4_503_599_627_370_496.;
-        if let Some(prev) = self.last() {
-            if sample.id <= prev.id || sample.x < prev.x {
-                return Err(SampleError::Order);
-            }
+        if let Some(prev) = previous {
             let step = sample.x - prev.x;
             if step > 0.
                 && sample.x.abs() <= EXACT
@@ -166,29 +265,14 @@ impl TimeSeries {
         } else {
             self.regular = 1;
         }
-        let (slot, evicted) = if self.len() == n {
+        if self.len() == n {
             let i = self.head;
             self.head = (i + 1) % n;
             (i, Some(std::mem::replace(&mut self.samples[i], sample)))
         } else {
             self.samples.push(sample);
             (self.len() - 1, None)
-        };
-        let mut parent = (n + slot) / 2;
-        while parent != 0 {
-            let old = self.tree[parent];
-            let next = self
-                .node(parent * 2)
-                .merge(self.node(parent * 2 + 1), &self.samples);
-            // If a retained extremum itself was overwritten, its value may
-            // have changed even when the physical index is unchanged.
-            if next == old && old.min != slot && old.max != slot {
-                break;
-            }
-            self.tree[parent] = next;
-            parent /= 2;
         }
-        Ok(evicted)
     }
     fn physical(&self, row: usize) -> usize {
         let idx = self.head + row;
@@ -273,22 +357,77 @@ impl TimeSeries {
         self.get(first)
     }
 
+    // Each physical interval passed here is in chronological order. The
+    // left accumulator grows towards newer samples, the right towards
+    // older ones. On a tie keep the left value and replace the right.
     fn query(&self, slots: Range<usize>) -> Extrema {
-        let (mut a, mut b) = (self.capacity() + slots.start, self.capacity() + slots.end);
-        let mut found = Extrema::EMPTY;
+        #[derive(Clone, Copy)]
+        struct Bounds {
+            low: f64,
+            high: f64,
+            slots: Extrema,
+        }
+        impl Bounds {
+            fn merge(self, newer: Self) -> Self {
+                Self {
+                    low: if self.low <= newer.low {
+                        self.low
+                    } else {
+                        newer.low
+                    },
+                    high: if self.high >= newer.high {
+                        self.high
+                    } else {
+                        newer.high
+                    },
+                    slots: Extrema {
+                        min: if self.low <= newer.low {
+                            self.slots.min
+                        } else {
+                            newer.slots.min
+                        },
+                        max: if self.high >= newer.high {
+                            self.slots.max
+                        } else {
+                            newer.slots.max
+                        },
+                    },
+                }
+            }
+        }
+        let n = self.capacity();
+        let get = |i: usize| {
+            let slots = if i < n {
+                self.tree[i]
+            } else {
+                Extrema::one(i - n)
+            };
+            Bounds {
+                low: self.samples[slots.min].y,
+                high: self.samples[slots.max].y,
+                slots,
+            }
+        };
+        let (mut a, mut b) = (n + slots.start, n + slots.end);
+        let mut left = Bounds {
+            low: f64::INFINITY,
+            high: f64::NEG_INFINITY,
+            slots: Extrema::EMPTY,
+        };
+        let mut right = left;
         while a < b {
             if a % 2 == 1 {
-                found = found.merge(self.node(a), &self.samples);
+                left = left.merge(get(a));
                 a += 1;
             }
             if b % 2 == 1 {
                 b -= 1;
-                found = found.merge(self.node(b), &self.samples);
+                right = get(b).merge(right);
             }
             a /= 2;
             b /= 2;
         }
-        found
+        left.merge(right).slots
     }
     fn extrema_slots(&self, rows: Range<usize>) -> Extrema {
         let start = self.physical(rows.start);
@@ -356,13 +495,16 @@ impl SampledLine {
             let range = series.extrema_slots(start..end);
             let min = series.logical(range.min);
             let max = series.logical(range.max);
-            let mut previous = None;
-            for i in [start, min.min(max), min.max(max), end - 1] {
-                if previous != Some(i) {
-                    self.push(series.at(i));
-                }
-                previous = Some(i);
+            let a = min.min(max);
+            let b = min.max(max);
+            self.push(series.at(start));
+            if a > start && a < end - 1 {
+                self.push(series.at(a));
             }
+            if b > a && b < end - 1 {
+                self.push(series.at(b));
+            }
+            self.push(series.at(end - 1));
         }
     }
     /// Rebuild after a data, domain or width change. Pass the inner plot width
@@ -475,5 +617,97 @@ impl SampledLine {
         if visible.end < rows.end {
             self.push(series.at(visible.end));
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn same(a: &TimeSeries, b: &TimeSeries) {
+        assert_eq!(a.samples, b.samples);
+        assert_eq!(a.head, b.head);
+        assert_eq!(a.regular, b.regular);
+        assert_eq!(a.stride, b.stride);
+        assert_eq!(a.tree, b.tree);
+    }
+
+    #[test]
+    fn batches_match_individual_pushes_through_wrap_partial_and_total_replacement() {
+        for capacity in (1..=35).chain([63, 64, 65, 127, 256, 257]) {
+            let cap = NonZeroUsize::new(capacity).unwrap();
+            let mut batch = TimeSeries::new(cap);
+            let mut serial = TimeSeries::new(cap);
+            let mut id = 0;
+            for round in 0..30 {
+                let n = match round {
+                    0 => 0,
+                    1 => 1,
+                    2 => 3,
+                    3 => capacity,
+                    4 => capacity + 2,
+                    5 => capacity * 2 + 1,
+                    _ => (round * 7) % capacity + 1,
+                };
+                let updates: Vec<_> = (0..n)
+                    .map(|_| {
+                        id += 1;
+                        // Equal timestamps, ties at both extrema and data
+                        // crossing the start of a circular buffer.
+                        PlotSample::new(id * 3, (id / 3) as f64, (id * 43 % 7) as f64)
+                    })
+                    .collect();
+                let mut dropped = 0;
+                for &sample in &updates {
+                    dropped += usize::from(serial.push(sample).unwrap().is_some());
+                }
+                assert_eq!(batch.push_batch(&updates), Ok(dropped));
+                same(&batch, &serial);
+                for first in 0..batch.len() {
+                    let mut low = batch.at(first);
+                    let mut high = low;
+                    for last in first..batch.len() {
+                        let s = batch.at(last);
+                        if s.y < low.y {
+                            low = s;
+                        }
+                        if s.y > high.y {
+                            high = s;
+                        }
+                        assert_eq!(batch.extrema(first..last + 1), Some((low, high)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_batches_cannot_partially_replace_samples_or_change_spacing() {
+        let cap = NonZeroUsize::new(5).unwrap();
+        let mut batch = TimeSeries::new(cap);
+        let mut original = TimeSeries::new(cap);
+        let sample = |i| PlotSample::new(i, i as f64, i as f64);
+        for i in 0..9 {
+            batch.push(sample(i)).unwrap();
+            original.push(sample(i)).unwrap();
+        }
+        for (invalid, reason) in [
+            (PlotSample::new(17, 17., f64::NAN), SampleError::Invalid),
+            (PlotSample::new(17, f64::INFINITY, 0.), SampleError::Invalid),
+            (PlotSample::new(17, 15., 0.), SampleError::Order),
+            (sample(16), SampleError::Order),
+            (sample(8), SampleError::Order),
+        ] {
+            let mut data: Vec<_> = (9..=16).map(sample).collect();
+            data.push(invalid);
+            assert_eq!(batch.push_batch(&data), Err(reason));
+            same(&batch, &original);
+        }
+        assert_eq!(
+            batch.push_batch(&[sample(8), sample(9)]),
+            Err(SampleError::Order)
+        );
+        same(&batch, &original);
+        assert_eq!(batch.push_batch(&[sample(9), sample(10)]), Ok(2));
+        assert_eq!(batch.regular, 5);
     }
 }

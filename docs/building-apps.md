@@ -1164,6 +1164,14 @@ many samples the table paints. Allocate the ring, both index buffers
 and the output vectors once. Reserve for the largest expected terminal
 width to avoid growth when resizing.
 
+For a producer that delivers batches, pass its borrowed slice to
+`TimeSeries::push_batch` once per update. The series validates every
+sample before writing, including the transition from the previous tail.
+An error leaves the series and index untouched. A successful call returns
+the number of observations displaced, including any from the front of a
+batch longer than the ring. The [telemetry example](../crates/rstui/examples/telemetry.rs)
+updates two series in groups of 64 before projecting either one.
+
 ```rust
 let rows = cursor.window(&series);
 if let Some(scale) = cursor.scale(&series) {

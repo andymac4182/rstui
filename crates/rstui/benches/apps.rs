@@ -1030,14 +1030,7 @@ fn telemetry_checks() {
         .into_iter()
         .zip(times)
     {
-        times.sort_unstable();
-        let mean = times.iter().sum::<u64>() as f64 / times.len() as f64;
-        println!(
-            "{name}, {:.1} FPS, p50 {:.1} us, p99 {:.1} us",
-            1e9 / mean,
-            times[249] as f64 / 1e3,
-            times[494] as f64 / 1e3
-        );
+        report_frames(name, &mut times);
     }
 }
 

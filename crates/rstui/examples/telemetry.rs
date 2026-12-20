@@ -18,24 +18,32 @@ struct History {
     next: u64,
 }
 impl History {
-    fn append(&mut self, count: usize) {
-        for _ in 0..count {
-            let id = self.next;
-            self.next += 1;
-            let x = id as f64;
-            let goal = 52. + 10. * (x / 5000.).sin();
-            let y = if id % 19121 == 0 {
-                99.
-            } else {
-                goal + 17. * (x / 1300.).sin() + 3. * (x / 180.).cos()
-            };
-            self.feed.push(PlotSample::new(id, x, y.round())).unwrap();
-            self.target
-                .push(PlotSample::new(id, x, goal.round()))
-                .unwrap();
+    fn append(&mut self, mut count: usize) {
+        const BATCH: usize = 64;
+        let mut loads = [PlotSample::new(0, 0., 0.); BATCH];
+        let mut goals = loads;
+        while count > 0 {
+            let n = count.min(BATCH);
+            for i in 0..n {
+                let id = self.next;
+                self.next += 1;
+                let x = id as f64;
+                let goal = 52. + 10. * (x / 5000.).sin();
+                let y = if id % 19121 == 0 {
+                    99.
+                } else {
+                    goal + 17. * (x / 1300.).sin() + 3. * (x / 180.).cos()
+                };
+                loads[i] = PlotSample::new(id, x, y.round());
+                goals[i] = PlotSample::new(id, x, goal.round());
+            }
+            self.feed.push_batch(&loads[..n]).unwrap();
+            self.target.push_batch(&goals[..n]).unwrap();
+            count -= n;
         }
     }
 }
+
 impl CellSource for History {
     fn row_count(&self) -> usize {
         self.feed.len()

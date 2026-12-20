@@ -1331,7 +1331,7 @@ instructions per frame over five trials of that build.
 ### Live telemetry with a linked table
 
 ```sh
-cargo bench -p rstui --bench apps -- --telemetry
+RSTUI_CHECK_FRAMES=1 cargo bench -p rstui --bench apps -- --telemetry
 python3 scripts/bench-cpu.py --telemetry --size 400x120 --runs 5
 ```
 
@@ -1355,7 +1355,30 @@ domain shape, width or sample count invalidates the optimization.
 The [reference test](../crates/rstui-widgets/src/plot/tests.rs) checks
 a moving window across timestamp gaps, wrap, resizes and reversed axes.
 
-Five 500-frame unpaced runs after warmup reported 3,225–3,655 FPS
+The [batch API](building-apps.md#keep-peaks-while-sampling) validates
+the whole input slice before modifying the ring. It rebuilds index
+ranges together for each contiguous run. Sampling now keeps the minimum
+and maximum values alongside their positions during each lookup. On the same M1 Pro the following
+comparison uses `7cc8a08` for the serial version and the new implementation
+with both optimizations. The second and third columns count instructions
+per operation, with five trials per stage. The data-only sampling run
+does not include terminal drawing.
+
+| Stage | Serial | Batched | Reduction | Batched p50 (µs) | Batched p99 (µs) |
+|---|---:|---:|---:|---:|---:|
+| Insert 64 pairs | 151,456 | 35,537 | 76.5% | 2.62 | 12.33 |
+| Update the projection | 400,805 | 268,472 | 33.0% | 64.08 | 92.21 |
+| Draw to memory | — | — | — | 129.29 | 166.46 |
+| All three together | 1,935,897 | 1,693,473 | 12.5% | 195.92 | 271.50 |
+
+The time columns are medians of seven replays with 500 frames each and
+12 warmups. Each replay measured two rolling 100,000-point series and a
+linked table at 400×120. Together these ran at a median 4,558 fps
+with zero allocation calls. The highest end-to-end p99 was 618 µs.
+The optional gate checks the mean and p99 of each stage and the whole
+frame independently.
+
+Before batching, five 500-frame unpaced runs after warmup reported 3,225–3,655 fps
 (median 3,598) and 355–604 µs p99 at 400×120, with zero allocations and
 zero growth bytes. These are local processing times. Earlier runs under
 heavier host load had longer wall-clock tails, so compare instructions

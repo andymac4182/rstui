@@ -512,6 +512,14 @@ frame.render_widget(plot, area);
 
 ---
 
+### Streaming observations
+
+Use `TimeSeries::push` when a single sample arrives. For ordered batches
+use `push_batch(&samples)` to update the affected index ranges together.
+Both reuse the ring and preserve the earlier sample on a tie. See
+[Keep peaks while sampling](../building-apps.md#keep-peaks-while-sampling)
+and the [live replay](../benchmarking.md#live-telemetry-with-a-linked-table).
+
 ## PlotLegend
 
 ![PlotLegend demo](media/plot_legend_demo.gif)
