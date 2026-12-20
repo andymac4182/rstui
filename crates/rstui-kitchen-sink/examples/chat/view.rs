@@ -201,8 +201,37 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
                 && before.first == now.first
                 && before.count == now.count
         });
-    let keep_all = same && rail_keys.is_some() && frame.reuse_region(area);
-    let restored = keep_all || (same && frame.reuse_region(whole));
+    // Reuse the backing cells for the untouched part of a wide pane.
+    // Repairing the previous frame and sliding its ink can each touch
+    // one strip, so prefer a single full-width blit on narrow screens.
+    let ink = INSET + BODY_COLUMN + u16::from(app.drawn_bytes.get());
+    // For a single pane, a terminal that only scrolls whole rows
+    // benefits from an exact match all the way to the right edge.
+    // Doing the large copy first also lets the renderer skip clearing
+    // the cells it is about to replace.
+    let row_scroll = frame.prefers_full_row_scroll();
+    let full_rows = !same && pinned.is_none() && row_scroll;
+    let shifted = if full_rows {
+        previous[0]
+            .zip(keys[0])
+            .map(|(a, b)| copy_posts(app, frame, a, b, covered.as_ref(), None))
+    } else {
+        None
+    };
+    // If both panes advance, let the row writer look for a common
+    // scroll across the divider. With one side fixed, retain its cells.
+    let rolling = !same
+        && !full_rows
+        && (!row_scroll || previous[0] == keys[0] || previous[1] == keys[1])
+        && previous[0].zip(keys[0]).is_some_and(|(a, b)| {
+            a.active == b.active
+                && a.area == b.area
+                && a.scroll == 0
+                && b.scroll == 0
+                && b.area.width > ink * 2
+        });
+    let keep_all = (same || rolling) && rail_keys.is_some() && frame.reuse_region(area);
+    let restored = same && (keep_all || frame.reuse_region(whole));
     let keep_controls = keep_all && rail_keys.is_some_and(|(before, now)| before == now);
     // A new post may scroll one or both transcripts. Reuse the channel
     // list independently so a hot room does not force 115 label layouts.
@@ -210,7 +239,9 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
         || (rail_keys.is_some()
             && rail != 0
             && frame.reuse_region(Rect::new(area.x, area.y + 1, rail, h - 2)));
-    if restored {
+    // Remove the old drag label from the stationary padding too. A
+    // second copy below can independently move the part over the posts.
+    if keep_all || restored {
         if let Some(old) = &covered {
             old.restore(frame, whole, whole.y);
         }
@@ -363,14 +394,28 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
             if rect.is_empty() {
                 continue;
             }
-            if id.is_some() && keys[index] == previous[index] && frame.reuse_region(rect) {
-                if let Some(old) = &covered {
-                    old.restore(frame, rect, rect.y);
+            if id.is_some() && keys[index] == previous[index] {
+                if keep_all {
+                    continue;
                 }
-                continue;
+                if frame.reuse_region(rect) {
+                    if let Some(old) = &covered {
+                        old.restore(frame, rect, rect.y);
+                    }
+                    continue;
+                }
             }
-            let reused = previous[index].zip(keys[index]).map_or(0, |(old, new)| {
-                copy_posts(app, frame, old, new, covered.as_ref())
+            let reused = shifted.unwrap_or_else(|| {
+                previous[index].zip(keys[index]).map_or(0, |(old, new)| {
+                    copy_posts(
+                        app,
+                        frame,
+                        old,
+                        new,
+                        covered.as_ref(),
+                        keep_all.then_some(ink),
+                    )
+                })
             });
             let mut c = Canvas {
                 buf: frame.buffer_mut(),
@@ -435,6 +480,7 @@ fn copy_posts(
     old: PaneKey,
     new: PaneKey,
     covered: Option<&Underlay>,
+    retained_width: Option<u16>,
 ) -> u16 {
     if old.active != new.active
         || old.scroll != 0
@@ -468,7 +514,14 @@ fn copy_posts(
     };
     let rows = (count - shift) as u16;
     let y = new.area.bottom() - 1 - count as u16;
-    let source = Rect::new(new.area.x, y + shift as u16, width, rows);
+    // Within a stationary pane the region after the longest post
+    // already has the correct background. Include the full message ID
+    // and name columns even if the body was empty.
+    let copied = match retained_width {
+        Some(ink) if old.area == new.area => width.min(ink),
+        _ => width,
+    };
+    let source = Rect::new(new.area.x, y + shift as u16, copied, rows);
     if frame.copy_previous(source, Position::new(new.area.x, y)) {
         if let Some(label) = covered {
             label.restore(frame, source, y);
@@ -563,6 +616,7 @@ fn transcript(
             .enumerate()
         {
             let y = first + reused + i as u16;
+            app.drawn_bytes.set(app.drawn_bytes.get().max(post.len));
             let author = usize::from(post.author);
             let name = USERS[author];
             let tint = [LILAC, MINT, PEACH, BLUE][author % 4];

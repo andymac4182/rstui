@@ -520,6 +520,82 @@ fn changing_pane_width_keeps_only_the_common_message_columns() {
 }
 
 #[test]
+fn rolling_messages_keep_padding_clean_under_the_drag_label() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    use rstui_core::{Terminal, TestBackend};
+    let full = "w".repeat(BODY_BYTES);
+    let unicode = "🦀界".repeat(16);
+    for (w, h) in [(143, 30), (283, 48), (400, 120), (580, 121)] {
+        let mut app = Chat::new(60);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut oracle = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut check = |app: &Chat| {
+            terminal.draw(|frame| app.view(frame)).unwrap();
+            let saved = (
+                app.pane.take(),
+                app.label.take(),
+                app.controls.take(),
+                app.drawn_bytes.take(),
+            );
+            oracle.draw(|frame| app.view(frame)).unwrap();
+            app.pane.set(saved.0);
+            app.label.set(saved.1);
+            app.controls.set(saved.2);
+            app.drawn_bytes.set(saved.3);
+            let a = terminal.backend().buffer().cells();
+            let b = oracle.backend().buffer().cells();
+            if let Some(i) = a.iter().zip(b).position(|(a, b)| a != b) {
+                assert_eq!(
+                    a[i],
+                    b[i],
+                    "{w}x{h} at row {} column {}",
+                    i / usize::from(w),
+                    i % usize::from(w)
+                );
+            }
+        };
+        check(&app);
+        let send = |app: &mut Chat, kind, x, y| {
+            if let Some(message) = app.on_event(mouse(kind, x, y)) {
+                let _ = app.update(message);
+            }
+        };
+        for pinned in [None, Some(1), None] {
+            app.pinned = pinned;
+            check(&app);
+            send(&mut app, Down(Left), 5, 6);
+            check(&app);
+            for (j, text) in ["short", &unicode, &full, "end"].into_iter().enumerate() {
+                let right = 24 + 2 + 17 + u16::from(app.drawn_bytes.get());
+                for x in [
+                    (right - 8).min(w - 2),
+                    right.min(w - 2),
+                    w - 3,
+                    (w / 2) + 24,
+                ] {
+                    send(&mut app, Drag(Left), x, h / 2);
+                    check(&app);
+                    for _ in 0..=j {
+                        app.receive(0, 1, text);
+                        if x % 2 == 0 {
+                            app.receive(1, 2, text);
+                        }
+                    }
+                    send(&mut app, Drag(Left), 43, h / 2 + 2);
+                    check(&app);
+                }
+            }
+            for _ in 0..HISTORY + 4 {
+                app.receive(0, 3, "");
+            }
+            send(&mut app, Up(Left), w - 4, h / 2);
+            check(&app);
+        }
+    }
+}
+
+#[test]
 fn a_drag_can_cover_two_independently_scrolling_post_histories() {
     use MouseButton::Left;
     use MouseEventKind::{Down, Drag, Up};

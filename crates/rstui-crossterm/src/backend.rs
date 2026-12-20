@@ -504,6 +504,10 @@ impl<W: Write> CrosstermBackend<W> {
 impl<W: Write> Backend for CrosstermBackend<W> {
     type Error = io::Error;
 
+    fn prefers_full_row_scroll(&self) -> bool {
+        self.scroll_regions && !self.column_margins
+    }
+
     fn poll_frame_ready(&mut self, waker: Option<&std::task::Waker>) -> std::task::Poll<()> {
         self.output
             .map_or(std::task::Poll::Ready(()), |poll| poll(&self.writer, waker))

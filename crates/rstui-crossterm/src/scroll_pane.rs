@@ -92,6 +92,15 @@ impl Pane {
         unchanged: Rect,
     ) -> impl Iterator<Item = Row<'a>> {
         let width = usize::from(current.area().width);
+        // The terminal moves just this pane. Elsewhere it still shows
+        // the previous frame. On a retained background the damage map
+        // can rule out large untouched margins on both sides.
+        let mut relevant =
+            if usize::from(self.source.width) * 2 < width && current.has_sparse_overlay(previous) {
+                current.comparison_ranges(previous).map(Iterator::peekable)
+            } else {
+                None
+            };
         current
             .cells()
             .chunks_exact(width)
@@ -99,6 +108,18 @@ impl Pane {
             .flat_map(move |(i, row)| {
                 let old = &previous.cells()[i * width..(i + 1) * width];
                 let y = i as u16;
+                let (first, end) = if let Some(ranges) = &mut relevant {
+                    let start = i * width;
+                    let mut left = width;
+                    let mut right = 0;
+                    while let Some(range) = ranges.next_if(|r| r.start < start + width) {
+                        left = left.min(range.start - start);
+                        right = range.end - start;
+                    }
+                    (left, right)
+                } else {
+                    (0, width)
+                };
                 let edge = (self.exposed.y..self.exposed.bottom()).contains(&y);
                 let span = |rect: Rect| {
                     if (rect.y..rect.bottom()).contains(&y) {
@@ -123,11 +144,11 @@ impl Pane {
                 let left = if edge && a == moved { a.0..a.1 } else { 0..0 };
                 let right = if edge && b == moved { b.0..b.1 } else { 0..0 };
                 [
-                    (0..a.0, false),
+                    (first..a.0.min(end), false),
                     (left, true),
-                    (a.1..b.0, false),
+                    (a.1.max(first)..b.0.min(end), false),
                     (right, true),
-                    (a.1.max(b.1)..width, false),
+                    (a.1.max(b.1).max(first)..end, false),
                 ]
                 .into_iter()
                 .filter(|(r, _)| !r.is_empty())
@@ -147,6 +168,70 @@ mod tests {
     use crate::CrosstermBackend;
     use rstui_core::{Backend, Color, Line, RowCache, Style};
     use std::rc::Rc;
+
+    #[test]
+    fn prefers_wider_copies_only_for_whole_row_scrolling() {
+        let plain = CrosstermBackend::new(Vec::new());
+        assert!(!plain.prefers_full_row_scroll());
+        let rows = plain.with_scroll_regions(true);
+        assert!(rows.prefers_full_row_scroll());
+        assert!(!rows.with_column_margins(true).prefers_full_row_scroll());
+    }
+
+    #[test]
+    fn retained_margins_skip_blank_cells_and_repair_both_edges() {
+        use rstui_core::{Terminal, TestBackend, WidgetCache};
+        let mut term = Terminal::new(TestBackend::new(400, 120)).unwrap();
+        let layer = WidgetCache::new();
+        let cache = RowCache::default();
+        let rows: Rc<[Line<'static>]> = (0..150)
+            .map(|i| Line::from(format!("message {i}")).style(Style::new().fg(Color::Indexed(i))))
+            .collect();
+        let rect = Rect::new(24, 5, 50, 108);
+        let mut draw = |offset, right| {
+            term.draw(|frame| {
+                layer.render_frame((), frame.area(), frame, |base| {
+                    base.render_widget("room log", base.area());
+                });
+                let buf = frame.buffer_mut();
+                assert!(cache.paint(&rows, offset, rect, buf, Cell::EMPTY));
+                buf.set_cell((3, 9).into(), if right { '!' } else { '?' }, Style::new());
+                buf.set_cell(
+                    (380, 20).into(),
+                    if right { 'y' } else { 'n' },
+                    Style::new(),
+                );
+                buf.set_cell(
+                    (120, 116).into(),
+                    if right { 'Y' } else { 'N' },
+                    Style::new(),
+                );
+            })
+            .unwrap()
+            .buffer
+            .clone()
+        };
+        let before = draw(2, false);
+        for offset in [0, 3, 5] {
+            let after = draw(offset, true);
+            assert!(after.has_sparse_overlay(&before));
+            let pane = Pane::detect(&before, &after).unwrap();
+            for pinned in [Rect::ZERO, Rect::new(88, 0, 24, 120)] {
+                let n: usize = pane
+                    .rows(&before, &after, pinned)
+                    .map(|row| row.current.len())
+                    .sum();
+                assert!(n < 4000, "compared {n} cells in unchanged margins");
+                let mut replay = before.clone();
+                replay.blit(&before, pane.source, pane.target.position());
+                replay.fill_region(pane.exposed, Cell::new('?'));
+                for (pos, cell) in pane.changes(&before, &after, pinned) {
+                    *replay.get_mut(pos).unwrap() = *cell;
+                }
+                assert_eq!(replay, after);
+            }
+        }
+    }
 
     #[test]
     fn rectangular_moves_restore_both_margins_and_only_touch_the_moved_pane() {

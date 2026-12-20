@@ -72,6 +72,13 @@ draws only the visible channels and messages. When the preview, latest
 post and scroll offset are unchanged, it reuses the transcript from the
 last frame. The channel list, input and counters still update.
 
+When a wide room scrolls, the view can retain the blank margin beyond
+the longest message. The [renderer](benchmarking.md#scrolling-a-chat-pane-during-a-drag)
+also restores the cells under the drag label. Terminals that scroll
+whole rows can reuse a longer match. On a terminal that supports
+[column margins](benchmarking.md#scrolling-inside-one-pane), set
+`RSTUI_COLUMN_SCROLL=1` to scroll just the moving part of one pane.
+
 When you pick up a channel the footer shows where to drop it. Move
 two cells to start dragging. The label follows the pointer and changes
 to **PIN** over the target. The [pointer handler](../crates/rstui-kitchen-sink/examples/chat/pointer.rs)

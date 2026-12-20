@@ -65,6 +65,7 @@ pub struct Frame<'a> {
     previous: Option<&'a mut Buffer>,
     reused: &'a mut Option<Rect>,
     pending_reset: &'a mut bool,
+    full_row_scroll: bool,
 }
 
 impl Frame<'_> {
@@ -80,6 +81,7 @@ impl Frame<'_> {
             previous: None,
             reused: &mut None,
             pending_reset: &mut false,
+            full_row_scroll: false,
         };
         render(&mut frame);
         frame.cursor_position.filter(|p| frame.area.contains(*p))
@@ -155,6 +157,16 @@ impl Frame<'_> {
         }
     }
 
+    /// Whether the backend prefers long vertical copies to cover a full
+    /// row. When using [`Self::copy_previous`] for a wide scrolling view,
+    /// consider including its blank right margin if it moves identically.
+    /// On backends that support scrolling individual panes a narrower
+    /// copy can save work. The final image must be the same either way.
+    #[must_use]
+    pub fn prefers_full_row_scroll(&self) -> bool {
+        self.full_row_scroll
+    }
+
     /// Copy a rectangle from the previous frame to a new position. Use
     /// this when scrolling a list of immutable rows. Paint newly exposed
     /// rows normally. A translated rectangle still participates in the
@@ -178,7 +190,7 @@ impl Frame<'_> {
         }
         *self.reused = None;
         if std::mem::take(self.pending_reset) {
-            self.buffer.reset();
+            self.buffer.reset_for_copy(target);
         }
         self.buffer.copy_and_mark(previous, source, target);
         true
@@ -331,6 +343,7 @@ impl<B: Backend> Terminal<B> {
             previous: self.presented.then_some(previous),
             reused: &mut self.reused,
             pending_reset: &mut self.pending_reset,
+            full_row_scroll: self.backend.prefers_full_row_scroll(),
         }
     }
 
@@ -682,6 +695,45 @@ mod tests {
     }
 
     #[test]
+    fn large_first_copies_clear_the_rest_of_the_back_buffer() {
+        let mut term = Terminal::new(TestBackend::new(80, 36)).unwrap();
+        let area = term.area();
+        for c in ['a', 'b'] {
+            term.draw(|f| f.buffer_mut().fill_region(area, Cell::new(c)))
+                .unwrap();
+        }
+        let mut expected = term.backend().buffer().clone();
+        // Move in both axes and cover an edge or the whole buffer.
+        for (i, (source, dest)) in [
+            (Rect::new(0, 0, 70, 28), Position::new(4, 4)),
+            (Rect::new(4, 4, 70, 28), Position::new(2, 2)),
+            (Rect::new(0, 2, 80, 34), Position::ORIGIN),
+            (area, Position::ORIGIN),
+            (Rect::new(3, 2, 69, 28), Position::new(3, 2)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut next = Buffer::empty(area);
+            next.blit(&expected, source, dest);
+            let p = Position::new(23, 9);
+            let c = Cell::new(char::from(b'X' + i as u8));
+            *next.get_mut(p).unwrap() = c;
+            let completed = term
+                .draw(|f| {
+                    assert!(f.copy_previous(source, dest));
+                    *f.buffer_mut().get_mut(p).unwrap() = c;
+                })
+                .unwrap();
+            assert_eq!(completed.buffer, &next);
+            assert_eq!(term.backend().buffer(), &next);
+            expected = next;
+        }
+        term.draw(|_| {}).unwrap();
+        assert_eq!(term.backend().buffer(), &Buffer::empty(area));
+    }
+
+    #[test]
     fn pinned_and_translated_rectangles_leave_the_remaining_cells_in_sync() {
         for (x, pinned) in [
             (3, Rect::new(0, 0, 3, 6)),
@@ -882,7 +934,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn frame_forwards_the_backends_scroll_preference() {
+        let mut plain = Terminal::new(TestBackend::new(8, 3)).unwrap();
+        plain
+            .draw(|f| assert!(!f.prefers_full_row_scroll()))
+            .unwrap();
+        let mut rows = Terminal::new(RecordingBackend::new(8, 3)).unwrap();
+        rows.draw(|f| assert!(f.prefers_full_row_scroll())).unwrap();
+    }
+
     impl Backend for RecordingBackend {
+        fn prefers_full_row_scroll(&self) -> bool {
+            true
+        }
         type Error = Infallible;
 
         fn draw<'a, I>(&mut self, cells: I) -> Result<(), Self::Error>

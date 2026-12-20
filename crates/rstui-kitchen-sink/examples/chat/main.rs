@@ -207,6 +207,9 @@ struct Chat {
     // Geometry changes also invalidate reuse in the terminal.
     controls: std::cell::Cell<Option<(view::Controls, u64)>>,
     pane: std::cell::Cell<Option<[Option<PaneKey>; 2]>>,
+    // Upper bound on the length of any message body ever drawn, in bytes.
+    // The transcript writes at most one cell per character.
+    drawn_bytes: std::cell::Cell<u8>,
 }
 
 impl Chat {
@@ -234,6 +237,7 @@ impl Chat {
             scratch: RefCell::new(String::with_capacity(256)),
             controls: std::cell::Cell::new(None),
             pane: std::cell::Cell::new(None),
+            drawn_bytes: std::cell::Cell::new(0),
         };
         for i in 0..HISTORY {
             chat.history.push(

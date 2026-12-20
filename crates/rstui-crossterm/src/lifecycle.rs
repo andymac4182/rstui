@@ -477,6 +477,10 @@ impl<W: Write> Drop for TerminalGuard<W> {
 impl<W: Write> Backend for TerminalGuard<W> {
     type Error = io::Error;
 
+    fn prefers_full_row_scroll(&self) -> bool {
+        self.backend.prefers_full_row_scroll()
+    }
+
     fn poll_frame_ready(&mut self, waker: Option<&std::task::Waker>) -> std::task::Poll<()> {
         self.backend.poll_frame_ready(waker)
     }

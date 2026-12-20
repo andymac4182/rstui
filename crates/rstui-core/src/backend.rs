@@ -91,6 +91,16 @@ pub trait Backend {
     /// use [`std::io::Error`].
     type Error: std::error::Error;
 
+    /// Should a vertical copy include stationary padding when this
+    /// can extend the match across most of a row? Backends that move
+    /// whole terminal rows can skip comparing that padding after a
+    /// scroll. Others usually prefer a smaller memory copy.
+    ///
+    /// This is a cost hint only. A backend can always diff the cells.
+    fn prefers_full_row_scroll(&self) -> bool {
+        false
+    }
+
     /// Is there room to submit a frame to a bounded output queue?
     ///
     /// Return `Pending` only when a preceding frame is still blocking

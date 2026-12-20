@@ -1988,6 +1988,79 @@ diff is two bytes per cell rounded up to a power of two, capped at
 The backend retains the buffer and can grow it if an update needs
 more space.
 
+#### Scrolling a chat pane during a drag
+
+In [Campfire](kitchen-sink.md), each post occupies one row. On a wide
+grid the message ID, author and body can leave hundreds of blank
+cells on the right. The view remembers the longest body it has drawn.
+UTF-8 byte length bounds the number of character cells written by this
+example, including any post still visible after the history wraps.
+On a retained pane, moving that prefix and repairing any previous drag
+label leaves the rest of the row alone.
+
+The backend matters. With ordinary whole-row scrolling, a single pane
+benefits from copying through the right edge. It gives the encoder a
+matching region that needs no comparison after the terminal scrolls.
+With two advancing panes the writer can try one shared scroll. With a
+stationary pane the view can reuse it in place. A backend supporting
+[column margins](#scrolling-inside-one-pane) can scroll only the prefix
+and compare just the margins that might have changed. With any of
+these strategies the encoder repaints every newly exposed cell.
+
+Use [`Frame::prefers_full_row_scroll`](../crates/rstui-core/src/terminal.rs)
+when two copies would leave identical cells. It returns the backend’s
+preference. It cannot guarantee a terminal scroll. A copy made first
+in the frame can also save clearing cells under the destination.
+The [chat renderer](../crates/rstui-kitchen-sink/examples/chat/view.rs)
+falls back to painting the posts when the previous tail no longer exists.
+
+On the same M1 Pro at 400×120 we ran seven alternating pairs of 1,000
+frames per case, starting with `f54cbe8`. These are medians of process
+instructions per frame including updates. Both terminal columns use
+a draining PTY. Every run checked all four heap counters.
+
+| Chat at 50 posts/frame | Memory | Whole-row scrolling | Column margins |
+|---|---:|---:|---:|
+| Distributed | 26,709 → 20,419 | 76,113 → 73,720 | 76,204 → 67,773 |
+| Busy room | 485,503 → 139,386 | 860,957 → 858,296 | 736,541 → 297,829 |
+| Two rooms | 425,388 → 131,411 | 2,247,835 → 1,223,048 | 714,774 → 263,369 |
+| Pin a room | 368,782 → 277,731 | 1,383,591 → 1,047,574 | 1,366,953 → 1,033,607 |
+| Pin while scrolling | 569,731 → 367,429 | 2,894,546 → 1,919,773 | 2,545,609 → 1,762,509 |
+
+The whole-row writer sent the same number of bytes on both versions for
+each workload. With column margins, busy-room traffic fell from 740,852
+to 399,982 bytes and two-room traffic from 650,409 to 518,998 bytes.
+Byte counts include initial painting and 100 warmup frames. Separately,
+we replayed both writers against the earlier version with scrolling
+disabled. All 11,010 frames matched, including colors and attributes.
+
+For a live check, use a worker and an independently timed drag.
+
+```sh
+python3 scripts/bench-input.py --inbox --cpu --drag-hz 1000 --count 2000 --check-allocations --summary
+```
+
+Six alternating pairs per setting each sent 2,000 moves and a release.
+The worker delivered about 50,000 posts/s into 10,000 rooms. Instructions
+include all child threads through release. Times are medians across runs,
+in µs from a pointer write. The update column includes superseded moves.
+The reader column uses matching frames. The last column measures a single
+release per run. All 36 releases reached the reader in at most 794 µs.
+
+| Output | Instructions/report | Motion update p99 | Motion reader p99 | Release to reader |
+|---|---:|---:|---:|---:|
+| Default | 306,911 → 304,407 | 83 → 90 | 132 → 160 | 565 → 531 |
+| Column margins | 305,444 → 277,251 | 78 → 124 | 136 → 279 | 574 → 581 |
+| Column margins with a coalescing writer | 348,998 → 317,110 | 151 → 67 | 334 → 127 | 584 → 585 |
+
+CPU work fell in this test, but delivery times varied. Of 36,000 moves
+per version, 82 before and 96 after took over 1 ms to update. One new
+run with column margins and one with coalescing reached 1.02 and 1.10 ms
+respectively at p99. At those two samples more than 980 µs elapsed
+before the most recent background batch started. Both handlers ran in
+under 0.3 µs. The [per-report traces](#inspect-every-input-over-1-ms)
+separate this waiting from the handler.
+
 #### Repeated box and block characters
 
 ```sh

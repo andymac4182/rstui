@@ -91,6 +91,19 @@ impl Buffer {
         }
     }
 
+    // The destination is in bounds and the next operation overwrites
+    // all of it. Avoid clearing a large rectangle just before the copy.
+    pub(crate) fn reset_for_copy(&mut self, target: Rect) {
+        if target.area() <= self.area.area() / 2 {
+            self.reset();
+            return;
+        }
+        self.clear_margins(target);
+        if self.damage.tracked() {
+            self.damage = super::Damage::blank(self.area);
+        }
+    }
+
     // Both sides start from identical cells inside this rectangle, even
     // if the rest of the frame was drawn first. Mark the margins and
     // subsequent writes on either side. The fresh identity must stay
@@ -106,7 +119,7 @@ impl Buffer {
         };
         if !(first && identity.is_some() && self.repair_layer(previous, area, None)) {
             if first {
-                self.reset();
+                self.reset_for_copy(area);
             }
             self.copy_region(previous, area);
         }
