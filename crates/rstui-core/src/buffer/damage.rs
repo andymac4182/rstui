@@ -187,6 +187,43 @@ impl Damage {
         }
     }
 
+    // A nested opaque view may be clearing exactly the fill it just
+    // inherited from its panel. Only later strokes, such as the border,
+    // can require work. Keep every tile touching a clipped edge.
+    pub(super) fn panel_spans(&self, area: Rect, clip: Rect, cell: Cell) -> Option<Spans> {
+        let (panel, inside) = self.panel?;
+        if !self.enabled()
+            || self.rules.is_some()
+            || inside != cell
+            || clip.area() < 2048
+            || panel.intersection(clip) != clip
+        {
+            return None;
+        }
+        let left = usize::from(clip.x - area.x) >> self.x;
+        let right = usize::from(clip.right() - area.x).div_ceil(1 << self.x);
+        let top = usize::from(clip.y - area.y) >> self.y;
+        let bottom = usize::from(clip.bottom() - area.y).div_ceil(1 << self.y);
+        let mask = (u64::MAX << left) & (u64::MAX >> (64 - right));
+        let mut tiles = *self;
+        let mut count = 0;
+        for bits in &mut tiles.rows[top..bottom] {
+            *bits &= mask;
+            count += bits.count_ones();
+        }
+        if u64::from(count) << (self.x + self.y) >= u64::from(clip.area()) / 2 {
+            return None;
+        }
+        Some(Spans {
+            tiles,
+            width: usize::from(area.width),
+            height: usize::from(clip.bottom() - area.y),
+            row: usize::from(clip.y - area.y),
+            mask: 0,
+            offset: 0,
+        })
+    }
+
     pub(super) fn clear_spans(self, area: Rect) -> Option<Spans> {
         if self.layer.is_none()
             && self.rules.is_none()
@@ -516,6 +553,64 @@ impl Iterator for Spans {
 }
 
 impl Buffer {
+    // Restore a retained background plus an opaque fill in one pass.
+    // The back buffer may still hold an older position of the panel.
+    // Intersecting clean tiles have exactly the right fill already.
+    pub(crate) fn start_panel(&mut self, layer: &Self, panel: Rect, cell: Cell) -> bool {
+        let Some(id) = layer.origin.map(|origin| origin.identity) else {
+            return false;
+        };
+        if self.damage.layer != Some(id)
+            || self.damage.panel.is_none()
+            || !self.damage.enabled()
+            || layer.area.width != self.area.width
+            || self.area.intersection(layer.area) != layer.area
+        {
+            return false;
+        }
+        let area = self.area;
+        let panel = area.intersection(panel);
+        if panel.area() < 2048 {
+            return false;
+        }
+        let mut target = Damage::blank(area);
+        target.copied_layer(area, layer.area, id);
+        target.fill(area, panel, cell);
+        if target.panel.is_none() {
+            return false;
+        }
+        let Some(spans) = target.ranges(&self.damage, area, 2) else {
+            return false;
+        };
+        let stride = usize::from(area.width);
+        let top = usize::from(layer.area.top() - area.top()) * stride;
+        let bottom = top + layer.cells.len();
+        let first = usize::from(panel.top() - area.top()) * stride;
+        let last = usize::from(panel.bottom() - area.top()) * stride;
+        let x = usize::from(panel.x - area.x);
+        for run in spans {
+            // A run never straddles a row. Equal strides mean its
+            // source is either entirely in the layer or outside it.
+            if (top..bottom).contains(&run.start) {
+                self.cells[run.clone()]
+                    .copy_from_slice(&layer.cells[run.start - top..run.end - top]);
+            } else {
+                self.cells[run.clone()].fill(Cell::EMPTY);
+            }
+            if (first..last).contains(&run.start) {
+                let left = run.start / stride * stride + x;
+                let begin = left.max(run.start);
+                let end = (left + usize::from(panel.width)).min(run.end);
+                if begin < end {
+                    self.cells[begin..end].fill(cell);
+                }
+            }
+        }
+        self.damage = target;
+        self.origin = None;
+        true
+    }
+
     pub(crate) fn has_layer(&self) -> bool {
         self.damage.enabled() && self.damage.layer.is_some()
     }
@@ -959,6 +1054,52 @@ mod tests {
         assert!(current.has_sparse_overlay(&old));
         old.resize_frame(Rect::new(0, 0, 401, 120));
         assert!(!current.has_sparse_overlay(&old));
+    }
+
+    #[test]
+    fn clipped_panels_restore_margins_and_preserve_marks_beside_a_nested_fill() {
+        let area = Rect::new(11, 7, 512, 128);
+        let layer_rect = Rect::new(11, 10, 512, 120);
+        let mut layer = Buffer::frame(layer_rect);
+        for y in layer_rect.top()..layer_rect.bottom() {
+            layer.paint_region(
+                Rect::new(11, y, 512, 1),
+                '~',
+                Style::new().fg(Color::Indexed(y as u8)),
+            );
+        }
+        layer.finish_layer();
+        let mut back = Buffer::frame(area);
+        let fill = Cell {
+            bg: Color::Magenta,
+            ..Cell::EMPTY
+        };
+        let mut hits = 0;
+        for i in 0..97u16 {
+            let panel = Rect::new(9 + i * 3, 3 + i % 13, 525, 134 - i % 9);
+            let mut expected = Buffer::empty(area);
+            expected.copy_region(&layer, layer_rect);
+            expected.fill_region(panel, fill);
+            if back.start_panel(&layer, panel, fill) {
+                hits += 1;
+            } else {
+                back.start_layer(&layer);
+                back.fill_region(panel, fill);
+            }
+            assert_eq!(back, expected, "outer, {i}");
+            let inner = Rect::new(panel.x + 4, panel.y + 8, 520 - i * 3, 86 + i % 7);
+            for b in [&mut back, &mut expected] {
+                let mark = Style::new().add_modifier(Modifier::REVERSED);
+                for y in [inner.y - 1, inner.y, inner.bottom() - 1, inner.bottom()] {
+                    b.set_str(Position::new(inner.x - 1, y), "####", mark);
+                    b.set_str(Position::new(inner.right() - 2, y), "####", mark);
+                }
+                b.set_str(Position::new(12, 8), "margin", mark);
+                b.fill_region(inner, fill);
+            }
+            assert_eq!(back, expected, "nested, {i}");
+        }
+        assert!(hits > 85, "moving panels lost the partial copy ({hits})");
     }
 
     #[test]

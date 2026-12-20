@@ -694,6 +694,20 @@ impl Buffer {
             fill_cells(&mut self.cells, cell);
             return;
         }
+        if let Some(spans) = self.damage.panel_spans(self.area, clip, cell) {
+            let stride = usize::from(self.area.width);
+            let left = usize::from(clip.left() - self.area.left());
+            for run in spans {
+                // Every span fits in one row and intersects the clip.
+                let x = run.start / stride * stride + left;
+                let first = x.max(run.start);
+                let last = (x + usize::from(clip.width)).min(run.end);
+                self.cells[first..last].fill(cell);
+            }
+            self.damage.fill(self.area, clip, cell);
+            self.invalidate_origin(clip);
+            return;
+        }
         self.damage.fill(self.area, clip, cell);
         self.invalidate_origin(clip);
         let width = usize::from(clip.width);

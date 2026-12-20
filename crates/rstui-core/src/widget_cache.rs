@@ -123,6 +123,68 @@ impl<K: Eq> WidgetCache<K> {
         }
     }
 
+    /// Paint a cached layer and cover part of it with an opaque panel.
+    ///
+    /// Equivalent to [`Self::render_frame`] followed by
+    /// [`Buffer::fill_region`] on the frame. The layer's key need not
+    /// include the panel position, size or fill. The panel is clipped to
+    /// the frame independently of the layer, even for an empty layer.
+    /// Its fill replaces all attributes. Draw the panel's contents after
+    /// this call and override the cached cursor if the panel owns focus.
+    ///
+    /// For a moving drawer, call this first in the frame with a full-width
+    /// layer. When possible, only the exposed background, newly covered
+    /// cells and earlier overlays need repainting.
+    ///
+    /// ```
+    /// use rstui_core::{Cell, Rect, Terminal, TestBackend, WidgetCache};
+    /// let cache = WidgetCache::new();
+    /// let mut term = Terminal::new(TestBackend::new(160, 60)).unwrap();
+    /// for x in (60..80).rev() {
+    ///     term.draw(|frame| {
+    ///         let drawer = Rect::new(x, 0, 160 - x, 60);
+    ///         cache.render_with_panel(1, frame.area(), frame, drawer, Cell::EMPTY, |layer| {
+    ///             layer.render_widget("Overview", layer.area());
+    ///         });
+    ///         frame.render_widget("Details", drawer);
+    ///     }).unwrap();
+    /// }
+    /// ```
+    pub fn render_with_panel(
+        &self,
+        key: K,
+        area: Rect,
+        frame: &mut Frame<'_>,
+        panel: Rect,
+        fill: crate::Cell,
+        render: impl FnOnce(&mut Frame<'_>),
+    ) {
+        let mut filled = false;
+        let cursor = self.paint(
+            key,
+            area,
+            frame.layer_bounds(),
+            false,
+            |surface, clip, retired| {
+                if retired.is_none()
+                    && surface.area() == clip
+                    && frame.start_panel(surface, panel, fill)
+                {
+                    filled = true;
+                } else {
+                    frame.copy_layer(surface, clip, retired);
+                }
+            },
+            |surface, _| Frame::paint_layer(surface, render),
+        );
+        if !filled {
+            frame.buffer_mut().fill_region(panel, fill);
+        }
+        if let Some(position) = cursor {
+            frame.set_cursor_position(position);
+        }
+    }
+
     /// Reuse the previous panel's pixels on a key change. As with
     /// [`Self::render_frame`], an exact hit skips the closure.
     ///
@@ -241,6 +303,131 @@ impl<K: Eq> WidgetCache<K> {
 mod tests {
     use super::*;
     use crate::{Cell, Position};
+
+    #[test]
+    fn moving_opaque_panels_match_fresh_draws_across_terminals() {
+        use crate::{Backend, Color, Modifier, Style, Terminal, TestBackend};
+        let cache = WidgetCache::new();
+        let mut terminals = [0, 1].map(|_| Terminal::new(TestBackend::new(400, 120)).unwrap());
+        let mut last = None;
+        for i in 0..216u16 {
+            let term = &mut terminals[usize::from(i % 15 < 4)];
+            let (w, h) = if i % 89 < 66 { (400, 120) } else { (293, 73) };
+            if term.backend().buffer().area() != Rect::new(0, 0, w, h) {
+                term.backend_mut().resize(w, h);
+            }
+            let bounds = Rect::new(0, 0, w, h);
+            let area = match i % 47 {
+                40..=42 => Rect::new(3, 5, w - 10, h),
+                43 => Rect::new(w + 5, 4, 12, 4),
+                44.. => bounds,
+                _ => Rect::new(0, 2, w, h - 5),
+            };
+            let clip = bounds.intersection(area);
+            let key = i / 17;
+            let cursor = !clip.is_empty() && key % 3 != 1;
+            let panel = match i % 31 {
+                22 => Rect::new(w - 7, h - 5, 20, 12),
+                23 => Rect::new(4, 5, 0, 10),
+                24 => bounds,
+                25 => Rect::new(12, 3, 103, 67),
+                _ => Rect::new(91 + i * 7 % 179, i % 5, 305, h - i % 9),
+            };
+            let fill = match i % 37 {
+                30..=32 => Cell::EMPTY,
+                33.. => Cell::new('.'),
+                _ => Cell {
+                    bg: Color::Rgb(35, 75, 200),
+                    modifier: Modifier::DIM,
+                    ..Cell::new(' ')
+                },
+            };
+            let base = |buf: &mut Buffer| {
+                for y in clip.top()..clip.bottom() {
+                    let style = Style::new().bg(Color::Indexed(((y + key) % 19) as u8));
+                    buf.paint_region(
+                        Rect::new(clip.x, y, clip.width, 1),
+                        if key % 2 == 0 { 'x' } else { 'o' },
+                        style,
+                    );
+                }
+            };
+            let before = |buf: &mut Buffer| {
+                buf.fill_region(Rect::new(0, 0, w, 1), Cell::new('!'));
+            };
+            let after = |buf: &mut Buffer| {
+                // Write both sides of the unaligned nested fill boundaries.
+                let inner = Rect::new(
+                    panel.x + 3,
+                    panel.y + 2,
+                    panel.width.saturating_sub(8),
+                    panel.height.saturating_sub(6),
+                );
+                for x in [
+                    inner.x - 1,
+                    inner.x,
+                    inner.right().saturating_sub(1),
+                    inner.right(),
+                ] {
+                    buf.set_cell(
+                        Position::new(x, inner.y + 1),
+                        '*',
+                        Style::new().fg(Color::Green),
+                    );
+                }
+                buf.fill_region(inner, fill);
+                if i % 3 != 0 {
+                    buf.set_str(
+                        Position::new(panel.x + 2, 11),
+                        "Open",
+                        Style::new().fg(Color::Yellow),
+                    );
+                }
+                buf.set_str(Position::new(i * 17 % w, i * 13 % h), "drag", Style::new());
+            };
+            let mut expected = Buffer::empty(bounds);
+            if i % 19 == 0 {
+                before(&mut expected);
+            }
+            base(&mut expected);
+            expected.fill_region(panel, fill);
+            after(&mut expected);
+            if i % 53 == 0 {
+                cache.clear();
+                last = None;
+            }
+            let mut called = false;
+            let frame = term
+                .draw(|f| {
+                    if i % 19 == 0 {
+                        before(f.buffer_mut());
+                    }
+                    cache.render_with_panel(key, area, f, panel, fill, |layer| {
+                        called = true;
+                        assert_eq!(layer.area(), clip);
+                        base(layer.buffer_mut());
+                        if cursor {
+                            layer.set_cursor_position(clip.position());
+                        }
+                    });
+                    after(f.buffer_mut());
+                })
+                .unwrap();
+            assert_eq!(called, !clip.is_empty() && last != Some((key, area, clip)));
+            if called {
+                last = Some((key, area, clip));
+            }
+            assert_eq!(frame.buffer, &expected, "backing cells at {i}");
+            assert_eq!(term.backend().buffer(), &expected, "terminal cells at {i}");
+            assert_eq!(term.backend().cursor_visible(), cursor);
+            if cursor {
+                assert_eq!(
+                    term.backend_mut().cursor_position().unwrap(),
+                    clip.position()
+                );
+            }
+        }
+    }
 
     #[test]
     fn incremental_frames_match_full_paints_and_never_reuse_prior_overlays() {

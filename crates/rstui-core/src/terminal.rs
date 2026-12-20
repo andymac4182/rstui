@@ -120,6 +120,16 @@ impl Frame<'_> {
         self.buffer.area()
     }
 
+    pub(crate) fn start_panel(&mut self, surface: &Buffer, panel: Rect, fill: crate::Cell) -> bool {
+        if *self.pending_reset && self.buffer.start_panel(surface, panel, fill) {
+            *self.pending_reset = false;
+            *self.reused = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn copy_layer(
         &mut self,
         surface: &Buffer,

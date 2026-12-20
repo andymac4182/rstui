@@ -1261,8 +1261,21 @@ impl App for KitchenSink {
                         draw(layer);
                     });
             } else {
-                self.content_cache
-                    .render_frame(BodyKey { panel, cards: None }, body, frame, draw);
+                let key = BodyKey { panel, cards: None };
+                if shaded {
+                    let mut fill = rstui_core::Cell::EMPTY;
+                    fill.apply_style(self.theme.body());
+                    self.content_cache.render_with_panel(
+                        key,
+                        body,
+                        frame,
+                        chrome::drawer(self).panel(area),
+                        fill,
+                        draw,
+                    );
+                } else {
+                    self.content_cache.render_frame(key, body, frame, draw);
+                }
             }
         } else {
             chrome::view_sidebar(self, frame, sidebar);

@@ -154,6 +154,36 @@ For a re-sort/scroll that re-derives the projection with unchanged
 inputs, read it through a `ProjectionCache` (`project_cached`, the same
 caller-owned-cache seam as below — DT-OPT-1).
 
+### Moving a drawer over a stable screen
+
+Use [`WidgetCache::render_with_panel`](../crates/rstui-core/src/widget_cache.rs)
+to draw an opaque drawer over a cached background. This has the same
+effect as `render_frame` followed by `fill_region`. Keep the drawer's
+geometry out of the background key. Paint its controls afterward.
+The fill replaces every attribute, even for a space.
+
+```rust
+use rstui_core::{Cell, Frame, Rect, WidgetCache};
+
+fn draw(frame: &mut Frame<'_>, cache: &WidgetCache<u64>, revision: u64,
+        requested: u16) {
+    let area = frame.area();
+    let width = requested.min(area.width);
+    let drawer = Rect::new(area.right() - width, area.y, width, area.height);
+    cache.render_with_panel(revision, area, frame, drawer, Cell::EMPTY, |layer| {
+        layer.render_widget("Workspace", layer.area());
+    });
+    frame.render_widget("Settings", drawer);
+}
+```
+
+Start with the full-width background so the terminal can reuse the
+unchanged parts of both surfaces. The drawer clips to the frame,
+independently of the background. A previously cached cursor is replayed.
+Set a new cursor on the outer frame when focus moves to the drawer.
+See the [gallery](../crates/rstui-kitchen-sink/src/lib.rs) and the
+[drawer benchmark](benchmarking.md#reducing-work-while-moving-the-drawer).
+
 ### Redrawing changed rows
 
 Use `WidgetCache::render_incremental` for an opaque dashboard where

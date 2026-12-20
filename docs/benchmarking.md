@@ -704,6 +704,19 @@ Replaying the two byte streams produced matching cell contents and
 styles throughout the sweep, including reversal, release and cancel.
 The live clock is excluded from the comparison.
 
+The [combined layer and panel draw](composition.md#moving-a-drawer-over-a-stable-screen)
+also avoids restoring cells that the drawer will immediately cover.
+Nested views can skip clearing untouched cells inside the same opaque
+fill. Any region touching the edge still checks for earlier strokes.
+
+On the M1 Pro, moving the full-height drawer through two 280-position
+sweeps at 400×120 took 956,848 instructions per move, down from
+1,141,375. The median view took 29.3 µs, down from 70.4 µs. Five
+alternating PTY runs waited for each new position. Median response
+fell from 223 to 178 µs with the same 4,258 bytes per move. The
+continuous replay above also measures queueing when the pointer keeps
+moving before a frame arrives.
+
 ### Queued input under load
 
 ```sh
