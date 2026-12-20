@@ -784,29 +784,41 @@ impl Buffer {
     ) -> impl Iterator<Item = (Position, &'a Cell)> {
         let position = self.position_mapper();
         let same = self.area == previous.area;
-        let spans = if same {
-            self.damage.ranges(&previous.damage, self.area, 2)
+        // An exact ANSI diff compares glyphs, colors and modifiers.
+        // Avoid scanning clean tiles even when more than half the screen
+        // is marked. Copying into a memory backend has a different cutoff.
+        let mut spans = if same {
+            self.damage.ranges(&previous.damage, self.area, 1)
         } else {
             None
         };
-        let full = (same && spans.is_none()).then_some(0..self.cells.len());
-        let fresh = if same { &[][..] } else { &self.cells[..] };
-        spans
-            .into_iter()
-            .flatten()
-            .chain(full)
-            .flat_map(move |range| {
-                let start = range.start;
-                self.cells[range.clone()]
-                    .iter()
-                    .zip(&previous.cells[range])
-                    .enumerate()
-                    .filter_map(move |(i, (current, prev))| {
-                        (current != prev).then_some((i + start, current))
-                    })
-            })
-            .chain(fresh.iter().enumerate())
-            .map(move |(i, current)| (position(i), current))
+        let mut run = if spans.is_some() {
+            0..0
+        } else {
+            0..self.cells.len()
+        };
+        std::iter::from_fn(move || {
+            loop {
+                if !same {
+                    let i = run.next()?;
+                    return Some((position(i), &self.cells[i]));
+                }
+                // Skip equal cells in one contiguous scan. On the next call
+                // resume directly after the last change, even within a tile.
+                let new = &self.cells[run.clone()];
+                let old = &previous.cells[run.clone()];
+                if let Some(n) = new.iter().zip(old).position(|(a, b)| a != b) {
+                    let i = run.start + n;
+                    run.start = i + 1;
+                    return Some((position(i), &new[n]));
+                }
+                let Some(next) = spans.as_mut().and_then(Iterator::next) else {
+                    run = 0..0;
+                    return None;
+                };
+                run = next;
+            }
+        })
     }
 
     /// Copies a rectangle of cells from another buffer, preserving styles.

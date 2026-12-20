@@ -429,6 +429,35 @@ over any previous text or border. Gains depend on the surrounding
 content. For example, the existing centered modal case went from
 1,011,914 to 1,018,636 instructions with ANSI encoding (+0.7%).
 
+### Exact ANSI diffs and adjacent text
+
+For streamed output, the diff iterator keeps scanning each marked span
+from the last change. It skips unmarked tiles when more than half the grid
+is covered, too. On a truecolor backend the encoder can append an adjacent
+ASCII glyph with the active style directly. This preserves the byte order,
+cursor moves and attribute transitions. The memory backend keeps its own
+threshold for copying spans.
+
+These five-run medians compare `93902d0` and the revised iterator and
+encoder, alternating the order at 400×120 on the M1 Pro. The first three
+cases in `--draw` below change every foreground color, change every
+glyph, and recolor every fourth row, respectively. Each frame also
+changes the small field and marker used throughout the suite.
+
+| ANSI sink workload | Instructions before | Instructions after | Reduction |
+|---|---:|---:|---:|
+| `wash` | 10,588,005 | 7,713,988 | 27.1% |
+| `flip` | 9,826,401 | 7,133,596 | 27.4% |
+| `stripe` | 4,208,814 | 3,223,984 | 23.4% |
+| `loading` | 1,992,142 | 1,133,813 | 43.1% |
+| `ring` | 2,594,660 | 1,573,514 | 39.4% |
+| `field` | 16,983 | 13,839 | 18.5% |
+| `modal` | 1,017,937 | 886,412 | 12.9% |
+
+Cycles per draw changed by different amounts. For example, the drawer
+used 11.5% fewer instructions and 0.6% more cycles. To measure PTY costs,
+including writes and terminal backpressure, use `--terminal` instead.
+
 ### Replacing cached results
 
 ```sh

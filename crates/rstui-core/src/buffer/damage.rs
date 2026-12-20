@@ -384,6 +384,32 @@ mod tests {
     }
 
     #[test]
+    fn diff_resumes_inside_a_run_and_across_dense_and_sparse_bands() {
+        let area = Rect::new(3, 5, 400, 120);
+        for bands in [1, 8, 15] {
+            let old = Buffer::frame(area);
+            let mut next = Buffer::frame(area);
+            for band in 0..bands {
+                let y = area.y + band * 8;
+                next.paint_region(Rect::new(area.x, y, area.width, 1), 'x', Style::new());
+                next.set_cell(
+                    Position::new(area.x + 11, y + 3),
+                    ' ',
+                    Style::new().bg(Color::Red),
+                );
+            }
+            verify_pair(&old, &next);
+            let mut diff = next.diff_iter(&old);
+            assert_eq!(diff.nth(77).unwrap().0, Position::new(80, 5));
+            assert_eq!(diff.nth(321).unwrap().0, Position::new(402, 5));
+            assert_eq!(diff.next().unwrap().0, Position::new(14, 8));
+            assert_eq!(diff.by_ref().count(), usize::from(bands - 1) * 401);
+            assert!(diff.next().is_none());
+            assert!(diff.next().is_none());
+        }
+    }
+
+    #[test]
     fn tile_coverage_includes_corners_full_runs_and_clipped_last_tiles() {
         for area in [
             Rect::new(13, 15, 400, 120),

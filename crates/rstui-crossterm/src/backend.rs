@@ -267,6 +267,20 @@ impl<W: Write> CrosstermBackend<W> {
             // `checked_add` keeps the adjacency test overflow-safe at u16::MAX.
             let adjacent =
                 matches!(last_pos, Some(p) if p.y == pos.y && p.x.checked_add(1) == Some(pos.x));
+            // The cursor and the active truecolor style already match.
+            // An adjacent ASCII cell needs one byte and no escape sequences.
+            if adjacent
+                && text.is_empty()
+                && level == ColorLevel::TrueColor
+                && cell.symbol.is_ascii()
+                && modifier == cell.modifier
+                && fg == cell.fg
+                && bg == cell.bg
+            {
+                last_pos = Some(pos);
+                self.frame.push(cell.symbol as u8);
+                return Ok(());
+            }
             if !adjacent {
                 #[cfg(not(windows))]
                 if self.scroll_regions && last_pos.is_some_and(|p| p.y == pos.y && p.x < pos.x) {
@@ -735,6 +749,55 @@ mod tests {
                 SetForegroundColor(CtColor::Reset),
                 SetBackgroundColor(CtColor::Reset),
                 SetAttribute(CtAttribute::Reset)
+            )
+        });
+        assert_eq!(backend.writer(), &synced(expected));
+    }
+
+    #[test]
+    fn long_ascii_runs_preserve_transitions_gaps_unicode_and_cursor_position() {
+        let c = |symbol| {
+            cell(
+                symbol,
+                Color::Rgb(17, 116, 203),
+                Color::Indexed(235),
+                Modifier::BOLD,
+            )
+        };
+        let mut cells: Vec<_> = (0..400).map(|x| (Position::new(x, 1), c('r'))).collect();
+        cells[178].1.symbol = 'Δ';
+        cells[233].1.modifier = Modifier::EMPTY;
+        cells.extend([(Position::new(2, 3), c('z')), (Position::new(4, 3), c('!'))]);
+        let mut backend = CrosstermBackend::new(Vec::new());
+        backend.draw(cells.iter().map(|(p, c)| (*p, c))).unwrap();
+
+        let expected = encoded(|w| {
+            queue!(
+                w,
+                MoveTo(0, 1),
+                SetAttribute(CtAttribute::Bold),
+                SetColors(CtColors::new(
+                    CtColor::Rgb {
+                        r: 17,
+                        g: 116,
+                        b: 203
+                    },
+                    CtColor::AnsiValue(235)
+                )),
+                Print("r".repeat(178)),
+                Print('Δ'),
+                Print("r".repeat(54)),
+                SetAttribute(CtAttribute::NormalIntensity),
+                Print('r'),
+                SetAttribute(CtAttribute::Bold),
+                Print("r".repeat(166)),
+                MoveTo(2, 3),
+                Print('z'),
+                MoveTo(4, 3),
+                Print('!'),
+                SetForegroundColor(CtColor::Reset),
+                SetBackgroundColor(CtColor::Reset),
+                SetAttribute(CtAttribute::Reset),
             )
         });
         assert_eq!(backend.writer(), &synced(expected));

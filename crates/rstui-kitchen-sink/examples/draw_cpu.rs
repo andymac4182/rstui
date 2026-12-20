@@ -25,6 +25,9 @@ enum Pattern {
     Field,
     Framed,
     Dense,
+    Wash,
+    Flip,
+    Stripe,
     Drawer,
     Popup,
     Event,
@@ -208,6 +211,31 @@ fn run<B: Backend>(backend: B, pattern: Pattern) {
                     Pattern::Framed => {
                         frame.render_widget(Block::bordered().title_str(" Search "), area)
                     }
+                    Pattern::Wash | Pattern::Flip | Pattern::Stripe => {
+                        let odd = i & 1 != 0;
+                        let symbol = if odd && matches!(pattern, Pattern::Flip) {
+                            '.'
+                        } else {
+                            '='
+                        };
+                        let ink = if odd && !matches!(pattern, Pattern::Flip) {
+                            Color::Rgb(114, 128, 207)
+                        } else {
+                            Color::Rgb(160, 124, 210)
+                        };
+                        let style = Style::new().fg(ink).bg(Color::Indexed(235));
+                        if matches!(pattern, Pattern::Stripe) {
+                            for y in (0..area.height).step_by(4) {
+                                frame.buffer_mut().paint_region(
+                                    Rect::new(0, y, area.width, 1),
+                                    symbol,
+                                    style,
+                                )
+                            }
+                        } else {
+                            frame.buffer_mut().paint_region(area, symbol, style);
+                        }
+                    }
                     Pattern::Dense => {
                         frame
                             .buffer_mut()
@@ -368,6 +396,9 @@ fn main() {
         Some("field") | None => Pattern::Field,
         Some("frame") => Pattern::Framed,
         Some("dense") => Pattern::Dense,
+        Some("wash") => Pattern::Wash,
+        Some("flip") => Pattern::Flip,
+        Some("stripe") => Pattern::Stripe,
         Some("ring") => Pattern::Ring,
         Some("shimmer") => Pattern::Shimmer,
         Some("loading") => Pattern::Loading,
@@ -389,7 +420,7 @@ fn main() {
         Some("a2ui") => Pattern::A2ui,
         Some("snapshot") => return snapshot(size),
         _ => panic!(
-            "expected field, frame, dense, drawer, modal, popup, event, content, shimmer, loading, ring, keymap, help, paragraph, labels, wrapped, log, editor, jump, syntax, code, a2ui or snapshot"
+            "expected field, frame, dense, wash, flip, stripe, drawer, modal, popup, event, content, shimmer, loading, ring, keymap, help, paragraph, labels, wrapped, log, editor, jump, syntax, code, a2ui or snapshot"
         ),
     };
     if args.any(|a| a == "--ansi") {
