@@ -42,7 +42,8 @@ finish its input handlers within 1 ms at p99. This includes the waits
 for the process to read input. The script checks the resulting cells
 separately and reports latency through terminal output. It also rejects
 heap activity in traced input batches. Find the raw observations in
-`target/input/actions.csv`, `motion.csv` and `drawer.csv`. The matching
+`target/input/actions.csv`, `motion.csv`, `drawer.csv`, `table.csv` and
+`calendar.csv`. The matching
 Tokio files use the prefix `async-`. These paths follow `CARGO_TARGET_DIR`
 when configured. Run `scripts/bench-input.py` directly
 to set a separate output latency target with `--p99-ms`.
@@ -383,6 +384,8 @@ finished first. The summary calls out early reflows.
 python3 scripts/bench-input.py --drag-hz 1000 --count 2000 --csv target/motion.csv
 python3 scripts/bench-input.py --drag-hz 8000 --only pin --count 8000 --csv target/pin.csv
 python3 scripts/bench-input.py --drag-hz 1000 --only drawer --count 2000 --check-allocations
+python3 scripts/bench-input.py --drag-hz 1000 --only table --count 2000 --check-allocations
+python3 scripts/bench-input.py --drag-hz 1000 --only calendar --count 2000 --check-allocations --async
 ```
 
 The [streaming driver](../scripts/drag_stream.py) holds a board card or
@@ -397,6 +400,21 @@ each interval and drains output while it waits. A late sender resumes
 from the actual write if more than a third of an interval elapsed.
 Use the reported rate and gaps to check how closely the host matched
 the requested frequency. The driver itself can occupy one core.
+
+For a continuous [gallery replay](../scripts/gallery_input.py), choose
+`--only calendar` for day, week, month and agenda, or `--only table`
+for reordering and resizing. You can also select `day`, `week`, `month`,
+`agenda`, `column` or `divider` separately. Each path repeatedly crosses
+known time slots, dates or columns and ends in one verified drop.
+The checker matches the appointment title, selected column style or
+divider position before checking the final state.
+
+If the pointer crosses several slots and ends on the original slot
+within one batch, there may be no visible change. The trace still
+reports the measured handler and flush times for every input. In this
+case `_stream` charges the time through the next verified position
+or release as a conservative upper bound. `_stream_latest` only counts
+distinct visible changes. An old frame cannot acknowledge a new move.
 
 The first three 1 kHz runs with per-event tracing on a busy M1 Pro
 all passed the heap checks and all missed at least one 1 ms input

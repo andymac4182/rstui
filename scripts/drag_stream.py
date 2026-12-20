@@ -49,11 +49,13 @@ def preview(name, i):
 
 
 def visible(screen, target):
+    if callable(target):
+        return target(screen)
     marker, row, col = target
     return screen.line(row).startswith(marker, col)
 
 
-def verify(name, batches, sent, frames, previous, destination):
+def verify(name, batches, sent, frames, previous, destination, targets=None):
     """Match each input batch to its last pointer location or the committed drop.
 
     Report the update and visible-response bound for every report, including
@@ -82,7 +84,28 @@ def verify(name, batches, sent, frames, previous, destination):
                 expected.append("release")
             if kinds != expected:
                 raise RuntimeError(f"Unexpected {name} event at frame {batch['frame']}")
-        target = destination if dropping else preview(name, end - 1)
+        updates = batch.get("event_updates_ns")
+        if updates is not None:
+            if len(updates) != end - first or any(t + 2_000 < sent[first+j] for j, t in enumerate(updates)):
+                raise RuntimeError(f"Invalid {name} event completion time at frame {batch['frame']}")
+        for i in range(first, end - int(dropping)):
+            if updates is not None:
+                record_event(results, name + "_stream", batch, i - first, sent[i])
+            results[name + "_stream_update"].append(max(0, batch["updated_ns"] - sent[i]))
+            results[name + "_stream_flush"].append(max(0, batch["finished_ns"] - sent[i]))
+        if dropping:
+            target = destination
+        elif targets is None:
+            target = preview(name, end - 1)
+        else:
+            target = targets[(end - 1) % len(targets)]
+        # Snapping can finish a batch at the already displayed slot.
+        # There may be no bytes to receive. Charge these reports up
+        # through the next verified change, keeping the measured handler
+        # and flush of each report. No phantom repaint contributes to
+        # the latest-position or phase summaries.
+        if target == previous:
+            continue
         for screen, arrival in frames:
             if arrival < sent[0]:
                 continue
@@ -96,16 +119,7 @@ def verify(name, batches, sent, frames, previous, destination):
         else:
             raise RuntimeError(f"Missing {name} feedback for report {end}")
         previous = target
-        updates = batch.get("event_updates_ns")
-        if updates is not None:
-            if len(updates) != end - first or any(t + 2_000 < sent[first+j] for j, t in enumerate(updates)):
-                raise RuntimeError(f"Invalid {name} event completion time at frame {batch['frame']}")
-        for i in range(first, end - int(dropping)):
-            if updates is not None:
-                record_event(results, name + "_stream", batch, i - first, sent[i])
-            results[name + "_stream_update"].append(max(0, batch["updated_ns"] - sent[i]))
-            results[name + "_stream_flush"].append(max(0, batch["finished_ns"] - sent[i]))
-            delay.append(arrival - sent[i])
+        delay.extend(arrival - sent[i] for i in range(len(delay), end - int(dropping)))
         if dropping:
             if updates is not None:
                 record_event(results, name + "_stream_drop", batch, end - first - 1, sent[-1])
@@ -184,6 +198,10 @@ def continuous_drag(binary, name, count, hz, column_scroll, stages):
 
     run_session(binary, [], drive, clock=monotonic_ns, with_stream=True,
                 child_env=env, column_scroll=column_scroll)
+    return stream_results(name, count, hz, stages, capture)
+
+
+def stream_results(name, count, hz, stages, capture):
     result = verify(name, stages.batches(), **capture)
     stamps = capture["sent"]
     effective = count * 1e9 / (stamps[-1] - stamps[0])

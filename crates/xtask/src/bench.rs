@@ -248,6 +248,14 @@ fn check_input(root: &Path) -> ExitCode {
             ("actions.csv", &["--count", "420", "--check-resize"][..]),
             ("motion.csv", &["--count", "2000", "--drag-hz", "1000"][..]),
             (
+                "table.csv",
+                &["--count", "2000", "--drag-hz", "1000", "--only", "table"][..],
+            ),
+            (
+                "calendar.csv",
+                &["--count", "2000", "--drag-hz", "1000", "--only", "calendar"][..],
+            ),
+            (
                 "drawer.csv",
                 &["--count", "2000", "--drag-hz", "1000", "--only", "drawer"][..],
             ),

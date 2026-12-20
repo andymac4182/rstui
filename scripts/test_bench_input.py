@@ -157,6 +157,43 @@ class InputTests(unittest.TestCase):
             self.assertLessEqual(abs(x - path[i - 1][0]), 2)
             self.assertEqual(preview("drawer", i), ("╭", 0, x))
 
+    def test_live_gallery_groups_also_work_in_discrete_runs(self):
+        from gallery_input import gallery_cases, GESTURES
+
+        self.assertEqual(gallery_cases(None, True), ())
+        self.assertEqual(gallery_cases(None, False), GESTURES)
+        for stream in [False, True]:
+            self.assertEqual(gallery_cases("board", stream), ())
+            self.assertEqual(gallery_cases("divider", stream), ("divider",))
+            groups = [gallery_cases(k, stream) for k in ("table", "drawer", "calendar")]
+            self.assertEqual(sum(groups, ()), GESTURES)
+
+    def test_a_batch_returning_to_the_same_slot_has_no_new_presentation(self):
+        from drag_stream import verify
+
+        def batch(frame, received, *updates):
+            return dict(frame=frame, events=len(updates), produced=1, bracket_ns=0,
+                        event_updates_ns=updates, received_ns=received, updated_ns=updates[-1],
+                        ready_ns=updates[-1] + 10, finished_ns=updates[-1] + 20)
+
+        def slot(value):
+            return lambda actual: actual == value
+
+        a, b, dropped = map(slot, ("a", "b", "dropped"))
+        # Start on B. A followed by B gets coalesced before the first
+        # flush. The next A is the only visible move before release.
+        reports = [10000, 11000, 12000, 13000]
+        trace = [batch(3, 10010, 10050, 11050), batch(4, 12010, 12100), batch(5, 13040, 13100)]
+        frames = [("b", 11100), ("a", 12200), ("dropped", 13400)]
+        result = verify("month", trace, reports, iter(frames), b, dropped, [a, b])
+        self.assertEqual(result["month_stream_event_update"], [50, 50, 100])
+        self.assertEqual(result["month_stream_update"], [1050, 50, 100])
+        self.assertEqual(result["month_stream"], [2200, 1200, 200])
+        self.assertEqual(result["month_stream_latest"], [200])
+        self.assertEqual(result["month_stream_drop"], [400])
+        with self.assertRaisesRegex(RuntimeError, "Unexpected month"):
+            verify("month", trace, reports, iter([("wrong", 11080), *frames]), b, dropped, [a, b])
+
     def test_stream_keeps_superseded_reports_and_drop_separate(self):
         from drag_stream import preview, verify
         from pty_screen import Screen, DEFAULT

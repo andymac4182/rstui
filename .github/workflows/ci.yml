@@ -96,10 +96,12 @@ jobs:
           python3 scripts/bench-input.py --check-allocations --check-resize --count 100
           python3 scripts/bench-input.py --check-allocations --drag-hz 125 --count 100
           python3 scripts/bench-input.py --check-allocations --drag-hz 125 --only drawer --count 100 --repeat-chars
+          python3 scripts/bench-input.py --check-allocations --drag-hz 125 --only table --count 100 --repeat-chars
           python3 scripts/bench-pty.py --size 400x120 --column-scroll --repeat-chars --verify-screen --runs 1
           python3 scripts/bench-input.py --async --check-allocations --summary --check-resize --count 100
           python3 scripts/bench-input.py --async --check-allocations --summary --drag-hz 125 --count 100
           python3 scripts/bench-input.py --async --check-allocations --summary --drag-hz 125 --only drawer --count 100
+          python3 scripts/bench-input.py --async --check-allocations --summary --drag-hz 125 --only calendar --count 100
 
   # ADR 0003 §8 / Phase 3: the MSRV compatibility leg. Separate job, *not*
   # part of the 5-gate fast loop (`cargo xtask ci`) — its only job is to

@@ -26,6 +26,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     waits for the full redraw following a real PTY window-size change.
     It returns the time just before the ioctl and the final frame read.
     With with_stream, it receives stream(reports, hz, final_marker, y, x).
+    A callable marker tests the released screen and needs no coordinates.
     This sends scheduled reports while draining output, returning write
     timestamps and an iterator over received frames for offline checks.
     """
@@ -145,7 +146,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
                 raise RuntimeError(f"Missing repaint after resize to {cols}x{rows}")
         return sent, received
 
-    def stream(reports, hz, marker, row, column):
+    def stream(reports, hz, marker, row=None, column=None):
         # Keep parsing, fixture checks and file I/O out of the measured
         # loop. Allow small scheduling errors to average out. If the
         # sender was descheduled, resume from the last real write instead
@@ -185,7 +186,8 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
         while True:
             for _ in screen.frames(capture):
                 pass
-            if screen.line(row).startswith(marker, column):
+            matched = marker(screen) if callable(marker) else screen.line(row).startswith(marker, column)
+            if matched:
                 break
             if not read():
                 raise RuntimeError("No matching release after pointer stream")
