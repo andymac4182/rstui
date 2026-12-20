@@ -423,7 +423,9 @@ the panel). A worked composition example.
 Select::new(options: impl IntoIterator)
 .open(bool) .selected(Option<usize>) .highlight(Option<usize>) .offset(usize)
 .placeholder(impl Into<Cow<str>>) .block(Block)
-.panel(area: Rect) -> Rect          // the dropdown panel rect
+.panel(area: Rect) -> Rect          // natural position below the field
+.panel_in(area: Rect, screen: Rect) -> Rect
+.option_at(area: Rect, screen: Rect, pos: Position) -> Option<usize>
 Select::from_slice(&[Line])
 ```
 

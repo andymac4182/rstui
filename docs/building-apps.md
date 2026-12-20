@@ -1101,6 +1101,47 @@ the selected cell to show grouped values. A pin refers to the original
 ID until eviction. An evicted selection clamps to the oldest retained row,
 and brushing ends if either endpoint has left the ring.
 
+## Edit a date and time range
+
+[`DateRangePicker`](widgets/forms-and-data.md#daterangepicker) pairs two
+date fields and optional lists of local times. Give it the month's length,
+weekday of the first day (Sunday is 0) and first day number on the same
+axis as your events. The table must be continuous. The example uses
+day 1 for February 1, so March 1 is day 30 in the leap year 2028.
+
+```rust
+use rstui::prelude::*;
+
+let months = [
+    CalendarMonth::new(2028, 2, 29, 2, 1),
+    CalendarMonth::new(2028, 3, 31, 3, 30),
+];
+let mut range = DateRangeState::new(months, 27..=30).unwrap();
+assert!(range.set_times(21 * 60, 9 * 60, 15));
+assert!(range.committed().contains(29, 0));
+```
+
+Keep the state between draws. Reserve 49 columns and one row for an
+interval with times or use `DateRangePicker::new(&range).height(width)`
+for a narrow form. Render it after the table so its open panel covers
+the rows behind it.
+
+* Call `range.key(key)` for the focused control. Arrows move by day,
+  week or time step. Page Up and Page Down move by month or eight time
+  steps. Enter opens or confirms a field. Tab accepts and moves focus.
+  At the first or last field, a tab out returns false to the parent form.
+* Call `DateRangePicker::new(&range).hit(area, screen, pos)` on a click.
+  Give the result to `range.choose(hit)`. A panel can flip above its
+  field. The returned day uses the same integer axis as the selection.
+* Preview with `range.value()`. Moving an endpoint through the other one
+  temporarily moves both. Escape restores both. Compare `range.committed()`
+  before and after handling an event to run a query only on confirmation.
+
+The interval includes both endpoints. A start of 21:00 and an end of
+09:00 require a later end day. Each time must be a multiple of the
+minute step since midnight. Convert local times to service timestamps
+in your app so you can resolve daylight-saving transitions there.
+
 ## Group and save a table
 
 ```sh

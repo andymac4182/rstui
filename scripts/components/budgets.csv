@@ -78,6 +78,7 @@ rstui-widgets,CommandPalette,0
 rstui-widgets,DataTable,0
 rstui-widgets,DateNavigator,0
 rstui-widgets,DatePicker,0
+rstui-widgets,DateRangePicker,0
 rstui-widgets,DayView,0
 rstui-widgets,DescriptionList,0
 rstui-widgets,DiagramView,0

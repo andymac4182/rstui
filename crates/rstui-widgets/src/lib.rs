@@ -278,6 +278,7 @@
 //! - [`masked_input`]: [`MaskedInput`] — the [`Input`] projection with a mask
 //!   glyph + unmask toggle (password fields); borrows a caller-owned
 //!   [`TextEdit`](rstui_core::TextEdit), [`Input`] itself untouched.
+//! - [`date_range`]: [`DateRangePicker`] edits the inclusive endpoints of a filter with optional times.
 //! - [`date_picker`]: [`DatePicker`] — a closed field that drops an opaque
 //!   anchored [`Calendar`] panel (the [`Select`] anchored-panel idiom,
 //!   self-contained); caller-owned open/selected day numbers, no date math.
@@ -388,6 +389,7 @@ pub mod command_palette;
 pub mod data_table;
 pub mod date_navigator;
 pub mod date_picker;
+pub mod date_range;
 pub mod day_view;
 pub mod description_list;
 /// The shared diagram drawing surface reused by the Mermaid and Structurizr
@@ -435,6 +437,7 @@ pub mod page_controls;
 pub mod page_state;
 pub mod pagination;
 pub mod paragraph;
+mod picker_panel;
 pub mod pie_chart;
 pub mod plot;
 pub mod popover;
@@ -542,6 +545,9 @@ pub use sync_status::{SyncAction, SyncPhase, SyncStatus};
 pub use align::{Align, VerticalAlignment};
 pub use avatar::Avatar;
 pub use date_picker::DatePicker;
+pub use date_range::{
+    CalendarMonth, DateRangeField, DateRangeHit, DateRangePicker, DateRangeState, DateRangeValue,
+};
 pub use drawer::{Drawer, DrawerSide};
 pub use flame_graph::{FlameFrame, FlameGraph};
 pub use flow::Flow;

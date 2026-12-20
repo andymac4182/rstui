@@ -141,6 +141,8 @@ and the weekday of the first — so the widget stays dependency-free and total.
 ```rust
 Calendar::new(year: i32, month: u32, day_count: u32, first_weekday: u32)
 .selected(Option<u32>) .today(Option<u32>) .first_weekday(u32)
+.day_range(start: u32, end: u32, style: Style)
+.day_at(area: Rect, pos: Position) -> Option<u32>
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example calendar_demo`
@@ -159,8 +161,16 @@ A closed date field that drops an opaque `Calendar` panel (the `Calendar` +
 ```rust
 DatePicker::new(year: i32, month: u32, day_count: u32, first_weekday: u32)
 .open(bool) .selected(Option<u32>) .today(Option<u32>)
-.panel(area: Rect) -> Rect          // the dropped calendar panel rect
+.day_range(start: u32, end: u32, style: Style)
+.panel(area: Rect) -> Rect          // natural position below the field
+.panel_in(area: Rect, screen: Rect) -> Rect
+.day_at(area: Rect, screen: Rect, pos: Position) -> Option<u32>
 ```
+
+Pass the same screen as the drawing buffer for clicks. `panel_in` places
+the calendar above the field if necessary and can slide it left near the
+right edge. The [time](calendar-app.md#timepicker) and [option](core-set.md#select)
+lists use the same placement rules.
 
 **Demo:** `cargo run -p rstui-widgets --example date_picker_demo`
 
@@ -739,3 +749,27 @@ let view = RepeatableForm::new(&recipients).sidebar(20).label_width(12);
 ```
 
 **Demo** `cargo run -p rstui-widgets --example repeatable_form_demo`
+
+---
+
+## DateRangePicker
+
+![DateRangePicker demo](media/date_range_picker_demo.gif)
+
+Edit an inclusive date range across months. Optional time fields use a fixed minute step. The fields stack on narrow screens. Paint them last so an open panel can overlap the next row.
+
+- **Companion types** `CalendarMonth`, `DateRangeValue`, `DateRangeField`, `DateRangeHit` and `DateRangeState`.
+- **State model** The app owns the month facts and the range. `value()` includes edits and `committed()` returns the last accepted value. Tab accepts and moves focus. Escape restores both endpoints. Use [the range guide](../building-apps.md#edit-a-date-and-time-range) for keyboard and pointer handling.
+
+```rust
+DateRangeState::new(months: impl Into<Vec<CalendarMonth>>, days: RangeInclusive<i64>) -> Option<DateRangeState>
+state.set_times(from: u16, through: u16, step: u16) -> bool
+state.key(key: KeyEvent) -> bool
+state.choose(hit: DateRangeHit) -> bool
+DateRangePicker::new(&state).first_weekday(u32).focused(bool)
+.height(width: u16) -> u16
+.field_rect(area: Rect, field: DateRangeField) -> Rect
+.hit(area: Rect, screen: Rect, pos: Position) -> Option<DateRangeHit>
+```
+
+**Demo** `cargo run -p rstui-widgets --example date_range_picker_demo`

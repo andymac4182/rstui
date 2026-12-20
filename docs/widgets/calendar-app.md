@@ -250,6 +250,8 @@ TimePicker::new(minute: u16)
 .block(Block) .style(Style) .focus_style(Style) .selected_style(Style)
 .panel(area: Rect) -> Rect          // the dropped time-list panel (empty when closed)
 .minute_at(area: Rect, pos: Position) -> Option<u16>
+.panel_in(area: Rect, screen: Rect) -> Rect
+.minute_at_in(area: Rect, screen: Rect, pos: Position) -> Option<u16>
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example time_picker_demo`

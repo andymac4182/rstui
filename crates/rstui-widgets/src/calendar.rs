@@ -19,8 +19,8 @@
 //! Saturday** — used for both [`first_weekday`](Calendar::first_weekday) and
 //! the weekday index of day 1. The widget only *rotates a static label table*
 //! by that index (layout, not date math). A localized month/weekday label set
-//! and multi-month/range views are deliberately deferred additive follow-ups,
-//! not smuggled into this slice.
+//! can be supplied by an app-specific renderer. Use [`Calendar::day_range`]
+//! for an inclusive interval within this month.
 //!
 //! # Total, never a panic
 //!
@@ -94,6 +94,7 @@ pub struct Calendar<'a> {
     first_weekday: u32,
     selected: Option<u32>,
     today: Option<u32>,
+    range: Option<(u32, u32, Style)>,
     block: Option<Block<'a>>,
     style: Style,
     header_style: Style,
@@ -118,6 +119,7 @@ impl<'a> Calendar<'a> {
             first_weekday: 0,
             selected: None,
             today: None,
+            range: None,
             block: None,
             style: Style::default(),
             header_style: Style::default(),
@@ -194,6 +196,49 @@ impl<'a> Calendar<'a> {
         self.today_style = style;
         self
     }
+
+    /// Highlight an inclusive day interval. The selected day has priority.
+    /// Days beyond the month are ignored. Reversed endpoints select nothing.
+    #[must_use]
+    pub fn day_range(mut self, start: u32, end: u32, style: Style) -> Self {
+        self.range = Some((start, end, style));
+        self
+    }
+
+    /// Map either digit column to a day of this month. Ignore the
+    /// header, padding, gutters and cells belonging to adjacent months.
+    #[must_use]
+    pub fn day_at(&self, area: Rect, pos: Position) -> Option<u32> {
+        let inner = self.block.as_ref().map_or(area, |b| b.inner(area));
+        grid_day(
+            inner,
+            pos,
+            self.first_weekday,
+            self.weekday_of_first,
+            self.day_count,
+        )
+    }
+}
+
+pub(crate) fn grid_day(
+    inner: Rect,
+    pos: Position,
+    first: u32,
+    weekday: u32,
+    count: u32,
+) -> Option<u32> {
+    if !inner.contains(pos) {
+        return None;
+    }
+    let dx = pos.x - inner.x;
+    if dx >= CELL_W * 7 || dx % CELL_W == 2 {
+        return None;
+    }
+    let week = (pos.y - inner.y).checked_sub(2)?;
+    let slot = u32::from(week) * 7 + u32::from(dx / CELL_W);
+    let skip = ((weekday % 7) + 7 - first % 7) % 7;
+    let day = slot.checked_sub(skip)? + 1;
+    (day <= count.min(31)).then_some(day)
 }
 
 /// Writes `text` left-to-right from `x0` on row `y`, clipped at `right`.
@@ -221,6 +266,7 @@ impl Widget for Calendar<'_> {
             first_weekday,
             selected,
             today,
+            range,
             block,
             style,
             header_style,
@@ -277,7 +323,7 @@ impl Widget for Calendar<'_> {
                     buf,
                     label,
                     style.patch(weekday_style),
-                    left + c * CELL_W,
+                    left.saturating_add(c * CELL_W),
                     wd_y,
                     right,
                 );
@@ -293,27 +339,21 @@ impl Widget for Calendar<'_> {
             if y >= bottom {
                 break;
             }
-            let cell_x = left + col * CELL_W;
+            let cell_x = left.saturating_add(col * CELL_W);
             // The two-digit cell (the gutter column stays the base fill).
             let mut cell_style = style;
+            if let Some((start, end, mark)) = range {
+                if (start..=end).contains(&day) {
+                    cell_style = cell_style.patch(mark);
+                }
+            }
             if today == Some(day) {
                 cell_style = cell_style.patch(today_style);
             }
             if selected == Some(day) {
                 cell_style = cell_style.patch(selected_style);
             }
-            for dx in 0..2u16 {
-                let x = cell_x.saturating_add(dx);
-                if x < right {
-                    buf.set_cell(Position::new(x, y), ' ', cell_style);
-                }
-            }
-            // Right-aligned within the two digit columns, written directly
-            // (W1-01): `rstui_core::format_inline!("{day:>2}")` allocated a String per visible
-            // day every frame (≤31/frame) for two glyphs. `day` is 1..=31, so
-            // the tens digit is a space when single-digit — byte-identical to
-            // the old `{:>2}` output. The two background cells are already
-            // filled above; this overwrites exactly the same two columns.
+            // The tens digit also clears a stale leading digit on a one-digit day.
             let tens = (day / 10) as u8;
             let ones = (day % 10) as u8;
             let hi = if day >= 10 {

@@ -88,6 +88,7 @@ pub struct DatePicker<'a> {
     focused: bool,
     selected: Option<u32>,
     today: Option<u32>,
+    range: Option<(u32, u32, Style)>,
     placeholder: Cow<'a, str>,
     block: Option<Block<'a>>,
     style: Style,
@@ -113,6 +114,7 @@ impl<'a> DatePicker<'a> {
             focused: false,
             selected: None,
             today: None,
+            range: None,
             placeholder: Cow::Borrowed(""),
             block: None,
             style: Style::new(),
@@ -259,8 +261,8 @@ impl<'a> DatePicker<'a> {
     /// [`render`](Widget::render) mirrors this but, knowing the live buffer,
     /// flips the panel **above** the field (or clamps it) when the space below
     /// is short — the same derived-geometry-is-a-projection reasoning
-    /// [`Select::panel`](crate::Select::panel) uses. Exposed so an app can map
-    /// a click in the panel back to a day.
+    /// [`Select::panel`](crate::Select::panel) uses. Use [`Self::day_at`] for
+    /// clicks on a real screen.
     #[must_use]
     pub fn panel(&self, area: Rect) -> Rect {
         if !self.open || area.is_empty() {
@@ -268,6 +270,39 @@ impl<'a> DatePicker<'a> {
         }
         let (w, h) = self.desired(area.width);
         Rect::new(area.x, area.bottom(), w, h)
+    }
+
+    /// Highlight an inclusive day interval. The selected day has priority.
+    /// Days beyond the month are ignored. Reversed endpoints select nothing.
+    #[must_use]
+    pub fn day_range(mut self, start: u32, end: u32, style: Style) -> Self {
+        self.range = Some((start, end, style));
+        self
+    }
+
+    /// Actual panel bounds on a screen. A panel near an edge can flip
+    /// up or slide left to keep its day columns visible.
+    #[must_use]
+    pub fn panel_in(&self, area: Rect, screen: Rect) -> Rect {
+        if !self.open {
+            return Rect::ZERO;
+        }
+        let (w, h) = self.desired(area.width);
+        crate::picker_panel::place(area, screen, w, h)
+    }
+
+    /// Day of the month at a screen position in the open panel.
+    #[must_use]
+    pub fn day_at(&self, area: Rect, screen: Rect, pos: Position) -> Option<u32> {
+        let panel = self.panel_in(area, screen);
+        let inner = self.block.as_ref().map_or(panel, |b| b.inner(panel));
+        crate::calendar::grid_day(
+            inner,
+            pos,
+            self.first_weekday,
+            self.weekday_of_first,
+            self.day_count,
+        )
     }
 
     /// The embedded, configured [`Calendar`].
@@ -280,6 +315,9 @@ impl<'a> DatePicker<'a> {
             .weekday_style(self.weekday_style)
             .selected_style(self.selected_style)
             .today_style(self.today_style);
+        if let Some((start, end, style)) = self.range {
+            cal = cal.day_range(start, end, style);
+        }
         if let Some(block) = self.block {
             cal = cal.block(block);
         }
@@ -333,25 +371,7 @@ impl Widget for DatePicker<'_> {
 
         // --- The open calendar panel ---
 
-        if !self.open {
-            return;
-        }
-        let (w, h) = self.desired(area.width);
-        let screen = buf.area();
-        let gap_below = screen.bottom().saturating_sub(area.bottom());
-        let gap_above = area.top().saturating_sub(screen.top());
-        let panel = if h <= gap_below {
-            Rect::new(area.x, area.bottom(), w, h)
-        } else if h <= gap_above {
-            Rect::new(area.x, area.top().saturating_sub(h), w, h)
-        } else if gap_below >= gap_above {
-            Rect::new(area.x, area.bottom(), w, gap_below)
-        } else {
-            Rect::new(area.x, area.top().saturating_sub(gap_above), w, gap_above)
-        };
-        // Clamp the (grid-wide) panel so it never runs off the buffer.
-        let max_w = screen.right().saturating_sub(panel.x);
-        let panel = Rect::new(panel.x, panel.y, panel.width.min(max_w), panel.height);
+        let panel = self.panel_in(area, buf.area());
         if panel.is_empty() {
             return;
         }

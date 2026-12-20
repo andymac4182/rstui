@@ -238,13 +238,6 @@ impl<'a> TimePicker<'a> {
         self.count().min(usize::from(VISIBLE_ROWS)) as u16
     }
 
-    fn block_vertical_frame(block: Option<&Block<'_>>) -> u16 {
-        block.map_or(0, |b| {
-            let probe = Rect::new(0, 0, 1, u16::MAX);
-            probe.height.saturating_sub(b.inner(probe).height)
-        })
-    }
-
     /// The rect the open time list occupies for a closed-field `area`, or an
     /// empty rect when the panel is not drawn (closed, empty area, or an
     /// empty list).
@@ -269,7 +262,8 @@ impl<'a> TimePicker<'a> {
         if visible == 0 {
             return Rect::ZERO;
         }
-        let height = visible.saturating_add(Self::block_vertical_frame(self.block.as_ref()));
+        let height =
+            visible.saturating_add(crate::picker_panel::vertical_frame(self.block.as_ref()));
         Rect::new(area.x, area.bottom(), area.width, height)
     }
 
@@ -277,24 +271,33 @@ impl<'a> TimePicker<'a> {
     /// `area`, or `None` when the panel is not drawn / the pointer is off a
     /// row.
     ///
-    /// The pure inverse of the open list's layout (its natural below-the-field
-    /// placement, accounting for the framing [`block`](Self::block) and the
-    /// caller-owned scroll [`offset`](Self::offset)) — clicking a time you see
-    /// picks that minute, so an app maps a click to a reducer action instead
-    /// of every caller re-deriving the step arithmetic. Mirrors
-    /// [`List::row_at`](crate::List::row_at) over the same panel rect.
+    /// Uses the natural placement below the field, accounting for the
+    /// frame and row offset. When the panel might flip or be clipped,
+    /// call [`Self::minute_at_in`] with the actual screen bounds.
     #[must_use]
     pub fn minute_at(&self, area: Rect, pos: Position) -> Option<u16> {
-        let panel = self.panel(area);
-        if panel.is_empty() {
-            return None;
+        self.minute_in_panel(self.panel(area), pos)
+    }
+
+    /// Bounds used by the renderer, including flips and clipped rows.
+    #[must_use]
+    pub fn panel_in(&self, area: Rect, screen: Rect) -> Rect {
+        if !self.open {
+            return Rect::ZERO;
         }
-        let inner = self.block.as_ref().map_or(panel, |b| b.inner(panel));
-        if !inner.contains(pos) {
-            return None;
-        }
-        let row = self.offset.checked_add(usize::from(pos.y - inner.y))?;
-        (row < self.count()).then(|| self.range_start + row as u16 * self.step_min.max(1))
+        crate::picker_panel::list(area, screen, self.visible_rows(), self.block.as_ref())
+    }
+
+    /// Minute at a screen position, even if the list is flipped or clipped.
+    #[must_use]
+    pub fn minute_at_in(&self, area: Rect, screen: Rect, pos: Position) -> Option<u16> {
+        self.minute_in_panel(self.panel_in(area, screen), pos)
+    }
+
+    fn minute_in_panel(&self, panel: Rect, pos: Position) -> Option<u16> {
+        let row =
+            crate::picker_panel::item(panel, self.block.as_ref(), pos, self.offset, self.count())?;
+        Some(self.range_start + row as u16 * self.step_min.max(1))
     }
 }
 
@@ -345,42 +348,7 @@ impl Widget for TimePicker<'_> {
 
         // --- The open time list ---
 
-        if !self.open {
-            return;
-        }
-        let visible = self.visible_rows();
-        if visible == 0 {
-            // An open picker with no times is a no-op panel — total.
-            return;
-        }
-        let frame_v = Self::block_vertical_frame(self.block.as_ref());
-        let desired = visible.saturating_add(frame_v);
-
-        // Anchor to the field: prefer directly below; flip above when the
-        // space below is short; clamp to the larger gap when it fits neither.
-        // Both gaps zero ⇒ an empty panel (no-op). `buf.area()` is the screen.
-        let screen = buf.area();
-        let gap_below = screen.bottom().saturating_sub(area.bottom());
-        let gap_above = area.top().saturating_sub(screen.top());
-        let panel = if desired <= gap_below {
-            Rect::new(area.x, area.bottom(), area.width, desired)
-        } else if desired <= gap_above {
-            Rect::new(
-                area.x,
-                area.top().saturating_sub(desired),
-                area.width,
-                desired,
-            )
-        } else if gap_below >= gap_above {
-            Rect::new(area.x, area.bottom(), area.width, gap_below)
-        } else {
-            Rect::new(
-                area.x,
-                area.top().saturating_sub(gap_above),
-                area.width,
-                gap_above,
-            )
-        };
+        let panel = self.panel_in(area, buf.area());
         if panel.is_empty() {
             return;
         }

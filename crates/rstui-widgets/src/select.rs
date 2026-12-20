@@ -280,7 +280,8 @@ impl<'a> Select<'a> {
         if visible == 0 {
             return Rect::ZERO;
         }
-        let height = visible.saturating_add(Self::block_vertical_frame(self.block.as_ref()));
+        let height =
+            visible.saturating_add(crate::picker_panel::vertical_frame(self.block.as_ref()));
         Rect::new(area.x, area.bottom(), area.width, height)
     }
 
@@ -295,11 +296,25 @@ impl<'a> Select<'a> {
     /// [`Block::inner`] is pure arithmetic, so a tall probe measures the
     /// overhead exactly, letting the panel be sized so the inner `List` shows
     /// `visible_rows` content rows.
-    fn block_vertical_frame(block: Option<&Block<'_>>) -> u16 {
-        block.map_or(0, |b| {
-            let probe = Rect::new(0, 0, 1, u16::MAX);
-            probe.height.saturating_sub(b.inner(probe).height)
-        })
+    /// Bounds used by the renderer, including flips and clipped rows.
+    #[must_use]
+    pub fn panel_in(&self, area: Rect, screen: Rect) -> Rect {
+        if !self.open {
+            return Rect::ZERO;
+        }
+        crate::picker_panel::list(area, screen, self.visible_rows(), self.block.as_ref())
+    }
+
+    /// Index of the option painted at a position in the open list.
+    #[must_use]
+    pub fn option_at(&self, area: Rect, screen: Rect, pos: Position) -> Option<usize> {
+        crate::picker_panel::item(
+            self.panel_in(area, screen),
+            self.block.as_ref(),
+            pos,
+            self.offset,
+            self.options.len(),
+        )
     }
 }
 
@@ -308,9 +323,10 @@ impl Widget for Select<'_> {
         if area.is_empty() {
             return;
         }
+        let panel = self.panel_in(area, buf.area());
         let Select {
             options,
-            open,
+            open: _,
             selected,
             highlight,
             offset,
@@ -320,7 +336,7 @@ impl Widget for Select<'_> {
             focus_style,
             focused,
             highlight_style,
-            open_height,
+            open_height: _,
         } = self;
 
         let y = area.top();
@@ -378,42 +394,6 @@ impl Widget for Select<'_> {
 
         // --- The open option panel ---
 
-        if !open {
-            return;
-        }
-        let visible = options.len().min(open_height as usize) as u16;
-        if visible == 0 {
-            // An open dropdown with no rows is a no-op panel — total.
-            return;
-        }
-        let frame_v = Self::block_vertical_frame(block.as_ref());
-        let desired = visible.saturating_add(frame_v);
-
-        // Anchor to the field: prefer directly below; flip above when the
-        // space below is short; clamp to the larger gap when it fits neither.
-        // Both gaps zero ⇒ an empty panel (no-op). `buf.area()` is the screen.
-        let screen = buf.area();
-        let gap_below = screen.bottom().saturating_sub(area.bottom());
-        let gap_above = area.top().saturating_sub(screen.top());
-        let panel = if desired <= gap_below {
-            Rect::new(area.x, area.bottom(), area.width, desired)
-        } else if desired <= gap_above {
-            Rect::new(
-                area.x,
-                area.top().saturating_sub(desired),
-                area.width,
-                desired,
-            )
-        } else if gap_below >= gap_above {
-            Rect::new(area.x, area.bottom(), area.width, gap_below)
-        } else {
-            Rect::new(
-                area.x,
-                area.top().saturating_sub(gap_above),
-                area.width,
-                gap_above,
-            )
-        };
         if panel.is_empty() {
             return;
         }
