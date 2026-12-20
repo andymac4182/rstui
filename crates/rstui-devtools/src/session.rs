@@ -22,7 +22,8 @@ pub struct FrameSample {
     pub frame: u64,
     /// Draining + decoding coalesced input events.
     pub input: Duration,
-    /// `App::update` (all folded messages this iteration).
+    /// Reducer and command work. The runtime observer puts all batch
+    /// logic here and leaves [`Self::input`] at zero.
     pub update: Duration,
     /// `App::view` projection into the back buffer.
     pub view: Duration,
@@ -35,11 +36,27 @@ pub struct FrameSample {
     /// How many input events were coalesced into this iteration (a high
     /// value during a mouse-move flood is the latency-risk signal).
     pub events_coalesced: u32,
-    /// Worst input-event-arrival → frame-presented latency this iteration.
+    /// First input event through the end of the batch. See
+    /// [`Self::input_to_frame`] to exclude skipped paints.
     pub input_latency: Duration,
     /// Heap activity attributed to this iteration (via
     /// [`CountingAllocator`](crate::alloc::CountingAllocator)).
     pub alloc: AllocDelta,
+}
+
+impl FrameSample {
+    /// First decoded event through state ready for a paint. For a custom
+    /// recorder, this includes both explicit input time and update work.
+    #[must_use]
+    pub fn input_to_update(&self) -> Option<Duration> {
+        (self.produced && self.events_coalesced > 0).then(|| self.input.saturating_add(self.update))
+    }
+
+    /// First decoded event through backend flush for a painted input batch.
+    #[must_use]
+    pub fn input_to_frame(&self) -> Option<Duration> {
+        (self.produced && self.events_coalesced > 0).then_some(self.input_latency)
+    }
 }
 
 /// Order statistics over one selected metric across the recorded window.
@@ -77,17 +94,20 @@ pub enum Phase {
     View,
     /// Time spent diffing and flushing.
     Flush,
-    /// Input batches only. Worker completions and ticks have no input latency.
+    /// First input through backend flush for batches that produced frames.
     InputLatency,
+    /// First input through state ready to paint for those same batches.
+    InputUpdate,
 }
 
 impl Phase {
-    const ALL: [Phase; 5] = [
+    const ALL: [Phase; 6] = [
         Self::Total,
         Self::Update,
         Self::View,
         Self::Flush,
         Self::InputLatency,
+        Self::InputUpdate,
     ];
 
     fn value(self, sample: &FrameSample) -> Option<Duration> {
@@ -96,8 +116,8 @@ impl Phase {
             Self::Update => sample.update,
             Self::View => sample.view,
             Self::Flush => sample.flush,
-            Self::InputLatency if sample.events_coalesced == 0 => return None,
-            Self::InputLatency => sample.input_latency,
+            Self::InputLatency => sample.input_to_frame()?,
+            Self::InputUpdate => sample.input_to_update()?,
         })
     }
 }
@@ -113,6 +133,9 @@ struct Entry {
 pub struct WindowTotals {
     /// Frames that reached the backend.
     pub produced: usize,
+    /// Number of input batches which produced a paint. Both input
+    /// percentiles use exactly these samples, counting a burst once.
+    pub input_frames: usize,
     /// Individual input events processed.
     pub input: u64,
     /// Worker and timer completions reported through the batch observer.
@@ -147,6 +170,7 @@ impl WindowTotals {
         }
         adjust!(produced, usize::from(sample.produced));
         adjust!(input, u64::from(sample.events_coalesced));
+        adjust!(input_frames, usize::from(sample.input_to_frame().is_some()));
         adjust!(allocs, u128::from(sample.alloc.allocs));
         adjust!(deallocs, u128::from(sample.alloc.deallocs));
         adjust!(bytes, u128::from(sample.alloc.bytes));
@@ -164,7 +188,7 @@ impl WindowTotals {
 /// A fixed-capacity ring of recent [`FrameSample`]s. Call [`Self::record`]
 /// on each update. The overlay can read [`Self::phase`] without sorting or
 /// copying an arbitrarily long history. Windows up to 256 frames need only
-/// a small inline sort. Larger windows maintain five exact rank indexes.
+/// a small inline sort. Larger windows maintain one exact rank index per phase.
 #[derive(Debug)]
 pub struct PerfSession {
     ring: Vec<Entry>,
@@ -173,7 +197,7 @@ pub struct PerfSession {
     count: u64,
     totals: WindowTotals,
     peak: VecDeque<(u64, u32)>,
-    indexes: Option<Box<[Ranks; 5]>>,
+    indexes: Option<Box<[Ranks; Phase::ALL.len()]>>,
     scratch: Mutex<Vec<Duration>>,
 }
 
@@ -453,6 +477,54 @@ mod tests {
     }
 
     #[test]
+    fn input_percentiles_track_only_painted_input_across_eviction() {
+        for capacity in [4, 257] {
+            let mut session = PerfSession::with_capacity(capacity);
+            let input = FrameSample {
+                events_coalesced: 32,
+                input: Duration::from_nanos(120),
+                update: Duration::from_nanos(280),
+                input_latency: Duration::from_micros(55),
+                produced: true,
+                ..FrameSample::default()
+            };
+            session.record_batch(input, FrameCause::Input(32));
+            let skipped = FrameSample {
+                produced: false,
+                input_latency: Duration::MAX,
+                update: Duration::MAX,
+                ..input
+            };
+            session.record_batch(skipped, FrameCause::Input(32));
+            let tick = FrameSample {
+                events_coalesced: 0,
+                input_latency: Duration::MAX,
+                update: Duration::MAX,
+                ..input
+            };
+            for _ in 2..capacity {
+                session.record_batch(tick, FrameCause::Tick);
+            }
+            assert_eq!(session.totals().input, 64);
+            assert_eq!(session.totals().input_frames, 1);
+            assert_eq!(
+                session.phase(Phase::InputUpdate).p99,
+                Duration::from_nanos(400)
+            );
+            assert_eq!(
+                session.phase(Phase::InputLatency).median,
+                Duration::from_micros(55)
+            );
+            assert_eq!(session.phase(Phase::Update).max, Duration::MAX);
+            session.record_batch(tick, FrameCause::Tick);
+            assert_eq!(session.totals().input_frames, 0);
+            for phase in [Phase::InputLatency, Phase::InputUpdate] {
+                assert_eq!(session.phase(phase), Aggregate::default());
+            }
+        }
+    }
+
+    #[test]
     fn ring_wraps_keeping_the_last_capacity_in_order() {
         let mut s = PerfSession::with_capacity(3);
         assert!(s.is_empty());
@@ -625,6 +697,13 @@ mod rolling {
                 }
                 assert_eq!(s.aggregate(|f| f.total), s.phase(Phase::Total));
                 let t = s.totals();
+                assert_eq!(
+                    t.input_frames,
+                    oracle
+                        .iter()
+                        .filter(|(v, _)| v.produced && v.events_coalesced > 0)
+                        .count()
+                );
                 assert_eq!(
                     t.produced,
                     oracle.iter().filter(|(v, _)| v.produced).count()

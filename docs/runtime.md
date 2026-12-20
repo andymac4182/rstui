@@ -122,7 +122,7 @@ fn tick_rate(&self) -> Option<std::time::Duration> {
 ```
 
 The synchronous loop checks the clock between events and stops draining a
-burst after 500 µs or 1,024 additional events. This leaves time for rendering
+burst after 500 µs or 1,024 events including the first. This leaves time for rendering
 and output. Result bursts also yield after 500 µs or 1,024 replies in the
 synchronous loop. While results may be ready, command checks run at most
 1 ms apart subject to the cost of rendering and handling each message.
@@ -232,6 +232,20 @@ impl FrameObserver for Counts {
     }
 }
 ```
+
+In the observer, use `m.input_to_update()` to see how long the state
+for a repaint took to become ready. Use `m.input_to_frame()` for the
+time through the corresponding backend flush. Both return `None` for
+skipped paints, worker batches and standalone ticks. An input burst
+counts once. Its clock starts when the runtime receives the first
+decoded event. Immediate commands and any due tick folded into this
+batch count toward update time. Terminal size checks, layout, drawing,
+diffing and output count toward the final flush time.
+
+The [Events tab](devtools.md#explore-a-long-history) shows both
+distributions. To include input transport and decoding, run the
+[interactive PTY checks](benchmarking.md#input-to-matching-screen-update).
+Neither timer measures when a physical display lights up.
 
 Implement just `on_frame` when the cause does not matter. Overriding
 `on_batch` takes over delivery. It receives a count without retaining

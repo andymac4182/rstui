@@ -17,9 +17,19 @@ impl FrameObserver for Trace {
         if let FrameCause::Input(n) = cause {
             assert_eq!(n, metrics.events_coalesced);
             assert_eq!(metrics.input_latency, metrics.total);
+            assert_eq!(
+                metrics.input_to_update(),
+                metrics.produced.then_some(metrics.logic)
+            );
+            assert_eq!(
+                metrics.input_to_frame(),
+                metrics.produced.then_some(metrics.total)
+            );
         } else {
             assert_eq!(metrics.events_coalesced, 0);
             assert!(metrics.input_latency.is_zero());
+            assert_eq!(metrics.input_to_update(), None);
+            assert_eq!(metrics.input_to_frame(), None);
         }
         if !metrics.produced {
             assert!(metrics.view.is_zero() && metrics.flush.is_zero());
@@ -81,6 +91,9 @@ fn simple_observer_still_receives_skipped_input() {
     impl FrameObserver for Count {
         fn on_frame(&mut self, m: &FrameMetrics) {
             assert!(!m.produced);
+            assert!(m.events_coalesced as usize <= COALESCE_LIMIT);
+            assert_eq!(m.input_to_update(), None);
+            assert_eq!(m.input_to_frame(), None);
             self.0 += m.events_coalesced;
         }
     }

@@ -514,25 +514,6 @@ fn render<A: App, B: Backend>(terminal: &mut Terminal<B>, app: &A) -> Result<(),
     Ok(())
 }
 
-/// Renders like [`render`] but splits the cost into the `view` projection
-/// (the `App::view` closure) and the `flush` (buffer diff + backend write)
-/// — used only on the observed path (ADR 0018 §3), so the default loop's
-/// cost is unchanged.
-fn render_timed<A: App, B: Backend>(
-    terminal: &mut Terminal<B>,
-    app: &A,
-) -> Result<(Duration, Duration), B::Error> {
-    let mut view = Duration::ZERO;
-    let t0 = Instant::now();
-    terminal.draw(|frame| {
-        let v = Instant::now();
-        app.view(frame);
-        view = v.elapsed();
-    })?;
-    let total = t0.elapsed();
-    Ok((view, total.saturating_sub(view)))
-}
-
 /// One event-loop iteration's measurements, handed **by value** to a
 /// [`FrameObserver`] (ADR 0018 §3). `Duration`s are wall time;
 /// `logic + view + flush ≈ total` (the active work since the event
@@ -544,7 +525,8 @@ fn render_timed<A: App, B: Backend>(
 pub struct FrameMetrics {
     /// Monotonic iteration index since the loop started observing.
     pub frame: u64,
-    /// Input decode + `on_event` + `update` + `settle` + coalescing.
+    /// Time through the end of batch processing, immediately before the
+    /// terminal draw. Includes `on_event`, `update`, settling and coalescing.
     pub logic: Duration,
     /// `App::view` projection into the back buffer.
     pub view: Duration,
@@ -560,8 +542,29 @@ pub struct FrameMetrics {
     /// coalesced) — a high value during pointer motion is the
     /// input-flood / latency-risk signal.
     pub events_coalesced: u32,
-    /// First-event-arrival → frame-presented wall time this iteration.
+    /// First decoded event through the end of this input batch (zero for
+    /// other causes). This includes handling skipped batches. Use
+    /// [`Self::input_to_frame`] for batches which actually produced a frame.
     pub input_latency: Duration,
+}
+
+impl FrameMetrics {
+    /// Time from receipt of the first decoded event until the state for
+    /// this paint is ready. Includes all coalesced input, immediate commands
+    /// and any tick folded into this batch. Excludes time waiting for input.
+    /// Returns `None` for skipped repaints and non-input batches.
+    #[must_use]
+    pub fn input_to_update(&self) -> Option<Duration> {
+        (self.produced && self.events_coalesced > 0).then_some(self.logic)
+    }
+
+    /// Time from the same event through backend flush. The terminal may
+    /// still need to process the output before the display refreshes.
+    /// Returns `None` for skipped repaints and non-input batches.
+    #[must_use]
+    pub fn input_to_frame(&self) -> Option<Duration> {
+        (self.produced && self.events_coalesced > 0).then_some(self.input_latency)
+    }
 }
 
 /// What woke the event loop. Counts include the first message in a batch.
@@ -624,12 +627,22 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
                 Ok(())
             };
         };
-        let (view, flush) = if produced {
-            render_timed(terminal, app)?
+        // Capture the state-ready boundary directly. Deriving logic by
+        // subtraction would charge time after the flush to the reducer.
+        // The unobserved path above takes no additional timestamps.
+        let logic = start.elapsed();
+        let mut view = Duration::ZERO;
+        let total = if produced {
+            terminal.draw(|frame| {
+                let projection = Instant::now();
+                app.view(frame);
+                view = projection.elapsed();
+            })?;
+            start.elapsed()
         } else {
-            (Duration::ZERO, Duration::ZERO)
+            logic
         };
-        let total = start.elapsed();
+        let flush = total.saturating_sub(logic + view);
         let (events_coalesced, input_latency) = match cause {
             FrameCause::Input(n) => (n, total),
             _ => (0, Duration::ZERO),
@@ -638,7 +651,7 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
             cause,
             &FrameMetrics {
                 frame: self.next,
-                logic: total.saturating_sub(view + flush),
+                logic,
                 view,
                 flush,
                 total,
@@ -1382,7 +1395,7 @@ where
                 // cadence are never starved (the freeze-while-moving bug).
                 let mut coalesced = 0usize;
                 while outcome == Settled::Running
-                    && coalesced < COALESCE_LIMIT
+                    && coalesced + 1 < COALESCE_LIMIT
                     && batch_start.elapsed() < COALESCE_TIME_BUDGET
                 {
                     match events

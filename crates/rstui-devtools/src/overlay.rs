@@ -10,7 +10,7 @@
 //!
 //! Four tabs, mirroring a browser's: **Performance** (per-phase frame
 //! cost + FPS + history), **Memory** (live/peak/per-frame allocation +
-//! leak hint), **Events** (input→frame latency + the mouse-flood / RT-01
+//! leak hint), **Events** (input→update and input→frame latency + the RT-01
 //! signal), **Inspect** (session summary + RT-01 skip ratio).
 
 use rstui_core::{Buffer, Constraint, Layout, Line, Rect, Style, Widget};
@@ -73,7 +73,7 @@ impl<'a> DevTools<'a> {
 }
 
 /// Adaptive `ns`/`µs`/`ms` formatting (the bench-harness convention).
-fn dur(d: Duration) -> rstui_core::InlineText {
+pub(crate) fn dur(d: Duration) -> rstui_core::InlineText {
     let ns = d.as_nanos();
     if ns < 1_000 {
         rstui_core::format_inline!("{ns} ns")
@@ -102,10 +102,13 @@ fn card(area: Rect, buf: &mut Buffer, caption: &str, value: &str, spark: &[u64])
     if area.is_empty() {
         return;
     }
-    let panel = StatPanel::plain(value, caption)
-        .sparkline(spark)
-        .block(Block::bordered());
-    panel.render(area, buf);
+    let panel = StatPanel::plain(value, caption).sparkline(spark);
+    // Keep both caption and value visible before spending rows on borders.
+    if area.height >= 4 {
+        panel.block(Block::bordered()).render(area, buf);
+    } else {
+        panel.render(area, buf);
+    }
 }
 
 // Show the most recent samples that fit the card. The old path copied
@@ -135,7 +138,9 @@ fn note(label: &str, area: Rect, buf: &mut Buffer) {
 
 /// Splits the body into a 2×2 grid above the history strip.
 fn grid(body: Rect) -> ([Rect; 4], Rect) {
-    let [cards, hist] = Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).areas(body);
+    let note_rows = body.height.saturating_sub(8).min(7);
+    let [cards, hist] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(note_rows)]).areas(body);
     let [top, bot] = Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(cards);
     let [a, b] = Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(top);
     let [c, d] = Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(bot);
@@ -263,49 +268,57 @@ impl DevTools<'_> {
     }
 
     fn events(&self, s: &PerfSession, body: Rect, buf: &mut Buffer) {
-        let lat = s.phase(Phase::InputLatency);
-
-        let max_coalesced = s.max_input();
+        let update = s.phase(Phase::InputUpdate);
+        let paint = s.phase(Phase::InputLatency);
+        let totals = s.totals();
         let (cells, hist) = grid(body);
+        let display = |value| {
+            if totals.input_frames == 0 {
+                rstui_core::format_inline!("—")
+            } else {
+                dur(value)
+            }
+        };
+        // Only walk the most recent samples that fit in the cards.
+        // Empty slots in the traces are non-input or skipped frames.
         let mut storage = [0; 512];
-        let coalesced = spark(
+        let trace = |value: Option<Duration>| {
+            value.map_or(0, |d| d.as_nanos().min(u128::from(u64::MAX)) as u64)
+        };
+        let updates = spark(
             &mut storage,
             cells[0].width,
-            s.samples().map(|f| u64::from(f.events_coalesced)),
+            s.samples().map(|f| trace(f.input_to_update())),
         );
-        let produced = s.totals().produced;
         card(
             cells[0],
             buf,
-            "input→frame p50",
-            &dur(lat.median),
-            coalesced,
+            "input→update p50",
+            &display(update.median),
+            updates,
         );
-        card(cells[1], buf, "input→frame p99", &dur(lat.p99), &[]);
+        card(cells[1], buf, "input→update p99", &display(update.p99), &[]);
+        let frames = spark(
+            &mut storage,
+            cells[2].width,
+            s.samples().map(|f| trace(f.input_to_frame())),
+        );
         card(
             cells[2],
             buf,
-            "worst stall",
-            &if s.totals().input == 0 {
-                rstui_core::format_inline!("—")
-            } else {
-                dur(lat.max)
-            },
-            &[],
+            "input→frame p50",
+            &display(paint.median),
+            frames,
         );
-        card(
-            cells[3],
-            buf,
-            "max events / frame",
-            &rstui_core::format_inline!("{max_coalesced}"),
-            coalesced,
-        );
-        let skipped = s.len().saturating_sub(produced);
+        card(cells[3], buf, "input→frame p99", &display(paint.p99), &[]);
+        let skipped = s.len().saturating_sub(totals.produced);
         let msg = rstui_core::InlineText::<320>::new(format_args!(
-            "RT-01: {produced} of {} iterations repainted, {skipped} no-op floods coalesced \
-             & skipped (max {max_coalesced} events folded into one). A high skip count under \
-             pointer motion with low latency is the saturation guard working.",
-            s.len(),
+            "{} events, {} input frames, up to {} events per batch. Worst input→frame {}. \
+             RT-01 skipped {skipped} repaints. Only painted input batches count toward latency.",
+            totals.input,
+            totals.input_frames,
+            s.max_input(),
+            display(paint.max)
         ));
         note(&msg, hist, buf);
     }
@@ -459,6 +472,10 @@ mod tests {
         assert!(perf.contains("FPS") || perf.contains("frame"));
         let events = render_tab(&meter, 2);
         assert!(events.contains("RT-01"));
+        assert!(events.contains("input→update p50"));
+        assert!(events.contains("input→frame p99"));
+        assert!(events.contains("40.00 µs"));
+        assert!(events.contains("82.00 µs"));
         let inspect = render_tab(&meter, 3);
         assert!(inspect.contains("frames recorded"));
     }

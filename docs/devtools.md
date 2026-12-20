@@ -299,15 +299,41 @@ perf.with_session(|s| {
 
 Use `PerfSession::phase(Phase::Total)` for exact duration statistics.
 The median uses the lower middle sample, p95 and p99 use nearest rank.
-`Phase::InputLatency` only measures input batches. The active FPS value
-includes skipped paints and excludes idle waits, so it describes loop
+For interactive latency the **Events** tab reports the time from the
+first decoded input until the new state is ready (`Phase::InputUpdate`)
+and through the backend flush (`Phase::InputLatency`). Both use one
+sample per input batch that produced a frame. Ignored mouse motion,
+standalone ticks and worker replies cannot lower these percentiles.
+The traces leave gaps for those iterations. The Frames inspector shows
+both times for the selected input batch, including sub-microsecond values.
+
+```rust,ignore
+use rstui_devtools::Phase;
+
+meter.with_session(|s| {
+    if s.totals().input_frames > 0 {
+        let update = s.phase(Phase::InputUpdate);
+        let frame = s.phase(Phase::InputLatency);
+        println!("input p99 through update {:?}, through flush {:?}", update.p99, frame.p99);
+    }
+});
+```
+
+For a slow update, inspect batch size, command work and the reducer.
+When only the flush percentile is high, check the View and Flush costs
+on those frames. The [pointer replay](benchmarking.md#pointer-latency-inside-the-runtime)
+times presses, moves, crossings and drops separately. A
+[PTY trace](benchmarking.md#input-to-matching-screen-update) also covers
+time spent waiting for the process to receive the input.
+
+The active FPS value includes skipped paints and excludes idle waits, so it describes loop
 throughput. Count `totals().produced` over wall time to measure paints.
 The Inspect tab also distinguishes input events, worker replies, queued messages and
 periodic ticks from the [batch observer](runtime.md#observe-input-worker-results-and-ticks).
 Read `totals().messages` to count live inbox deliveries over the retained window. Only batch counts are stored.
 
 * At most 256 retained samples use a fixed scratch array. Larger windows
-  reserve five rank indexes with the ring. Adding an observation takes
+  reserve a rank index for each phase with the ring. Adding an observation takes
   logarithmic time. Reading a built-in percentile takes logarithmic time
   and reading counters takes constant time. The sparklines show the
   newest samples that fit, up to 512 per card.
@@ -355,7 +381,7 @@ Four panes, mirroring a browser's (`rstui_devtools::overlay::TABS`):
 |---|---|---|
 | **Performance** | Where does the frame go? Per-phase p50/p99 (`logic`≈Scripting, `view`≈Rendering, `flush`≈Painting), FPS, a frame-time history strip. | Performance |
 | **Memory** | Is the app leaking per frame? Live/peak heap, window alloc bytes, allocs-vs-frees, and a **LEAK SUSPECT** verdict when net-live keeps growing with allocs > frees. | Memory |
-| **Events** | Does input stall the UI? input→frame p50/p99, the worst stall, max events coalesced into one frame, and the **RT-01** line: how many no-op floods were skipped (a high skip count under pointer motion with low latency is the saturation guard *working* — this is the "freeze while moving the mouse" detector). | (input latency) |
+| **Events** | Compare input→update and input→frame p50 and p99. See the slowest response, input and frame counts, largest batch and skipped repaints. | Input latency |
 | **Inspect** | A one-glance session summary: frames recorded vs all-time, repainted/skipped, fps, every phase's p50/p99. | (summary) |
 
 ## Relationship to `cargo xtask perf`

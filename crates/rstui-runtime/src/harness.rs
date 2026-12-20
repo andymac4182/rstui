@@ -290,7 +290,11 @@ impl<A: App> Harness<A> {
             total,
             produced: true,
             events_coalesced,
-            input_latency: total,
+            input_latency: if events_coalesced > 0 {
+                total
+            } else {
+                Duration::ZERO
+            },
         });
     }
 
@@ -607,17 +611,25 @@ mod tests {
         assert_eq!(f0.events_coalesced, 1); // one input event
         assert!(f0.total >= f0.view + f0.flush);
         assert!(f0.total >= f0.logic);
+        assert_eq!(f0.input_to_update(), Some(f0.logic));
+        assert_eq!(f0.input_to_frame(), Some(f0.total));
 
         h.message(Msg::Inc);
         let f1 = *h.last_frame().unwrap();
         assert_eq!(f1.frame, 1); // monotonic across drive kinds
         assert_eq!(f1.events_coalesced, 0); // a direct message — no input event
         assert!(f1.produced);
+        assert_eq!(f1.input_to_update(), None);
+        assert_eq!(f1.input_to_frame(), None);
+        assert_eq!(f1.input_latency, Duration::ZERO);
 
         h.tick();
         let f2 = *h.last_frame().unwrap();
         assert_eq!(f2.frame, 2);
         assert_eq!(f2.events_coalesced, 0);
+        assert_eq!(f2.input_to_update(), None);
+        assert_eq!(f2.input_to_frame(), None);
+        assert_eq!(f2.input_latency, Duration::ZERO);
 
         // The quit iteration still renders+records (the live loop paints
         // the final frame too); a *subsequent* drive is a no-op and must

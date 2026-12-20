@@ -63,11 +63,9 @@ impl InspectorPanel for PerfSession {
         fields.field("Update", format_args!("{} µs", f.update.as_micros()));
         fields.field("View", format_args!("{} µs", f.view.as_micros()));
         fields.field("Flush", format_args!("{} µs", f.flush.as_micros()));
-        if matches!(self.cause(index), Some(FrameCause::Input(_))) {
-            fields.field(
-                "Latency",
-                format_args!("{} µs", f.input_latency.as_micros()),
-            );
+        if let (Some(update), Some(frame)) = (f.input_to_update(), f.input_to_frame()) {
+            fields.field("Input→update", crate::overlay::dur(update).as_str());
+            fields.field("Input→frame", crate::overlay::dur(frame).as_str());
         }
         fields.field("Allocations", f.alloc.allocs);
         fields.field("Bytes", f.alloc.bytes);
