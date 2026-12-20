@@ -56,7 +56,14 @@ impl Buffer {
     // Called only when the layer is the first paint of a new frame.
     pub(crate) fn start_layer(&mut self, layer: &Self) {
         if let Some(origin) = layer.origin {
-            if self.repair_layer(layer, layer.area, Some(origin.identity)) {
+            if layer.area.area() > self.area.area() / 2
+                && self.area.intersection(layer.area) == layer.area
+                && self.damage.tracked()
+            {
+                if !self.repair_layer(layer, layer.area, Some(origin.identity)) {
+                    self.copy_region(layer, layer.area);
+                    self.clear_margins(layer.area);
+                }
                 self.damage
                     .copied_layer(self.area, layer.area, origin.identity);
                 self.origin = Some(origin);

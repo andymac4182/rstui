@@ -61,6 +61,9 @@ def main():
     suite.add_argument("--windows", action="store_true", help="compare ordered table windows with full scans")
     suite.add_argument("--queries", action="store_true", help="measure cache reads, evictions and live graph updates")
     suite.add_argument("--pointer", action="store_true", help="measure a complete Kanban card transfer at 400x120")
+    suite.add_argument("--gestures", nargs="*", metavar="NAME",
+                       choices=("column","divider","drawer","day","week","month","agenda"),
+                       help="measure grid, drawer and calendar drags at 400x120, optionally filtering by name")
     suite.add_argument("--network", action="store_true", help="measure moving dependency graphs with and without Voronoi regions")
     suite.add_argument("--telemetry", action="store_true", help="measure ingestion, live sampling and the linked plot/table")
     suite.add_argument("--source", action="store_true", help="count full editor, highlighted code and A2UI preview draws")
@@ -81,7 +84,8 @@ def main():
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
     batched = args.input or args.queries or args.windows
-    specialized = any((batched, args.pointer, args.documents, args.source, args.strips, args.text, args.telemetry, args.network,
+    transfer = args.pointer or args.gestures is not None
+    specialized = any((batched, transfer, args.documents, args.source, args.strips, args.text, args.telemetry, args.network,
                        args.plots, args.tables, args.calendar, args.draw, args.charts, args.shapes, args.pixels))
     if specialized and (args.basic or args.terminal):
         parser.error("use --basic and --terminal only with the default playback suite")
@@ -95,9 +99,9 @@ def main():
         targets = ["-p", "rstui-kitchen-sink", "--example", "draw_cpu"]
     if args.telemetry or args.network or args.queries or args.windows:
         targets = ["-p", "rstui", "--bench", "apps"]
-    if args.pointer:
+    if transfer:
         if grids != ["400x120"]:
-            parser.error("the Kanban replay uses a fixed 400x120 grid")
+            parser.error("the pointer replay uses a fixed 400x120 grid")
         targets = ["-p", "rstui-kitchen-sink", "--bench", "pointer"]
     if batched:
         grids = ["n/a"]
@@ -132,6 +136,10 @@ def main():
         if not specialized and not args.basic and int(grid.split("x")[0]) >= 180:
             workloads.append(("chat", ["--bench", "--split"]))
             workloads.append(("chat", ["--bench", "--pin"]))
+        if args.gestures is not None:
+            motions = args.gestures or ("column", "divider", "drawer", "day", "week", "month", "agenda")
+            workloads = [("pointer", ["--" + backend, "--gestures", motion])
+                         for motion in motions for backend in ("memory", "xterm")]
         if args.pointer:
             workloads = [("pointer", ["--" + stage]) for stage in ("memory", "ansi", "xterm")]
         if args.network:
@@ -181,9 +189,11 @@ def main():
             workloads = [("apps", ["--query-" + stage]) for stage in stages]
         if args.windows:
             workloads = [("apps", ["--window-" + stage]) for stage in ("scan", "ordered", "billion")]
-        unit = "transfer" if args.pointer else "batch" if batched else "frame"
+        unit = "transfer" if transfer else "batch" if batched else "frame"
         for name, flags in workloads:
             label = " ".join(flags if specialized else [name, *flags[1:]])
+            if args.gestures is not None:
+                label = flags[2] + "-" + flags[0].removeprefix("--")
             if args.pointer:
                 label = flags[0].removeprefix("--")
             if args.telemetry or args.network or args.queries or args.windows:
@@ -196,7 +206,7 @@ def main():
     if args.csv:
         with args.csv.open("w", newline="") as output:
             writer = csv.writer(output)
-            samples = "transfers" if args.pointer else "batches" if batched else "frames"
+            samples = "transfers" if transfer else "batches" if batched else "frames"
             writer.writerow(["grid", "workload", "trial", samples, f"instructions_per_{unit}", f"cycles_per_{unit}"])
             writer.writerows(records)
 

@@ -170,7 +170,7 @@ python3 scripts/bench-input.py --only pin --stages --count 500 --p99-update-ms 1
 
 This opens the [reader](../crates/rstui/examples/reader.rs),
 [chat](../crates/rstui-kitchen-sink/examples/chat/main.rs) and
-[board](../crates/rstui-kitchen-sink/src/screens/board.rs) in separate
+[gallery](../crates/rstui-kitchen-sink/examples/board_input.rs) in separate
 400×120 PTYs. The reader scrolls a 10,000-task Markdown list and reverses every
 32 keys. Chat pins a room, searches 10,000 channels, edits a draft in the
 last channel while traffic continues, then checks that the submitted
@@ -192,6 +192,20 @@ row and column of the moving title, the active drop target and the card's
 final position. The burst measures time to the **last** reported position.
 An earlier repaint or a tick can't satisfy the check.
 
+The [gallery cases](../scripts/gallery_input.py) move a calendar appointment
+in day, week, month and agenda views, reorder a grid column with its data
+and resize a column or the settings drawer. The driver waits for a changed
+grip on press, the preview at the target and the committed location after
+release. It then cancels another move with Escape and checks the original
+grip and the removal of the preview. These checks run against completed
+terminal frames, including style changes. They also cover the first
+open and the cancelled drag when checking allocations.
+
+Run `python3 scripts/bench-input.py --only week --count 420 --check-allocations --p99-update-ms 1`
+to check one path. Use `--csv target/week.csv` to inspect the individual
+`week_press_update`, `week_move_update` and `week_drop_update` observations
+beside the full transport latency.
+
 After 20 warmup rounds, each timed sample starts just before writing the
 key, mouse report or burst. Each read is timestamped before parsing.
 The driver decodes synchronized frames until the expected change appears
@@ -199,7 +213,8 @@ and uses the timestamp of that read. The next input waits for the match.
 The CSV retains every sample in nanoseconds. The report gives the median,
 nearest-rank p95 and p99, and maximum for each action. An optional
 `--p99-ms` bound applies to every action separately. Use `--only` to
-select `markdown`, `chat`, `pin` or `board`. To compare revisions, put the
+select `markdown`, `chat`, `pin`, `board`, `day`, `week`, `month`, `agenda`,
+`column`, `divider` or `drawer`. To compare revisions, put the
 prebuilt executables together and pass their directory to `--bin-dir`.
 
 The result includes scheduling, input polling, application work, ANSI
@@ -273,10 +288,15 @@ separate event stream.
 ```sh
 python3 scripts/bench-input.py --drag-hz 1000 --count 2000 --csv target/motion.csv
 python3 scripts/bench-input.py --drag-hz 8000 --only pin --count 8000 --csv target/pin.csv
+python3 scripts/bench-input.py --drag-hz 1000 --only drawer --count 2000 --check-allocations
 ```
 
 The [streaming driver](../scripts/drag_stream.py) holds a board card or
-chat channel and sends unique SGR motion reports, then a release.
+chat channel and sends SGR motion reports, then a release. Use
+`--only drawer` to move a full-height divider. Each 280-report sweep
+visits odd columns moving left, then even columns moving right. This
+keeps both sides of the turn distinguishable even if several reports
+arrive together. Pickup and release have their own columns.
 It continues writing on schedule even if the application is still
 rendering. The sender actively polls during the last millisecond of
 each interval and drains output while it waits. A late sender resumes
@@ -284,11 +304,16 @@ from the actual write if more than a third of an interval elapsed.
 Use the reported rate and gaps to check how closely the host matched
 the requested frequency. The driver itself can occupy one core.
 
+If both PTY buffers fill, the driver keeps reading output while waiting
+for input space. It records the timestamp of the first write attempt
+and retries only the unsent bytes. This preserves report order and
+charges the delay to the blocked report.
+
 The driver timestamps each write and read. Once the gesture ends it
 matches the app's ordered event counts to the reports and checks the
 last pointer position of each batch against the decoded terminal grid.
 It verifies that the old preview clears and that the release commits
-the card or pinned room. Chat continues receiving messages.
+the card, pinned room or resized drawer. Chat continues receiving messages.
 
 | Metric suffix | Time from the report's actual write |
 |---|---|
@@ -301,7 +326,7 @@ the card or pinned room. Chat continues receiving messages.
 The first three metrics include every motion report, even those sharing
 a redraw. The script prints the number of distinct positions that were
 painted. For a distribution across many releases, use the ordinary
-`--only board` or `--only pin` test instead. Both tests end at the PTY
+`--only board`, `--only pin` or `--only drawer` test. These tests end at the PTY
 reader and exclude a graphical terminal's display refresh.
 
 The CSV includes a second set of timings for every **distinct painted
@@ -456,6 +481,44 @@ the screen happens outside the timer and inside the allocation check.
 The replay fails if the appointment or column stays put, a column
 leaves its data behind, a width fails to change or a transfer allocates.
 The optional timing check applies separately to every action.
+
+When a drawer dims the same cached panel across two frames, the
+renderer records the exact style patch. Only the old and new drawer
+footprints, margins and any other marked regions need comparison. A
+different layer or tint falls back to ordinary comparison. On the M1 Pro,
+across five alternating pairs of 300 transfers at 400×120, the median
+time from writing a pointer report to reading the matching frame fell
+from 228 to 122 µs for press, 342 to 246 µs for motion and 233 to 127 µs
+for release. Motion p99 fell from 514 to 390 µs. Median state update
+time was about 10 µs.
+
+To include event polling, the runtime, view and output encoding in one
+measurement, run the [pointer benchmark](../crates/rstui-kitchen-sink/benches/pointer.rs).
+
+```sh
+cargo bench -p rstui-kitchen-sink --bench pointer -- --gestures
+RSTUI_CHECK_FRAMES=1 cargo bench -p rstui-kitchen-sink --bench pointer -- --gestures --xterm drawer
+python3 scripts/bench-cpu.py --gestures
+python3 scripts/bench-cpu.py --gestures drawer day column --runs 5 --csv target/drag-cpu.csv
+```
+
+The benchmark checks 1,000 full transfers per case after 20 warmups.
+The [paths](../crates/rstui-kitchen-sink/benches/pointer/gesture.rs)
+alternate destinations and check specific cells in each frame. Each
+transfer includes press, move and release. No allocation or free is
+allowed in the measured loop. The Xterm case writes to a byte counter.
+The separate PTY check above includes operating system delivery.
+
+The macOS script reads process counters once at each end of the loop.
+The following figures compare the same replay on either side of the
+cached backdrop change (median of five runs on the M1 Pro).
+
+| Gesture | Backend | Instructions per transfer before | After | Reduction |
+|---|---|---:|---:|---:|
+| Settings drawer | Memory | 1,811,860 | 1,088,293 | 39.9% |
+| Settings drawer | Xterm | 10,077,801 | 3,403,691 | 66.2% |
+| Day view | Xterm | 5,122,591 | 4,834,645 | 5.6% |
+| Grid reorder | Xterm | 4,360,677 | 4,072,465 | 6.6% |
 
 Run `RSTUI_CHECK_FRAMES=1 cargo bench -p rstui --bench apps -- --resize`
 for the [Traffic example](../crates/rstui/examples/traffic/main.rs).

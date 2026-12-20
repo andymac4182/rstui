@@ -109,6 +109,17 @@ class InputTests(unittest.TestCase):
                 with self.subTest(row=row), self.assertRaises(RuntimeError):
                     stages.totals()
 
+    def test_drawer_reverses_without_repeating_the_grip_or_release(self):
+        from drag_stream import drawer_position, preview
+        path = [drawer_position(i) for i in range(280)]
+        self.assertEqual(len(set(path)), 280)
+        self.assertEqual(path[0], drawer_position(len(path)))
+        for i, (x, y) in enumerate(path):
+            self.assertNotIn(x, (364, 335, 332))
+            self.assertEqual(y, 26)
+            self.assertLessEqual(abs(x - path[i - 1][0]), 2)
+            self.assertEqual(preview("drawer", i), ("╭", 0, x))
+
     def test_stream_keeps_superseded_reports_and_drop_separate(self):
         from drag_stream import preview, verify
         from pty_screen import Screen, DEFAULT
@@ -163,6 +174,40 @@ class InputTests(unittest.TestCase):
                         [batch(1, 2, 10400, 11900) | {"produced": 0}]):
             with self.assertRaises(RuntimeError):
                 verify("board", invalid, sent, iter(frames), prior, final)
+
+    def test_stream_drains_full_duplex_pty_during_partial_writes(self):
+        child = r"""
+import os, signal, tty
+tty.setraw(0)
+signal.alarm(8)
+def frame(column):
+    os.write(1, f"\033[?2026h\033[3;{column}Hx\033[0m\033[?2026l".encode())
+frame(1)
+assert os.read(0, 1) == b"a"
+payload = b"q" * 262144
+view = memoryview(payload)
+while view:
+    view = view[os.write(1, view):]
+frame(2)
+seen = bytearray()
+while len(seen) < len(payload):
+    seen.extend(os.read(0, 4096))
+assert seen == payload
+frame(3)
+assert os.read(0, 1) == b"z"
+os.write(1, b"\033[?1049l")
+"""
+        def drive(screen, wait_for, send, stream):
+            before = wait_for("x", 2, column=0)
+            sent, frames = stream([b"a" + b"q" * 262144], 1000, "x", 2, 2)
+            stamps = [arrival for _, arrival in frames]
+            self.assertEqual(len(stamps), 3)
+            self.assertEqual(stamps[0], before)
+            self.assertLessEqual(sent[0], stamps[1])
+            self.assertLessEqual(stamps[1], stamps[2])
+            send(b"z")
+
+        self.assertEqual(run_session(Path(sys.executable), ["-c", child], drive, with_stream=True), 3)
 
     def test_stream_replays_the_exact_last_byte_of_a_frame(self):
         child = r"""

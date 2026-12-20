@@ -27,7 +27,20 @@ def position(i):
     return (337 - col if row % 2 else 58 + col), 27 + row
 
 
+def drawer_position(i):
+    """Sweep left then right. The return leg visits the skipped columns.
+
+    Distinct positions within a sweep keep the latest report identifiable
+    even when several inputs straddle a turn. Leave the initial, pickup
+    and release columns out of the motion path.
+    """
+    n = i % 280
+    return (329 - 2 * n if n < 140 else 50 + 2 * (n - 140)), 26
+
+
 def preview(name, i):
+    if name == "drawer":
+        return "╭", 0, drawer_position(i)[0]
     x, y = position(i)
     if name == "board":
         return CARD, y + 1, x + 1
@@ -100,14 +113,26 @@ def verify(name, batches, sent, frames, previous, destination):
 def continuous_drag(binary, name, count, hz, column_scroll, stages):
     """No waits for matching frames between the first move and button up."""
     board = name == "board"
+    drawer = name == "drawer"
     env = {"RSTUI_INPUT_TRACE": str(stages.path)}
-    if board:
+    if board or drawer:
         env.update(RSTUI_THEME="default", RSTUI_KEYMAP="Default")
     capture = {}
 
     def drive(screen, wait_for, send, stream):
-        if board:
+        if board or drawer:
             wait_for("Kanban Board")
+        if drawer:
+            send(b"g")
+            wait_for(" Settings ", 0)
+            wait_for("╭", 0, column=364)
+            original = screen.rows[0][364]
+            send(pointer(364, 26, "press"))
+            wait_for(lambda s: s.rows[0][364] != original)
+            destination = "╭", 0, 332
+            drop = pointer(332, 26, "drop")
+            previous = "╭", 0, 335
+        elif board:
             x, y = locate(screen, "Kanban Board")
             send(pointer(x, y, "press") + pointer(x, y, "drop"))
             wait_for(CARD)
@@ -127,16 +152,20 @@ def continuous_drag(binary, name, count, hz, column_scroll, stages):
             drop = pointer(257, 83, "drop")
             previous = "Drag # engineering", 21, 90
 
-        send(pointer(89, 21, "move"))
+        start = (335, 26) if drawer else (89, 21)
+        send(pointer(*start, "move"))
         wait_for(previous[0], previous[1], column=previous[2])
-        reports = [pointer(*position(i), "move") for i in range(count)]
+        path = drawer_position if drawer else position
+        reports = [pointer(*path(i), "move") for i in range(count)]
         sent, frames = stream([*reports, drop], hz, *destination)
         if visible(screen, previous) or (board and screen.line(sy).startswith(CARD, sx)):
             raise RuntimeError("Failed to commit the drop")
-        if not board and (initial == screen.line(0) or "LIVE" not in screen.line(0)):
+        if drawer and screen.rows[0][332] != original:
+            raise RuntimeError("Resize handle remained active after the release")
+        if not (board or drawer) and (initial == screen.line(0) or "LIVE" not in screen.line(0)):
             raise RuntimeError("No live messages during the drag")
         capture.update(sent=sent, frames=frames, previous=previous, destination=destination)
-        send(b"qy" if board else b"q")
+        send(b"\x03" if drawer else b"qy" if board else b"q")
 
     run_session(binary, [], drive, clock=monotonic_ns, with_stream=True,
                 child_env=env, column_scroll=column_scroll)

@@ -8,7 +8,7 @@
 //! erasures. Never use this metadata to infer equality for moved rows.
 
 use super::{Buffer, Cell};
-use crate::Rect;
+use crate::{Rect, Style};
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
@@ -25,6 +25,10 @@ pub(super) struct Damage {
     base: Cell,
     panel: Option<(Rect, Cell)>,
     layer: Option<NonZeroUsize>,
+    // Outside marked tiles, cells of a copied layer have this patch.
+    // Exact Style matters: Reset and leaving a channel unchanged can
+    // look the same on a blank cell, but differ on the cached image.
+    tint: Style,
     x: u8,
     y: u8,
 }
@@ -35,6 +39,7 @@ impl Damage {
         base: Cell::EMPTY,
         panel: None,
         layer: None,
+        tint: Style::new(),
         x: DISABLED,
         y: DISABLED,
     };
@@ -50,6 +55,7 @@ impl Damage {
             base: Cell::EMPTY,
             panel: None,
             layer: None,
+            tint: Style::new(),
             x: x.saturating_sub(6) as u8,
             y: y.saturating_sub(5) as u8,
         }
@@ -137,11 +143,22 @@ impl Damage {
 
     // A full-screen backdrop transforms every unmarked cell the same
     // way except for this panel. Keep all marks, even inside the panel.
-    pub(super) fn backdrop(&self, panel: Rect, style: crate::Style) -> Option<Self> {
-        if !self.enabled() || self.layer.is_some() {
+    pub(super) fn backdrop(&self, area: Rect, panel: Rect, style: Style) -> Option<Self> {
+        if !self.enabled() {
             return None;
         }
         let mut next = *self;
+        if self.layer.is_some() {
+            // The same cached pixels with the same tint are equal. Mark
+            // the *hole* rather than all four bands of the backdrop.
+            // More than one backdrop uses ordinary conservative marks.
+            if self.tint != Style::new() {
+                return None;
+            }
+            next.tint = style;
+            next.mark(area, panel);
+            return Some(next);
+        }
         let inner = match self.panel {
             None => self.base,
             Some((r, cell)) if r == panel => cell,
@@ -255,6 +272,7 @@ impl Damage {
             || !old.enabled()
             || area.is_empty()
             || self.layer != old.layer
+            || self.tint != old.tint
             || self.base != old.base
             || self.panel != old.panel
         {
@@ -344,7 +362,12 @@ impl Buffer {
             return false;
         }
         let other = if let Some(id) = cached {
-            if self.damage.layer != Some(id) || source.area != clip {
+            // The standalone cache stores original colors, even when
+            // the last presentation painted a screen-wide backdrop.
+            if self.damage.layer != Some(id)
+                || self.damage.tint != Style::new()
+                || source.area != clip
+            {
                 return false;
             }
             &self.damage
@@ -360,7 +383,6 @@ impl Buffer {
         debug_assert_eq!(self.area.intersection(clip), clip);
         let width = usize::from(self.area.width);
         let left = usize::from(clip.x - self.area.x);
-        let right = left + usize::from(clip.width);
         let start = width * usize::from(clip.y - self.area.y);
         let end = start + width * usize::from(clip.height);
         if cached.is_none() || self.area == clip {
@@ -387,6 +409,18 @@ impl Buffer {
                 }
             }
         }
+        self.clear_margins(clip);
+        true
+    }
+
+    // A complete opaque copy only needs a reset outside the covered
+    // rectangle. The caller installs a fresh layer identity and mask.
+    pub(super) fn clear_margins(&mut self, clip: Rect) {
+        let width = usize::from(self.area.width);
+        let left = usize::from(clip.x - self.area.x);
+        let right = left + usize::from(clip.width);
+        let start = width * usize::from(clip.y - self.area.y);
+        let end = start + width * usize::from(clip.height);
         super::fill_cells(&mut self.cells[..start], Cell::EMPTY);
         super::fill_cells(&mut self.cells[end..], Cell::EMPTY);
         if left != 0 || right != width {
@@ -396,7 +430,6 @@ impl Buffer {
             }
         }
         self.origin = None;
-        true
     }
 
     /// Whether less than half the frame needs comparison after painting
@@ -668,6 +701,89 @@ mod tests {
             }
             verify_pair(&last, &frame);
             last = frame;
+        }
+    }
+
+    #[test]
+    fn moving_dimmed_drawers_preserve_the_cached_image_and_exact_diffs() {
+        let area = Rect::new(11, 7, 400, 120);
+        let clip = Rect::new(21, 9, 383, 116);
+        let mut seed = Cell::new('λ');
+        seed.apply_style(
+            Style::new()
+                .fg(Color::Blue)
+                .bg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+        );
+        let mut layer = Buffer::filled(clip, seed);
+        layer.set_str(
+            clip.position(),
+            "cached text",
+            Style::new().fg(Color::Yellow),
+        );
+        layer.finish_layer();
+        let mut old = Buffer::frame(area);
+        let mut frame = Buffer::frame(area);
+        let dim = Style::new().fg(Color::Red);
+        let reset = Style::new().fg(Color::Reset);
+        // On an empty cell these two styles are indistinguishable.
+        let remove = Style::new().remove_modifier(Modifier::BOLD);
+        for (n, tint) in [dim, dim, dim, reset, remove, remove, Style::new(), dim, dim]
+            .into_iter()
+            .enumerate()
+        {
+            // The backing buffer still contains the frame from two
+            // presentations ago. A tinted copy cannot serve as raw pixels.
+            frame.start_layer(&layer);
+            let mut reference = Buffer::empty(area);
+            reference.copy_region(&layer, clip);
+            assert_eq!(frame.cells(), reference.cells());
+            let panel = Rect::new(
+                area.right() - 38 - n as u16 * 3,
+                area.y,
+                38 + n as u16 * 3,
+                area.height,
+            );
+            for target in [&mut frame, &mut reference] {
+                target.set_cell(Position::new(27 + n as u16, 16), '→', Style::new());
+                target.set_style_around(area, panel, tint);
+                target.paint_region(panel, '░', Style::new().fg(Color::Green));
+                if n == 8 {
+                    target.set_style_around(area, Rect::new(120, 55, 40, 3), reset);
+                }
+            }
+            assert_eq!(frame.cells(), reference.cells());
+            if n < 8 {
+                assert_eq!(frame.has_sparse_overlay(&old), matches!(n, 1 | 2 | 5));
+            }
+            verify_pair(&old, &frame);
+            std::mem::swap(&mut frame, &mut old);
+        }
+    }
+
+    #[test]
+    fn a_large_opaque_copy_clears_only_its_margins_even_after_a_key_change() {
+        let area = Rect::new(17, 9, 190, 70);
+        let mut b = Buffer::frame(area);
+        for dx in [0, 15, 1, 8, 0] {
+            let rect = Rect::new(
+                area.x + dx,
+                area.y + dx / 3,
+                area.width - 2 * dx,
+                area.height - dx,
+            );
+            let mut layer = Buffer::filled(rect, Cell::new('☀'));
+            layer.finish_layer();
+            b.start_layer(&layer);
+            let mut expected = Buffer::empty(area);
+            expected.copy_region(&layer, rect);
+            assert_eq!(b.cells(), expected.cells());
+            b.paint_region(Rect::new(49, 31, 5, 3), 'A', Style::new());
+            b.set_style_around(
+                area,
+                Rect::new(113, 31, 8, 3),
+                Style::new().fg(Color::Magenta),
+            );
         }
     }
 

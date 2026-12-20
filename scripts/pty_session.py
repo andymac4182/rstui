@@ -18,6 +18,8 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
                 clock=time.perf_counter_ns, with_resize=False, with_stream=False):
     """Drive receives the screen, wait_for(text, row=None, column=None), and send(bytes).
 
+    A callable marker checks a *new* synchronized frame, including cell
+    styles. Text markers also match a previously received frame.
     Each call to wait_for returns the timestamp of the read completing
     the last processed batch. Send timestamps immediately before writing.
     With with_resize, drive receives an additional resize(cols, rows) that
@@ -52,12 +54,12 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     # Record when the final bytes arrive, before decoding the screen.
     received = 0
 
-    def read(timeout=None):
+    def read(timeout=None, *, writing=False):
         nonlocal received
         remaining = deadline - time.monotonic()
         watch = [fd] if server is None else [fd, server]
         duration = remaining if timeout is None else min(timeout, remaining)
-        ready = select.select(watch, [], [], max(0, duration))[0]
+        ready, _, _ = select.select(watch, [fd] if writing else [], [], max(0, duration))
         if not ready and time.monotonic() < deadline:
             return True
         if remaining <= 0 or not ready:
@@ -69,6 +71,8 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
         try:
             data = os.read(fd, 65536)
             received = clock()
+        except BlockingIOError:
+            return True
         except OSError as error:
             if error.errno == errno.EIO:
                 return False
@@ -79,15 +83,23 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     screen = Screen(400, 120)
 
     def wait_for(marker, row=None, *, column=None):
+        # A partial read cannot change the decoded screen. Scanning the
+        # whole grid between reads backs up the PTY and charges the test
+        # driver's work to a blocked terminal write in the child.
+        inspected = screen.offset if callable(marker) else -1
         while True:
             for _ in screen.frames(capture):
                 pass
-            if column is not None:
-                found = screen.line(row).startswith(marker, column)
-            else:
-                found = screen.contains(marker) if row is None else marker in screen.line(row)
-            if found:
-                return received
+            if screen.offset != inspected:
+                inspected = screen.offset
+                if callable(marker):
+                    found = marker(screen)
+                elif column is not None:
+                    found = screen.line(row).startswith(marker, column)
+                else:
+                    found = screen.contains(marker) if row is None else marker in screen.line(row)
+                if found:
+                    return received
             try:
                 if not read():
                     raise RuntimeError(f"Exited before {marker!r}")
@@ -95,10 +107,24 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
                 status = screen.line(-2 if row is None else row).strip()
                 raise TimeoutError(f"{binary.name} did not display {marker!r}, status {status!r}") from exc
 
-    def send(keys):
+    def send(keys, record_read=None):
+        # Both sides can fill their PTY queues at high motion rates. Keep
+        # draining output during backpressure, including partial writes,
+        # and charge the wait to this report's original send timestamp.
         start = clock()
-        if os.write(fd, keys) != len(keys):
-            raise RuntimeError(f"Partial input to {binary.name}")
+        while keys:
+            try:
+                n = os.write(fd, keys)
+            except BlockingIOError:
+                n = 0
+            if n == len(keys):
+                break
+            keys = keys[n:]
+            old = len(capture)
+            if not read(writing=True):
+                raise RuntimeError(f"{binary.name} exited with pending input")
+            if record_read is not None and len(capture) > old:
+                record_read()
         return start
 
     def resize(cols, rows):
@@ -126,6 +152,10 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
         deadline += len(reports) / hz
         start = clock()
 
+        def record_read():
+            offsets.append(len(capture))
+            arrivals.append(received)
+
         def pump(until, precise=True):
             while (remaining := until - clock()) > 0:
                 old = len(capture)
@@ -135,14 +165,13 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
                 if not read(delay / 1e9):
                     raise RuntimeError("Unexpected exit during pointer stream")
                 if len(capture) > old:
-                    offsets.append(len(capture))
-                    arrivals.append(received)
+                    record_read()
 
         interval = round(1_000_000_000 / hz)
         due = start
         for report in reports:
             pump(due)
-            sent.append(send(report))
+            sent.append(send(report, record_read))
             if sent[-1] - due > interval // 3:
                 due = sent[-1]
             due += interval
@@ -156,8 +185,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
                 break
             if not read():
                 raise RuntimeError("No matching release after pointer stream")
-            offsets.append(len(capture))
-            arrivals.append(received)
+            record_read()
 
         def frames():
             replay = Screen(400, 120)
@@ -170,6 +198,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
         return sent, frames()
 
     try:
+        os.set_blocking(fd, False)
         options = ([resize] if with_resize else []) + ([stream] if with_stream else [])
         drive(screen, wait_for, send, *options)
         while read():

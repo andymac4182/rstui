@@ -623,7 +623,7 @@ impl Buffer {
             return;
         }
         let backdrop = if area == self.area {
-            self.damage.backdrop(inner, style)
+            self.damage.backdrop(area, inner, style)
         } else {
             None
         };

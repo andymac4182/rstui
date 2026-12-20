@@ -1400,9 +1400,14 @@ impl State {
             return;
         }
         if d.at == d.origin {
-            frame
-                .buffer_mut()
-                .set_style(Rect::new(d.at.x, d.at.y, 1, 1), theme.selection());
+            // A selected appointment already uses the selection colors.
+            // Keep the grab visible on the very first pointer report.
+            frame.buffer_mut().set_style(
+                Rect::new(d.at.x, d.at.y, 1, 1),
+                theme
+                    .selection()
+                    .add_modifier(rstui_core::Modifier::REVERSED),
+            );
             return;
         }
         let Some(i) = self.index_of(d.id) else {

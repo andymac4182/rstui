@@ -80,7 +80,9 @@ jobs:
       - name: Check allocation-free pointer gestures at 400x120
         env:
           CARGO_TARGET_DIR: target/components/build
-        run: cargo bench --locked --offline -p rstui-kitchen-sink --bench pointer
+        run: |
+          cargo bench --locked --offline -p rstui-kitchen-sink --bench pointer
+          cargo bench --locked --offline -p rstui-kitchen-sink --bench pointer -- --gestures --xterm
 
       # Check real PTY input, matching handler timestamps, resize and
       # cursor restoration. Leave latency thresholds to a quiet host.
@@ -91,6 +93,7 @@ jobs:
         run: |
           python3 scripts/bench-input.py --check-allocations --check-resize --count 100
           python3 scripts/bench-input.py --check-allocations --drag-hz 125 --count 100
+          python3 scripts/bench-input.py --check-allocations --drag-hz 125 --only drawer --count 100
 
   # ADR 0003 §8 / Phase 3: the MSRV compatibility leg. Separate job, *not*
   # part of the 5-gate fast loop (`cargo xtask ci`) — its only job is to

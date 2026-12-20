@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from pty_session import run_session
+from gallery_input import GESTURES, exercise
 from drag_stream import CARD, continuous_drag, locate, pointer
 from input_stages import InputStages, monotonic_ns
 
@@ -259,10 +260,10 @@ def main():
     parser.add_argument("--count", type=int, default=300, help="measured samples per action")
     parser.add_argument("--csv", type=Path, help="write every sample in nanoseconds")
     parser.add_argument("--column-scroll", action="store_true", help="enable left/right margins")
-    parser.add_argument("--only", choices=["board", "chat", "markdown", "pin"], help="limit the workload")
+    parser.add_argument("--only", choices=["board", "chat", "markdown", "pin", *GESTURES], help="limit the workload")
     parser.add_argument("--check-resize", action="store_true", help="exercise live resizes during a drag")
     parser.add_argument("--drag-hz", type=int,
-                        help="send continuous board and pin motion at 125 to 8000 Hz and measure every report")
+                        help="send continuous board, pin and drawer motion at 125 to 8000 Hz and measure every report")
     parser.add_argument("--check-allocations", action="store_true",
                         help="enable stages and reject any heap activity in traced input batches, including warmup")
     parser.add_argument("--stages", action="store_true",
@@ -274,8 +275,8 @@ def main():
     if args.check_allocations:
         args.stages = True
     if args.drag_hz is not None:
-        if not 125 <= args.drag_hz <= 8000 or args.only not in (None, "board", "pin"):
-            parser.error("--drag-hz needs 125 to 8000 Hz and supports only board and pin")
+        if not 125 <= args.drag_hz <= 8000 or args.only not in (None, "board", "pin", "drawer"):
+            parser.error("--drag-hz needs 125 to 8000 Hz and supports only board, pin and drawer")
         args.stages = True
     limit = min(10000, 10 * args.drag_hz) if args.drag_hz else 2000
     if not 100 <= args.count <= limit:
@@ -299,18 +300,27 @@ def main():
     if args.only == "pin" or args.drag_hz:
         campfire = None
     gallery = None
-    if args.only in (None, "board"):
+    if args.only in (None, "board", *GESTURES):
         gallery = (binary("rstui-kitchen-sink", "board_input") if args.stages
                    else binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
     results = {}
     with tempfile.TemporaryDirectory() as d:
-        for name, exe in (("markdown", reader), ("chat", campfire), ("board", gallery), ("pin", pins)):
+        board_exe = gallery if args.only in (None, "board") else None
+        cases = [("markdown", reader), ("chat", campfire), ("board", board_exe), ("pin", pins)]
+        if args.drag_hz and args.only == "drawer":
+            cases.append(("drawer", gallery))
+        if not args.drag_hz:
+            cases.extend((g, gallery) for g in GESTURES if args.only in (None, g))
+        for name, exe in cases:
             if exe is None:
                 continue
             stages = (InputStages(Path(d) / (name + ".csv"), check_allocations=args.check_allocations)
                       if args.stages else None)
             if args.drag_hz:
                 results.update(continuous_drag(exe, name, args.count, args.drag_hz, args.column_scroll, stages))
+            elif name in GESTURES:
+                options = session_options(stages, {"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
+                results.update(exercise(exe, name, WARMUP, args.count, stages, options, args.column_scroll))
             elif name == "markdown":
                 results[name] = markdown(exe, Path(d), args.count, args.column_scroll, stages)
             elif name == "chat":

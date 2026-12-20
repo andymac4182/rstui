@@ -1,9 +1,13 @@
-//! Replay a card transfer through the real event loop at 400×120.
+//! Replay drag gestures through the event loop at 400×120.
 //! `cargo bench -p rstui-kitchen-sink --bench pointer`
+//! Add `-- --gestures` for column drags, resizes and calendar moves.
 //! The external PTY check in scripts/bench-input.py also includes transport.
+#[path = "pointer/gesture.rs"]
+mod gesture;
+use gesture::Gesture;
 use rstui_core::{
-    Backend, Event, EventSource, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-    Position, Size, TestBackend,
+    Backend, Event, EventSource, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, Position,
+    Size, TestBackend,
 };
 use rstui_crossterm::CrosstermBackend;
 use rstui_devtools::alloc::{AllocSnapshot, CountingAllocator, snapshot};
@@ -73,6 +77,7 @@ fn checkpoint(marker: &str) {
 
 #[derive(Default)]
 struct Trace {
+    gesture: Gesture,
     sent: Cell<usize>,
     started: Cell<Option<Instant>>,
     updated: Cell<Duration>,
@@ -84,25 +89,26 @@ impl EventSource for Input<'_> {
     type Error = Infallible;
     fn poll_event(&mut self, wait: Option<Duration>) -> Result<Option<Event>, Self::Error> {
         let i = self.0.sent.get();
-        if i == (WARMUP + CYCLES) * EVENTS {
+        let gesture = self.0.gesture;
+        if i == (WARMUP + CYCLES) * gesture.events() {
             return Ok(None);
         }
         // Stop the nonblocking drain between actions. A queued burst
         // stays available across any runtime coalescing deadline.
-        if !(4..=34).contains(&(i % EVENTS)) {
+        if gesture != Gesture::Board || !(4..=34).contains(&(i % EVENTS)) {
             if wait == Some(Duration::ZERO) {
                 return Ok(None);
             }
             self.0.started.set(Some(Instant::now()));
         }
         self.0.sent.set(i + 1);
-        Ok(Some(Event::Mouse(event(i))))
+        Ok(Some(Event::Mouse(gesture.event(i))))
     }
 }
 
 // Disable unrelated clock ticks. Measure the reducer before rendering.
-struct Board<'a>(KitchenSink, &'a Trace);
-impl App for Board<'_> {
+struct Replay<'a>(KitchenSink, &'a Trace);
+impl App for Replay<'_> {
     type Message = Msg;
     fn on_event(&self, event: Event) -> Option<Msg> {
         self.0.on_event(event)
@@ -117,6 +123,10 @@ impl App for Board<'_> {
         let Some(i) = self.1.sent.get().checked_sub(1) else {
             return;
         };
+        if self.1.gesture != Gesture::Board {
+            self.1.gesture.check(i, frame.buffer_mut());
+            return;
+        }
         let Position { x, y } = event(i).position;
         let (x, y) = if i % EVENTS == 35 {
             (x - 42, 12)
@@ -161,14 +171,16 @@ impl FrameObserver for Observer<'_> {
         assert!(metrics.produced);
         self.view += metrics.view;
         self.flush += metrics.flush;
-        let stage = match (self.events - 1) % EVENTS {
+        let events = self.trace.gesture.events();
+        let stage = match (self.events - 1) % events {
+            2 if self.trace.gesture != Gesture::Board => 4,
             i @ 0..=2 => i,
             34 => 3,
             35 => 4,
             _ => return,
         };
         let bytes = self.wire.0.replace(0);
-        if self.events > WARMUP * EVENTS {
+        if self.events > WARMUP * events {
             self.samples[stage].push(Timing {
                 bytes,
                 update: self.trace.updated.get(),
@@ -179,13 +191,13 @@ impl FrameObserver for Observer<'_> {
         }
         self.view = Duration::ZERO;
         self.flush = Duration::ZERO;
-        if self.events == WARMUP * EVENTS {
+        if self.events == WARMUP * events {
             if self.counters {
                 checkpoint("start");
             }
             self.start = snapshot();
         }
-        if self.events == (WARMUP + CYCLES) * EVENTS {
+        if self.events == (WARMUP + CYCLES) * events {
             self.end = snapshot();
             if self.counters {
                 checkpoint("finish");
@@ -194,17 +206,20 @@ impl FrameObserver for Observer<'_> {
     }
 }
 
-fn trial<B: Backend>(label: &str, backend: B, wire: &Wire, counters: bool) -> bool {
+fn trial<B: Backend>(
+    gesture: Gesture,
+    label: &str,
+    backend: B,
+    wire: &Wire,
+    counters: bool,
+) -> bool {
     let mut app = KitchenSink::new(Size::new(400, 120));
-    let index = KitchenSink::screen_labels()
-        .position(|name| name == "Kanban Board")
-        .unwrap();
-    for _ in 0..index {
-        let _ = app.update(Msg::Key(KeyCode::Down, KeyModifiers::NONE));
-    }
-    let _ = app.update(Msg::Key(KeyCode::Enter, KeyModifiers::NONE));
-    assert_eq!(app.active_screen(), "Kanban Board");
-    let trace = Trace::default();
+    gesture.open(&mut app);
+    let events = gesture.events();
+    let trace = Trace {
+        gesture,
+        ..Trace::default()
+    };
     let mut observer = Observer {
         wire,
         counters,
@@ -218,7 +233,7 @@ fn trial<B: Backend>(label: &str, backend: B, wire: &Wire, counters: bool) -> bo
     };
     RenderCache::new().scope(|| {
         run_with_observer(
-            Board(app, &trace),
+            Replay(app, &trace),
             backend,
             &mut Input(&trace),
             &mut observer,
@@ -226,7 +241,7 @@ fn trial<B: Backend>(label: &str, backend: B, wire: &Wire, counters: bool) -> bo
         .unwrap();
     });
     let delta = observer.end.delta(&observer.start);
-    assert_eq!(observer.events, (WARMUP + CYCLES) * EVENTS);
+    assert_eq!(observer.events, (WARMUP + CYCLES) * events);
     if counters {
         let ns = observer
             .samples
@@ -237,13 +252,18 @@ fn trial<B: Backend>(label: &str, backend: B, wire: &Wire, counters: bool) -> bo
         println!("{CYCLES} transfers in {ns} ns");
     }
     println!(
-        "{label} 400x120: {CYCLES} drops, {} inputs, {} allocations, {} bytes",
-        EVENTS * CYCLES,
+        "{gesture:?} {label} 400x120: {CYCLES} drops, {} inputs, {} allocations, {} deallocations, {} bytes",
+        events * CYCLES,
         delta.allocs,
+        delta.deallocs,
         delta.bytes
     );
-    let mut passed = delta.allocs == 0 && delta.bytes == 0;
+    let mut passed = delta.allocs == 0 && delta.deallocs == 0 && delta.bytes == 0;
     for (stage, mut rows) in NAMES.into_iter().zip(observer.samples) {
+        if gesture != Gesture::Board && matches!(stage, "cross" | "burst") {
+            assert!(rows.is_empty());
+            continue;
+        }
         assert_eq!(rows.len(), CYCLES);
         let mut report = |field: fn(&Timing) -> Duration| {
             rows.sort_unstable_by_key(field);
@@ -271,7 +291,11 @@ fn trial<B: Backend>(label: &str, backend: B, wire: &Wire, counters: bool) -> bo
 fn main() {
     let wire = Wire::default();
     let counters = std::env::var_os("RSTUI_BENCH_CPU").is_some();
-    let selected = std::env::args().nth(1).unwrap_or_default();
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let has = |flag: &str| args.iter().any(|s| s == flag);
+    let gestures = has("--gestures");
+    let filter_backend = has("--memory") || has("--ansi") || has("--xterm");
+    let filter_motion = Gesture::ALL.iter().any(|(name, _)| has(name));
     let mut ran = false;
     let mut passed = true;
     for (mode, label) in [
@@ -279,22 +303,37 @@ fn main() {
         ("--ansi", "ANSI"),
         ("--xterm", "Xterm"),
     ] {
-        if counters && selected != mode {
+        if filter_backend && !has(mode) {
             continue;
         }
-        ran = true;
-        passed &= if mode == "--memory" {
-            trial(label, TestBackend::new(400, 120), &wire, counters)
+        let scenarios = if gestures {
+            &Gesture::ALL[..]
         } else {
-            trial(
-                label,
-                CrosstermBackend::new(&wire)
-                    .with_scroll_regions(mode == "--xterm")
-                    .with_fixed_size(Size::new(400, 120)),
-                &wire,
-                counters,
-            )
+            &[("board", Gesture::Board)]
         };
+        for &(name, gesture) in scenarios {
+            if filter_motion && !has(name) {
+                continue;
+            }
+            assert!(
+                !counters || !ran,
+                "CPU sampling requires exactly one backend and one gesture"
+            );
+            ran = true;
+            passed &= if mode == "--memory" {
+                trial(gesture, label, TestBackend::new(400, 120), &wire, counters)
+            } else {
+                trial(
+                    gesture,
+                    label,
+                    CrosstermBackend::new(&wire)
+                        .with_scroll_regions(mode == "--xterm")
+                        .with_fixed_size(Size::new(400, 120)),
+                    &wire,
+                    counters,
+                )
+            };
+        }
     }
     assert!(
         ran && passed,
