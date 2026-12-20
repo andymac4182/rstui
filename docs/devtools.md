@@ -441,6 +441,13 @@ It includes input polling and decoding as well as the update and paint.
 Allocation totals are process-wide. Use an isolated application when
 you need to attribute the cost to one action.
 
+Read `trace.session_heap()` for the process totals from the initial
+draw's callback through the last observed batch. This includes time
+between input reports and frames driven solely by messages or ticks.
+It returns `None` before the initial callback or without allocation
+tracing. Later teardown and trace export do not change the reading.
+See the [live chat replay](benchmarking.md#dragging-while-a-worker-delivers-chat-messages).
+
 Call `.with_frame_times()` to include `previous_end_ns` and `view_ns`.
 The former is the end of the previous observer callback, including a
 tick or worker completion, translated onto the driver's clock. It is

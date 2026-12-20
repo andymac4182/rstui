@@ -39,6 +39,7 @@ pub(super) struct Watch {
     signal: SigId,
     worker: Option<JoinHandle<()>>,
     waiting: bool,
+    draining: bool,
 }
 
 impl Watch {
@@ -67,6 +68,7 @@ impl Watch {
             signal,
             worker: None,
             waiting: false,
+            draining: false,
         };
         watch.worker = Some(
             thread::Builder::new()
@@ -87,27 +89,54 @@ impl Watch {
     }
 
     pub(super) fn next(&mut self, cx: &mut Context<'_>) -> Poll<Option<io::Result<Event>>> {
+        self.poll_with(cx, || match event::poll(Duration::ZERO) {
+            Ok(true) => Some(event::read()),
+            Ok(false) => None,
+            Err(error) => Some(Err(error)),
+        })
+    }
+
+    fn poll_with(
+        &mut self,
+        cx: &mut Context<'_>,
+        mut probe: impl FnMut() -> Option<io::Result<Event>>,
+    ) -> Poll<Option<io::Result<Event>>> {
+        // A tick or a result can wake the UI before the descriptor worker
+        // gets a turn. A successful probe keeps the worker armed. Drain all
+        // events from that read, even if the descriptor has since closed.
+        if self.draining {
+            if let Some(result) = probe() {
+                return Poll::Ready(Some(result));
+            }
+        }
         if self.waiting {
             let mut state = self.request.state.lock().unwrap();
             if let State::Waiting(task) = &mut *state {
-                // A cancelled select arm can resume on a different task.
+                // The same wait can outlive several cancelled select arms.
+                // Register before checking so a concurrent wake is never lost.
                 task.clone_from(cx.waker());
+                drop(state);
+                if !std::mem::take(&mut self.draining) {
+                    if let Some(result) = probe() {
+                        self.draining = result.is_ok();
+                        return Poll::Ready(Some(result));
+                    }
+                }
                 return Poll::Pending;
             }
             let State::Ready(result) = std::mem::replace(&mut *state, State::Idle) else {
                 return Poll::Ready(None);
             };
             self.waiting = false;
+            self.draining = false;
             match result {
                 Err(error) => return Poll::Ready(Some(Err(error))),
                 Ok(false) => return Poll::Ready(None),
                 Ok(true) => {}
             }
         }
-        match event::poll(Duration::ZERO) {
-            Ok(true) => return Poll::Ready(Some(event::read())),
-            Err(error) => return Poll::Ready(Some(Err(error))),
-            Ok(false) => {}
+        if let Some(result) = probe() {
+            return Poll::Ready(Some(result));
         }
         // Both the tty and the socket are level-triggered. A report that
         // raced the empty poll remains readable when the worker wakes.
@@ -233,7 +262,7 @@ mod tests {
         let new_task = Waker::from(Arc::new(Notify(next)));
         let mut cx = Context::from_waker(&new_task);
         for _ in 0..64 {
-            assert!(watch.next(&mut cx).is_pending());
+            assert!(watch.poll_with(&mut cx, || None).is_pending());
         }
         writer.write_all(b"x").unwrap();
         b.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -257,6 +286,50 @@ mod tests {
         // Stop during an outstanding wait on a terminal with no more input.
         watch.arm(Waker::noop());
         drop(watch);
+    }
+
+    #[test]
+    fn a_background_wake_picks_up_a_burst_without_waiting_for_the_worker() {
+        let (writer, input) = UnixStream::pair().unwrap();
+        let mut watch = Watch::on_fd(input).unwrap();
+        let (tx, rx) = channel();
+        let task = Waker::from(Arc::new(Notify(tx)));
+        let mut cx = Context::from_waker(&task);
+        // The fd stays idle. Simulate a reader finding buffered input
+        // on the next select after another branch won.
+        assert!(watch.poll_with(&mut cx, || None).is_pending());
+        for event in [Event::FocusGained, Event::Resize(400, 120)] {
+            let value = watch.poll_with(&mut cx, || Some(Ok(event.clone())));
+            assert!(matches!(value, Poll::Ready(Some(Ok(e))) if e == event));
+        }
+        let mut calls = 0;
+        assert!(
+            watch
+                .poll_with(&mut cx, || {
+                    calls += 1;
+                    None
+                })
+                .is_pending()
+        );
+        assert_eq!(calls, 1);
+        assert!(rx.try_recv().is_err());
+        // A successful foreground read must not swallow EOF or abandon
+        // the other reports that the parser already took from the tty.
+        assert!(
+            watch
+                .poll_with(&mut cx, || Some(Ok(Event::FocusGained)))
+                .is_ready()
+        );
+        drop(writer);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(
+            watch.poll_with(&mut cx, || Some(Ok(Event::FocusLost))),
+            Poll::Ready(Some(Ok(Event::FocusLost)))
+        ));
+        assert!(matches!(
+            watch.poll_with(&mut cx, || None),
+            Poll::Ready(None)
+        ));
     }
 
     #[test]

@@ -594,6 +594,11 @@ You can also click a room to open it or drag its name into the right half
 of the message area to pin it. Try the [input latency replay](docs/benchmarking.md#input-to-matching-screen-update)
 to measure this gesture under load.
 
+To send every post through a bounded queue on a separate thread, run
+`cargo run --release -p rstui-kitchen-sink --features async --example chat -- --inbox`.
+The [worker replay](docs/benchmarking.md#dragging-while-a-worker-delivers-chat-messages)
+measures both input latency and delivery.
+
 ## Build & test
 
 Run `cargo xtask bench --check-allocations` to check all 171 widgets and

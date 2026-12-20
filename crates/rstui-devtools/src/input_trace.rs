@@ -1,6 +1,6 @@
 //! Correlate decoded input, reducer completion and flush with an external
 //! input driver. Event classes are optional. No input contents are retained.
-use crate::alloc::{AllocDelta, AllocSnapshot, reallocations, snapshot};
+use crate::alloc::{AllocDelta, AllocSnapshot, HeapCounters, reallocations, snapshot};
 use rstui_runtime::{FrameCause, FrameMetrics, FrameObserver, InputKind};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
@@ -55,6 +55,7 @@ pub struct InputTrace<'a> {
     event_limit: usize,
     missed_events: usize,
     baseline: Option<(AllocSnapshot, u64)>,
+    initial: Option<HeapCounters>,
     frame_times: bool,
     previous_end: Option<Instant>,
     observer: Option<&'a mut dyn FrameObserver>,
@@ -76,6 +77,7 @@ impl<'a> InputTrace<'a> {
             event_limit: 0,
             missed_events: 0,
             baseline: None,
+            initial: None,
             frame_times: false,
             previous_end: None,
             observer: None,
@@ -146,6 +148,26 @@ impl<'a> InputTrace<'a> {
     pub fn with_allocations(mut self) -> Self {
         self.baseline = Some((snapshot(), reallocations()));
         self
+    }
+
+    /// Heap activity since the initial frame through the last observed
+    /// batch, including idle polling, input, timer and background work.
+    /// This uses the stored readings, so later teardown and exporting
+    /// the trace are excluded. The counters cover the entire process.
+    /// Returns `None` before the first draw or without [`Self::with_allocations`].
+    #[must_use]
+    pub fn session_heap(&self) -> Option<HeapCounters> {
+        Some(self.heap_at_boundary()?.delta(&self.initial?))
+    }
+
+    fn heap_at_boundary(&self) -> Option<HeapCounters> {
+        let (snapshot, reallocs) = self.baseline?;
+        Some(HeapCounters {
+            allocs: snapshot.total_allocs,
+            reallocs,
+            deallocs: snapshot.total_deallocs,
+            bytes: snapshot.total_bytes,
+        })
     }
 
     /// Export view duration and the end of the previous runtime batch,
@@ -354,6 +376,7 @@ impl FrameObserver for InputTrace<'_> {
             observer.on_initial_frame();
         }
         self.advance();
+        self.initial = self.heap_at_boundary();
     }
 
     fn on_frame(&mut self, metrics: &FrameMetrics) {
@@ -453,8 +476,10 @@ mod tests {
             if timed {
                 trace = trace.with_frame_times();
             }
+            assert!(trace.session_heap().is_none());
             let mut source = TestEventSource::with_events([Event::from(KeyEvent::char('i'))]);
             run_with_observer(Probe, TestBackend::new(4, 1), &mut source, &mut trace).unwrap();
+            assert_eq!(trace.session_heap().is_some(), enabled);
             assert_eq!(trace.samples()[0].allocations.is_some(), enabled);
             let batch = trace.samples()[0];
             assert!(batch.previous_end_ns <= batch.received_ns);
@@ -478,6 +503,32 @@ mod tests {
             }
             assert!(ready.0);
         }
+    }
+
+    #[test]
+    fn session_totals_cover_work_even_without_input_samples() {
+        let mut trace = InputTrace::new(0, || 0).with_allocations();
+        trace.on_initial_frame();
+        assert_eq!(trace.session_heap(), Some(HeapCounters::default()));
+        // Simulate readings after a background batch independently of
+        // which allocator the test runner uses.
+        let (snap, calls) = trace.baseline.as_mut().unwrap();
+        snap.total_allocs += 2;
+        snap.total_deallocs += 1;
+        snap.total_bytes += 64;
+        *calls += 3;
+        assert_eq!(
+            trace.session_heap(),
+            Some(HeapCounters {
+                allocs: 2,
+                deallocs: 1,
+                bytes: 64,
+                reallocs: 3
+            })
+        );
+        trace.on_initial_frame();
+        assert_eq!(trace.session_heap(), Some(HeapCounters::default()));
+        assert!(trace.samples().is_empty());
     }
 
     #[test]

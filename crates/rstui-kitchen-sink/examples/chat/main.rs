@@ -1,7 +1,11 @@
 //! A local, simulated chat workspace. Run with --bench for an unpaced
 //! full-screen load test, --check for the warmed frame budgets or --soak
 //! for 5 million deliveries with message and history verification.
+//! With the async feature, --inbox runs the interactive app with a
+//! separate worker delivering each post through a bounded inbox.
 
+#[cfg(feature = "async")]
+mod inbox;
 #[cfg(unix)]
 #[path = "../measurement/input.rs"]
 mod input;
@@ -45,6 +49,21 @@ const POSTS: [&str; 12] = [
     "I'll pair on the importer after lunch.",
     "The staging workspace is ready for testing.",
 ];
+
+// General gets 10 posts/s. All other posts rotate through the other
+// rooms, including rooms far outside the viewport.
+fn sample(n: u64, count: usize) -> (usize, usize, &'static str) {
+    let room = if n % 5000 == 0 {
+        0
+    } else {
+        1 + ((n - n / 5000 - 1) % (count - 1) as u64) as usize
+    };
+    (
+        room,
+        (n % 7) as usize,
+        POSTS[(n % POSTS.len() as u64) as usize],
+    )
+}
 
 // Copy the payload into the ring. The producer can immediately reuse its
 // input buffer. Display only validated text and never forward control codes.
@@ -120,6 +139,13 @@ enum Mode {
 enum Msg {
     Tick,
     Batch(usize),
+    #[cfg(feature = "async")]
+    Incoming {
+        sequence: u64,
+        room: usize,
+        author: usize,
+        text: &'static str,
+    },
     Key(KeyCode),
     Paste(String),
     Pointer(MouseEvent),
@@ -241,20 +267,9 @@ impl Chat {
     }
 
     fn ingest(&mut self, count: usize) {
-        // General gets 10 posts/s. The rest visit every other channel in
-        // order, including channels far outside the visible list.
         for _ in 0..count {
-            let n = self.received;
-            let channel = if n % 5000 == 0 {
-                0
-            } else {
-                1 + ((n - n / 5000 - 1) % (self.channels.len() - 1) as u64) as usize
-            };
-            self.receive(
-                channel,
-                (n % 7) as usize,
-                POSTS[(n % POSTS.len() as u64) as usize],
-            );
+            let (room, author, text) = sample(self.received, self.channels.len());
+            self.receive(room, author, text);
         }
     }
 
@@ -437,6 +452,16 @@ impl App for Chat {
             Msg::Tick if !self.paused => self.advance(Instant::now()),
             Msg::Tick => {}
             Msg::Batch(n) => self.ingest(n),
+            #[cfg(feature = "async")]
+            Msg::Incoming {
+                sequence,
+                room,
+                author,
+                text,
+            } => {
+                assert_eq!(sequence, self.received, "chat delivery out of order");
+                self.receive(room, author, text);
+            }
             Msg::Key(key) => return self.key(key),
             Msg::Paste(text) => {
                 self.drag = None;
@@ -467,11 +492,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, None) => (false, false, false),
         _ => return Err("expected --hot, --split or --pin (--pin requires playback)".into()),
     };
+    let streaming = mode.as_deref() == Some("--inbox");
+    if streaming && (pin || hot) {
+        return Err("--inbox takes no playback flags".into());
+    }
+    #[cfg(not(feature = "async"))]
+    if streaming {
+        return Err("--inbox needs --features async".into());
+    }
     let period = match mode.as_deref() {
-        None => {
+        None | Some("--inbox") => {
             #[cfg(unix)]
             if let Some((path, asynchronous)) = input::destination() {
-                let out = std::fs::File::create_new(path)?;
+                let out = std::fs::File::create_new(&path)?;
                 // At most 2,020 gestures of six reports in the PTY replay.
                 let mut trace = rstui_devtools::InputTrace::new(12_288, || {
                     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
@@ -480,8 +513,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .with_frame_times()
                 .with_classified_events(16_384)
                 .with_allocations();
-                input::run(Chat::new(CHANNELS), &mut trace, asynchronous)?;
+                let chat = Chat::new(CHANNELS);
+                #[cfg(feature = "async")]
+                if streaming {
+                    use std::io::Write;
+                    if !asynchronous {
+                        return Err("--inbox expects the async input trace".into());
+                    }
+                    let mut stats = std::fs::File::create_new(
+                        std::path::Path::new(&path).with_extension("inbox.csv"),
+                    )?;
+                    let report = inbox::run(chat, Some(&mut trace))?;
+                    let heap = trace.session_heap().ok_or("missing initial frame")?;
+                    writeln!(
+                        stats,
+                        "received,queued,sent,full,elapsed_ns,allocations,allocated_bytes,deallocations,reallocations"
+                    )?;
+                    writeln!(
+                        stats,
+                        "{},{},{},{},{},{},{},{},{}",
+                        report.received,
+                        report.queued,
+                        report.sent,
+                        report.full,
+                        report.elapsed.as_nanos(),
+                        heap.allocs,
+                        heap.bytes,
+                        heap.deallocs,
+                        heap.reallocs
+                    )?;
+                    trace.write_csv(std::io::BufWriter::new(out))?;
+                    return Ok(());
+                }
+                input::run(chat, &mut trace, asynchronous)?;
                 trace.write_csv(std::io::BufWriter::new(out))?;
+                return Ok(());
+            }
+            #[cfg(feature = "async")]
+            if streaming {
+                let report = inbox::run(Chat::new(CHANNELS), None)?;
+                println!(
+                    "{} posts accepted in {:.3}s, {} processed before exit, {} queued, {} full-queue retries",
+                    report.sent,
+                    report.elapsed.as_secs_f64(),
+                    report.received,
+                    report.queued,
+                    report.full
+                );
                 return Ok(());
             }
             rstui_crossterm::run_app(Chat::new(CHANNELS))?;
@@ -490,7 +568,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--bench" | "--check" | "--soak") => None,
         Some("--unpaced") => Some(Duration::ZERO),
         Some("--paced") => Some(FRAME_BUDGET),
-        _ => return Err("expected --bench, --check, --soak, --paced or --unpaced".into()),
+        _ => return Err("expected --inbox, --bench, --check, --soak, --paced or --unpaced".into()),
     };
     if pin {
         use rstui_core::Backend;

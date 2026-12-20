@@ -196,7 +196,7 @@ def continuous_drag(binary, name, count, hz, column_scroll, stages):
         capture.update(sent=sent, frames=frames, previous=previous, destination=destination)
         send(b"\x03" if drawer else b"qy" if board else b"q")
 
-    run_session(binary, [], drive, clock=monotonic_ns, with_stream=True,
+    run_session(binary, ['--inbox'] if stages.inbox else [], drive, clock=monotonic_ns, with_stream=True,
                 child_env=env, column_scroll=column_scroll)
     return stream_results(name, count, hz, stages, capture)
 

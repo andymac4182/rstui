@@ -44,7 +44,9 @@ separately and reports latency through terminal output. It also rejects
 heap activity in traced input batches. Find the raw observations in
 `target/input/actions.csv`, `motion.csv`, `drawer.csv`, `table.csv` and
 `calendar.csv`. The matching
-Tokio files use the prefix `async-`. These paths follow `CARGO_TARGET_DIR`
+Tokio files use the prefix `async-`. Two more traces, `async-inbox.csv`
+and `async-inbox-motion.csv`, cover dragging a channel while a worker
+delivers messages. These paths follow `CARGO_TARGET_DIR`
 when configured. Run `scripts/bench-input.py` directly
 to set a separate output latency target with `--p99-ms`.
 
@@ -365,6 +367,40 @@ initial draw. It includes the first interaction, timer changes while
 dragging and the exit input. It excludes startup and terminal teardown.
 The [timer regression test](../crates/rstui/tests/tick_cost.rs)
 also checks 2,000 idle and active rate changes in isolation.
+
+#### Dragging while a worker delivers chat messages
+
+```sh
+python3 scripts/bench-input.py --inbox --only chat --count 420 --check-allocations --summary
+python3 scripts/bench-input.py --inbox --only pin --count 420 --check-allocations --summary
+python3 scripts/bench-input.py --inbox --drag-hz 1000 --count 10000 --check-allocations --summary --csv target/live.csv
+```
+
+`--inbox` selects the Tokio driver and replaces UI-generated traffic
+with a thread targeting 50,000 posts per second across 10,000 rooms.
+The thread computes the number of posts due from elapsed time and
+sends each post separately. If the 4,096-slot inbox fills, it keeps
+the next sequence number and retries. The UI checks the sequence
+of every post. The trace covers the first interaction through exit.
+`InputTrace::session_heap()` also includes iterations driven entirely
+by the producer, so a quiet input trace cannot hide a worker allocation.
+
+The last command saves input samples in `target/live.csv` and delivery
+statistics in `target/live.traffic.json`. The displayed rate counts
+posts processed before the UI closed, including driver setup in the
+elapsed time. The example drains the remaining queue after exit and
+checks that every accepted message was accounted for. Startup,
+teardown and exporting the traces are outside the heap measurement.
+
+On an M1 Pro at 400×120, a 10,000-move run at 998 reports/s
+processed 522,636 posts (49,995/s) with no queued posts at exit and
+no allocator calls after the initial draw. Input reached the handler's
+end in 24 µs at p50 and 245 µs at p99. The corresponding PTY times
+were 48 and 444 µs. The UI painted 9,968 positions, with the other 32
+motions sharing a later update. Thirty-three reports took over 1 ms
+to finish their handlers. At 8 kHz during other benchmarks, update
+p99 reached 1.35 ms and PTY p99 reached 3.17 ms. Use both per-report
+and latest-position measurements to spot contention.
 
 #### Resizing during a drag
 

@@ -85,12 +85,13 @@ def parse_batch(row):
 class InputStages:
     """Match a PTY write and verified frame to every intervening Rust input batch."""
 
-    def __init__(self, path, *, check_allocations=False, check_events=False, async_runtime=False):
+    def __init__(self, path, *, check_allocations=False, check_events=False, async_runtime=False, inbox=False):
         self.path = path
         self.steps = []
         self.check_allocations = check_allocations
         self.check_events = check_events
         self.async_runtime = async_runtime
+        self.inbox = inbox
         self.checked_batches = 0
         self.checked_reports = 0
         self.last_frame = -1
@@ -120,6 +121,24 @@ class InputStages:
                 raise RuntimeError(f"No {name} input batches checked")
             print(f"{name} checked {self.checked_batches} input batches, {self.checked_reports} reports, "
                   "0 allocations, 0 allocated bytes, 0 deallocations, 0 reallocations")
+
+    def deliveries(self):
+        with self.path.with_suffix(".inbox.csv").open(newline="") as stream:
+            row, = csv.DictReader(stream)
+        counts = {k: int(row[k]) for k in ("received", "queued", "sent", "full", "elapsed_ns")}
+        if (min(counts.values()) < 0 or not counts["elapsed_ns"] or not counts["received"]
+                or counts["sent"] != counts["received"] + counts["queued"]
+                or counts["queued"] > 4096):
+            raise RuntimeError(f"Missing or invalid chat deliveries: {counts}")
+        heap = ("allocations", "allocated_bytes", "deallocations", "reallocations")
+        if any(k not in row for k in heap):
+            raise RuntimeError("Missing chat session heap counters. Rebuild the input examples")
+        totals = {k: int(row[k]) for k in heap}
+        if min(totals.values()) < 0 or (self.check_allocations and any(totals.values())):
+            raise RuntimeError(f"Heap activity in the live chat session: {totals}")
+        counts.update(totals)
+        counts["rate"] = counts["received"] * 1e9 / counts["elapsed_ns"]
+        return counts
 
     def record(self, action, sent, arrived, reports=1):
         self.steps.append((action, sent, arrived, reports))

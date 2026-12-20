@@ -259,7 +259,27 @@ fn check_input(root: &Path) -> ExitCode {
                 "drawer.csv",
                 &["--count", "2000", "--drag-hz", "1000", "--only", "drawer"][..],
             ),
+            (
+                "inbox.csv",
+                &["--count", "420", "--inbox", "--only", "pin"][..],
+            ),
+            (
+                "inbox-motion.csv",
+                &[
+                    "--count",
+                    "2000",
+                    "--drag-hz",
+                    "1000",
+                    "--inbox",
+                    "--only",
+                    "pin",
+                ][..],
+            ),
         ] {
+            // Worker delivery uses the async driver only.
+            if driver.is_empty() && file.starts_with("inbox") {
+                continue;
+            }
             let path = dir.join(format!("{prefix}{file}"));
             eprintln!(
                 "Checking input through state update at 400x120. Saving {}",

@@ -20,6 +20,13 @@ cargo test -p rstui-kitchen-sink     # the same app, driven headless
 Campfire is a local, Slack-style chat example with 10,000 channels. It
 generates and routes 50,000 messages per second across the workspace.
 It runs offline. Replies stay in memory for the life of the session.
+The default simulates traffic on UI ticks. To receive individual posts
+while the UI is busy, run
+`cargo run --release -p rstui-kitchen-sink --features async --example chat -- --inbox`.
+A [producer thread](../crates/rstui-kitchen-sink/examples/chat/inbox.rs)
+feeds the async event loop. Space pauses the producer while the UI
+finishes any queued work. On exit, the example prints the accepted
+and processed counts, the backlog and how often it retried a full queue.
 
 ```sh
 cargo run --release -p rstui-kitchen-sink --example chat

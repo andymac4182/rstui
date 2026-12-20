@@ -184,14 +184,30 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
         # still timed by their actual final read below.
         pump(sent[-1] + 20_000_000, False)
         while True:
-            for _ in screen.frames(capture):
-                pass
+            # Reconstructing a long stream takes time. A live producer
+            # keeps drawing after release. Drain that output as we parse
+            # to avoid stalling its UI and filling the inbox artificially.
+            # Stop at the current last complete frame, even if the app
+            # produces new ones faster than Python decodes them.
+            limit = len(capture)
+            last = capture.rfind(screen.finish, screen.offset)
+            if last >= 0:
+                for i, frame in enumerate(screen.frames(capture), 1):
+                    if frame.offset >= last + len(screen.finish):
+                        break
+                    if i % 16 == 0:
+                        old = len(capture)
+                        if not read(0):
+                            raise RuntimeError("Unexpected exit during pointer replay")
+                        if len(capture) > old:
+                            record_read()
             matched = marker(screen) if callable(marker) else screen.line(row).startswith(marker, column)
             if matched:
                 break
-            if not read():
-                raise RuntimeError("No matching release after pointer stream")
-            record_read()
+            if len(capture) == limit:
+                if not read():
+                    raise RuntimeError("No matching release after pointer stream")
+                record_read()
 
         def frames():
             replay = Screen(400, 120)

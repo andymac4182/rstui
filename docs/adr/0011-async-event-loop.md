@@ -153,7 +153,12 @@ The worker enters its wait loop before the first frame. A pending
 select arm stores a waker in the source and updates it if a different
 task resumes the read. A notification remains ready until consumed,
 even when a timer or message wins the current turn. The wake socket
-also receives SIGWINCH through `signal-hook`. Dropping the source
+also receives SIGWINCH through `signal-hook`. When a timer or inbox
+wakes the UI first, the foreground reader updates its waker and makes
+one nonblocking probe of crossterm. A successful read leaves the
+descriptor worker armed while the UI drains pending input. The worker
+can signal readiness or closure during that drain. The reader handles
+that notification after the last buffered event. Dropping the source
 unregisters the notification, interrupts the wait and joins the worker.
 
 Redirected Unix stdin, systems without this watcher and failures to

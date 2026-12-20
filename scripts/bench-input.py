@@ -116,7 +116,7 @@ def chat(binary, count, column_scroll=False, stages=None):
             raise RuntimeError("Missing submitted message in the transcript")
         send(b"q")
 
-    run_session(binary, [], drive, minimum=1 + WARMUP + count,
+    run_session(binary, ['--inbox'] if stages and stages.inbox else [], drive, minimum=1 + WARMUP + count,
                 column_scroll=column_scroll, **session_options(stages))
     return samples
 
@@ -223,7 +223,7 @@ def pin(binary, count, column_scroll=False, stages=None):
             raise RuntimeError("Chat traffic stalled while dragging")
         send(b"q")
 
-    run_session(binary, [], drive, minimum=1 + (WARMUP + count) * len(timings),
+    run_session(binary, ['--inbox'] if stages and stages.inbox else [], drive, minimum=1 + (WARMUP + count) * len(timings),
                 column_scroll=column_scroll, **session_options(stages))
     return {"pin_" + key: values for key, values in timings.items()}
 
@@ -286,6 +286,8 @@ def main():
                         help="enable stages and reject any heap activity in traced input batches, including warmup")
     parser.add_argument("--summary", action="store_true",
                         help="enable stages and show one timing row per action, preserving detailed CSV data")
+    parser.add_argument("--inbox", action="store_true",
+                        help="send posts through a bounded Tokio inbox while typing or dragging a channel")
     parser.add_argument("--async", action="store_true", dest="async_runtime",
                         help="trace the async event loop on a single-thread Tokio runtime")
     parser.add_argument("--stages", action="store_true",
@@ -294,6 +296,12 @@ def main():
     parser.add_argument("--p99-ms", type=float, help="fail if any action exceeds this p99 in ms")
     parser.add_argument("--bin-dir", type=Path, help="use a directory with prebuilt binaries")
     args = parser.parse_args()
+    if args.inbox:
+        args.async_runtime = True
+        if args.only is None:
+            args.only = "pin" if args.drag_hz else "chat"
+        if args.only not in ("pin", "chat"):
+            parser.error("--inbox requires --only chat or --only pin")
     if args.repeat_chars:
         os.environ["RSTUI_REPEAT"] = "1"
         os.environ.pop("RSTUI_NO_SCROLL", None)
@@ -348,7 +356,8 @@ def main():
             if exe is None:
                 continue
             stages = (InputStages(Path(d) / (name + ".csv"), check_allocations=args.check_allocations,
-                                  check_events=args.bin_dir is None, async_runtime=args.async_runtime)
+                                  check_events=args.bin_dir is None, async_runtime=args.async_runtime,
+                                  inbox=args.inbox)
                       if args.stages else None)
             if args.drag_hz:
                 stream = continuous_drag if name in ("board", "pin", "drawer") else continuous_gallery
@@ -368,6 +377,15 @@ def main():
                 if not args.drag_hz:
                     results.update(stages.totals())
                 stages.report(name)
+                if args.inbox:
+                    delivery = stages.deliveries()
+                    print(f"{name} received {delivery['received']:,} messages, "
+                          f"{delivery['queued']:,} queued at shutdown, {delivery['full']:,} full-queue retries, "
+                          f"{delivery['rate']:,.0f} received/s")
+                    if args.check_allocations:
+                        print("0 heap calls across all live chat batches, including worker-only frames")
+                    if args.csv:
+                        args.csv.with_suffix(".traffic.json").write_text(json.dumps(delivery, indent=2) + "\n")
     failed = []
     for name, times in results.items():
         ordered = sorted(times)

@@ -102,6 +102,13 @@ impl FrameObserver for Meter {
 async fn main() {
     let (tx, mut inbox) = MessageInbox::channel(NonZeroUsize::new(512).unwrap());
     let before = HeapCounters::read();
+    // Exercise the very first empty wait and cancellation, before a
+    // notification can be left over from sending to an empty queue.
+    {
+        let mut receive = std::pin::pin!(inbox.recv());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(receive.as_mut().poll(&mut cx).is_pending());
+    }
     for _ in 0..1000 {
         for n in 0..512 {
             tx.try_send(n).unwrap();

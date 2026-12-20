@@ -14,6 +14,30 @@ DRIVER = runpy.run_path(str(Path(__file__).with_name("bench-input.py")))
 
 
 class InputTests(unittest.TestCase):
+    def test_inbox_counts_distinguish_processing_from_shutdown(self):
+        with tempfile.TemporaryDirectory() as d:
+            stages = InputStages(Path(d) / "pin.csv", async_runtime=True, inbox=True)
+            header = ("received,queued,sent,full,elapsed_ns,allocations,allocated_bytes,"
+                      "deallocations,reallocations\n")
+            f = stages.path.with_suffix(".inbox.csv")
+            f.write_text(header + "500,12,512,1,10000000,0,0,0,0\n")
+            stats = stages.deliveries()
+            self.assertEqual(stats["rate"], 50_000)
+            self.assertEqual(stats["queued"], 12)
+            for row in ("0,3,3,0,5", "2,3,20,0,5", "2,3,5,0,0", "2,-1,1,0,1",
+                        "2,4097,4099,0,1"):
+                f.write_text(header + row + ",0,0,0,0\n")
+                with self.assertRaises(RuntimeError):
+                    stages.deliveries()
+
+            for heap in ("1,64,0,0", "0,0,1,0", "0,0,0,1"):
+                f.write_text(header + "500,12,512,1,10000000," + heap + "\n")
+                stages.check_allocations = False
+                self.assertEqual(stages.deliveries()["rate"], 50_000)
+                stages.check_allocations = True
+                with self.assertRaisesRegex(RuntimeError, "live chat session"):
+                    stages.deliveries()
+
     def test_sgr_coordinates_and_release(self):
         pointer = DRIVER["pointer"]
         self.assertEqual(pointer(0, 0, "press"), b"\x1b[<0;1;1M")
@@ -304,6 +328,47 @@ os.write(1, b"\033[?1049l")
             send(b"z")
 
         self.assertEqual(run_session(Path(sys.executable), ["-c", child], drive, with_stream=True), 3)
+
+    def test_stream_keeps_draining_the_terminal_while_decoding_a_long_drag(self):
+        import select
+        from unittest.mock import patch
+        child = r"""
+import os, tty
+tty.setraw(0)
+def frame(column):
+    return f"\033[?2026h\033[3;{column}Hx\033[0m\033[?2026l".encode()
+os.write(1, frame(1))
+assert os.read(0, 1) == b"a"
+os.write(1, b"".join(frame(i + 2) for i in range(64)))
+assert os.read(0, 1) == b"z"
+os.write(1, b"\033[?1049l")
+"""
+        def drive(screen, wait_for, send, stream):
+            wait_for("x", 2, column=0)
+            poll, draw = select.select, screen.draw
+            decoded = 0
+            checks = []
+
+            def paint(*args):
+                nonlocal decoded
+                draw(*args)
+                decoded += 1
+
+            def check(*args):
+                if 0 < decoded < 64:
+                    checks.append(decoded)
+                return poll(*args)
+
+            with patch.object(screen, "draw", paint), patch.object(select, "select", check):
+                sent, frames = stream([b"a"], 1000, "x", 2, 64)
+            self.assertTrue(checks)
+            arrivals = [stamp for _, stamp in frames]
+            self.assertEqual(len(arrivals), 65)
+            self.assertEqual(arrivals, sorted(arrivals))
+            self.assertGreaterEqual(arrivals[1], sent[0])
+            send(b"z")
+
+        self.assertEqual(run_session(Path(sys.executable), ["-c", child], drive, with_stream=True), 65)
 
     def test_stream_replays_the_exact_last_byte_of_a_frame(self):
         child = r"""

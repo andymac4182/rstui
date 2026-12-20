@@ -135,6 +135,13 @@ impl<M> MessageInbox<M> {
         // part of setup so the first filled batch can reuse both.
         queue.entries.lock().unwrap().reserve_exact(capacity);
         drop(queue.slots.try_acquire().expect("positive capacity"));
+        // The first empty receive also locks Notify's waiter list. Register
+        // and cancel a waiter before publishing either end. This leaves no
+        // stored permit or waker for the first real receive.
+        {
+            let mut waiting = std::pin::pin!(queue.ready.notified());
+            waiting.as_mut().enable();
+        }
         let tx = MessageSender(Arc::new(Producers {
             queue: Arc::clone(&queue),
         }));
