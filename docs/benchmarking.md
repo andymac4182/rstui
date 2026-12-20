@@ -432,6 +432,46 @@ input directories to keep it out of the next replay.
   The full replay has [extra cases for a slow terminal](#input-while-the-terminal-is-blocked)
   with the thread enabled.
 
+#### Inspect every input over 1 ms
+
+For each writer, `cargo xtask bench --check-input` also produces a
+`-late.csv` file next to its `-summary.csv`. One line represents one
+report whose handler finished more than 1 ms after the PTY write.
+A header with no data rows means no measured event crossed that
+threshold. This includes superseded reports and releases without
+double counting the `_stream_latest` rows. A per-action p99 can pass
+even when a particular drop or key press missed its deadline.
+
+To combine traces, supply both paths. Keep them outside the directories
+with the raw data.
+
+```sh
+python3 scripts/input_report.py --csv target/latency.csv \
+  --late-csv target/late.csv target/input/*.csv \
+  target/input-threaded/*.csv target/input-coalesced/*.csv
+```
+
+Use `trace`, `action` and the one-based `event` to find the same
+`<action>_event_update` in the raw file. The `sample` and
+`report_in_sample` columns identify a report within an action that
+spans several inputs. For example, report 12 of 13 in the
+[mixed gesture](#switching-channels-between-drags) is the second press.
+
+For a continuous drag, the two write gaps measure the intervals to the
+previous and next reports, including the final release. For a multi-write
+gesture the sequence starts over on each repetition. These gaps describe
+the input schedule and are separate from the latency limit. A blank means
+there is no adjacent report in this sequence or an older recording omitted
+the gap.
+
+The four durations `busy_us`, `earlier_us`, `pickup_us` and `handle_us`
+add up to `update_us`. The `prior_…_us` columns break down `busy_us`
+and `prior_cause` identifies the overlapping frame. The intervals
+measure elapsed time, including any time the OS suspended the app.
+Empty phase columns mean the trace lacked that measurement. The
+[phase definitions](#where-a-single-report-waited) explain which
+timestamps belong to the previous frame.
+
 #### Input batch timing
 
 ```sh
@@ -1462,6 +1502,38 @@ live width changes in a grouped 10,000-channel table. It checks the
 actual handle location after each event, outside the timer. Only
 release updates the layout preferences. Filesystem writes happen on
 save, outside this replay.
+
+#### Inspect a slow gesture in the event loop
+
+`cargo xtask bench --check-input` also writes `target/input-board.csv`
+and `target/input-gestures.csv`. With a worker the filenames start with
+`input-threaded-` or `input-coalesced-` to match the invoking suite.
+These two files always use the same **in-process** fixtures. They
+exclude the PTY, window manager and display. The memory backend writes
+cells and the two ANSI backends encode bytes to a counter.
+
+To capture just one case, use a fresh output path.
+
+```sh
+RSTUI_POINTER_CSV=target/columns.csv cargo bench -p rstui-kitchen-sink --bench pointer -- --gestures --xterm column
+```
+
+Match `gesture`, `backend`, `action` and `sample` to inspect a specific
+observation. A frame over 1 ms triggers a report showing the p99 and
+slowest observations with their own phase times. Separate percentiles
+can refer to different frames.
+
+* `update_ns` is elapsed time from the simulated input to the last
+  reducer return. It can include earlier frames of a board burst.
+* `total_ns` includes the full redraw. It equals `logic_ns` for the
+  event batch, `setup_ns` before the view, `view_ns` for drawing,
+  `output_ns` for diff and output, plus `other_ns` for the remaining
+  input and observer work. These times add up across `frames` in
+  one action. Adding `update_ns` would double count part of the work.
+
+The probe uses existing frame timestamps and writes samples after
+measurement. Like the PTY trace, elapsed time includes any intervals
+where the process was descheduled.
 
 #### Reducing work while moving the drawer
 

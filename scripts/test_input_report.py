@@ -6,8 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from input_report import csv_rows, event_tail, read_samples, report_totals, summary, write_report
-from input_stages import parse_batch, record_event
+from input_report import (LATE_FIELDS, csv_rows, event_tail, late_rows, read_samples,
+                          report_totals, summary, write_report)
+from input_stages import PRIOR_CAUSES, PRIOR_PHASES, parse_batch, record_event
 
 
 class InputReportTests(unittest.TestCase):
@@ -204,6 +205,76 @@ class InputReportTests(unittest.TestCase):
         self.assertEqual(motion["pty_samples"], 2)
         self.assertEqual(latest["event_samples"], 1)
         self.assertIsNone(latest["at_p99_pickup_us"])
+
+    def test_late_report_identifies_the_individual_input_in_a_gesture(self):
+        raw = {
+            "grab": [3_000_000], "grab_update": [2_000_000], "grab_submit": [2_500_000],
+            "grab_event_update": [1_000_000, 1_000_001, 2_000_000],
+            "grab_event_busy": [0, 500_000, 0],
+            "grab_event_earlier": [0, 100_000, 0],
+            "grab_event_pickup": [0, 400_000, 0],
+            "grab_event_handle": [1_000_000, 1, 2_000_000],
+        }
+        for name in (*PRIOR_PHASES, *PRIOR_CAUSES):
+            raw["grab_event_prior_" + name] = [0, 500_000 if name in ("logic", "tick") else 0, 0]
+        summary(raw)
+        second, third = late_rows(Path("a.csv"), raw)
+        self.assertEqual(second["trace"], "a.csv")
+        self.assertEqual((second["action"], second["output"]), ("grab", "thread"))
+        self.assertEqual((second["sample"], second["event"]), (1, 2))
+        self.assertEqual((second["report_in_sample"], second["reports_in_sample"]), (2, 3))
+        self.assertEqual((second["update_us"], second["handle_us"]), (1000.001, .001))
+        self.assertEqual((second["prior_cause"], second["prior_logic_us"]), ("tick", 500))
+        self.assertEqual(third["prior_output_us"], 0)
+        self.assertNotIn("prior_cause", third)
+
+    def test_late_report_includes_superseded_motion_and_drop_once(self):
+        raw = {
+            "pin_stream": [2_000_000] * 2, "pin_stream_update": [1_500_000] * 2,
+            "pin_stream_event_update": [1_400_000, 1_500_000],
+            "pin_stream_latest": [2_000_000], "pin_stream_latest_update": [1_500_000],
+            "pin_stream_drop": [2_200_000], "pin_stream_drop_update": [1_200_000],
+            "pin_stream_flush": [1_900_000], "pin_stream_write_gap": [1_000_000, 1_360_000],
+        }
+        rows = list(late_rows(Path("motion.csv"), raw))
+        self.assertEqual([(r["action"], r["event"]) for r in rows], [
+            ("pin_stream", 1), ("pin_stream", 2), ("pin_stream_drop", 1)])
+        self.assertEqual([r.get("previous_write_gap_us") for r in rows], [None, 1000, 1360])
+        self.assertEqual([r.get("next_write_gap_us") for r in rows], [1000, 1360, None])
+        raw["pin_stream_write_gap"].pop()
+        with self.assertRaisesRegex(ValueError, "write gaps"):
+            summary(raw)
+        self.assertTrue(all(r["output"] == "direct" and "busy_us" not in r for r in rows))
+
+    def test_no_misses_still_produces_a_late_header_and_never_overwrites_a_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, result, late = (root / (name + ".csv") for name in ("raw", "summary", "late"))
+            src.write_text("workload,sample,latency_ns\nmove,1,101\nmove_update,1,100\n"
+                           "move_event_update,1,100\n")
+            with self.assertRaisesRegex(ValueError, "destination"):
+                write_report([src], result, late_csv=result)
+            with self.assertRaisesRegex(ValueError, "destination"):
+                write_report([src], result, late_csv=src)
+            self.assertFalse(result.exists())
+            write_report([src], result, late_csv=late)
+            self.assertEqual(late.read_text().splitlines(), [",".join(LATE_FIELDS)])
+            previous = (result.read_bytes(), late.read_bytes())
+            with src.open("a") as f:
+                f.write("move_event_prior_older,1,23\n")
+            with self.assertRaisesRegex(ValueError, "Missing event phases"):
+                write_report([src], result, late_csv=late)
+            self.assertEqual((result.read_bytes(), late.read_bytes()), previous)
+
+    def test_write_gaps_do_not_cross_gesture_boundaries(self):
+        raw = {
+            "grab": [3_000_000] * 2, "grab_update": [1_500_000] * 2,
+            "grab_event_update": [1_100_000] * 6,
+            "grab_write_gap": [1000, 2000, 3000, 4000],
+        }
+        rows = list(late_rows(Path("paired.csv"), raw))
+        self.assertEqual([r.get("next_write_gap_us") for r in rows], [1, 2, None, 3, 4, None])
+        self.assertEqual([r.get("previous_write_gap_us") for r in rows], [None, 1, 2, None, 3, 4])
 
     def test_csv_rejects_out_of_order_or_unpaired_values(self):
         with tempfile.TemporaryDirectory() as tmp:

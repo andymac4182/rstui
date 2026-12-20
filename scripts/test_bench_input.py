@@ -229,6 +229,7 @@ os.write(1, b"\033[?1049l")
 
             data = example([9000, 26000, 43000])
             self.assertEqual(data["pin_follow_event_update"], [4000, 28000, 14000])
+            self.assertEqual(data["pin_follow_write_gap"], [17000, 17000])
             self.assertEqual(data["pin_follow_update"], [14000])
             self.assertEqual(data["pin_follow_ready"], [15000])
             self.assertEqual(data["pin_follow_flush"], [23000])
@@ -442,6 +443,7 @@ os.write(1, b"\033[?1049l")
         batches = [batch(2, 1, 4000, 4500), batch(4, 2, 10400, 11400), batch(5, 2, 12400, 13400)]
         frames = [(painted(prior), 10700), (painted(middle), 11800), (painted(final), 13700)]
         measured = verify("board", batches, sent, iter(frames), prior, final)
+        self.assertEqual(measured["board_stream_write_gap"], [1000, 1000, 1000])
         self.assertEqual(measured["board_stream_update"], [1400, 400, 1400])
         stamped = [batches[0], batches[1] | {"event_updates_ns": [10500, 11400]},
                    batches[2] | {"event_updates_ns": [12700, 13400]}]

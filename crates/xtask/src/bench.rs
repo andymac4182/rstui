@@ -59,7 +59,7 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
                 return result;
             }
         }
-        if pointer(root, false) != ExitCode::SUCCESS {
+        if pointer(root, None) != ExitCode::SUCCESS {
             return ExitCode::FAILURE;
         }
         // Both processes count allocations independently after reserving
@@ -190,7 +190,8 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
 
 // Both pointer suites exercise complete runtime loops. Keep allocator
 // checks deterministic while allowing a separate wall-time gate.
-fn pointer(root: &Path, timed: bool) -> ExitCode {
+fn pointer(root: &Path, timed: Option<InputWriter>) -> ExitCode {
+    let mut status = ExitCode::SUCCESS;
     for gestures in [false, true] {
         let mut cmd = Command::new(cargo_bin());
         cmd.current_dir(root).args([
@@ -200,17 +201,21 @@ fn pointer(root: &Path, timed: bool) -> ExitCode {
             "--bench",
             "pointer",
         ]);
-        if timed {
-            cmd.env("RSTUI_CHECK_FRAMES", "1");
+        if let Some(writer) = timed {
+            let name = if gestures { "gestures" } else { "board" };
+            let path = input_dir(root, writer)
+                .with_file_name(format!("{}-{name}.csv", writer.directory()));
+            cmd.env("RSTUI_CHECK_FRAMES", "1")
+                .env("RSTUI_POINTER_CSV", path);
         }
         if gestures {
             cmd.args(["--", "--gestures"]);
         }
         if execute(&mut cmd) != ExitCode::SUCCESS {
-            return ExitCode::FAILURE;
+            status = ExitCode::FAILURE;
         }
     }
-    ExitCode::SUCCESS
+    status
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,14 +281,17 @@ impl InputWriter {
     }
 }
 
+fn input_dir(root: &Path, writer: InputWriter) -> std::path::PathBuf {
+    root.join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
+        .join(writer.directory())
+}
+
 fn check_input(root: &Path, writer: InputWriter) -> ExitCode {
     if !cfg!(unix) {
         eprintln!("The input replay requires a POSIX pseudo-terminal and Python 3.");
         return ExitCode::FAILURE;
     }
-    let dir = root
-        .join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
-        .join(writer.directory());
+    let dir = input_dir(root, writer);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("Failed to prepare {} for input traces: {e}", dir.display());
         return ExitCode::FAILURE;
@@ -291,7 +299,7 @@ fn check_input(root: &Path, writer: InputWriter) -> ExitCode {
 
     // Retain measurements from the other paths even if a timing check
     // fails. Scheduling delays can affect any one case independently.
-    let mut status = pointer(root, true);
+    let mut status = pointer(root, Some(writer));
     if execute(
         Command::new(cargo_bin())
             .current_dir(root)
@@ -442,18 +450,22 @@ fn check_input(root: &Path, writer: InputWriter) -> ExitCode {
         }
     }
     let report = dir.with_file_name(format!("{}-summary.csv", writer.directory()));
+    let late = dir.with_file_name(format!("{}-late.csv", writer.directory()));
     // Pass only this invocation's files. A failed launch could leave an
     // old trace in place. Never include it in a fresh summary.
     if !complete {
         eprintln!(
-            "Incomplete input traces. Did not refresh {}",
-            report.display()
+            "Incomplete input traces. Did not refresh {} or {}",
+            report.display(),
+            late.display()
         );
     } else if execute(
         Command::new("python3")
             .current_dir(root)
             .args(["-B", "scripts/input_report.py", "--csv"])
             .arg(report)
+            .arg("--late-csv")
+            .arg(late)
             .args(traces),
     ) != ExitCode::SUCCESS
     {

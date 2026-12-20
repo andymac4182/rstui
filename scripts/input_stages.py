@@ -247,6 +247,9 @@ class InputStages:
                 # Multiple writes may share a redraw. Time each update
                 # from its own report, then time the final feedback from
                 # the last write. Never charge intentional gaps as delay.
+                if len(writes) > 1:
+                    results.setdefault(stage + "_write_gap", []).extend(
+                        b - a for a, b in zip(writes, writes[1:]))
                 stamps = iter(writes)
                 for b in batches[first:end]:
                     if "event_starts_ns" not in b:

@@ -4,6 +4,9 @@
 //! The external PTY check in scripts/bench-input.py also includes transport.
 #[path = "pointer/gesture.rs"]
 mod gesture;
+#[path = "pointer/samples.rs"]
+mod samples;
+
 use gesture::Gesture;
 use rstui_core::{
     Backend, Event, EventSource, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, Position,
@@ -147,6 +150,11 @@ impl App for Replay<'_> {
 
 #[derive(Clone, Copy)]
 struct Timing {
+    sample: usize,
+    frames: usize,
+    logic: Duration,
+    before_view: Duration,
+
     update: Duration,
     view: Duration,
     flush: Duration,
@@ -160,15 +168,24 @@ struct Observer<'a> {
     samples: [Vec<Timing>; 5],
     start: HeapCounters,
     end: HeapCounters,
+    frames: usize,
+    logic: Duration,
+    before_view: Duration,
     view: Duration,
     flush: Duration,
     events: usize,
 }
 impl FrameObserver for Observer<'_> {
+    fn on_frame_times(&mut self, start: Instant, view: Option<Instant>) {
+        self.before_view += view.expect("a gesture must draw").duration_since(start);
+    }
+
     fn on_frame(&mut self, metrics: &FrameMetrics) {
         self.events += metrics.events_coalesced as usize;
         assert_eq!(self.events, self.trace.sent.get());
         assert!(metrics.produced);
+        self.frames += 1;
+        self.logic += metrics.logic;
         self.view += metrics.view;
         self.flush += metrics.flush;
         let events = self.trace.gesture.events();
@@ -183,12 +200,19 @@ impl FrameObserver for Observer<'_> {
         if self.events > WARMUP * events {
             self.samples[stage].push(Timing {
                 bytes,
+                sample: (self.events - 1) / events + 1 - WARMUP,
+                frames: self.frames,
+                logic: self.logic,
+                before_view: self.before_view,
                 update: self.trace.updated.get(),
                 view: self.view,
                 flush: self.flush,
                 total: self.trace.started.get().unwrap().elapsed(),
             });
         }
+        self.frames = 0;
+        self.logic = Duration::ZERO;
+        self.before_view = Duration::ZERO;
         self.view = Duration::ZERO;
         self.flush = Duration::ZERO;
         if self.events == WARMUP * events {
@@ -212,6 +236,7 @@ fn trial<B: Backend>(
     backend: B,
     wire: &Wire,
     counters: bool,
+    samples: &mut samples::Samples,
 ) -> bool {
     let mut app = KitchenSink::new(Size::new(400, 120));
     gesture.open(&mut app);
@@ -227,6 +252,9 @@ fn trial<B: Backend>(
         samples: std::array::from_fn(|_| Vec::with_capacity(CYCLES)),
         start: HeapCounters::default(),
         end: HeapCounters::default(),
+        frames: 0,
+        logic: Duration::ZERO,
+        before_view: Duration::ZERO,
         view: Duration::ZERO,
         flush: Duration::ZERO,
         events: 0,
@@ -266,6 +294,7 @@ fn trial<B: Backend>(
             continue;
         }
         assert_eq!(rows.len(), CYCLES);
+        samples.write(gesture, label, stage, &rows);
         let mut report = |field: fn(&Timing) -> Duration| {
             rows.sort_unstable_by_key(field);
             let p50 = field(&rows[(CYCLES - 1) / 2]).as_nanos() as f64 / 1000.;
@@ -282,6 +311,7 @@ fn trial<B: Backend>(
         println!(
             "{stage:5} us: update p50 {update:.3} p99 {update_tail:.3}, view {view:.2}, flush {flush:.2}, total mean {mean:.2} p50 {total:.2} p99 {p99:.2}, bytes {bytes}"
         );
+        samples::report_late(&rows);
         if std::env::var_os("RSTUI_CHECK_FRAMES").is_some() {
             passed &= mean < 1000. && p99 <= 1000.;
         }
@@ -298,6 +328,7 @@ fn main() {
     let filter_backend = has("--memory") || has("--ansi") || has("--xterm");
     let filter_motion = Gesture::ALL.iter().any(|(name, _)| has(name));
     let mut ran = false;
+    let mut samples = samples::Samples::new();
     let mut passed = true;
     for (mode, label) in [
         ("--memory", "Memory"),
@@ -322,7 +353,14 @@ fn main() {
             );
             ran = true;
             passed &= if mode == "--memory" {
-                trial(gesture, label, TestBackend::new(400, 120), &wire, counters)
+                trial(
+                    gesture,
+                    label,
+                    TestBackend::new(400, 120),
+                    &wire,
+                    counters,
+                    &mut samples,
+                )
             } else {
                 trial(
                     gesture,
@@ -332,6 +370,7 @@ fn main() {
                         .with_fixed_size(Size::new(400, 120)),
                     &wire,
                     counters,
+                    &mut samples,
                 )
             };
         }

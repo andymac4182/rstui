@@ -25,6 +25,71 @@ def percentile_index(times):
     return sorted(range(len(times)), key=times.__getitem__)[ceil(len(times) * .99) - 1]
 
 
+EVENT_PHASES = ("busy", "earlier", "pickup", "handle")
+LATE_FIELDS = (
+    "trace", "output", "action", "event", "sample", "report_in_sample", "reports_in_sample",
+    "previous_write_gap_us", "next_write_gap_us",
+    "update_us", *(phase + "_us" for phase in EVENT_PHASES),
+    "prior_cause", *("prior_" + phase + "_us" for phase in PRIOR_PHASES),
+)
+
+
+def late_rows(source, samples):
+    """Index every late input after validation, including superseded motion."""
+    output = output_mode(samples)
+    for action, events, _, observed in action_times(samples):
+        if not events or action.endswith("_stream_latest"):
+            continue
+        stride = len(events) // len(observed)
+        prefix = action + "_event_"
+        for index, duration in enumerate(events):
+            if duration <= 1_000_000:
+                continue
+            sample, position = divmod(index, stride)
+            row = dict(trace=source.name, output=output, action=action, event=index + 1,
+                       sample=sample + 1, report_in_sample=position + 1,
+                       reports_in_sample=stride, update_us=duration / 1e3)
+            gaps = samples.get(action + "_write_gap")
+            if action.endswith("_stream_drop"):
+                moves = samples.get(action.removesuffix("_drop") + "_write_gap")
+                if moves:
+                    row["previous_write_gap_us"] = moves[-1] / 1e3
+            elif gaps:
+                # Continuous moves form a single sequence ending in a
+                # release. Other gestures restart at each new sample.
+                if action.endswith("_stream"):
+                    if index:
+                        row["previous_write_gap_us"] = gaps[index - 1] / 1e3
+                    row["next_write_gap_us"] = gaps[index] / 1e3
+                else:
+                    offset = index - sample
+                    if position:
+                        row["previous_write_gap_us"] = gaps[offset - 1] / 1e3
+                    if position + 1 < stride:
+                        row["next_write_gap_us"] = gaps[offset] / 1e3
+            # Older recordings may only have the total latency. A missing
+            # phase is different from one measured at zero nanoseconds.
+            for name in EVENT_PHASES:
+                if series := samples.get(prefix + name):
+                    row[name + "_us"] = series[index] / 1e3
+            if prefix + "prior_older" in samples:
+                prior = prefix + "prior_"
+                for name in PRIOR_PHASES:
+                    row["prior_" + name + "_us"] = samples[prior + name][index] / 1e3
+                if row["busy_us"]:
+                    row["prior_cause"] = next(
+                        (c for c in PRIOR_CAUSES if samples[prior + c][index]), "unobserved")
+            yield row
+
+
+def output_mode(samples):
+    if any(k.endswith("_submit") for k in samples):
+        return "thread"
+    if any(k.endswith("_flush") for k in samples):
+        return "direct"
+    return "unknown"
+
+
 def prior_detail(samples, action, at):
     """Explain the preceding frame for a specific event, never a sum of percentiles."""
     keys = [action + "_event_prior_" + name for name in (*PRIOR_PHASES, *PRIOR_CAUSES)]
@@ -50,9 +115,10 @@ def prior_detail(samples, action, at):
 
 def event_tail(samples, action):
     """Follow one real event at p99, including a superseded move."""
-    names = ("busy", "earlier", "pickup", "handle")
-    keys = [action + "_event_" + name for name in names]
+    keys = [action + "_event_" + name for name in EVENT_PHASES]
     if not any(k in samples for k in keys):
+        if any(k.startswith(action + "_event_prior_") for k in samples):
+            raise ValueError(f"Missing event phases for {action}")
         return None
     phases = [samples.get(k, []) for k in keys]
     times = samples.get(action + "_event_update", [])
@@ -85,6 +151,11 @@ def action_times(samples):
             events = batch
         if events is not None and (not events or len(events) % len(batch)):
             raise ValueError(f"Incomplete event times for {action}")
+        gaps = samples.get(action + "_write_gap")
+        if gaps is not None:
+            expected = len(batch) if action.endswith("_stream") else len(events or ()) - len(batch)
+            if len(gaps) != expected or not gaps or min(gaps) < 0:
+                raise ValueError(f"Inconsistent write gaps for {action}")
         yield action, events, batch, observed
 
 
@@ -103,12 +174,7 @@ def distribution(values, prefix):
 
 def csv_rows(source, samples):
     """Keep coalesced motions and their latest visible positions distinct."""
-    if any(k.endswith("_submit") for k in samples):
-        output = "thread"
-    elif any(k.endswith("_flush") for k in samples):
-        output = "direct"
-    else:
-        output = "unknown"
+    output = output_mode(samples)
     for action, events, batch, observed in action_times(samples):
         row = dict(trace=source.name, output=output, action=action)
         row.update(distribution(events, "event"))
@@ -117,7 +183,7 @@ def csv_rows(source, samples):
         # Keep every stage tied to the very same p99 input. The latest
         # motion in a frame can lack its own breakdown in older traces.
         at = percentile_index(events) if events is not None else None
-        for phase in ("busy", "earlier", "pickup", "handle"):
+        for phase in EVENT_PHASES:
             values = samples.get(f"{action}_event_{phase}")
             row[f"at_p99_{phase}_us"] = values[at] / 1e3 if values and at is not None else None
         yield row
@@ -136,22 +202,41 @@ def report_totals(rows):
             f"({tail['output']}, {tail['trace']}, {tail['event_samples']:,} reports).")
 
 
-def write_report(paths, destination, *, totals=False):
-    """Validate the full input set before writing the compact report."""
-    if destination.exists() and any(destination.samefile(source) for source in paths):
-        raise ValueError("Summary destination must differ from every raw trace")
+def write_csv(destination, fields, rows):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def write_report(paths, destination, *, totals=False, late_csv=None):
+    """Validate the full input set before writing either report."""
+    paths = list(paths)
+    outputs = [destination]
+    if late_csv is not None:
+        if (late_csv.resolve() == destination.resolve()
+                or (late_csv.exists() and destination.exists() and destination.samefile(late_csv))):
+            raise ValueError("Summary and late report destinations must differ")
+        outputs.append(late_csv)
+    for path in outputs:
+        if path.exists() and any(path.samefile(source) for source in paths):
+            raise ValueError("Report destination must differ from every raw trace")
     rows = []
+    late = []
     for source in paths:
         samples = read_samples(source)
         summary(samples)  # includes the per-report and prior-frame consistency checks
         rows.extend(csv_rows(source, samples))
+        if late_csv is not None:
+            late.extend(late_rows(source, samples))
     if not rows:
         raise ValueError("No input traces")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with destination.open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
+    write_csv(destination, rows[0], rows)
+    if late_csv is not None:
+        write_csv(late_csv, LATE_FIELDS, late)
+        if totals:
+            print(f"Saved {late_csv} with {len(late):,} input reports over 1 ms")
     if totals:
         print(report_totals(rows))
     return len(rows)
@@ -211,9 +296,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="+")
     parser.add_argument("--csv", type=Path, help="save one validated row per action and trace")
+    parser.add_argument("--late-csv", type=Path, help="with --csv, index every input over 1 ms")
     args = parser.parse_args()
+    if args.late_csv and not args.csv:
+        parser.error("--late-csv requires --csv")
     if args.csv:
-        count = write_report(args.files, args.csv, totals=True)
+        count = write_report(args.files, args.csv, totals=True, late_csv=args.late_csv)
         print(f"Saved {args.csv} with {count:,} action rows")
     else:
         for source in args.files:

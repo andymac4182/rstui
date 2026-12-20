@@ -573,7 +573,9 @@ def main():
         ordered = sorted(times)
         p95 = ordered[math.ceil(len(times) * .95) - 1]
         p99 = ordered[math.ceil(len(times) * .99) - 1]
-        limit = args.p99_ms
+        # The gap between writes is a property of the driver. It can
+        # be intentionally much longer than a handler or PTY budget.
+        limit = None if name.endswith("_write_gap") else args.p99_ms
         if name.endswith("_update") and args.p99_update_ms:
             limit = args.p99_update_ms
         if limit and p99 > limit * 1e6:

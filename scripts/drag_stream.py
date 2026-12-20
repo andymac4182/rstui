@@ -63,6 +63,9 @@ def verify(name, batches, sent, frames, previous, destination, targets=None):
     """
     results = {name + "_stream" + suffix: [] for suffix in
                ("_update", "_flush", "", "_latest", "_drop_update", "_drop")}
+    # The last gap ends at the release. Keep the original order so
+    # outliers in the driver can be matched to a specific report.
+    results[name + "_stream_write_gap"] = [b - a for a, b in zip(sent, sent[1:])]
     delay = results[name + "_stream"]
     latest = results[name + "_stream_latest"]
     end = 0
@@ -205,7 +208,7 @@ def stream_results(name, count, hz, stages, capture, cpu=None):
     result = verify(name, stages.batches(), **capture)
     stamps = capture["sent"]
     effective = count * 1e9 / (stamps[-1] - stamps[0])
-    gaps = sorted(b - a for a, b in zip(stamps, stamps[1:]))
+    gaps = sorted(result[name + "_stream_write_gap"])
     drawn = len(result[name + "_stream_latest"])
     if cpu is not None:
         cpu.commit(stamps[-1] + result[name + "_stream_drop"][0], len(stamps), drawn, hz, effective)
