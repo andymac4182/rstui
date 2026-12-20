@@ -17,7 +17,7 @@ from pty_screen import Screen
 
 def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=False, child_env=None,
                 clock=time.perf_counter_ns, with_resize=False, with_stream=False, launch=None,
-                with_frame_start=False):
+                with_frame_start=False, cpu=None):
     """Drive receives the screen, wait_for(text, row=None, column=None), and send(bytes).
 
     A callable marker checks a *new* synchronized frame, including cell
@@ -29,6 +29,8 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     It returns the time just before the ioctl and the final frame read.
     With with_stream, it receives stream(reports, hz, final_marker, y, x).
     A callable marker tests the released screen and needs no coordinates.
+    If supplied, cpu samples child counters at stream start and after
+    reads following the release. A later replay selects the matching read.
     This sends scheduled reports while draining output, returning write
     timestamps and an iterator over received frames for offline checks.
     With with_frame_start, begin_frame() reads only the synchronization
@@ -180,11 +182,15 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
         sent = []
         nonlocal deadline
         deadline += len(reports) / hz
+        if cpu is not None:
+            cpu.start(pid, len(capture))
         start = clock()
 
         def record_read():
             offsets.append(len(capture))
             arrivals.append(received)
+            if cpu is not None and len(sent) == len(reports):
+                cpu.record(pid, received, len(capture))
 
         def pump(until, precise=True):
             while (remaining := until - clock()) > 0:

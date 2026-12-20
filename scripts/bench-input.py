@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import statistics
+import sys
 import subprocess
 import tempfile
 
@@ -357,10 +358,15 @@ def main():
                         help="release the new room one millisecond after the last held move and verify its pin")
     parser.add_argument("--coalesce-output", action="store_true",
                         help="keep processing pointer reports when all --output-thread slots are busy")
+    parser.add_argument("--cpu", action="store_true",
+                        help="sample macOS child-process instructions and cycles across each --drag-hz stream")
+
     parser.add_argument("--output-frames", type=int,
                         help="allow up to this many frames in flight with --output-thread (1 to 32)")
     args = parser.parse_args()
     os.environ.pop("RSTUI_OUTPUT_COALESCE", None)
+    if args.cpu and (sys.platform != "darwin" or args.drag_hz is None):
+        parser.error("--cpu needs macOS and --drag-hz")
     if args.coalesce_output:
         if not args.output_thread:
             parser.error("--coalesce-output requires --output-thread")
@@ -439,6 +445,9 @@ def main():
     if args.async_runtime:
         print("Using the Tokio event loop on one UI thread", flush=True)
 
+    if args.csv:
+        args.csv.parent.mkdir(parents=True, exist_ok=True)
+
     def binary(package, name, kind="--example"):
         return args.bin_dir.resolve() / name if args.bin_dir else build(package, name, kind, args.async_runtime)
 
@@ -466,6 +475,7 @@ def main():
         if args.only == "events":
             cases.append(("events", gallery))
         cases.extend((g, gallery) for g in selected)
+        cpus = {}
         launches = []
         for name, exe in cases:
             if exe is None:
@@ -486,7 +496,16 @@ def main():
                       if args.stages else None)
             if args.drag_hz:
                 stream = continuous_drag if name in ("board", "pin", "drawer") else continuous_gallery
-                results.update(stream(exe, name, args.count, args.drag_hz, args.column_scroll, stages))
+                cpu = None
+                if args.cpu:
+                    from mac_cpu import StreamCounters
+                    cpu = StreamCounters()
+                results.update(stream(exe, name, args.count, args.drag_hz, args.column_scroll, stages, cpu))
+                if cpu is not None:
+                    cpus[name] = cpu.result
+                    print(f"{name} child CPU through release, {cpu.result['instructions_per_report']:,.0f} instructions "
+                          f"and {cpu.result['cycles_per_report']:,.0f} cycles/report, "
+                          f"{cpu.result['terminal_bytes']:,} terminal bytes in total")
             elif name == "events":
                 options = session_options(stages, {"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
                 results.update(devtools(exe, stages, options, args.column_scroll))
@@ -547,6 +566,8 @@ def main():
                 print(f"{stage} includes a write gap of {statistics.median(gaps)/1e3:.1f} µs at p50, "
                       f"{gaps[math.ceil(.99 * len(gaps)) - 1]/1e3:.1f} µs at p99, max {gaps[-1]/1e3:.1f} µs")
     if args.csv:
+        if cpus:
+            args.csv.with_suffix(".cpu.json").write_text(json.dumps(cpus, indent=2) + "\n")
         if launches:
             args.csv.with_suffix(".startup.json").write_text(json.dumps(launches, indent=2) + "\n")
         with args.csv.open("w", newline="") as f:

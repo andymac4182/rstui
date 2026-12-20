@@ -3,7 +3,6 @@
 
 import argparse
 import csv
-import ctypes
 import json
 import os
 from pathlib import Path
@@ -12,18 +11,8 @@ import statistics
 import subprocess
 import sys
 
+from mac_cpu import counters
 from bench_grid import add_size_option, grids as selected_grids
-
-
-def counters(pid):
-    # Darwin sys/resource.h, struct rusage_info_v4. A 16-byte UUID and
-    # 29 uint64_t fields precede ri_instructions and ri_cycles.
-    lib = ctypes.CDLL(None, use_errno=True)
-    info = (ctypes.c_uint64 * 37)()
-    if lib.proc_pid_rusage(pid, 4, ctypes.byref(info)):
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err))
-    return info[31], info[32]
 
 
 def trial(binary, mode, grid):
@@ -204,6 +193,7 @@ def main():
             instructions, cycles = map(statistics.median, zip(*results))
             print(f"{label}  {instructions:,.0f} instructions/{unit}  {cycles:,.0f} cycles/{unit}", flush=True)
     if args.csv:
+        args.csv.parent.mkdir(parents=True, exist_ok=True)
         with args.csv.open("w", newline="") as output:
             writer = csv.writer(output)
             samples = "transfers" if transfer else "batches" if batched else "frames"

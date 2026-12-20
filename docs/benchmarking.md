@@ -281,6 +281,30 @@ for Markdown, 0.244 ms median and 1.710 ms p99 for chat. Memory pressure
 can increase individual delays to tens of milliseconds. Check the
 distribution alongside [frame budgets](#frame-budgets).
 
+#### CPU cost of a continuous drag
+
+```sh
+python3 scripts/bench-input.py --async --only board --drag-hz 1000 \
+  --count 2000 --cpu --check-allocations --summary --csv target/drag.csv
+```
+
+On macOS, `--cpu` with `--csv` adds a `.cpu.json` file alongside the trace.
+The file includes both requested and measured input rates. The driver samples
+the child process with `proc_pid_rusage` just before the first motion,
+then after PTY reads following release. The replay selects the read
+that completed the verified drop. Its timestamp is taken before querying
+the counters. Sampling can affect scheduling, so keep a separate timing
+run without `--cpu` when comparing close results.
+
+The totals include all application threads during that interval, including
+inbox workers, ticks and terminal writes. They exclude startup, the press
+and the Python driver. Bytes include everything in the matching read,
+even when several frames arrived together. Instructions and cycles per
+report divide by all motions **plus the release**. Compare the reported
+number of painted positions, actual send rate and terminal bytes too.
+A slower reader can combine many moves in one repaint. Check the event
+and presentation distributions alongside the CPU numbers.
+
 #### Compare input traces
 
 ```sh

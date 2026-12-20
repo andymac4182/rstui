@@ -41,13 +41,14 @@ os.write(1, b"\033[?1049l")
         frames = run_session(Path(sys.executable), ["-c", child], drive, with_frame_start=True)
         self.assertEqual(frames, 2)
 
-    def test_held_drop_and_output_mode_require_matching_options(self):
+    def test_replay_modes_require_matching_options(self):
         import contextlib
         import io
         import os
         from unittest.mock import patch
 
         for arguments, message in (
+            (["--cpu"], "needs macOS and --drag-hz"),
             (["--coalesce-output"], "requires --output-thread"),
             (["--hold-drop"], "needs --hold-moves"),
             (["--hold-output-ms", "8", "--hold-moves", "8", "--hold-drop"], "at least one more ms"),
@@ -58,6 +59,36 @@ os.write(1, b"\033[?1049l")
                     DRIVER["main"]()
                 self.assertEqual(exc.exception.code, 2)
                 self.assertIn(message, errors.getvalue())
+
+    def test_process_counters_stop_at_the_read_with_the_verified_drop(self):
+        from mac_cpu import StreamCounters
+        readings = iter([(100, 200), (170, 260), (200, 250), (800, 700)])
+        cpu = StreamCounters(lambda pid: next(readings))
+        cpu.start(32, 100)
+        for stamp in (512, 543, 543, 890):
+            cpu.record(32, stamp, stamp + 1)
+        with self.assertRaisesRegex(RuntimeError, "matching release"):
+            cpu.commit(600, 10, 7, 1000, 994.5)
+        cpu.commit(543, 10, 7, 1000, 994.5)
+        self.assertEqual(cpu.result, {
+            "requested_hz": 1000, "effective_hz": 994.5,
+            "reports_including_release": 10, "painted_positions": 7,
+            "instructions": 100, "cycles": 50, "terminal_bytes": 444,
+            "instructions_per_report": 10, "cycles_per_report": 5,
+        })
+        with self.assertRaisesRegex(RuntimeError, "painted motion"):
+            cpu.commit(543, 10, 10, 1000, 994.5)
+
+    def test_child_counters_must_advance(self):
+        from mac_cpu import StreamCounters
+        cpu = StreamCounters(lambda pid: (1, 2))
+        cpu.start(42, 0)
+        cpu.record(42, 9, 12)
+        with self.assertRaisesRegex(RuntimeError, "unavailable"):
+            cpu.commit(9, 10, 5, 1000, 994.5)
+        cpu.record(42, 12, 0)
+        with self.assertRaisesRegex(RuntimeError, "No child output"):
+            cpu.commit(12, 10, 5, 1000, 994.5)
 
     def test_first_frame_stops_at_end_of_first_sync_update(self):
         child = r"""

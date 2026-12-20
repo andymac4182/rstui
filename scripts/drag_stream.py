@@ -139,7 +139,7 @@ def verify(name, batches, sent, frames, previous, destination, targets=None):
     raise RuntimeError("Missing drop in input trace")
 
 
-def continuous_drag(binary, name, count, hz, column_scroll, stages):
+def continuous_drag(binary, name, count, hz, column_scroll, stages, cpu=None):
     """No waits for matching frames between the first move and button up."""
     board = name == "board"
     drawer = name == "drawer"
@@ -197,16 +197,18 @@ def continuous_drag(binary, name, count, hz, column_scroll, stages):
         send(b"\x03" if drawer else b"qy" if board else b"q")
 
     run_session(binary, ['--inbox'] if stages.inbox else [], drive, clock=monotonic_ns, with_stream=True,
-                child_env=env, column_scroll=column_scroll)
-    return stream_results(name, count, hz, stages, capture)
+                child_env=env, column_scroll=column_scroll, cpu=cpu)
+    return stream_results(name, count, hz, stages, capture, cpu)
 
 
-def stream_results(name, count, hz, stages, capture):
+def stream_results(name, count, hz, stages, capture, cpu=None):
     result = verify(name, stages.batches(), **capture)
     stamps = capture["sent"]
     effective = count * 1e9 / (stamps[-1] - stamps[0])
     gaps = sorted(b - a for a, b in zip(stamps, stamps[1:]))
     drawn = len(result[name + "_stream_latest"])
+    if cpu is not None:
+        cpu.commit(stamps[-1] + result[name + "_stream_drop"][0], len(stamps), drawn, hz, effective)
     print(f"{name} at {hz} Hz, sent {effective:.0f}/s, {drawn} positions painted, "
           f"{count - drawn} reports shared a later position or release. "
           f"Write gaps in µs p01 {gaps[count // 100 - 1] / 1e3:.0f}, p50 {gaps[count // 2] / 1e3:.0f}, "

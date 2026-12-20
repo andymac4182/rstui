@@ -185,7 +185,7 @@ def motion_path(screen, name, start):
     raise ValueError(f"Unknown gallery gesture {name}")
 
 
-def continuous_gallery(binary, name, count, hz, column_scroll, stages):
+def continuous_gallery(binary, name, count, hz, column_scroll, stages, cpu=None):
     """Send fixed-rate movements until one verified release."""
     capture = {}
 
@@ -210,5 +210,5 @@ def continuous_gallery(binary, name, count, hz, column_scroll, stages):
     env = stages.trace_environment()
     env.update(RSTUI_THEME="default", RSTUI_KEYMAP="Default")
     run_session(binary, [], drive, clock=monotonic_ns, with_stream=True,
-                child_env=env, column_scroll=column_scroll)
-    return stream_results(name, count, hz, stages, capture)
+                child_env=env, column_scroll=column_scroll, cpu=cpu)
+    return stream_results(name, count, hz, stages, capture, cpu)
