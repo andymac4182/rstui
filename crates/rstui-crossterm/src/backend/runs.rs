@@ -243,12 +243,37 @@ pub(super) fn partial(
 }
 
 pub(super) fn full(previous: &Buffer, current: &Buffer, emit: &mut Emit<'_>) -> io::Result<()> {
+    full_impl::<false>(previous, current, emit)
+}
+
+// Ordinary backends must produce exactly the same bytes as drawing
+// the individual cells in order. Still lower the per-cell cost of
+// contiguous runs without speculating over any unchanged cells.
+pub(super) fn full_ordered(
+    previous: &Buffer,
+    current: &Buffer,
+    emit: &mut Emit<'_>,
+) -> io::Result<()> {
+    full_impl::<true>(previous, current, emit)
+}
+
+fn full_impl<const ORDERED: bool>(
+    previous: &Buffer,
+    current: &Buffer,
+    emit: &mut Emit<'_>,
+) -> io::Result<()> {
     let Some(ranges) = current.comparison_ranges(previous) else {
+        if ORDERED {
+            for (pos, cell) in current.diff_iter(previous) {
+                emit(pos, cell, &[], 0)?;
+            }
+            return Ok(());
+        }
         return clustered(current.diff_iter(previous), Some(current), emit);
     };
     let area = current.area();
     let width = usize::from(area.width);
-    scan(
+    scan_rows::<ORDERED>(
         ranges.map(|range| {
             let pos = Position::new(
                 area.x + (range.start % width) as u16,
@@ -295,6 +320,13 @@ fn changed_blanks(first: &Cell, row: &[Cell], prior: &[Cell], exposed: bool) -> 
 }
 
 pub(super) fn scan<'a>(rows: impl Iterator<Item = Row<'a>>, emit: &mut Emit<'_>) -> io::Result<()> {
+    scan_rows::<false>(rows, emit)
+}
+
+fn scan_rows<'a, const ORDERED: bool>(
+    rows: impl Iterator<Item = Row<'a>>,
+    emit: &mut Emit<'_>,
+) -> io::Result<()> {
     let mut runs = [EMPTY_RUN; LIMIT];
     let mut text = [0; TEXT];
     let (mut n, mut bytes) = (0, 0);
@@ -306,6 +338,12 @@ pub(super) fn scan<'a>(rows: impl Iterator<Item = Row<'a>>, emit: &mut Emit<'_>)
     } in rows
     {
         debug_assert_eq!(row.len(), prior.len());
+        // A full-width row often stays identical in a document repaint.
+        // Skip it with slice equality. Avoid a second comparison pass for
+        // short spans or for scroll and clustered output.
+        if ORDERED && row.len() >= 64 && !exposed && row == prior {
+            continue;
+        }
         let mut x = 0;
         while x < row.len() {
             if !exposed {
@@ -317,7 +355,7 @@ pub(super) fn scan<'a>(rows: impl Iterator<Item = Row<'a>>, emit: &mut Emit<'_>)
             let pos = Position::new(begin + x as u16, y);
             let cell = &row[x];
             let ascii = matches!(cell.symbol, ' '..='~');
-            if !ascii && !edge(cell.symbol) {
+            if !ascii && (ORDERED || !edge(cell.symbol)) {
                 // Don't discard a whole group of style links at the
                 // first Unicode glyph after a run of rows.
                 flush(&mut runs[..n], &text[..bytes], true, emit)?;
@@ -350,21 +388,24 @@ pub(super) fn scan<'a>(rows: impl Iterator<Item = Row<'a>>, emit: &mut Emit<'_>)
                 x += 1;
                 continue;
             }
-            if n == LIMIT || bytes == TEXT {
-                flush(&mut runs[..n], &text[..bytes], true, emit)?;
-                (n, bytes) = (0, 0);
+            if !ORDERED {
+                if n == LIMIT || bytes == TEXT {
+                    flush(&mut runs[..n], &text[..bytes], true, emit)?;
+                    (n, bytes) = (0, 0);
+                }
+                runs[n] = Run {
+                    cell,
+                    pos,
+                    offset: bytes as u16,
+                    next: 0,
+                };
+                n += 1;
+                if !ascii {
+                    x += 1;
+                    continue;
+                }
             }
-            runs[n] = Run {
-                cell,
-                pos,
-                offset: bytes as u16,
-                next: 0,
-            };
-            n += 1;
-            if !ascii {
-                x += 1;
-                continue;
-            }
+            let start = bytes;
             if cell.symbol == ' ' && row.len() - x >= 12 {
                 let stop = row.len().min(x + TEXT - bytes);
                 let extra = changed_blanks(cell, &row[x + 1..stop], &prior[x + 1..stop], exposed);
@@ -373,8 +414,8 @@ pub(super) fn scan<'a>(rows: impl Iterator<Item = Row<'a>>, emit: &mut Emit<'_>)
                 x += extra;
             }
             text[bytes] = cell.symbol as u8;
-            // Look ahead by at most four unchanged cells. Commit through the
-            // last changed glyph only, keeping the cursor on that glyph.
+            // Only the clustered writer may bridge a short unchanged
+            // gap. Keep the cursor at the last changed glyph either way.
             let mut written = 1;
             for (i, ((new, old), byte)) in row[x + 1..]
                 .iter()
@@ -387,13 +428,17 @@ pub(super) fn scan<'a>(rows: impl Iterator<Item = Row<'a>>, emit: &mut Emit<'_>)
                 }
                 if exposed || new != old {
                     written = i + 2;
-                } else if i + 2 - written > MAX_GAP {
+                } else if ORDERED || i + 2 - written > MAX_GAP {
                     break;
                 }
                 *byte = new.symbol as u8;
             }
             x += written;
             bytes += written;
+            if ORDERED {
+                emit(pos, cell, &text[start..bytes], (bytes - start - 1) as u16)?;
+                bytes = 0;
+            }
         }
     }
 

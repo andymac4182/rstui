@@ -13,8 +13,11 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 
 // Inline and independent of terminal dimensions. At 400×120 each bit
-// covers 8 columns and 4 rows. Overestimation only costs comparisons.
-const ROWS: usize = 32;
+// covers eight columns on one row. Taller grids combine rows.
+// Overestimation only costs comparisons. Each group can be skipped
+// with a single bit test and contains a power of two bands.
+const GROUP: usize = 4;
+const ROWS: usize = u32::BITS as usize * GROUP;
 const DISABLED: u8 = u8::MAX;
 // After a large write, skip coverage bookkeeping until the next clear.
 const DENSE: u8 = DISABLED - 1;
@@ -33,6 +36,10 @@ struct Rules {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Damage {
     rows: [u64; ROWS],
+    // Conservative index over groups of four bands. A clear bit
+    // guarantees all four masks are empty. Clearing individual tiles
+    // can leave a set bit, which only costs checking four extra masks.
+    groups: u32,
     base: Cell,
     panel: Option<(Rect, Cell)>,
     layer: Option<NonZeroUsize>,
@@ -55,6 +62,7 @@ pub(crate) struct LayerSnapshot {
 impl Damage {
     pub(super) const OFF: Self = Self {
         rows: [0; ROWS],
+        groups: 0,
         base: Cell::EMPTY,
         panel: None,
         layer: None,
@@ -72,13 +80,14 @@ impl Damage {
         let y = 16 - area.height.saturating_sub(1).leading_zeros();
         Self {
             rows: [0; ROWS],
+            groups: 0,
             base: Cell::EMPTY,
             panel: None,
             layer: None,
             tint: Style::new(),
             rules: None,
             x: x.saturating_sub(6) as u8,
-            y: y.saturating_sub(5) as u8,
+            y: y.saturating_sub(ROWS.ilog2()) as u8,
         }
     }
 
@@ -407,11 +416,17 @@ impl Damage {
         }
     }
 
+    #[inline]
+    fn mark_band(&mut self, band: usize, bits: u64) {
+        self.groups |= 1 << (band / GROUP);
+        self.rows[band] |= bits;
+    }
+
     // Coordinates are relative to the backing grid and known in bounds.
     #[inline]
     pub(super) fn point(&mut self, x: u16, y: u16) {
         if self.enabled() {
-            self.rows[usize::from(y >> self.y)] |= 1 << (x >> self.x);
+            self.mark_band(usize::from(y >> self.y), 1 << (x >> self.x));
         }
     }
 
@@ -439,6 +454,8 @@ impl Damage {
         let mask = (u64::MAX << first) & (u64::MAX >> (63 - last));
         let start = usize::from((visible.y - area.y) >> self.y);
         let end = usize::from((visible.bottom() - 1 - area.y) >> self.y);
+        self.groups |=
+            (u32::MAX << (start / GROUP)) & (u32::MAX >> (u32::BITS as usize - 1 - end / GROUP));
         for row in &mut self.rows[start..=end] {
             *row |= mask;
         }
@@ -450,7 +467,7 @@ impl Damage {
         let first = (start.max(area.x) - area.x) >> self.x;
         let last = (end.min(area.right()) - 1 - area.x) >> self.x;
         let mask = (u64::MAX << first) & (u64::MAX >> (63 - last));
-        self.rows[usize::from((y - area.y) >> self.y)] |= mask;
+        self.mark_band(usize::from((y - area.y) >> self.y), mask);
     }
 
     // A thin overlay (a cursor or divider) is cheapest to emit cell
@@ -502,10 +519,16 @@ impl Damage {
             }
         }
         debug_assert_eq!((self.x, self.y), (old.x, old.y));
+        self.groups |= old.groups;
         let mut count = 0;
-        for (new, &prev) in self.rows.iter_mut().zip(&old.rows) {
-            *new |= prev;
-            count += new.count_ones();
+        let mut groups = self.groups;
+        while groups != 0 {
+            let first = groups.trailing_zeros() as usize * GROUP;
+            groups &= groups - 1;
+            for i in first..first + GROUP {
+                self.rows[i] |= old.rows[i];
+                count += self.rows[i].count_ones();
+            }
         }
         let cells = u64::from(count) << (self.x + self.y);
         if cells * u64::from(threshold) >= u64::from(area.area()) {
@@ -542,6 +565,18 @@ fn take_run(mask: &mut u64, shift: u8) -> Range<usize> {
     (first as usize) << shift..((first + count) as usize) << shift
 }
 
+impl Spans {
+    fn skip_empty(&mut self, band: usize) -> bool {
+        let rest = self.tiles.groups >> (band / GROUP);
+        if rest == 0 {
+            return false;
+        }
+        let next = ((band / GROUP + rest.trailing_zeros() as usize) * GROUP).max(band + 1);
+        self.row = next << self.tiles.y;
+        true
+    }
+}
+
 impl Iterator for Spans {
     type Item = Range<usize>;
     #[inline]
@@ -554,7 +589,9 @@ impl Iterator for Spans {
             self.mask = self.tiles.rows[band];
             self.offset = self.row * self.width;
             if self.mask == 0 {
-                self.row = (band + 1) << self.tiles.y;
+                if !self.skip_empty(band) {
+                    return None;
+                }
                 continue;
             }
             self.row += 1;
@@ -856,6 +893,24 @@ impl Buffer {
         let ink = spans.tiles;
         self.damage.layer = Some(origin.identity);
         let height = 1usize << ink.y;
+        // A full-width panel usually has the same horizontal grid
+        // and a whole-band vertical offset. Merge those masks directly
+        // instead of turning each run into a rectangle and back.
+        let dy = usize::from(clip.y - self.area.y);
+        if clip.x == self.area.x
+            && ink.x == self.damage.x
+            && ink.y == self.damage.y
+            && dy % height == 0
+        {
+            let first = dy >> ink.y;
+            let bands = usize::from(clip.height).div_ceil(height);
+            for (i, &mask) in ink.rows[..bands].iter().enumerate() {
+                if mask != 0 {
+                    self.damage.mark_band(first + i, mask);
+                }
+            }
+            return;
+        }
         for (band, mut mask) in ink.rows.into_iter().enumerate() {
             if mask == 0 {
                 continue;
@@ -919,6 +974,50 @@ mod tests {
         let mut cleared = new.clone();
         cleared.reset();
         assert!(cleared.cells().iter().all(|&c| c == Cell::EMPTY));
+    }
+
+    #[test]
+    fn single_line_margins_only_compare_their_own_rows_at_400_by_120() {
+        let area = Rect::new(7, 19, 400, 120);
+        let mut previous = Buffer::frame(area);
+        let mut current = Buffer::frame(area);
+        previous.row_slice_mut(19, 7..407).fill(Cell::new('a'));
+        current.row_slice_mut(138, 7..407).fill(Cell::new('b'));
+        let ranges = current
+            .comparison_ranges(&previous)
+            .unwrap()
+            .collect::<Vec<_>>();
+        assert_eq!(ranges, [0..400, 47_600..48_000]);
+        verify_pair(&previous, &current);
+    }
+
+    #[test]
+    fn disjoint_row_groups_keep_erasures_and_skip_empty_gaps() {
+        for height in [120, 127, 128, 129, 255, 256, 257, 512] {
+            let area = Rect::new(5, 12, 83, height);
+            let mut previous = Buffer::frame(area);
+            let mut current = Buffer::frame(area);
+            let step = 1 << current.damage.y;
+            // Alternating old and new writes, with isolated bands at
+            // both ends and a mix of point, row and rectangle damage.
+            for group in [0u16, 1, 3, 6, 11, 16, 21, 24, 27, 28, 30, 31] {
+                let y = area.y + group * 4 * step;
+                if y >= area.bottom() {
+                    break;
+                }
+                let target = if group % 2 == 0 {
+                    &mut current
+                } else {
+                    &mut previous
+                };
+                target.set_cell(Position::new(5, y), 'x', Style::new());
+                let last = (y + 4 * step - 1).min(area.bottom() - 1);
+                target.row_slice_mut(last, 83..88).fill(Cell::new('o'));
+                target.paint_region(Rect::new(37, last, 6, 2), 'z', Style::new());
+            }
+            verify_pair(&previous, &current);
+            verify_pair(&current, &previous);
+        }
     }
 
     #[test]

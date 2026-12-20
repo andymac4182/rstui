@@ -292,7 +292,9 @@ impl<W: Write> CrosstermBackend<W> {
         self.frame.clear();
 
         #[cfg(not(windows))]
-        let group = (self.repeat_chars || self.scroll_regions)
+        let ordered = !self.repeat_chars && !self.scroll_regions;
+        #[cfg(not(windows))]
+        let group = (!ordered || surface.is_some() && partial.is_none())
             && direct_colors
             && level == ColorLevel::TrueColor;
         #[cfg(windows)]
@@ -423,6 +425,9 @@ impl<W: Write> CrosstermBackend<W> {
                 }
                 (Some((previous, current)), Some(covered), _) => {
                     runs::partial(previous, current, covered, &mut emit)?
+                }
+                (Some((previous, current)), None, _) if ordered => {
+                    runs::full_ordered(previous, current, &mut emit)?
                 }
                 (Some((previous, current)), None, _) => runs::full(previous, current, &mut emit)?,
                 (None, _, _) => runs::clustered(cells(), None, &mut emit)?,
@@ -822,6 +827,37 @@ mod tests {
         let capacity = small.frame.capacity();
         small.draw([(Position::new(0, 0), &Cell::EMPTY)]).unwrap();
         assert_eq!(small.frame.capacity(), capacity);
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn ordinary_ordered_runs_match_streamed_cells_byte_for_byte() {
+        use rstui_core::{Rect, Style};
+        for width in [1, 31, 400, 2047, 2048, 4127] {
+            let area = Rect::new(7, 13, width, 8);
+            let mut old = Buffer::empty(area);
+            let mut new = Buffer::empty(area);
+            let plain = Style::new().bg(Color::Rgb(1, 2, 3));
+            new.paint_region(area, ' ', plain);
+            for (line, symbol) in ['─', '╭', '│', 'A', 'β', '🦀'].into_iter().enumerate() {
+                let y = area.y + line as u16;
+                new.paint_region(Rect::new(area.x, y, width, 1), symbol, plain);
+                for x in (area.x..area.right()).step_by(23) {
+                    let pos = Position::new(x, y);
+                    old.set_cell(pos, symbol, plain);
+                    new.set_str(Position::new(x + 1, y), "f1", plain.fg(Color::Red));
+                }
+            }
+            for (before, after) in [(&old, &new), (&new, &old), (&new, &new)] {
+                let backend =
+                    || CrosstermBackend::new(Vec::new()).with_color_level(ColorLevel::TrueColor);
+                let mut streamed = backend();
+                let mut ordered = backend();
+                streamed.draw(after.diff_iter(before)).unwrap();
+                ordered.draw_diff(before, after).unwrap();
+                assert_eq!(streamed.writer(), ordered.writer(), "width {width}");
+            }
+        }
     }
 
     #[test]

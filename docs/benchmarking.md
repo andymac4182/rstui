@@ -1716,8 +1716,8 @@ content. For example, the existing centered modal case went from
 
 #### Dragging over a retained view
 
-At 400×120 each bit in the frame's change map covers eight columns
-and four rows. The 64×32 map adds 192 inline bytes per buffer compared
+The previous 64×32 change map covered eight columns and four rows
+per bit at 400×120. It added 192 inline bytes per buffer compared
 with the previous 32×16 map. A change marks the tiles it touches. Both
 frames contribute to the diff so moving an overlay erases its old position.
 When `Frame::reuse_region` copies more than half the frame the two buffers
@@ -1739,6 +1739,56 @@ The largest increase was 0.3%. These are three-run instructions per draw.
 | Border, memory | 208,515 | 78,103 |
 | Border, ANSI | 475,312 | 215,596 |
 | Popup, ANSI | 360,369 | 200,886 |
+
+#### Comparing one row at a time
+
+The current 64×128 change map records eight columns on **one** row
+at 400×120. A second mask skips groups of four empty rows. Wider or
+taller screens share bits across more cells. The extra precision costs
+776 inline bytes per `Buffer` on the test Mac (416 to 1,192 bytes,
+excluding the cell array). It adds no heap calls. The Unix truecolor
+backend can now append contiguous runs of changed cells even with
+scrolling and REP disabled. In this mode the byte stream must match
+individual writes, including the cursor movement across any unchanged gap.
+
+Three alternating pairs on an M1 Pro compared the previous map and
+writer with the new ones at 400×120. Numbers are median CPU instructions
+per complete transfer for the first four rows and per draw for the rest.
+
+| Workload | Previous | Current | Change |
+|---|---:|---:|---:|
+| Card transfer, memory | 486,878 | 406,129 | −16.6% |
+| Card transfer, ANSI | 1,918,875 | 969,142 | −49.5% |
+| Card transfer, xterm | 1,850,840 | 991,116 | −46.5% |
+| Day drag, xterm | 3,669,701 | 2,368,090 | −35.5% |
+| Editor, ANSI | 1,967,339 | 1,881,118 | −4.4% |
+| Loading shimmer, ANSI | 434,726 | 445,396 | +2.5% |
+| Manual window, memory | 122,509 | 126,492 | +3.3% |
+
+All 17 card and gesture cases used fewer instructions. Across the
+73 cases in `scripts/bench-cpu.py` (default, `--pointer`, `--gestures`,
+`--draw`, `--documents` and `--source`) 48 improved, with a median
+reduction of 4.0%. The manual window had the largest increase.
+
+The separate live trials replayed 1,600 moves at 1 kHz or 8,000 at
+8 kHz, then a release through the Tokio loop. These are medians of
+three paired runs using `scripts/bench-input.py --cpu --async`.
+The counters include the complete child process through the verified
+drop. Latencies are motion p99 in µs. PTY time ends when the driver
+reads the corresponding output.
+
+| Drag | Instructions per report | Write to update | Write to PTY |
+|---|---:|---:|---:|
+| Board | 396,418 → 254,292 | 57 → 49 | 108 → 91 |
+| Board at 8 kHz | 392,201 → 252,713 | 79 → 41 | 153 → 74 |
+| Day | 818,960 → 540,996 | 62 → 56 | 295 → 279 |
+| Chat pin | 228,038 → 216,368 | 253 → 296 | 296 → 360 |
+| Chat pin with worker | 327,417 → 313,488 | 46 → 50 | 87 → 104 |
+
+The lower instruction count did not guarantee a faster response under
+chat traffic. One pin run reached 7.80 ms update p99. The matching
+sample included 7.75 ms in previous tick logic. The pointer handler
+itself took less than 0.1 µs.
 
 #### Incremental panel updates
 
