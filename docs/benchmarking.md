@@ -253,20 +253,22 @@ delays. Press and motion p99 increased in this run despite lower medians.
 | 32 moves | 71 | 269 | 452 → 203 | 1,143 → 1,383 |
 | Drop | 72 | 288 | 517 → 193 | 2,005 → 1,901 |
 
-### Dragging appointments in the gallery
+### Dragging appointments and table columns
 
 ```sh
 RSTUI_CHECK_FRAMES=1 cargo bench -p rstui-kitchen-sink --bench gallery
 ```
 
 The [gesture replay](../crates/rstui-kitchen-sink/benches/gallery/drag.rs)
-drives the day, week, month and agenda screens at 400×120. Each case
+drives the data grid and the day, week, month and agenda views at
+400×120. Each case
 warms up eight transfers, then alternates destinations for 500 more.
 Every press, motion and release goes through `on_event`, `update` and
 a complete draw to the memory backend. **Update** ends at the reducer
-return. **Total** includes the draw. Finding the next appointment on
+return. **Total** includes the draw. Finding the next appointment or header on
 the screen happens outside the timer and inside the allocation check.
-The replay fails if the appointment stays put or a transfer allocates.
+The replay fails if the appointment or column stays put, a column
+leaves its data behind, or a transfer allocates.
 The optional timing check applies separately to every action.
 
 ### Scrolling inside one pane

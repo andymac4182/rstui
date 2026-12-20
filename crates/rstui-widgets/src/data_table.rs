@@ -283,6 +283,13 @@ impl<'a> DataColumn<'a> {
         }
     }
 
+    /// Title as displayed, without the active sort indicator. Useful for
+    /// referring to this column after reordering.
+    #[must_use]
+    pub fn header(&self) -> &Line<'a> {
+        &self.header
+    }
+
     /// Sets this column's width [`Constraint`] (resolved through the same
     /// deterministic [`Layout`](rstui_core::Layout) divider top-level layout uses, so it is
     /// total and clamps rather than panicking).
@@ -1638,7 +1645,7 @@ impl<'a> DataTable<'a> {
         if header.height > 0 && header.contains(pos) {
             return columns
                 .iter()
-                .position(|c| pos.x >= c.x && pos.x < c.x.saturating_add(c.width.max(1)))
+                .position(|c| pos.x >= c.x && pos.x < c.right())
                 .map(DataTableHit::Header);
         }
         if !body.contains(pos) || body.height == 0 {
@@ -1652,7 +1659,7 @@ impl<'a> DataTable<'a> {
             VisualRow::Data { source } => {
                 let column = columns
                     .iter()
-                    .position(|c| pos.x >= c.x && pos.x < c.x.saturating_add(c.width.max(1)))?;
+                    .position(|c| pos.x >= c.x && pos.x < c.right())?;
                 Some(DataTableHit::Cell {
                     visual,
                     source: *source,
@@ -1660,6 +1667,16 @@ impl<'a> DataTable<'a> {
                 })
             }
         }
+    }
+
+    /// Visible bounds of one column title, including the sort indicator.
+    /// Returns `None` for a hidden header, a scrolled-out or zero-width
+    /// column, or an invalid index. Useful for highlighting drag targets.
+    #[must_use]
+    pub fn header_rect(&self, area: Rect, column: usize) -> Option<Rect> {
+        let (_, header, _, columns) = self.geometry(area);
+        let rect = columns.get(column)?.intersection(header);
+        (!rect.is_empty()).then_some(rect)
     }
 
     /// The on-screen rect of the data cell at source-row `source`, column
@@ -1676,6 +1693,10 @@ impl<'a> DataTable<'a> {
             return None;
         }
         let col = columns.get(column)?;
+        let width = col.width.min(body.right().saturating_sub(col.x));
+        if width == 0 {
+            return None;
+        }
         let offset = self.first_visible(body.height);
         let visible = self
             .visual
@@ -1687,8 +1708,7 @@ impl<'a> DataTable<'a> {
             if let VisualRow::Data { source: s } = row {
                 if *s == source {
                     let y = body.top().saturating_add((vi - offset) as u16);
-                    let w = col.width.min(body.right().saturating_sub(col.x));
-                    return Some(Rect::new(col.x, y, w, 1));
+                    return Some(Rect::new(col.x, y, width, 1));
                 }
             }
         }
@@ -2938,6 +2958,38 @@ mod tests {
         );
         // Outside the grid.
         assert_eq!(dt.hit(area, Position::new(50, 50)), None);
+    }
+
+    #[test]
+    fn scrolled_out_columns_cannot_intercept_header_or_body_hits() {
+        let columns = ["a", "b", "c"].map(|s| DataColumn::new(s).width(Constraint::Length(5)));
+        let rows = [DataRow::text(["1", "2", "3"])];
+        let mut state = DataTableState::new();
+        state.scroll_columns_by(1, 3, 2);
+        let visual = project(&columns, &rows, &state);
+        let table = DataTable::new(&columns, &rows, &visual, &state);
+        let area = Rect::new(11, 7, 20, 4);
+        let title = Rect::new(11, 7, 5, 1);
+        let cell = Rect::new(11, 8, 5, 1);
+        assert_eq!(table.header_rect(area, 0), None);
+        assert_eq!(table.cell_rect(area, 0, 0), None);
+        assert_eq!(table.header_rect(area, 1), Some(title));
+        assert_eq!(table.cell_rect(area, 0, 1), Some(cell));
+        assert_eq!(
+            table.hit(area, title.position()),
+            Some(DataTableHit::Header(1))
+        );
+        assert_eq!(
+            table.hit(area, cell.position()),
+            Some(DataTableHit::Cell {
+                visual: 0,
+                source: 0,
+                column: 1
+            })
+        );
+        assert_eq!(table.header_rect(area, 3), None);
+        assert_eq!(table.header_rect(Rect::ZERO, 1), None);
+        assert_eq!(table.show_header(false).header_rect(area, 1), None);
     }
 
     #[test]

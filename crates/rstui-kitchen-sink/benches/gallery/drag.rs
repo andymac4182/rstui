@@ -29,10 +29,14 @@ fn locate(grid: &Buffer, title: &str, start_row: u16) -> Position {
     panic!("missing {title:?} below row {start_row}");
 }
 
-fn replay(name: &str, mode: char) -> bool {
+fn replay(name: &str, mode: Option<char>) -> bool {
     let mut app = KitchenSink::new(Size::new(400, 120));
     let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
-    let screen = "Calendar";
+    let screen = if mode.is_some() {
+        "Calendar"
+    } else {
+        "Data Grid"
+    };
     let index = KitchenSink::screen_labels()
         .position(|s| s == screen)
         .unwrap();
@@ -41,13 +45,26 @@ fn replay(name: &str, mode: char) -> bool {
     }
     super::key(&mut app, KeyCode::Enter);
     assert_eq!(app.active_screen(), screen);
-    super::key(&mut app, KeyCode::Char(mode));
+    if let Some(key) = mode {
+        super::key(&mut app, KeyCode::Char(key));
+    }
+    let subject = |grid: &Buffer| {
+        if mode.is_some() {
+            locate(grid, "Team standup", 7)
+        } else {
+            locate(grid, "name", 3)
+        }
+    };
     terminal.draw(|f| app.view(f)).unwrap();
     let mut stages: [Vec<(Duration, Duration)>; 3] = std::array::from_fn(|_| Vec::with_capacity(N));
     let mut baseline = snapshot();
-    let mut start = locate(terminal.backend().buffer(), "Team standup", 7);
+    let mut start = subject(terminal.backend().buffer());
     for i in 0..N + WARMUP {
-        let end = if mode == 'a' {
+        let end = if mode.is_none() {
+            // Move name to team and then back to the first position.
+            let target = if i % 2 == 0 { "team" } else { "role" };
+            locate(terminal.backend().buffer(), target, 3)
+        } else if mode == Some('a') {
             let other = if i % 2 == 0 {
                 "Sprint planning"
             } else {
@@ -56,7 +73,7 @@ fn replay(name: &str, mode: char) -> bool {
             locate(terminal.backend().buffer(), other, 7)
         } else if i % 2 == 0 {
             // May starts on Friday. Pick a full week in Month view.
-            Position::new(86, if mode == 'm' { 31 } else { 19 })
+            Position::new(86, if mode == Some('m') { 31 } else { 19 })
         } else {
             Position::new(243, 91)
         };
@@ -83,8 +100,12 @@ fn replay(name: &str, mode: char) -> bool {
                 samples.push((update, elapsed));
             }
         }
-        let next = locate(terminal.backend().buffer(), "Team standup", 7);
+        let next = subject(terminal.backend().buffer());
         assert_ne!(next, start, "{name} did not move on transfer {i}");
+        if mode.is_none() {
+            let cell = locate(terminal.backend().buffer(), "Ada", 3);
+            assert_eq!(cell.x, next.x, "lost the column's cells on transfer {i}");
+        }
         start = next;
     }
     let delta = snapshot().delta(&baseline);
@@ -113,10 +134,11 @@ fn replay(name: &str, mode: char) -> bool {
 
 pub(super) fn check() -> usize {
     [
-        ("Calendar day", 'd'),
-        ("Calendar week", 'w'),
-        ("Calendar agenda", 'a'),
-        ("Calendar month", 'm'),
+        ("Data grid", None),
+        ("Calendar day", Some('d')),
+        ("Calendar week", Some('w')),
+        ("Calendar agenda", Some('a')),
+        ("Calendar month", Some('m')),
     ]
     .into_iter()
     .filter(|&(name, mode)| !replay(name, mode))

@@ -313,6 +313,7 @@ DataTable::new(&[DataColumn], &[DataRow], &[VisualRow], &DataTableState)
 .column_spacing(u16) .show_header(bool) .style(Style) .header_style(Style)
 .group_style(Style) .highlight_style(Style) .cursor_style(Style)
 .hit(area: Rect, pos: Position) -> Option<DataTableHit>
+.header_rect(area: Rect, column: usize) -> Option<Rect>
 .cell_rect(area: Rect, source: usize, column: usize) -> Option<Rect>
 // reducer-side: the pipeline + the caller-owned group/sort state
 data_table::project(&[DataColumn], &[DataRow], &DataTableState) -> Vec<VisualRow>
@@ -327,6 +328,16 @@ DataRow::move_cell(from, to)      // cells are POSITIONAL: a reorder must move
 CellSelectState::{open, close, move_highlight, reveal, choose}
 DataTable::virtualized(&dyn CellSource, &TableModel) -> VirtualTable
 ```
+
+The [Data Grid screen](../../crates/rstui-kitchen-sink/src/screens/data_grid.rs)
+uses `hit` on press and release. While dragging it draws just the source
+and target highlights over the cached table using `header_rect`. Both
+`header_rect` and `cell_rect` skip scrolled-out columns. A drop moves
+the column, calls `move_cell` on each row and calls
+`DataTableState::reorder_column`. Sort keys and grouping follow the
+moved columns. The derived row indices stay valid because the filter
+searches all columns. Use `DataColumn::header` for labels in the new
+order. A click sorts and a drag to empty space cancels.
 
 Use [VirtualTable](#virtualtable) for a borrowed, typed cell source with stable IDs and two-axis scrolling. `DataTable::virtualized` is a convenience constructor for that widget.
 

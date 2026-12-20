@@ -783,6 +783,7 @@ impl ScreenState {
     ) {
         match screen {
             Screen::Board => self.board.view_cards(theme, frame, area),
+            Screen::DataGrid => self.data_grid.view_drag(theme, frame, area),
             Screen::Calendar => self.calendar.view_drag(theme, frame, area),
             Screen::Analytics => self.analytics.animate(theme, tick, frame, area),
             Screen::Chat => self.chat.animate(theme, tick, frame, area),

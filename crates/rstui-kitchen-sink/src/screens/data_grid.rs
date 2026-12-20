@@ -12,7 +12,9 @@
 //! always the value of record — toggling a checkbox or choosing a dropdown
 //! option just writes that text back, the same hook a text edit uses.
 
-use rstui_core::{Constraint, KeyCode, Layout, Line, Position, Rect, TextEdit, stylize::Stylize};
+use rstui_core::{
+    Constraint, InlineText, KeyCode, Layout, Line, Position, Rect, TextEdit, format_inline,
+};
 use rstui_runtime::Frame;
 use rstui_widgets::data_table::project;
 use rstui_widgets::{
@@ -27,8 +29,6 @@ use crate::theme::Theme;
 const HEADERS: [&str; 4] = ["name", "role", "team", "active"];
 /// The `role` dropdown's options (also the seed values).
 const ROLES: [&str; 6] = ["Engineer", "Designer", "SRE", "PM", "Analyst", "Lead"];
-/// The group-by column (`team`).
-const GROUP_COL: usize = 2;
 
 /// A tiny employee directory — `name`, `role` (dropdown), `team` (group),
 /// `active` (checkbox). Enough rows to make the virtualized scroll visible.
@@ -53,6 +53,13 @@ const DATA: [[&str; 4]; 18] = [
     ["Ravi", "Lead", "Data", "true"],
 ];
 
+#[derive(Debug, Clone, Copy)]
+struct ColumnDrag {
+    from: usize,
+    over: Option<usize>,
+    moved: bool,
+}
+
 /// Everything the grid screen owns. The widget reads it; only `on_*`
 /// mutates it.
 #[derive(Debug)]
@@ -76,7 +83,7 @@ pub(crate) struct State {
     body_rows: std::cell::Cell<usize>,
     /// The source column of an in-flight header drag (mouse-down on a
     /// header claims the press→drag→release gesture for a column reorder).
-    col_drag: Option<usize>,
+    col_drag: Option<ColumnDrag>,
 }
 
 impl State {
@@ -381,7 +388,7 @@ impl State {
                 let g = if self.grid.grouped_by().is_some() {
                     None
                 } else {
-                    Some(GROUP_COL)
+                    (0..self.columns.len()).find(|&col| self.label(col) == "team")
                 };
                 self.grid.set_group_by(g);
                 self.reproject();
@@ -409,20 +416,33 @@ impl State {
         ScreenOutcome::consumed()
     }
 
-    /// Route a click: real widget geometry via [`DataTable::hit`] — header →
-    /// sort, group → collapse, cell → select then activate its control
-    /// (toggle a checkbox, open a dropdown, edit text).
-    /// Resolve a pointer to a [`DataTableHit`], building the widget EXACTLY
-    /// as `view` does (incl. `.cell_select`/`.config`/`.block`) so the
-    /// hit-test matches the rendered geometry. Shared by `on_click` and the
-    /// column-drag handlers so they can never disagree.
-    fn hit_test(&self, content: Rect, pos: Position) -> Option<DataTableHit> {
-        let [grid, ..] = Self::layout(content);
+    // These demo headings are single plain spans. Read them in the
+    // current order, including after any number of drag operations.
+    fn label(&self, column: usize) -> &str {
+        self.columns
+            .get(column)
+            .and_then(|c| c.header().spans.first())
+            .map_or("?", |span| span.content.as_ref())
+    }
+
+    /// Share geometry across painting, capture, feedback and release.
+    fn table(&self) -> DataTable<'_> {
         DataTable::new(&self.columns, &self.rows, &self.visual, &self.grid)
+            .edit(&self.edit)
             .cell_select(&self.choice)
             .config(self.config_open)
             .block(Block::bordered().border_type(BorderType::Rounded))
-            .hit(grid, pos)
+    }
+
+    fn hit_test(&self, content: Rect, pos: Position) -> Option<DataTableHit> {
+        self.table().hit(Self::layout(content)[0], pos)
+    }
+
+    fn header_at(&self, content: Rect, pos: Position) -> Option<usize> {
+        match self.hit_test(content, pos) {
+            Some(DataTableHit::Header(col)) => Some(col),
+            _ => None,
+        }
     }
 
     /// Drop pointer capture without applying a move or a click.
@@ -435,16 +455,11 @@ impl State {
     /// instead of starting a text selection). A press anywhere else is
     /// ignored so the normal click/edit/selection path is unchanged.
     pub(crate) fn on_press(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
-        if let Some(DataTableHit::Header(col)) = self.hit_test(content, pos) {
-            self.col_drag = Some(col);
-            return ScreenOutcome::consumed();
-        }
-        self.col_drag = None;
-        ScreenOutcome::ignored()
-    }
-
-    /// The pointer moved while carrying a column header.
-    pub(crate) fn on_pointer_drag(&mut self, _pos: Position, _content: Rect) -> ScreenOutcome {
+        self.col_drag = self.header_at(content, pos).map(|from| ColumnDrag {
+            from,
+            over: Some(from),
+            moved: false,
+        });
         if self.col_drag.is_some() {
             ScreenOutcome::consumed()
         } else {
@@ -452,42 +467,64 @@ impl State {
         }
     }
 
-    /// Release: drop the dragged column onto the header it is over (a real
-    /// reorder), or — if it never crossed to another header — treat it as
-    /// the plain header click it was (toggle that column's sort, the
-    /// pre-existing behaviour).
-    pub(crate) fn on_release(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
-        let Some(from) = self.col_drag.take() else {
+    pub(crate) fn on_pointer_drag(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
+        let Some(mut drag) = self.col_drag else {
             return ScreenOutcome::ignored();
         };
-        if let Some(DataTableHit::Header(to)) = self.hit_test(content, pos) {
-            if to != from && from < self.columns.len() {
-                // A reorder while a cell is being edited would strand the
-                // editor/dropdown on a moved column — cancel it first.
-                self.choice.close();
-                self.grid.cancel_edit();
-                // Cells are positional, so the column metadata, EVERY row's
-                // cells, and the index-keyed state must all be permuted the
-                // same way — otherwise the data sits under the wrong header.
-                let col = self.columns.remove(from);
-                self.columns.insert(to.min(self.columns.len()), col);
-                for row in &mut self.rows {
-                    row.move_cell(from, to);
-                }
-                self.grid.reorder_column(from, to);
-                self.active_col = to;
-                self.reproject();
-                return ScreenOutcome::with_toast(
-                    crate::screens::ToastLevel::Info,
-                    format!("Moved column to position {}", to + 1),
-                );
-            }
-        }
-        // No cross to another header ⇒ it was a click: keep sort-on-click.
-        self.active_col = from;
-        self.grid.toggle_sort(from);
-        self.reproject();
+        drag.over = self.header_at(content, pos);
+        drag.moved |= drag.over != Some(drag.from);
+        self.col_drag = Some(drag);
         ScreenOutcome::consumed()
+    }
+
+    /// The table and sidebar remain cached while these highlights move.
+    pub(crate) fn view_drag(&self, theme: &Theme, frame: &mut Frame<'_>, content: Rect) {
+        let Some(drag) = self.col_drag else {
+            return;
+        };
+        let grid = Self::layout(content)[0];
+        let table = self.table();
+        let buf = frame.buffer_mut();
+        if let Some(source) = table.header_rect(grid, drag.from) {
+            buf.set_style(source, theme.accent_text());
+        }
+        if let Some(target) = drag.over.and_then(|to| table.header_rect(grid, to)) {
+            buf.set_style(target, theme.selection());
+        }
+    }
+
+    /// Releasing on empty space or dragging back to the origin cancels
+    /// the operation. A click that stayed in the header toggles sorting.
+    pub(crate) fn on_release(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
+        let Some(ColumnDrag { from, moved, .. }) = self.col_drag.take() else {
+            return ScreenOutcome::ignored();
+        };
+        let Some(to) = self.header_at(content, pos) else {
+            return ScreenOutcome::consumed();
+        };
+        if from == to {
+            if !moved {
+                self.active_col = from;
+                self.grid.toggle_sort(from);
+                self.reproject();
+            }
+            return ScreenOutcome::consumed();
+        }
+        self.choice.close();
+        self.grid.cancel_edit();
+        let column = self.columns.remove(from);
+        self.columns.insert(to, column);
+        for row in &mut self.rows {
+            row.move_cell(from, to);
+        }
+        self.grid.reorder_column(from, to);
+        self.active_col = to;
+        // The keys follow their cells and the filter searches every
+        // column. The projected data indices and group rows stay valid.
+        ScreenOutcome::with_toast(
+            crate::screens::ToastLevel::Info,
+            format_inline!("Moved column to position {}", to + 1),
+        )
     }
 
     pub(crate) fn on_click(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
@@ -566,11 +603,7 @@ impl State {
             .set((grid_area.height.saturating_sub(3)).max(1) as usize);
 
         frame.render_widget(
-            DataTable::new(&self.columns, &self.rows, &self.visual, &self.grid)
-                .edit(&self.edit)
-                .cell_select(&self.choice)
-                .config(self.config_open)
-                .block(Block::bordered().border_type(BorderType::Rounded))
+            self.table()
                 .style(theme.body())
                 .header_style(theme.caption())
                 .group_style(theme.border_focused())
@@ -614,51 +647,125 @@ impl State {
             );
         }
 
-        let active = HEADERS.get(self.active_col).copied().unwrap_or("?");
-        let hint = if self.config_open {
-            "group/sort panel — click G | sort per column · order row · outside: close".to_string()
+        let active = self.label(self.active_col);
+        let hint: InlineText<192> = if self.config_open {
+            "group/sort panel — click G | sort per column · order row · outside: close".into()
         } else if self.choice.is_open() {
-            "dropdown — ↑↓ highlight · Enter choose".to_string()
+            "dropdown — ↑↓ highlight · Enter choose".into()
         } else if self.grid.editing().is_some() {
-            "editing — type · ←→ caret · Backspace · Enter save".to_string()
+            "editing — type · ←→ caret · Backspace · Enter save".into()
         } else if self.filtering {
-            "filter — type to match · Backspace · Enter done".to_string()
+            "filter — type to match · Backspace · Enter done".into()
         } else {
-            format!(
-                "↑↓ select · ←→ cols · [ ] col=({active}) · s sort · o group · c collapse · / filter · G panel · Space/e field"
-            )
+            InlineText::new(format_args!(
+                "↑↓ select · ←→ cols · [ ] col=({active}) · drag header to move · s sort · o group · c collapse · / filter · G panel · Space/e field"
+            ))
         };
-        frame.render_widget(Line::from(hint.fg(theme.dim)), help_area);
+        let buf = frame.buffer_mut();
+        if !help_area.is_empty() {
+            buf.set_str_clipped(
+                help_area.position(),
+                help_area.width,
+                hint.as_str(),
+                theme.caption(),
+            );
+        }
 
         let sort = match self.grid.sort() {
-            None => "none".to_string(),
-            Some((c, SortDirection::Ascending)) => format!("{}▲", HEADERS.get(c).unwrap_or(&"?")),
-            Some((c, SortDirection::Descending)) => {
-                format!("{}▼", HEADERS.get(c).unwrap_or(&"?"))
-            }
+            None => "none".into(),
+            Some((c, SortDirection::Ascending)) => format_inline!("{}▲", self.label(c)),
+            Some((c, SortDirection::Descending)) => format_inline!("{}▼", self.label(c)),
         };
-        let filter = {
-            let f = self.grid.filter();
-            if f.is_empty() {
-                "-".to_string()
-            } else {
-                format!("{f:?}")
-            }
+        let filter = match self.grid.filter() {
+            "" => "-".into(),
+            f => format_inline!("{f:?}"),
         };
-        let group = self
-            .grid
-            .grouped_by()
-            .map_or_else(|| "none".to_string(), |_| "team".to_string());
-        frame.render_widget(
-            Paragraph::new(format!(
-                "live model → sort={sort} filter={filter} group={group} \
-                 rows={} sel={:?} fields: name=text role=▾ active=☑",
-                self.visual.len(),
-                self.grid.selected(),
-            ))
-            .style(theme.caption())
-            .wrap(Wrap { trim: true }),
+        let group = self.grid.grouped_by().map_or("none", |c| self.label(c));
+        let label = InlineText::<256>::new(format_args!(
+            "live model → sort={sort} filter={filter} group={group} \
+             rows={} sel={:?} fields: name=text role=▾ active=☑",
+            self.visual.len(),
+            self.grid.selected(),
+        ));
+        Paragraph::render_plain(
+            &label,
+            theme.caption(),
+            Some(Wrap { trim: true }),
             readout,
+            buf,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area() -> Rect {
+        Rect::new(19, 4, 370, 110)
+    }
+
+    fn header(state: &State, col: usize) -> Position {
+        state
+            .table()
+            .header_rect(State::layout(area())[0], col)
+            .unwrap()
+            .position()
+    }
+
+    #[test]
+    fn dragging_a_header_preserves_the_derived_rows_selection_and_column_identities() {
+        let mut s = State::new();
+        s.grid.set_sort_keys([
+            (0, SortDirection::Descending),
+            (1, SortDirection::Ascending),
+        ]);
+        s.grid.set_filter("e");
+        s.grid.set_group_by(Some(2));
+        s.grid.toggle_collapse("Product");
+        s.grid.select(Some(1));
+        s.reproject();
+        let rows = s.visual.clone();
+        let selected = s.selected_source();
+        for (from, to) in [(2, 0), (1, 3), (3, 0), (0, 2), (2, 1)] {
+            let (press, release) = (header(&s, from), header(&s, to));
+            let label = s.label(from).to_owned();
+            assert!(s.on_press(press, area()).handled);
+            assert!(s.on_pointer_drag(release, area()).handled);
+            assert_eq!(s.col_drag.unwrap().over, Some(to));
+            assert!(s.on_release(release, area()).toast.is_some());
+            assert_eq!(s.label(to), label);
+            assert_eq!(s.label(s.grid.grouped_by().unwrap()), "team");
+            assert_eq!(s.label(s.grid.sort().unwrap().0), "name");
+            assert_eq!(s.visual, rows);
+            assert_eq!(s.selected_source(), selected);
+            assert_eq!(s.visual, project(&s.columns, &s.rows, &s.grid));
+            assert!(s.col_drag.is_none());
+        }
+        s.on_key(KeyCode::Char('o'));
+        assert!(s.grid.grouped_by().is_none());
+        s.on_key(KeyCode::Char('o'));
+        assert_eq!(s.label(s.grid.grouped_by().unwrap()), "team");
+    }
+
+    #[test]
+    fn a_click_sorts_but_an_aborted_reorder_does_not() {
+        let mut s = State::new();
+        let (from, other) = (header(&s, 0), header(&s, 2));
+        for end in [from, area().position()] {
+            s.on_press(from, area());
+            s.on_pointer_drag(other, area());
+            s.on_release(end, area());
+            assert!(s.grid.sort().is_none());
+            assert_eq!(s.label(0), "name");
+            assert!(s.col_drag.is_none());
+        }
+        s.on_press(from, area());
+        s.cancel_drag();
+        assert!(!s.on_release(other, area()).handled);
+        assert!(s.grid.sort().is_none());
+        s.on_press(from, area());
+        s.on_release(from, area());
+        assert_eq!(s.grid.sort(), Some((0, SortDirection::Ascending)));
     }
 }
