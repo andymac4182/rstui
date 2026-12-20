@@ -145,6 +145,54 @@ impl Cancellation {
     }
 }
 
+// Recycle by peak concurrent requests, independent of the number of keys.
+// Keep the serial case inline. The pool never hands a retained worker
+// handle a live signal from a later request, even on a different key.
+#[derive(Debug, Default)]
+struct Signals {
+    first: Option<Cancellation>,
+    rest: Vec<Cancellation>,
+}
+
+impl Signals {
+    fn take(&mut self) -> Cancellation {
+        self.first
+            .take()
+            .or_else(|| self.rest.pop())
+            .unwrap_or_else(|| Cancellation(Arc::default()))
+    }
+
+    fn give(&mut self, mut token: Cancellation, limit: usize) {
+        if self.len() >= limit {
+            return;
+        }
+        // A worker may keep a clone for as long as it likes. In that case
+        // the signal must stay cancelled. Never reset another owner's flag.
+        if let Some(signal) = Arc::get_mut(&mut token.0) {
+            *signal.stopped.get_mut().unwrap_or_else(|e| e.into_inner()) = false;
+            if self.first.is_none() {
+                self.first = Some(token);
+            } else {
+                self.rest.push(token);
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        usize::from(self.first.is_some()) + self.rest.len()
+    }
+
+    fn reserve(&mut self, count: usize) {
+        self.rest.reserve(count.saturating_sub(1 + self.rest.len()));
+        while self.len() < count {
+            let token = Cancellation(Arc::default());
+            // Exercise lazy platform mutex and condition variable setup now.
+            token.stop();
+            self.give(token, count);
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Pending<V> {
     token: Cancellation,
@@ -299,7 +347,6 @@ struct Entry<V, E> {
     value: Option<V>,
     error: Option<E>,
     pending: Option<Pending<V>>,
-    retired: Option<Cancellation>,
     updated: Option<Stamp>,
     used: Stamp,
 }
@@ -310,22 +357,9 @@ impl<V, E> Entry<V, E> {
             value: None,
             error: None,
             pending: None,
-            retired: None,
             updated: None,
             used: Stamp::new(now),
         }
-    }
-    // A completed reply is consumed, so no second reply exists. Reuse its
-    // storage only with exclusive ownership. A copied worker handle may
-    // outlive a job and must never observe a reset cancellation signal.
-    fn next_token(&mut self) -> Cancellation {
-        if let Some(mut token) = self.retired.take() {
-            if let Some(signal) = Arc::get_mut(&mut token.0) {
-                *signal.stopped.get_mut().unwrap_or_else(|e| e.into_inner()) = false;
-                return token;
-            }
-        }
-        Cancellation(Arc::default())
     }
     #[inline]
     fn stale(&self, now: Instant, ttl: Duration) -> bool {
@@ -424,6 +458,8 @@ pub struct ResourceCache<K, V, E = crate::DataError> {
     entries: IndexMap<K, Entry<V, E>>,
     oldest: Vec<usize>,
     prepared: bool,
+    fixed_keys: bool,
+    signals: Signals,
     stats: CacheStats,
 }
 
@@ -436,8 +472,35 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
             entries: IndexMap::new(),
             oldest: Vec::new(),
             prepared: false,
+            fixed_keys: false,
+            signals: Signals::default(),
             stats: CacheStats::default(),
         }
+    }
+
+    // A query graph validates its complete key set at construction. Reserve
+    // exactly those slots and skip the eviction tournament, even when the
+    // graph uses the last slot. No unregistered key can enter this cache.
+    pub(crate) fn for_graph(policy: CachePolicy, keys: usize) -> Self {
+        debug_assert!(keys <= policy.capacity);
+        let mut cache = Self {
+            entries: IndexMap::with_capacity(keys),
+            fixed_keys: true,
+            ..Self::new(policy)
+        };
+        cache.reserve_requests(keys.min(1));
+        cache
+    }
+
+    /// Prepare cancellation signals for up to `count` concurrent jobs,
+    /// bounded by the cache capacity. This does not start work or reserve
+    /// key or value storage. Call before issuing the initial requests.
+    ///
+    /// Return replies through [`Self::apply`], even if late, to reuse
+    /// their signals. Discarding a job without a reply, retaining a cloned
+    /// cancellation handle or exceeding the prepared count can allocate.
+    pub fn reserve_requests(&mut self, count: usize) {
+        self.signals.reserve(count.min(self.policy.capacity));
     }
 
     /// Number of entries, including pending and failed requests.
@@ -651,7 +714,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
             self.stats.hits += 1;
             None
         } else {
-            let token = entry.next_token();
+            let token = self.signals.take();
             entry.error = None;
             entry.pending = Some(Pending {
                 token: token.clone(),
@@ -702,7 +765,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
             self.replay(i);
             return Err(Busy);
         }
-        let token = entry.next_token();
+        let token = self.signals.take();
         entry.error = None;
         entry.pending = Some(Pending {
             token: token.clone(),
@@ -725,6 +788,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
                 .as_ref()
                 .is_some_and(|pending| Arc::ptr_eq(&pending.token.0, &job.token.0))
         }) else {
+            self.signals.give(job.token, self.policy.capacity);
             self.stats.discarded += 1;
             return false;
         };
@@ -745,7 +809,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
                 entry.cancel();
             }
         }
-        entry.retired = Some(job.token);
+        self.signals.give(job.token, self.policy.capacity);
         self.replay(i);
         true
     }

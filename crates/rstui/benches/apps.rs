@@ -122,6 +122,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     build_stream_check();
     window_benchmark("billion", false);
     archive_queries();
+    graph_benchmark("leaf", false);
+    graph_benchmark("branch", false);
+    graph_benchmark("switch", false);
+    graph_benchmark("all", false);
     for stage in [
         "read", "fixed", "watch", "hit", "active", "focus", "replace",
     ] {
@@ -828,9 +832,116 @@ fn cpu_checkpoint(enabled: bool, label: &str) {
     }
 }
 
+// An update to one room should not scan the other 4,095 rooms.
+// Each room has a source, two dependent queries and their joined result.
+fn graph_benchmark(stage: &str, counters: bool) {
+    use std::time::Instant;
+    const ROOMS: usize = 4096;
+    const N: usize = ROOMS * 4;
+    let policy = CachePolicy {
+        capacity: N,
+        ..CachePolicy::default()
+    };
+    let mut graph = QueryGraph::<usize, usize, ()>::new(
+        policy,
+        0..N,
+        (0..N)
+            .step_by(4)
+            .flat_map(|i| [(i, i + 1), (i, i + 2), (i + 1, i + 3), (i + 2, i + 3)]),
+    )
+    .unwrap();
+    let now = Instant::now();
+    let targets: Vec<_> = (3..N).step_by(4).collect();
+    let width = if stage == "branch" { 16 } else { 1 };
+    graph.set_limit(width);
+    graph.reserve_requests(width);
+    let mut batch = Vec::with_capacity(width);
+    let setup = snapshot();
+    graph.watch(&targets, now).unwrap();
+    let finish = |graph: &mut QueryGraph<usize, usize, ()>| {
+        let mut n = 0;
+        while let Some(request) = graph.request(now) {
+            let key = *request.key();
+            assert!(graph.apply(request.finish(Ok(key)), now));
+            n += 1;
+        }
+        n
+    };
+    // Include the first fill, with serial or out-of-order completions.
+    let mut count = 0;
+    while graph.queued() > 0 {
+        while let Some(request) = graph.request(now) {
+            batch.push(request);
+        }
+        assert!(!batch.is_empty());
+        count += batch.len();
+        while let Some(request) = batch.pop() {
+            let key = *request.key();
+            assert!(graph.apply(request.finish(Ok(key)), now));
+        }
+    }
+    assert_eq!(count, N);
+    let initial = snapshot().delta(&setup);
+    assert_eq!((initial.allocs, initial.bytes), (0, 0));
+    if stage == "switch" {
+        graph.watch(&[3], now).unwrap();
+    }
+    cpu_checkpoint(counters, "start");
+    let before = snapshot();
+    let timer = Instant::now();
+    for i in 0..1000 {
+        let root = (i * 997 % ROOMS) * 4;
+        match stage {
+            "all" => {
+                graph.revalidate(now);
+                assert_eq!(graph.queued(), 0);
+            }
+            "switch" => {
+                graph.watch(&[root + 3], now).unwrap();
+                assert_eq!(graph.queued(), 0);
+                assert_eq!(
+                    graph.cache().read(&(root + 3), now).value,
+                    Some(&(root + 3))
+                );
+            }
+            "leaf" => {
+                graph.insert(root + 3, N + i, now).unwrap();
+                assert_eq!(graph.queued(), 0);
+                assert_eq!(graph.cache().read(&(root + 3), now).value, Some(&(N + i)));
+            }
+            "branch" => {
+                assert!(graph.invalidate(&root, now));
+                let prior = graph.request(now).unwrap();
+                assert_eq!(*prior.key(), root);
+                graph.insert(root, N + i, now).unwrap();
+                assert!(prior.cancellation().cancelled());
+                assert!(!graph.apply(prior.finish(Ok(0)), now));
+                assert_eq!(finish(&mut graph), 3);
+                assert_eq!(graph.cache().read(&root, now).value, Some(&(N + i)));
+            }
+            _ => panic!("unknown graph stage"),
+        }
+    }
+    let elapsed = timer.elapsed();
+    let cost = snapshot().delta(&before);
+    cpu_checkpoint(counters, "finish");
+    println!(
+        "1000 batches in {elapsed:?} ({stage}, {N} queries, {:.3} µs/batch, {} allocations, {} bytes)",
+        elapsed.as_secs_f64() * 1e3,
+        cost.allocs,
+        cost.bytes
+    );
+    assert_eq!((cost.allocs, cost.bytes), (0, 0));
+    assert_eq!((graph.queued(), graph.in_flight()), (0, 0));
+}
+
 // Each timed batch either turns over one slot, looks up 100 entries,
 // or checks 100 fresh values and records the new access times.
 fn query_benchmark(stage: &str, counters: bool) {
+    if matches!(stage, "leaf" | "branch" | "switch" | "all") {
+        graph_benchmark(stage, counters);
+        return;
+    }
     use std::{
         hint::black_box,
         time::{Duration, Instant},

@@ -578,6 +578,39 @@ Only the entries visible on the screen need observers. These results
 apply to repeated reads of a stable window. The separate `read` and
 `hit` workloads visit a different set of keys in each batch.
 
+### Live query dependencies
+
+`python3 scripts/bench-cpu.py --queries --runs 5` also runs a graph of
+4,096 rooms. Each room has a source, two dependent queries and a result
+that needs both. The [application benchmark](../crates/rstui/benches/apps.rs)
+first loads all 16,384 keys. It then processes 1,000 events, choosing a
+different room at each step. The M1 Pro comparison used the same locked
+dependencies, workloads and concurrency limits on both versions. Five
+trials alternated the order of the two builds. These are median instructions
+per event, including checks on delivered data. No terminal drawing or
+network I/O is involved.
+
+| Event | At `e7e7e67` | With indexed dependencies | Reduction |
+|---|---:|---:|---:|
+| Update a final result | 4,919,409 | 703 | 99.99% |
+| Cancel a pending load, insert a newer value, reject the late reply and finish its three dependents | 9,853,557 | 7,090 | 99.93% |
+| Switch to one other room and resolve its cached result | 973,845 | 2,469 | 99.75% |
+| Recheck all 16,384 results | 4,902,401 | 3,334,902 | 31.97% |
+
+The old first load allocated 49,169 times, including cache growth and
+cancellation state. With graph slots and cancellation signals reserved,
+the first fill and all four measured loops allocated zero bytes. The branch
+case starts 16 requests at once and completes each group in reverse order.
+The other cases use one worker. Reservation at setup costs memory in
+proportion to the registered key count and chosen concurrency. The test
+uses integer keys and values. See [loading related data](building-apps.md#load-related-data-in-parallel)
+for the trade-offs.
+
+The [planner comparison](../crates/rstui-data/src/query_graph/tests.rs)
+checks the incremental path against a full dependency walk after each
+of 8,000 operations. It includes shared inputs, hidden results, timeouts
+on freshness, cancelled work, errors and out-of-order replies.
+
 ### Full-screen text and jumps into a long log
 
 ```sh

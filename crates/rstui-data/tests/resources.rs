@@ -355,3 +355,41 @@ fn retired_cancellation_handles_cannot_be_reactivated_by_refresh_or_rollback() {
     }
     assert!(retained.cancelled() && old_write.cancelled());
 }
+
+#[test]
+fn pooled_signals_cannot_revive_cancelled_work_across_keys() {
+    let now = Instant::now();
+    let mut c = cache(4);
+    c.reserve_requests(2);
+    let mut old = Vec::new();
+    for i in 0..32 {
+        let key = 1 + i % 4;
+        let job = c.request(key, now, Refresh).unwrap().unwrap();
+        assert!(!job.cancellation().cancelled());
+        old.push(job.cancellation().clone());
+        if i % 2 == 0 {
+            c.invalidate(&key);
+            assert!(!c.apply(job.finish(Ok("late")), now));
+        } else {
+            assert!(c.apply(job.finish(Ok("current")), now));
+        }
+        let next = c.request(1 + (key % 4), now, Refresh).unwrap().unwrap();
+        assert!(!next.cancellation().cancelled());
+        assert!(old.iter().all(|c| c.cancelled()));
+        assert!(c.apply(next.finish(Ok("next")), now));
+    }
+}
+
+#[test]
+fn misplaced_reply_cannot_reset_another_caches_signal() {
+    let now = Instant::now();
+    let mut a = cache(1);
+    let mut b = cache(1);
+    let job = a.request(1, now, Refresh).unwrap().unwrap();
+    assert!(!b.apply(job.finish(Ok("wrong cache")), now));
+    let other = b.request(1, now, Refresh).unwrap().unwrap();
+    assert!(a.cancel(&1));
+    assert!(!other.cancellation().cancelled());
+    assert!(b.apply(other.finish(Ok("own value")), now));
+    assert_eq!(b.read(&1, now).value, Some(&"own value"));
+}

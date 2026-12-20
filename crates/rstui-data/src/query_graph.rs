@@ -23,6 +23,7 @@
 //! # Ok::<(),rstui_data::QueryGraphError>(())
 //! ```
 
+use crate::resource::Observed;
 use crate::{CachePolicy, Fetch, Reply, Request, ResourceCache};
 use std::{
     collections::{HashMap, VecDeque},
@@ -83,6 +84,8 @@ struct Node<K> {
     key: K,
     parents: Vec<usize>,
     children: Vec<usize>,
+    rank: usize,
+    slot: Option<usize>,
     watched: bool,
     needed: bool,
     invalid: bool,
@@ -102,7 +105,10 @@ pub struct QueryGraph<K, V, E = crate::DataError> {
     index: HashMap<K, usize>,
     nodes: Vec<Node<K>>,
     order: Vec<usize>,
+    active: Vec<usize>,
+    affected: Vec<usize>,
     ready: VecDeque<usize>,
+    ready_unordered: bool,
     online: bool,
     limit: usize,
     leases: Arc<()>,
@@ -111,7 +117,9 @@ pub struct QueryGraph<K, V, E = crate::DataError> {
 impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
     /// Define all keys and directed `(input, dependent)` edges. Duplicate
     /// edges are harmless. Set capacity at least as large as the key set.
-    /// The default concurrency limit is the number of keys.
+    /// The default concurrency limit is the number of keys. Construction
+    /// reserves a cache entry for each registered key, including hidden
+    /// queries. Large values can be stored behind a pointer.
     pub fn new(
         policy: CachePolicy,
         keys: impl IntoIterator<Item = K>,
@@ -130,6 +138,8 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
                 key,
                 parents: Vec::new(),
                 children: Vec::new(),
+                rank: 0,
+                slot: None,
                 watched: false,
                 needed: false,
                 invalid: false,
@@ -161,6 +171,7 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
             }
         }
         while let Some(i) = ready.pop_front() {
+            nodes[i].rank = order.len();
             order.push(i);
             for n in 0..nodes[i].children.len() {
                 let j = nodes[i].children[n];
@@ -174,9 +185,12 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
             return Err(QueryGraphError::Cycle);
         }
         Ok(Self {
-            cache: ResourceCache::new(policy),
+            cache: ResourceCache::for_graph(policy, nodes.len()),
             index,
             limit: nodes.len(),
+            active: Vec::with_capacity(nodes.len()),
+            affected: Vec::with_capacity(nodes.len()),
+            ready_unordered: false,
             nodes,
             order,
             ready,
@@ -228,6 +242,13 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
     pub fn in_flight(&self) -> usize {
         Arc::strong_count(&self.leases) - 1
     }
+    /// Prepare cancellation storage for concurrent requests without changing
+    /// the concurrency limit. One serial request is prepared at construction
+    /// for a non-empty graph. See [`ResourceCache::reserve_requests`].
+    pub fn reserve_requests(&mut self, count: usize) {
+        self.cache.reserve_requests(count.min(self.nodes.len()));
+    }
+
     /// Lower or raise the worker limit. Zero pauses new requests.
     pub fn set_limit(&mut self, limit: usize) {
         self.limit = limit
@@ -249,23 +270,83 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
         if keys.iter().any(|k| !self.index.contains_key(k)) {
             return Err(QueryGraphError::Unknown);
         }
-        for node in &mut self.nodes {
-            node.watched = false;
+        // A channel switch often changes just a few keys out of thousands.
+        // Walk their inputs instead of clearing every subscription.
+        for &i in &self.active {
+            self.nodes[i].watched = false;
+            self.nodes[i].needed = false;
         }
+        self.affected.clear();
         for key in keys {
-            self.nodes[self.index[key]].watched = true;
+            let i = self.index[key];
+            self.nodes[i].watched = true;
+            self.include(i);
         }
+        let mut next = 0;
+        while next < self.affected.len() {
+            if self.affected.len() > self.nodes.len() / 4 {
+                self.select_all_inputs(now);
+                return Ok(());
+            }
+            let i = self.affected[next];
+            next += 1;
+            for n in 0..self.nodes[i].parents.len() {
+                self.include(self.nodes[i].parents[n]);
+            }
+        }
+        for k in 0..self.active.len() {
+            let i = self.active[k];
+            if !self.nodes[i].needed {
+                self.deactivate(i);
+            }
+        }
+        self.affected.sort_unstable_by_key(|&i| self.nodes[i].rank);
+        std::mem::swap(&mut self.affected, &mut self.active);
         self.revalidate(now);
         Ok(())
     }
+
+    fn include(&mut self, i: usize) {
+        if !self.nodes[i].needed {
+            self.nodes[i].needed = true;
+            self.affected.push(i);
+        }
+    }
+
+    fn deactivate(&mut self, i: usize) {
+        let node = &mut self.nodes[i];
+        if node.step == QueryStep::Loading {
+            self.cache.cancel(&node.key);
+        }
+        node.step = QueryStep::Idle;
+    }
+
+    // Large selections can use the existing topological order directly.
+    fn select_all_inputs(&mut self, now: Instant) {
+        self.active.clear();
+        for n in &mut self.nodes {
+            n.needed = n.watched;
+        }
+        for &i in self.order.iter().rev() {
+            if self.nodes[i].needed {
+                self.active.push(i);
+                for n in 0..self.nodes[i].parents.len() {
+                    let j = self.nodes[i].parents[n];
+                    self.nodes[j].needed = true;
+                }
+            }
+        }
+        self.active.reverse();
+        self.plan(now, None, true);
+    }
+
     /// Mark one key and all descendants stale. Reject late replies and
     /// enqueue the watched portion of the affected subgraph.
     pub fn invalidate(&mut self, key: &K, now: Instant) -> bool {
         let Some(&i) = self.index.get(key) else {
             return false;
         };
-        self.nodes[i].invalid = true;
-        self.plan(now, None, false);
+        self.change(i, now, false);
         true
     }
     /// Supply a live update, replace an in-flight read, and invalidate
@@ -275,7 +356,11 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
         for &p in &self.nodes[i].parents {
             let parent = &self.nodes[p];
             if parent.step != QueryStep::Ready
-                && (parent.step != QueryStep::Idle || self.cache.read(&parent.key, now).stale)
+                && (parent.step != QueryStep::Idle
+                    || self
+                        .cache
+                        .read_observed(&parent.key, parent.slot, now)
+                        .stale)
             {
                 return Err(QueryGraphError::Inputs);
             }
@@ -283,11 +368,15 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
         self.cache
             .insert(key, value, now)
             .map_err(|_| QueryGraphError::Capacity)?;
-        for n in 0..self.nodes[i].children.len() {
-            let j = self.nodes[i].children[n];
-            self.nodes[j].invalid = true;
+        // Updating an already resolved leaf cannot enable or cancel work.
+        // Keep the same queue priority as a full plan after worker releases.
+        if self.nodes[i].children.is_empty()
+            && matches!(self.nodes[i].step, QueryStep::Idle | QueryStep::Ready)
+            && (!self.ready_unordered || self.ready.len() <= 1)
+        {
+            return Ok(());
         }
-        self.plan(now, Some(i), false);
+        self.change(i, now, true);
         Ok(())
     }
 
@@ -326,71 +415,154 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
     /// for an app's timer or focus event. Finishing a dependency does not
     /// start a new freshness check, even for a zero TTL.
     pub fn revalidate(&mut self, now: Instant) {
-        self.plan(now, None, true)
+        if self.active.len() > self.nodes.len() / 4 {
+            self.plan(now, None, true);
+            return;
+        }
+
+        self.ready.clear();
+        self.ready_unordered = false;
+        self.affected.clear();
+        for n in 0..self.active.len() {
+            let i = self.active[n];
+            self.plan_one(i, now, None, true);
+            if self.nodes[i].invalid {
+                self.affected.push(i);
+            }
+        }
+        // Active descendants have already seen their parents' state. A
+        // stale input also invalidates cached results on hidden screens.
+        // None of their descendants can be active by definition.
+        let mut next = 0;
+        while next < self.affected.len() {
+            let i = self.affected[next];
+            next += 1;
+            for n in 0..self.nodes[i].children.len() {
+                let j = self.nodes[i].children[n];
+                let child = &mut self.nodes[j];
+                if !child.invalid {
+                    debug_assert!(!child.needed);
+                    self.cache.invalidate(&child.key);
+                    child.invalid = true;
+                    self.affected.push(j);
+                }
+            }
+        }
+        for &i in &self.affected {
+            self.nodes[i].invalid = false;
+        }
+    }
+
+    // A single write leaves the subscription set unchanged. Mark the
+    // dependent subgraph once, including hidden descendants. Reuse the
+    // invalid bits as visit marks, even when two paths meet in a diamond.
+    fn change(&mut self, root: usize, now: Instant, supplied: bool) {
+        let inserted = supplied.then_some(root);
+        self.affected.clear();
+        self.affected.push(root);
+        self.nodes[root].invalid = !supplied;
+        let mut next = 0;
+        while next < self.affected.len() {
+            let i = self.affected[next];
+            next += 1;
+            for n in 0..self.nodes[i].children.len() {
+                let j = self.nodes[i].children[n];
+                if !self.nodes[j].invalid {
+                    self.nodes[j].invalid = true;
+                    self.affected.push(j);
+                }
+            }
+            // For a broad change use the existing linear pass instead of
+            // sorting the whole graph. All direct children have been marked.
+            if self.affected.len() > self.nodes.len() / 4 {
+                self.plan(now, inserted, false);
+                return;
+            }
+        }
+
+        // Preserve the same parent-before-child order as a complete plan.
+        // Supplied values replace any queued read of the root itself.
+        if self
+            .affected
+            .iter()
+            .any(|&i| self.nodes[i].step == QueryStep::Queued)
+        {
+            self.ready.retain(|&i| i != root && !self.nodes[i].invalid);
+        }
+        self.affected.sort_unstable_by_key(|&i| self.nodes[i].rank);
+        let queued = self.ready.len();
+        for n in 0..self.affected.len() {
+            self.plan_one(self.affected[n], now, inserted, false);
+        }
+        for &i in &self.affected {
+            self.nodes[i].invalid = false;
+        }
+        // Worker completions append in arrival order. Replanning restores
+        // the same topological priority for unrelated jobs too.
+        if queued != 0 && (self.ready_unordered || self.ready.len() != queued) {
+            self.ready
+                .make_contiguous()
+                .sort_unstable_by_key(|&i| self.nodes[i].rank);
+        }
+        self.ready_unordered = false;
     }
 
     fn plan(&mut self, now: Instant, inserted: Option<usize>, recheck: bool) {
+        self.ready_unordered = false;
         self.ready.clear();
-        for n in &mut self.nodes {
-            n.needed = n.watched
-        }
-        for &i in self.order.iter().rev() {
-            if self.nodes[i].needed {
-                for n in 0..self.nodes[i].parents.len() {
-                    let j = self.nodes[i].parents[n];
-                    self.nodes[j].needed = true;
-                }
-            }
-        }
         // The invalid flag flows from a changed input to all descendants,
         // even if the descendant was hidden when its input changed.
-        for &i in &self.order {
-            let node = &self.nodes[i];
-            let invalid = node.invalid || node.parents.iter().any(|&p| self.nodes[p].invalid);
-            let waiting = node
-                .parents
-                .iter()
-                .filter(|&&p| self.nodes[p].step != QueryStep::Ready)
-                .count();
-            let node = &mut self.nodes[i];
-            if invalid {
-                self.cache.invalidate(&node.key)
-            }
-            node.invalid = invalid;
-            if !node.needed {
-                if node.step == QueryStep::Loading {
-                    self.cache.cancel(&node.key);
-                }
-                node.step = QueryStep::Idle;
-                continue;
-            }
-            let resource = self.cache.read(&node.key, now);
-            let changed = invalid
-                || matches!(node.step, QueryStep::Queued | QueryStep::Waiting)
-                || (recheck && resource.stale);
-            let ready = resource.value.is_some()
-                && resource.error.is_none()
-                && (!changed || inserted == Some(i));
-            node.waiting = waiting;
-            node.step = if waiting > 0 {
-                QueryStep::Waiting
-            } else if resource.pending {
-                QueryStep::Loading
-            } else if !changed && resource.error.is_some() {
-                QueryStep::Failed
-            } else if ready {
-                QueryStep::Ready
-            } else {
-                self.ready.push_back(i);
-                QueryStep::Queued
-            };
-            // Queued inputs must invalidate downstream reads before launch.
-            node.invalid = node.step != QueryStep::Ready;
+        for n in 0..self.order.len() {
+            self.plan_one(self.order[n], now, inserted, recheck);
         }
         for n in &mut self.nodes {
             n.invalid = false
         }
     }
+
+    #[inline]
+    fn plan_one(&mut self, i: usize, now: Instant, inserted: Option<usize>, recheck: bool) {
+        let node = &self.nodes[i];
+        let mut invalid = node.invalid;
+        let mut waiting = 0;
+        for &p in &node.parents {
+            let parent = &self.nodes[p];
+            invalid |= parent.invalid;
+            waiting += usize::from(parent.step != QueryStep::Ready);
+        }
+        let node = &mut self.nodes[i];
+        if invalid {
+            self.cache.invalidate(&node.key)
+        }
+        node.invalid = invalid;
+        if !node.needed {
+            self.deactivate(i);
+            return;
+        }
+        let resource = self.cache.read_observed(&node.key, node.slot, now);
+        let changed = invalid
+            || matches!(node.step, QueryStep::Queued | QueryStep::Waiting)
+            || (recheck && resource.stale);
+        let ready = resource.value.is_some()
+            && resource.error.is_none()
+            && (!changed || inserted == Some(i));
+        node.waiting = waiting;
+        node.step = if waiting > 0 {
+            QueryStep::Waiting
+        } else if resource.pending {
+            QueryStep::Loading
+        } else if !changed && resource.error.is_some() {
+            QueryStep::Failed
+        } else if ready {
+            QueryStep::Ready
+        } else {
+            self.ready.push_back(i);
+            QueryStep::Queued
+        };
+        // Queued inputs must invalidate downstream reads before launch.
+        node.invalid = node.step != QueryStep::Ready;
+    }
+
     /// Start the next runnable job, in registration order among siblings.
     /// Drain until this returns none, then dispatch each job and call
     /// [`Self::apply`] for every completion, including cancelled requests.
@@ -403,10 +575,13 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
         let node = &mut self.nodes[i];
         // Only registered keys can be loaded and the cache fits all of
         // them. The scheduler has exclusive access to writes and reads.
-        let mut job = self
+        let Observed::Accepted(Some(mut job)) = self
             .cache
-            .request_ref(&node.key, now, Fetch::Refresh)
-            .ok()??;
+            .observe(&node.key, &mut node.slot, now, Fetch::Refresh)
+            .ok()?
+        else {
+            return None;
+        };
         job.prefetch = Some(self.leases.clone());
         self.ready.pop_front();
         node.step = QueryStep::Loading;
@@ -422,7 +597,9 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
         if !self.cache.apply(reply, now) {
             return false;
         }
-        let resource = self.cache.read(&self.nodes[i].key, now);
+        let resource = self
+            .cache
+            .read_observed(&self.nodes[i].key, self.nodes[i].slot, now);
         if resource.value.is_none() || resource.error.is_some() {
             self.nodes[i].step = QueryStep::Failed;
             return true;
@@ -436,9 +613,13 @@ impl<K: Eq + Hash + Clone, V, E> QueryGraph<K, V, E> {
                 if child.waiting == 0 {
                     child.step = QueryStep::Queued;
                     self.ready.push_back(j);
+                    self.ready_unordered = true;
                 }
             }
         }
         true
     }
 }
+
+#[cfg(test)]
+mod tests;

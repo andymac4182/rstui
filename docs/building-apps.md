@@ -729,10 +729,36 @@ queries.watch(&["rooms", "mentions"], now)?;
    for display and blocks dependent work. Call `revalidate` to recheck
    watched dependencies on retry, focus or a timer.
 
+The graph reserves cache slots for all registered keys. Keep values behind
+a pointer if reserving room for a large type would be expensive. Each
+nonempty graph starts with one reusable cancellation signal. To start a
+page of 16 requests together, set both the limit and the reservation before
+loading.
+
+```rust
+queries.set_limit(16);
+queries.reserve_requests(16);
+```
+
+The limit controls how many workers may hold requests or unapplied replies.
+The reservation prepares cancellation storage. Plain `ResourceCache`
+offers the same `reserve_requests` method for signals. Send late replies
+through `apply` too. This returns the storage even when the reply is
+rejected. Jobs dropped without a reply, worker handles held past completion,
+larger bursts and keys that allocate on clone can require new storage.
+
+Small changes walk the affected dependencies. Watching a new channel
+checks its inputs and releases subscriptions that are no longer needed.
+Changing a source invalidates all its descendants, including cached results
+on hidden screens. A successful reply only releases direct dependents.
+Broad changes use the full dependency order. Switching many queued jobs
+can also require restoring their original priority.
+
 With integer keys and values, `cargo bench -p rstui --bench apps`
-checks 40,000 dependent query starts and completions for zero allocations
-after setup. The graph scans nodes and edges when planning, then visits
-only direct dependents on a successful reply.
+checks 40,000 dependent query starts and completions after setup. It also
+checks [16,384 queries](benchmarking.md#live-query-dependencies) with
+serial and parallel first loads, stale replies and view changes. These
+checks require zero allocations after reserving storage.
 
 ### Detect service availability
 

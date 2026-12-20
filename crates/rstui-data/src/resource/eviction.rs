@@ -45,7 +45,8 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
 
     pub(super) fn rebuild(&mut self) {
         let n = self.entries.len();
-        if n < INDEX_MIN
+        if self.fixed_keys
+            || n < INDEX_MIN
             || n < self.policy.capacity / 2
             || (self.oldest.is_empty() && n < self.policy.capacity)
         {
@@ -75,7 +76,7 @@ impl<K: Eq + Hash + Clone, V, E> ResourceCache<K, V, E> {
     // Replay its ancestors until a *different* unchanged winner survives.
     pub(super) fn replay(&mut self, index: usize) {
         if self.oldest.is_empty() {
-            if self.entries.len() == self.policy.capacity {
+            if self.entries.len() == self.policy.capacity && !self.fixed_keys {
                 if !self.prepared {
                     // Leave room in the hashed index for tombstones during
                     // sustained replacement. Keep the packed payload at its
