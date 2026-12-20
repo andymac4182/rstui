@@ -4,6 +4,7 @@
 //! Keep both ends in place for cursor parity. No state survives a draw.
 
 use super::{Buffer, Cell, Color, Position, io};
+use crate::scroll::Row;
 use rstui_core::Rect;
 
 const LIMIT: usize = 192;
@@ -230,11 +231,12 @@ pub(super) fn partial(
             .into_iter()
             .map(move |cols| {
                 let pos = Position::new(cols.start, y);
-                (
+                Row {
                     pos,
-                    current.row_slice(y, cols.clone()),
-                    previous.row_slice(y, cols),
-                )
+                    current: current.row_slice(y, cols.clone()),
+                    prior: previous.row_slice(y, cols),
+                    exposed: false,
+                }
             })
     });
     scan(rows, emit)
@@ -252,30 +254,37 @@ pub(super) fn full(previous: &Buffer, current: &Buffer, emit: &mut Emit<'_>) -> 
                 area.x + (range.start % width) as u16,
                 area.y + (range.start / width) as u16,
             );
-            (
+            Row {
                 pos,
-                &current.cells()[range.clone()],
-                &previous.cells()[range],
-            )
+                current: &current.cells()[range.clone()],
+                prior: &previous.cells()[range],
+                exposed: false,
+            }
         }),
         emit,
     )
 }
 
-fn scan<'a>(
-    rows: impl Iterator<Item = (Position, &'a [Cell], &'a [Cell])>,
-    emit: &mut Emit<'_>,
-) -> io::Result<()> {
+pub(super) fn scan<'a>(rows: impl Iterator<Item = Row<'a>>, emit: &mut Emit<'_>) -> io::Result<()> {
     let mut runs = [EMPTY_RUN; LIMIT];
     let mut text = [0; TEXT];
     let (mut n, mut bytes) = (0, 0);
-    for (Position { x: begin, y }, row, prior) in rows {
+    for Row {
+        pos: Position { x: begin, y },
+        current: row,
+        prior,
+        exposed,
+    } in rows
+    {
+        debug_assert_eq!(row.len(), prior.len());
         let mut x = 0;
         while x < row.len() {
-            let Some(skip) = row[x..].iter().zip(&prior[x..]).position(|(a, b)| a != b) else {
-                break;
-            };
-            x += skip;
+            if !exposed {
+                let Some(skip) = row[x..].iter().zip(&prior[x..]).position(|(a, b)| a != b) else {
+                    break;
+                };
+                x += skip;
+            }
             let pos = Position::new(begin + x as u16, y);
             let cell = &row[x];
             let ascii = matches!(cell.symbol, ' '..='~');
@@ -292,7 +301,7 @@ fn scan<'a>(
                         .iter()
                         .zip(&prior[x + 1..])
                         .take(TEXT / 3 - 1)
-                        .take_while(|(new, old)| *new == cell && *old != cell)
+                        .take_while(|(new, old)| *new == cell && (exposed || *old != cell))
                         .count()
                         + 1;
                     if count > 1 {
@@ -340,7 +349,7 @@ fn scan<'a>(
                 if !matches!(new.symbol, ' '..='~') || !same_style(new, cell) {
                     break;
                 }
-                if new != old {
+                if exposed || new != old {
                     written = i + 2;
                 } else if i + 2 - written > MAX_GAP {
                     break;
@@ -790,6 +799,139 @@ mod tests {
             grouped.draw_diff(&prev, &next).unwrap();
             scalar.draw(next.diff_iter(&prev)).unwrap();
             assert_eq!(grouped.writer(), scalar.writer());
+        }
+    }
+
+    fn apply_scan<'a>(
+        surface: &mut Buffer,
+        next: &Buffer,
+        expected_last: Option<Position>,
+        spans: impl Iterator<Item = Row<'a>>,
+    ) {
+        let mut writes = 0;
+        let mut last = None;
+        scan(spans, &mut |pos, cell, text, offset| {
+            let mut symbol = [0; 4];
+            let value = if text.is_empty() {
+                cell.symbol.encode_utf8(&mut symbol)
+            } else {
+                std::str::from_utf8(text).unwrap()
+            };
+            assert_eq!(value.chars().count(), usize::from(offset) + 1);
+            for (i, ch) in value.chars().enumerate() {
+                let p = Position::new(pos.x + i as u16, pos.y);
+                let value = Cell {
+                    symbol: ch,
+                    ..*cell
+                };
+                assert_eq!(next.get(p), Some(&value));
+                *surface.get_mut(p).unwrap() = value;
+                last = Some(p);
+                writes += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(writes > 0);
+        assert_eq!(surface.cells(), next.cells());
+        assert_eq!(last, expected_last);
+    }
+
+    #[test]
+    fn shifted_rows_preserve_whole_exposed_runs_and_adjacent_styles() {
+        use crate::scroll::Scroll;
+        // Too wide for the stack scratch. The blank stripe must be fully
+        // repainted even where the old image was also blank.
+        let area = Rect::new(0, 0, TEXT as u16 + 119, 18);
+        let mut before = Buffer::empty(area);
+        for y in 0..area.height {
+            before.row_slice_mut(y, 0..area.width).fill(Cell {
+                fg: Color::Rgb(45, y as u8, 120),
+                ..Cell::new(char::from(b'a' + y as u8))
+            });
+        }
+        for up in [true, false] {
+            let mut before = before.clone();
+            let src = Rect::new(0, if up { 1 } else { 0 }, area.width, area.height - 1);
+            let dst = Position::new(0, if up { 0 } else { 1 });
+            let edge = if up { area.height - 1 } else { 0 };
+            before.row_slice_mut(edge, 0..145).fill(Cell::EMPTY);
+            before.row_slice_mut(edge, 145..698).fill(Cell::new('─'));
+            before.get_mut(Position::new(366, edge)).unwrap().bg = Color::Magenta;
+            let mut next = before.clone();
+            next.blit(&before, src, dst);
+            next.row_slice_mut(edge, 698..area.width).fill(Cell::EMPTY);
+            let p = Position::new(717, 9);
+            next.get_mut(p).unwrap().modifier = Modifier::BOLD;
+            next.get_mut(Position::new(1435, 10)).unwrap().symbol = '界';
+            let scroll = Scroll::detect(&before, &next).unwrap();
+            let mut actual = before.clone();
+            actual.blit(&before, src, dst);
+            actual
+                .row_slice_mut(edge, 0..area.width)
+                .fill(Cell::new('?'));
+            let last = scroll.changes(&before, &next).last().map(|(p, _)| p);
+            apply_scan(&mut actual, &next, last, scroll.rows(&before, &next));
+        }
+    }
+
+    #[test]
+    fn shifted_panes_repaint_their_edge_with_retained_regions_on_either_side() {
+        use crate::scroll_pane::Pane;
+        use rstui_core::{Line, RowCache, Style};
+        use std::rc::Rc;
+        let width = 80;
+        let lines: Rc<[Line<'static>]> = (0..80)
+            .map(|n| {
+                Line::from(format!("{n}  ─────────  abc")).style(Style::new().fg(Color::Indexed(n)))
+            })
+            .collect();
+        let page = Rect::new(18, 2, 40, 24);
+        let cache = RowCache::default();
+        let draw = |offset| {
+            let mut frame = Buffer::filled(Rect::new(0, 0, width, 32), Cell::new('.'));
+            assert!(cache.paint(&lines, offset, page, &mut frame, Cell::EMPTY));
+            frame
+        };
+        let before = draw(15);
+        for distance in [1, 4] {
+            for up in [false, true] {
+                let mut next = draw(if up { 15 + distance } else { 15 - distance });
+                let pane = Pane::detect(&before, &next).unwrap();
+                let d = distance as u16;
+                let exposed = Rect::new(
+                    page.x,
+                    if up { page.bottom() - d } else { page.y },
+                    page.width,
+                    d,
+                );
+                next.get_mut(Position::new(7, 7)).unwrap().bg = Color::Red;
+                next.get_mut(Position::new(68, 5)).unwrap().symbol = '!';
+                // Retained bands left and right, spanning the edge, or
+                // entirely inside the edge. An exposed region always wins.
+                for pinned in [
+                    Rect::ZERO,
+                    Rect::new(8, 1, 10, 27),
+                    Rect::new(58, 1, 7, 27),
+                    Rect::new(8, exposed.y, 52, d),
+                    Rect::new(19, exposed.y, 8, d),
+                ] {
+                    let mut surface = before.clone();
+                    surface.blit(
+                        &before,
+                        Rect::new(
+                            page.x,
+                            if up { page.y + d } else { page.y },
+                            page.width,
+                            page.height - d,
+                        ),
+                        Position::new(page.x, if up { page.y } else { page.y + d }),
+                    );
+                    surface.fill_region(exposed, Cell::new('?'));
+                    let last = pane.changes(&before, &next, pinned).last().map(|(p, _)| p);
+                    apply_scan(&mut surface, &next, last, pane.rows(&before, &next, pinned));
+                }
+            }
         }
     }
 

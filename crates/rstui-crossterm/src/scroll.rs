@@ -13,6 +13,28 @@ pub(crate) fn supported(term: &str) -> bool {
     )
 }
 
+/// Matching row slices after a terminal move. Exposed cells have no
+/// trusted prior value, even if the old and new images agree.
+pub(crate) struct Row<'a> {
+    pub(crate) pos: Position,
+    pub(crate) current: &'a [Cell],
+    pub(crate) prior: &'a [Cell],
+    pub(crate) exposed: bool,
+}
+
+impl<'a> Row<'a> {
+    pub(crate) fn changes(self) -> impl Iterator<Item = (Position, &'a Cell)> {
+        self.current
+            .iter()
+            .zip(self.prior)
+            .enumerate()
+            .filter_map(move |(i, (new, old))| {
+                (self.exposed || new != old)
+                    .then_some((Position::new(self.pos.x + i as u16, self.pos.y), new))
+            })
+    }
+}
+
 /// Inclusive, zero-based full-width row margins.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Scroll {
@@ -140,8 +162,11 @@ impl Scroll {
         }
         let scroll_up = up.best >= down.best;
         let band = if scroll_up { up } else { down };
-        // Pay for at least one whole exposed row and the control sequences.
-        (band.best > (width / STEP) as i32 + 6 && band.last - band.first >= 3).then_some(Self {
+        // A guessed move costs one refill plus comparisons and repairs at
+        // both edges. Require three rows of sampled savings so short runs of
+        // rules when switching panels don't trigger a full scroll. Proven
+        // reuse above already accounts for the actual distance and overlap.
+        (band.best > 3 * (width / STEP) as i32 + 6 && band.last - band.first >= 3).then_some(Self {
             top: band.first,
             bottom: band.last,
             up: scroll_up,
@@ -167,6 +192,14 @@ impl Scroll {
         previous: &'a Buffer,
         current: &'a Buffer,
     ) -> impl Iterator<Item = (Position, &'a Cell)> {
+        self.rows(previous, current).flat_map(Row::changes)
+    }
+
+    pub(crate) fn rows<'a>(
+        self,
+        previous: &'a Buffer,
+        current: &'a Buffer,
+    ) -> impl Iterator<Item = Row<'a>> {
         let width = usize::from(current.area().width);
         let reused = current.reused_rows(previous);
         current
@@ -201,10 +234,15 @@ impl Scroll {
                             .then_some((usize::from(dst.x), usize::from(dst.right())))
                     })
                     .unwrap_or((width, width));
-                (0..left).chain(right..width).filter_map(move |x| {
-                    let cell = &row[x];
-                    (exposed || cell != &old[x]).then_some((Position::new(x as u16, y), cell))
-                })
+                [0..left, right..width]
+                    .into_iter()
+                    .filter(|span| !span.is_empty())
+                    .map(move |span| Row {
+                        pos: Position::new(span.start as u16, y),
+                        current: &row[span.clone()],
+                        prior: &old[span],
+                        exposed,
+                    })
             })
     }
 }
@@ -225,6 +263,26 @@ mod tests {
             );
         }
         buf
+    }
+
+    #[test]
+    fn require_a_worthwhile_overlap_for_an_inferred_scroll() {
+        let before = page();
+        for up in [true, false] {
+            for rows in [3, 8] {
+                let mut after = before.clone();
+                let from = 4 + u16::from(up);
+                let to = 4 + u16::from(!up);
+                after.blit(&before, Rect::new(0, from, 96, rows), Position::new(0, to));
+                let expected = (rows == 8).then_some(Scroll {
+                    top: 4,
+                    bottom: 4 + rows,
+                    up,
+                    distance: 1,
+                });
+                assert_eq!(Scroll::detect(&before, &after), expected);
+            }
+        }
     }
 
     #[test]

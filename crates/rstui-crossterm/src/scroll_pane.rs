@@ -1,7 +1,7 @@
 //! Rectangular scrolling is opt-in. DEC left/right margins must work on
 //! the entire path to the terminal. A TERM value alone cannot prove that.
 
-use crate::scroll::Scroll;
+use crate::scroll::{Row, Scroll};
 use rstui_core::{Buffer, Cell, Position, Rect};
 use std::io::{self, Write};
 
@@ -81,6 +81,16 @@ impl Pane {
         current: &'a Buffer,
         unchanged: Rect,
     ) -> impl Iterator<Item = (Position, &'a Cell)> {
+        self.rows(previous, current, unchanged)
+            .flat_map(Row::changes)
+    }
+
+    pub(crate) fn rows<'a>(
+        self,
+        previous: &'a Buffer,
+        current: &'a Buffer,
+        unchanged: Rect,
+    ) -> impl Iterator<Item = Row<'a>> {
         let width = usize::from(current.area().width);
         current
             .cells()
@@ -90,34 +100,43 @@ impl Pane {
                 let old = &previous.cells()[i * width..(i + 1) * width];
                 let y = i as u16;
                 let edge = (self.exposed.y..self.exposed.bottom()).contains(&y);
-                let skip = |r: Rect| {
-                    if (r.y..r.bottom()).contains(&y) {
-                        (usize::from(r.x), usize::from(r.right()))
+                let span = |rect: Rect| {
+                    if (rect.y..rect.bottom()).contains(&y) {
+                        (usize::from(rect.x), usize::from(rect.right()))
                     } else {
                         (width, width)
                     }
                 };
-                let moved = skip(self.target);
-                // A pane restored separately may intersect the exposed edge.
-                // Always repaint that whole edge, including spaces and attributes.
+                let moved = span(if edge { self.exposed } else { self.target });
+                // The terminal cleared the open end, even where it intersects
+                // an otherwise stationary panel. Always paint that whole edge.
                 let fixed = if edge && unchanged.intersects(self.exposed) {
                     (width, width)
                 } else {
-                    skip(unchanged)
+                    span(unchanged)
                 };
                 let (a, b) = if moved.0 <= fixed.0 {
                     (moved, fixed)
                 } else {
                     (fixed, moved)
                 };
-                (0..a.0)
-                    .chain(a.1..b.0)
-                    .chain(a.1.max(b.1)..width)
-                    .filter_map(move |x| {
-                        let pos = Position::new(x as u16, y);
-                        ((edge && self.exposed.contains(pos)) || row[x] != old[x])
-                            .then_some((pos, &row[x]))
-                    })
+                let left = if edge && a == moved { a.0..a.1 } else { 0..0 };
+                let right = if edge && b == moved { b.0..b.1 } else { 0..0 };
+                [
+                    (0..a.0, false),
+                    (left, true),
+                    (a.1..b.0, false),
+                    (right, true),
+                    (a.1.max(b.1)..width, false),
+                ]
+                .into_iter()
+                .filter(|(r, _)| !r.is_empty())
+                .map(move |(r, exposed)| Row {
+                    pos: Position::new(r.start as u16, y),
+                    current: &row[r.clone()],
+                    prior: &old[r],
+                    exposed,
+                })
             })
     }
 }

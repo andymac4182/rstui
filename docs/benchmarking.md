@@ -987,6 +987,37 @@ A separate replay compared 516 screens, including styles, against
 `RSTUI_NO_SCROLL=1` for both full-width and column scrolling. It covered
 both directions and bursts of 1 to 52 rows.
 
+#### Corrections after a terminal scroll
+
+On Unix truecolor output the backend scans changed rows after a
+full-width or rectangular scroll. It groups adjacent glyphs with the
+same styling. A newly exposed row is always painted, including spaces.
+Only identical regions proven by the row cache or a frame copy can
+skip comparison. When inferring a scroll from samples, the estimate
+must now cover three rows of savings plus control bytes. This avoids
+moving entire bands to reposition a few rules when changing tabs.
+A proven copy uses the actual displacement and sidebars instead.
+
+These M1 Pro medians compare the same 400×120 scenes across the change.
+Normal scroll regions used three unpaced runs. The column mode used
+four and requires [working horizontal margins](#scrolling-inside-one-pane).
+
+| Terminal workload | Instructions/frame before | After |
+|---|---:|---:|
+| Gallery Markdown | 1,390,858 | 1,308,508 |
+| Active room each frame | 960,777 | 864,611 |
+| Gallery Markdown with column scrolling | 1,318,288 | 1,190,825 |
+| Active room with column scrolling | 876,071 | 743,817 |
+| Pinned panes with column scrolling | 825,770 | 714,247 |
+
+In a separate 12-cycle Kanban replay with REP disabled, opening the
+Events tab from Performance went from 5.26 to 1.98 million instructions
+and from 454 to 247 µs median time to the PTY. That transition wrote
+8,408 bytes compared with 7,723 previously. Closing DevTools used
+31,651 bytes instead of 44,677 and took 642 µs compared with 1,016 µs.
+These numbers include the terminal stream. A real display also has
+its own compositor and refresh timing.
+
 ### Scrolling inside one pane
 
 ```sh

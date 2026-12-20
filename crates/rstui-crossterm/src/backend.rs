@@ -282,7 +282,7 @@ impl<W: Write> CrosstermBackend<W> {
         self.frame.clear();
 
         #[cfg(not(windows))]
-        let group = (self.repeat_chars || self.scroll_regions && scroll.is_none())
+        let group = (self.repeat_chars || self.scroll_regions)
             && direct_colors
             && level == ColorLevel::TrueColor;
         #[cfg(windows)]
@@ -403,12 +403,19 @@ impl<W: Write> CrosstermBackend<W> {
         };
         if group {
             #[cfg(not(windows))]
-            match (surface, partial) {
-                (Some((previous, current)), Some(covered)) => {
+            match (surface, partial, scroll) {
+                (Some((previous, current)), _, Some(Motion::Rows(motion))) => {
+                    runs::scan(motion.rows(previous, current), &mut emit)?
+                }
+                (Some((previous, current)), covered, Some(Motion::Pane(motion))) => {
+                    let pinned = covered.unwrap_or(rstui_core::Rect::ZERO);
+                    runs::scan(motion.rows(previous, current, pinned), &mut emit)?
+                }
+                (Some((previous, current)), Some(covered), _) => {
                     runs::partial(previous, current, covered, &mut emit)?
                 }
-                (Some((previous, current)), None) => runs::full(previous, current, &mut emit)?,
-                (None, _) => runs::clustered(cells(), None, &mut emit)?,
+                (Some((previous, current)), None, _) => runs::full(previous, current, &mut emit)?,
+                (None, _, _) => runs::clustered(cells(), None, &mut emit)?,
             }
         } else {
             for (pos, cell) in cells() {
@@ -450,7 +457,7 @@ impl<W: Write> Backend for CrosstermBackend<W> {
             return self.write_frame(
                 || pane.changes(previous, current, rstui_core::Rect::ZERO),
                 Some(Motion::Pane(pane)),
-                None,
+                Some((previous, current)),
                 None,
             );
         }
@@ -459,7 +466,7 @@ impl<W: Write> Backend for CrosstermBackend<W> {
                 return self.write_frame(
                     || scroll.changes(previous, current),
                     Some(Motion::Rows(scroll)),
-                    None,
+                    Some((previous, current)),
                     None,
                 );
             }
@@ -477,8 +484,8 @@ impl<W: Write> Backend for CrosstermBackend<W> {
             return self.write_frame(
                 || pane.changes(diff.previous(), diff.current(), diff.unchanged()),
                 Some(Motion::Pane(pane)),
-                None,
-                None,
+                Some((diff.previous(), diff.current())),
+                Some(diff.unchanged()),
             );
         }
         // The row scanner uses absolute half-open ranges. Respect the
