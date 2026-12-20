@@ -42,6 +42,13 @@ fn canvas_pixels_updates() {
                 ctx.draw(&bottom);
             })
             .render(rect, &mut buf);
+        Canvas::default()
+            .marker(Marker::HalfBlock)
+            .paint(|ctx| {
+                ctx.draw(&top);
+                ctx.draw(&bottom);
+            })
+            .render(rect, &mut buf);
         let cell = buf.get(Position::new(rect.x, rect.y)).unwrap();
         assert_eq!(
             (cell.symbol, cell.fg, cell.bg),
@@ -56,6 +63,6 @@ fn canvas_pixels_updates() {
     }
     check_allocations(
         start,
-        "prepared Canvas pixels and single-ink layers, including the first draw",
+        "prepared, local mixed and single-ink Canvas layers, including the first draw",
     );
 }

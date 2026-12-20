@@ -87,6 +87,27 @@ impl<'a> From<Vec<Span<'a>>> for ListItem<'a> {
     }
 }
 
+#[derive(Debug, Clone)]
+enum Rows<'a> {
+    Styled(Cow<'a, [ListItem<'a>]>),
+    Plain(&'a [&'a str]),
+}
+
+impl Default for Rows<'_> {
+    fn default() -> Self {
+        Self::Plain(&[])
+    }
+}
+
+impl Rows<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Styled(rows) => rows.len(),
+            Self::Plain(rows) => rows.len(),
+        }
+    }
+}
+
 /// A vertical column of selectable rows with an optional framing [`Block`].
 ///
 /// `List` shows the window of items `[offset, offset + height)` — one row per
@@ -128,7 +149,7 @@ impl<'a> From<Vec<Span<'a>>> for ListItem<'a> {
 /// ```
 #[derive(Debug, Default, Clone)]
 pub struct List<'a> {
-    items: Cow<'a, [ListItem<'a>]>,
+    items: Rows<'a>,
     block: Option<Block<'a>>,
     style: Style,
     highlight_style: Style,
@@ -145,7 +166,23 @@ impl<'a> List<'a> {
         T: Into<ListItem<'a>>,
     {
         Self {
-            items: Cow::Owned(items.into_iter().map(Into::into).collect()),
+            items: Rows::Styled(Cow::Owned(items.into_iter().map(Into::into).collect())),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow one plain string per row. Only visible labels need a span,
+    /// and those spans live on the stack during the draw.
+    ///
+    /// ```
+    /// use rstui_widgets::List;
+    /// let rooms = ["# engineering", "# ops"];
+    /// let panel = List::plain(&rooms).selected(Some(1));
+    /// ```
+    #[must_use]
+    pub fn plain(labels: &'a [&'a str]) -> Self {
+        Self {
+            items: Rows::Plain(labels),
             ..Self::default()
         }
     }
@@ -160,7 +197,7 @@ impl<'a> List<'a> {
     #[must_use]
     pub fn from_slice(items: &'a [ListItem<'a>]) -> Self {
         Self {
-            items: Cow::Borrowed(items),
+            items: Rows::Styled(Cow::Borrowed(items)),
             ..Self::default()
         }
     }
@@ -253,7 +290,12 @@ pub(crate) struct ListRow<'a, L = &'a [Span<'a>]> {
 
 impl Widget for List<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        self.render_lines(area, buf, self.items.iter().map(|item| &item.line));
+        match &self.items {
+            Rows::Styled(rows) => self.render_lines(area, buf, rows.iter().map(|item| &item.line)),
+            Rows::Plain(rows) => {
+                self.render_span_rows(area, buf, rows.iter().map(|&label| [Span::raw(label)]))
+            }
+        }
     }
 }
 
@@ -591,6 +633,32 @@ mod tests {
             .selected(Some(0))
             .render(Rect::new(0, 0, 0, 0), &mut buf);
         assert!(buf.cells().iter().all(|c| c.symbol == ' '));
+    }
+
+    #[test]
+    fn plain_rows_match_owned_drawing_and_hit_testing() {
+        let rows = ["zero", "λ", "", "three", "last"];
+        let area = Rect::new(2, 3, 11, 6);
+        for offset in [0, 1, 3, 5, 200] {
+            fn panel(list: List<'_>, offset: usize) -> List<'_> {
+                list.block(Block::bordered())
+                    .highlight_symbol("> ")
+                    .highlight_style(Style::new().bg(Color::Blue))
+                    .selected(Some(1))
+                    .offset(offset)
+            }
+            let owned = panel(List::new(rows), offset);
+            let plain = panel(List::plain(&rows), offset);
+            for y in area.top()..area.bottom() {
+                let p = Position::new(5, y);
+                assert_eq!(owned.row_at(area, p), plain.row_at(area, p));
+            }
+            let mut a = Buffer::empty(area);
+            let mut b = Buffer::empty(area);
+            owned.render(area, &mut a);
+            plain.render(area, &mut b);
+            assert_eq!(a.cells(), b.cells());
+        }
     }
 
     #[test]

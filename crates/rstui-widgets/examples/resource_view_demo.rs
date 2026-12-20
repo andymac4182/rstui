@@ -4,7 +4,7 @@ use rstui_widgets::{Block, List, ResourcePhase, ResourceView};
 
 fn main() {
     let mut terminal = Terminal::new(TestBackend::new(58, 12)).unwrap();
-    let rooms = List::new([
+    let rooms = List::plain(&[
         "# engineering       9 new",
         "# announcements     3 new",
         "# help              1 new",

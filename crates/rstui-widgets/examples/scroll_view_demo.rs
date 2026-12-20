@@ -27,7 +27,7 @@ fn main() {
         .collect::<Vec<_>>()
         .join("\n");
     let mut content = Buffer::empty(Rect::new(0, 0, 60, 40));
-    Paragraph::new(log).render(content.area(), &mut content);
+    Paragraph::plain(&log).render(content.area(), &mut content);
 
     // Caller-owned scroll offset: the reducer would mutate this on ▲▼/wheel.
     let row_offset = 14u16;

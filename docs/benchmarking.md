@@ -33,8 +33,8 @@ because other processes can affect tail latency.
 Run `--check-allocations` for the [widget audit](component-performance.md)
 and [data examples](building-apps.md#verify-the-app). This check enforces
 allocation budgets independently of machine speed. It runs the widgets
-at demo dimensions with and without a shared cache and on a warmed
-400×120 terminal. To run only the large profile use
+at demo dimensions and at 400×120, both with and without the shared
+cache. To run only the large profiles use
 `python3 scripts/components/run.py --full-screen --check`. The full suite
 also checks [37 gallery scenarios](component-performance.md#composed-screens),
 Git review, data-backed navigation, keyed lookups and incremental sorting.
@@ -46,11 +46,15 @@ single release build, run
 python3 scripts/components/run.py --check --check-frames --repeats 500
 ```
 
-This starts four separate processes. The usual three allocation profiles
-use 20 repeats apiece. The final process runs the warmed 400×120 timing
-gate with the requested repeat count (default 100). Its report goes to
-`target/components-400x120-frames.csv` or the path given to `--out`.
-The other CSV files keep their usual names.
+This starts six separate processes. The four allocation profiles
+use 20 repeats apiece. They reject allocations, heap growth and
+deallocations during rendering, including complete terminal draws.
+Two more processes apply the requested timing count (default 100)
+at 400×120, once per cache mode. The detailed reports go to
+`target/components-400x120-frames.csv` and
+`target/components-400x120-cold-frames.csv`. With `--out` or `--summary`,
+the second file adds `-cold` before the extension. Pass `--cold` to
+select only the runs without a shared cache.
 
 ### Full screen on macOS
 

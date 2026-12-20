@@ -21,7 +21,7 @@ ALLOCATION_REPEATS = 20
 FIELDS = ["fixture", "crate", "component", "samples", "allocations", "max_calls",
           "allocated_bytes", "total_ns", "min_ns", "own_allocations", "own_bytes",
           "max_ns", "over_1ms", "samples_400x120", "total_ns_400x120",
-          "p99_ns_400x120", "max_ns_400x120", "over_1ms_400x120"]
+          "p99_ns_400x120", "max_ns_400x120", "over_1ms_400x120", "deallocations"]
 
 
 def prepare(source, folder, repeats):
@@ -117,7 +117,7 @@ static ALLOCATOR: CountingAllocator = CountingAllocator::system();
 fn main() {
     rstui_core::probe::COUNTERS.set(|| {
         let a = snapshot();
-        (a.total_allocs, a.total_bytes)
+        (a.total_allocs, a.total_bytes, a.total_deallocs)
     }).unwrap();
     let wide = std::env::args().any(|arg| arg == "--full-screen");
     rstui_core::probe::FULL_SCREEN.store(wide, std::sync::atomic::Ordering::Relaxed);
@@ -234,14 +234,14 @@ fn main() {
     return names
 
 
-def check_budgets(path, cold):
-    """Require an exact component inventory and zero warm allocations."""
+def check_budgets(path):
+    """Require the same exact inventory and zero heap calls in either cache mode."""
     budgets = {}
-    with (HERE / ("cold-budgets.csv" if cold else "budgets.csv")).open() as f:
+    with (HERE / "budgets.csv").open() as f:
         for row in csv.DictReader(f):
             item = row["crate"], row["component"]
             calls = int(row["max_calls"])
-            if item in budgets or calls < 0 or (not cold and calls != 0):
+            if item in budgets or calls != 0:
                 sys.exit(f"Duplicate or invalid allocation budget for {item}: {calls}")
             budgets[item] = calls
     failures = []
@@ -250,16 +250,14 @@ def check_budgets(path, cold):
         for row in csv.DictReader(f):
             item = row["crate"], row["component"]
             seen.add(item)
-            allowed = budgets.get(item, -1)
             peak = int(row["max_calls"])
             total = int(row["allocations"])
             count = int(row["samples"])
             size = int(row["allocated_bytes"])
-            if (count < 1 or peak > allowed or total > allowed * count
-                    or (allowed == 0 and size)):
+            frees = int(row["deallocations"])
+            if item not in budgets or count < 1 or peak or total or size or frees:
                 failures.append(f"{row['fixture']} / {item}: {peak} peak calls, "
-                                f"{total} calls and {size} bytes across {count} samples, "
-                                f"budget {allowed} calls/draw")
+                                f"{total} calls, {size} bytes and {frees} frees across {count} samples")
     for missing in sorted(budgets.keys() - seen):
         failures.append(f"Missing component {missing}")
     if failures:
@@ -309,7 +307,7 @@ def write_summary(source, output):
         writer.writerow(["crate", "component", "fixtures", "samples_400x120",
                          "max_calls", "allocated_bytes", "slowest_mean_us",
                          "min_calls_per_second", "mean_fixture", "highest_p99_us", "p99_fixture",
-                         "over_1ms_400x120", "max_us", "max_fixture"])
+                         "over_1ms_400x120", "max_us", "max_fixture", "deallocations"])
         for (crate, component), rows in sorted(groups.items()):
             def mean(row):
                 return int(row["total_ns_400x120"]) / int(row["samples_400x120"])
@@ -325,18 +323,51 @@ def write_summary(source, output):
                              f"{mean(slow) / 1000:.3f}", per_second, slow["fixture"],
                              f"{int(tail['p99_ns_400x120']) / 1000:.3f}", tail["fixture"],
                              sum(int(r["over_1ms_400x120"]) for r in rows),
-                             f"{int(peak['max_ns_400x120']) / 1000:.3f}", peak["fixture"]])
+                             f"{int(peak['max_ns_400x120']) / 1000:.3f}", peak["fixture"],
+                             sum(int(r["deallocations"]) for r in rows)])
     print(f"Full-screen component summary in {output}")
 
 
 def profile_order(*, cold=False, wide=False, check=False, timed=False):
     """Return (no shared cache, full size, enforce timing) per process."""
-    sizes = [(False, False, False), (True, False, False), (False, True, False)]
+    if not check or (cold and not timed):
+        return [(cold, wide or timed, timed)]
+    modes = (True,) if cold else (False, True)
+    sizes = (True,) if wide else (False, True)
+    runs = [(mode, size, False) for size in sizes for mode in modes]
     if timed:
-        return (sizes if check else []) + [(False, True, True)]
-    if check and not cold and not wide:
-        return sizes
-    return [(cold, wide, False)]
+        runs.extend((mode, True, True) for mode in modes)
+    return runs
+
+
+def result_path(path, companion):
+    """Keep the original path for single-mode requests and the warm pass."""
+    if path is None or not companion:
+        return path
+    return path.with_name(f"{path.stem}-cold{path.suffix}")
+
+
+def result_paths(args, cold):
+    """Plan all CSV names before building so no pass overwrites another."""
+    combined = args.check and args.check_frames
+    profiles = profile_order(cold=cold, wide=args.full_screen, check=args.check,
+                             timed=args.check_frames)
+    outputs = set()
+    for position, (uncached, wide, timed) in enumerate(profiles):
+        suffix = ("-400x120" if wide else "") + ("-cold" if uncached else "")
+        if combined and timed:
+            suffix += "-frames"
+        companion = uncached and not cold
+        use_out = timed if combined else wide == args.full_screen or not position
+        path = (result_path(args.out, companion) if args.out and use_out
+                else TARGET / f"components{suffix}.csv")
+        summary = result_path(args.summary, companion) if timed else None
+        for dest in (path, summary):
+            if dest is not None:
+                if dest.resolve() in outputs:
+                    sys.exit(f"Use separate paths for --summary, --out and other profiles: {dest}")
+                outputs.add(dest.resolve())
+        yield uncached, wide, timed, path, summary
 
 
 def main():
@@ -348,12 +379,11 @@ def main():
     parser.add_argument("--check-frames", action="store_true",
                         help="require zero allocations, mean <1 ms and p99 ≤1 ms on 400x120")
     parser.add_argument("--check", action="store_true",
-                        help="check allocation budgets, also run all three allocation "
-                             "profiles when paired with --check-frames")
-    parser.add_argument("--cold", action="store_true", help="run without the shared RenderCache")
+                        help="check zero allocations and frees in both cache modes unless --cold")
+    parser.add_argument("--cold", action="store_true", help="only run without the shared RenderCache")
     parser.add_argument("--full-screen", action="store_true",
                         help="use a 400x120 test terminal and check actual surface coverage")
-    parser.add_argument("--out", type=Path, help="CSV path (default target/components[-cold].csv)")
+    parser.add_argument("--out", type=Path, help="CSV path. Combined checks give uncached results a -cold suffix")
     parser.add_argument("--summary", type=Path,
                         help="write one row per component after a passing --check-frames run")
     args = parser.parse_args()
@@ -363,12 +393,13 @@ def main():
     cached = (args.source / "crates/rstui-widgets/src/render_cache.rs").exists()
     if args.repeats is None:
         args.repeats = 100 if args.check_frames else ALLOCATION_REPEATS
-    if args.check_frames and (args.repeats < 100 or args.cold or not cached):
-        parser.error("--check-frames requires a warmed cache and at least 100 repeats")
+    if args.check_frames and args.repeats < 100:
+        parser.error("--check-frames requires at least 100 repeats")
     if args.repeats < 1:
         parser.error("--repeats must be positive")
     if not 1 <= args.rounds <= args.repeats or (args.rounds != 1 and not args.check_frames):
         parser.error("--rounds needs --check-frames and a value from 1 to --repeats")
+    profiles = list(result_paths(args, args.cold or not cached))
     target = TARGET / "components"
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as tmp:
@@ -378,14 +409,11 @@ def main():
         subprocess.run(["cargo", "build", "--release", "--offline", "-p", "rstui-kitchen-sink",
                         "--example", "component_probe"], cwd=tmp, env=env, check=True)
         binary = target / "build" / "release" / "examples" / "component_probe"
-        cold = args.cold or not cached
-        # A combined check uses the same release executable for all four
+        # A combined check uses the same release executable for all
         # passes. Run the timing gate last so earlier profiles also report
         # allocation results on a busy host. Each pass gets a fresh process.
-        profiles = profile_order(cold=cold, wide=args.full_screen, check=args.check,
-                                 timed=args.check_frames)
-        reference = None
-        for position, (uncached, wide, timed) in enumerate(profiles):
+        references = {}
+        for uncached, wide, timed, path, summary in profiles:
             flags = ["--cold"] if uncached else []
             if timed:
                 flags.append(f"--rounds={args.rounds}")
@@ -400,20 +428,15 @@ def main():
             if run.returncode:
                 print(run.stderr[-1800:], file=sys.stderr)
                 run.check_returncode()
-            suffix = ("-400x120" if wide else "") + ("-cold" if uncached else "")
-            if combined and timed:
-                suffix += "-frames"
-            use_out = timed if combined else position == 0
-            path = args.out if args.out and use_out else TARGET / f"components{suffix}.csv"
             counts = save_samples(run.stderr, names, path, args.check or timed, uncached, wide)
             if combined and wide and not timed:
-                reference = counts
+                references[uncached] = counts
             if timed:
                 if combined:
-                    check_repeats(reference, counts, args.repeats)
+                    check_repeats(references.get(uncached), counts, args.repeats)
                 check_frame_times(path)
-                if args.summary:
-                    write_summary(path, args.summary)
+                if summary:
+                    write_summary(path, summary)
     print("Verified cached diagram replay and Markdown / Diff / Conversation scrolling")
 
 
@@ -454,7 +477,7 @@ def save_samples(result, names, path, check, cold, wide):
             print("Missing on full screen", sorted(set(names) - full))
             sys.exit(1)
     if check:
-        check_budgets(path, cold)
+        check_budgets(path)
     return counts
 
 

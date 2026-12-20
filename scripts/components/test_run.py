@@ -13,11 +13,31 @@ import run
 
 class ProfileTests(unittest.TestCase):
     def test_combined_check_adds_a_separate_timing_pass(self):
-        sizes = [(False, False, False), (True, False, False), (False, True, False)]
+        sizes = [(c, w, False) for w in [False, True] for c in [False, True]]
         timing = [(False, True, True)]
         self.assertEqual(run.profile_order(check=True), sizes)
         self.assertEqual(run.profile_order(timed=True), timing)
-        self.assertEqual(run.profile_order(check=True, timed=True), sizes + timing)
+        self.assertEqual(run.profile_order(check=True, timed=True),
+                         sizes + timing + [(True, True, True)])
+        self.assertEqual(run.profile_order(cold=True, timed=True), [(True, True, True)])
+        self.assertEqual(run.profile_order(cold=True, timed=True, check=True),
+                         [(True, False, False), (True, True, False), (True, True, True)])
+        self.assertEqual(run.profile_order(wide=True, check=True),
+                         [(False, True, False), (True, True, False)])
+
+    def test_uncached_output_preserves_path_for_single_profile(self):
+        path = Path("fixture.report.csv")
+        self.assertEqual(run.result_path(path, False), path)
+        self.assertEqual(run.result_path(path, True), Path("fixture.report-cold.csv"))
+        self.assertIsNone(run.result_path(None, True))
+
+    def test_csv_names_cannot_collide_with_companion_outputs(self):
+        for out, summary in [("a.csv", "a.csv"), ("a.csv", "a-cold.csv"),
+                             ("a-cold.csv", "a.csv"), (str(run.TARGET / "components.csv"), "a.csv")]:
+            flags = ["run.py", "--check", "--check-frames", "--out", out, "--summary", summary]
+            with self.subTest(out=out, summary=summary), patch("sys.argv", flags):
+                with self.assertRaisesRegex(SystemExit, "Use separate paths"):
+                    run.main()
 
     def test_timed_pass_cannot_skip_or_repeat_work(self):
         key = ("scroll", "widgets", "Card")
@@ -39,7 +59,7 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("--summary requires", err.getvalue())
 
     def test_one_size_and_uncached_sources_remain_independent(self):
-        for cold, wide in [(True, False), (True, True), (False, True)]:
+        for cold, wide in [(True, False), (True, True)]:
             self.assertEqual(run.profile_order(cold=cold, wide=wide, check=True),
                              [(cold, wide, False)])
         self.assertEqual(run.profile_order(),
@@ -67,29 +87,24 @@ class AllocationTests(unittest.TestCase):
         self.budget = root / "budgets.csv"
         self.budget.write_text(self.header + "widgets,Card,0\n")
 
-    def check(self, cold=False, **values):
+    def check(self, **values):
         defaults = dict(fixture="scroll", crate="widgets", component="Card",
-                        samples=20, allocations=0, max_calls=0, allocated_bytes=0)
+                        samples=20, allocations=0, max_calls=0, allocated_bytes=0, deallocations=0)
         with self.path.open("w", newline="") as stream:
             writer = csv.DictWriter(stream, run.FIELDS)
             writer.writeheader()
             writer.writerow({**defaults, **values})
         with redirect_stdout(StringIO()):
-            run.check_budgets(self.path, cold)
+            run.check_budgets(self.path)
 
     def test_require_all_zero_even_if_one_counter_is_zero(self):
         self.check()
-        for counter in ("max_calls", "allocated_bytes", "allocations"):
+        for counter in ("max_calls", "allocated_bytes", "allocations", "deallocations"):
             with self.subTest(counter=counter), self.assertRaisesRegex(SystemExit, "scroll"):
                 self.check(**{counter: 1})
 
-    def test_cold_allowances_never_apply_to_warm_renders(self):
-        cold = self.header + "widgets,Card,2\n"
-        (run.HERE / "cold-budgets.csv").write_text(cold)
-        self.check(cold=True, allocations=40, max_calls=2, allocated_bytes=200)
-        with self.assertRaisesRegex(SystemExit, "scroll"):
-            self.check(cold=True, allocations=3, max_calls=3)
-        self.budget.write_text(cold)
+    def test_no_nonzero_allowances_in_any_profile(self):
+        self.budget.write_text(self.header + "widgets,Card,2\n")
         with self.assertRaisesRegex(SystemExit, "invalid allocation budget"):
             self.check()
 
@@ -153,7 +168,7 @@ class TimingTests(unittest.TestCase):
                         ("tail", 200, 70_000_000, 900_000),
                         ("narrow", 0, 0, 0)]:
                     writer.writerow(dict(fixture=fixture, crate="widgets", component="Card",
-                                         max_calls=0, allocated_bytes=0, samples_400x120=n,
+                                         max_calls=0, allocated_bytes=0, deallocations=0, samples_400x120=n,
                                          total_ns_400x120=total, p99_ns_400x120=tail,
                                          max_ns_400x120=2_000_000 if n == 100 else tail,
                                          over_1ms_400x120=int(n == 100)))

@@ -80,6 +80,10 @@ impl RenderCache {
         draw()
     }
 
+    pub(crate) fn active() -> bool {
+        ACTIVE.with_borrow(Option::is_some)
+    }
+
     pub(crate) fn resource<T: Default + 'static>() -> Option<Rc<T>> {
         // A Default implementation may itself compose widgets. Never run it
         // with an outstanding borrow of the thread's active cache.

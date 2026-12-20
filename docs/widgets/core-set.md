@@ -88,10 +88,15 @@ A vertical scrollable single-select column with a highlight bar/gutter. The
 List::new(items: impl IntoIterator)
 List::default().render_span_rows(area, buf, labels) // iterator of span arrays
 List::from_slice(&items)             // borrow prepared ListItem rows
+List::plain(&labels)                 // borrow a slice of &str
 .highlight_symbol(impl Into<Cow<str>>) .highlight_style(Style)
 .selected(Option<usize>) .offset(usize)
 .row_at(area: Rect, pos: Position) -> Option<usize>  // click/drag hit seam (border+offset aware)
 ```
+
+Use `List::plain` for single-line labels. Rendering borrows visible labels
+and lets the caller reuse the slice. Selection, scrolling and pointer
+positions use the same row indices as `List::from_slice`.
 
 **Demo:** `cargo run -p rstui-widgets --example list_demo`
 

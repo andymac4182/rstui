@@ -50,9 +50,16 @@ restores individual shape colors.
 For mixed colors, reserve storage once with
 `CanvasPixels::with_capacity(400 * 120)` for a 400×120 screen. Pass
 `.pixels(&mut pixels)` on each draw. Larger visible areas may grow the
-vectors. This controls pixel storage only. Without this option,
-`Canvas` uses inline storage for small plots and the active
-[RenderCache](../component-performance.md) for larger plots.
+vectors. This controls pixel storage only.
+
+Without explicit pixel storage, mixed colors use inline storage for
+up to 1,024 cells and the active [RenderCache](../component-performance.md)
+above that. Without either cache, the renderer can hold 48,000 mixed
+cells on the stack. The largest tier reserves 384,000 bytes for colors
+and 12,000 bytes for coverage. Prefer `.pixels(&mut pixels)` on threads
+with small stacks. Larger surfaces or a large canvas inside another
+uncached canvas callback can allocate. Single-ink plots need only the
+coverage mask.
 
 A custom `Shape` can send entire rows with `Painter::paint_row`. The
 coordinates count pixels from the top left of the plot. At half-block

@@ -47,6 +47,42 @@ impl CanvasPixels {
         }
     }
 
+    // Half-block layers store one pair of colors per visible cell and
+    // one coverage pair per 64 cells. Keep the large arrays out of the
+    // stack frame of the painter and of callers using prepared storage.
+    #[inline(never)]
+    pub(super) fn local<const CELLS: usize, const WORDS: usize>(
+        words: usize,
+        count: usize,
+        render: impl FnOnce(&mut [[u64; 2]], &mut [[Color; 2]]),
+    ) {
+        let mut bits = [[0; 2]; WORDS];
+        let mut colors = [[Color::Reset; 2]; CELLS];
+        render(&mut bits[..words], &mut colors[..count]);
+    }
+
+    pub(super) fn uncached(
+        words: usize,
+        count: usize,
+        render: impl FnOnce(&mut [[u64; 2]], &mut [[Color; 2]]),
+    ) {
+        // The painter is an arbitrary callback. Do not stack several full
+        // screens if it renders more canvases. Nothing is retained here.
+        thread_local! {
+            static LARGE: std::cell::RefCell<()> = const { std::cell::RefCell::new(()) };
+        }
+        LARGE.with(|flag| {
+            let Ok(_guard) = flag.try_borrow_mut() else {
+                return Self::default().draw(words, count, render);
+            };
+            match count {
+                ..=4096 => Self::local::<4096, 64>(words, count, render),
+                4097..=16_384 => Self::local::<16_384, 256>(words, count, render),
+                _ => Self::local::<48_000, 750>(words, count, render),
+            }
+        });
+    }
+
     pub(super) fn draw(
         &mut self,
         words: usize,
@@ -215,6 +251,55 @@ pub(super) fn resolve(
 mod tests {
     use crate::canvas::{Canvas, CanvasLine, CanvasPixels, Marker, Points};
     use rstui_core::{Buffer, Color, Modifier, Position, Rect, Style, Widget};
+
+    #[test]
+    fn inline_and_prepared_layers_agree_on_both_sides_of_every_tier() {
+        for (w, h) in [
+            (32, 32),
+            (41, 25),
+            (64, 64),
+            (241, 17),
+            (128, 128),
+            (113, 145),
+            (400, 120),
+            (401, 120),
+        ] {
+            let rect = Rect::new(5, 2, w, h);
+            let mut a = Buffer::empty(rect);
+            let mut b = Buffer::empty(rect);
+            let row = vec![Color::Green; usize::from(w)];
+            let mut pixels = CanvasPixels::with_capacity(usize::from(w) * usize::from(h));
+            for (buf, reuse) in [(&mut a, false), (&mut b, true)] {
+                let canvas = Canvas::default().marker(Marker::HalfBlock);
+                let canvas = if reuse {
+                    canvas.pixels(&mut pixels)
+                } else {
+                    canvas
+                };
+                canvas
+                    .paint(|ctx| {
+                        for y in 0..usize::from(h) * 2 {
+                            ctx.painter.paint_row(0, y, &row);
+                        }
+                        ctx.layer();
+                        ctx.painter.paint_pixel(0, 0, Color::Yellow);
+                        ctx.painter.paint_pixel(
+                            usize::from(w) - 1,
+                            usize::from(h) * 2 - 1,
+                            Color::Blue,
+                        );
+                    })
+                    .render(rect, buf);
+            }
+            assert_eq!(a, b);
+            assert_eq!(
+                a.get(Position::new(rect.right() - 1, rect.bottom() - 1))
+                    .unwrap()
+                    .fg,
+                Color::Blue
+            );
+        }
+    }
 
     #[test]
     fn fully_covered_layers_match_partial_composition_at_word_edges() {

@@ -1,8 +1,8 @@
 # Widget allocation audit
 
-**All 171 widgets used zero Rust allocations and zero growth bytes after
-warmup, at both the demo sizes and 400×120.** This includes 8,520 complete
-terminal draws across the two warmed profiles. The previous
+**All 171 widgets recorded zero allocations, growth bytes and frees
+during rendering.** This includes 17,040 complete terminal draws at
+demo sizes and at 400×120, with and without the shared render cache. The previous
 pass at `522a628` reached 118 of 132 widgets. The current pass covers those
 132 and 39 additions. These are fixed-fixture results on an Apple M1 Pro.
 See [full-screen measurements](benchmarking.md#full-screen-on-macos) for
@@ -12,6 +12,7 @@ throughput, output volume and instructions per frame.
 |---|---:|---:|---:|---:|---:|
 | Previous profile at `522a628` | 118 / 132 | 18,140 | 3,260 | 37.12 | 11,750 |
 | Current without a shared render cache | 171 / 171 | 27,520 | 4,260 | 0.00 | 0 |
+| Without a shared render cache, 400×120 | 171 / 171 | 65,620 | 4,260 | 0 | 0 |
 | Warmed render cache, demo sizes | 171 / 171 | 27,520 | 4,260 | 0 | 0 |
 | Warmed render cache, 400×120 | 171 / 171 | 65,620 | 4,260 | 0 | 0 |
 
@@ -112,7 +113,8 @@ draw after preparation, including panning, link reveal and pointer tests.
 
 The [pixel test](../scripts/components/canvas_pixels.rs) checks a
 preallocated `CanvasPixels` at 400×120 and 335×103, including the first
-draw without a shared cache. The [dense canvas](../scripts/components/canvas_states.rs)
+draw without a shared cache. The test also checks mixed colors on the
+[inline path](widgets/charts.md#canvas). The [dense canvas](../scripts/components/canvas_states.rs)
 uses two scalar pixel calls per cell in each of two modes. It draws
 96,000 pixels per 400×120 sample with independent colors or a single
 ink. See [layer and row measurements](benchmarking.md#canvas-layers-and-pixel-rows).
@@ -224,25 +226,25 @@ and [additional states](../scripts/components/extra.rs). A missing
 implementation, missing budget or regression fails the command.
 
 Use `python3 scripts/components/run.py --full-screen --check` for just
-the large profile. It gives every test terminal a 400×120 surface and
+both full-screen profiles. It gives every test terminal a 400×120 surface and
 checks the actual buffer seen by every component. Widgets keep their
-own layout within the terminal. Of 65,620 measured renders, 64,460 ran
+own layout within the terminal. Of 65,620 warmed renders, 64,460 ran
 on the large surface. The other 1,160 used separate, smaller buffers.
-All 4,260 draws used the large terminal.
+All 4,260 draws in each full-screen profile used the large terminal.
 
 [CI](../.github/workflows/ci.yml) runs the full-screen allocation check
 on pushes to main and pull requests. A widget must appear in the budget
-file exactly once and have actual full-screen samples. Warm budgets must
-be zero, including complete terminal draws. An allocation or growth in
-any individual fixture fails the check. Run the strict timing checks on
+file exactly once and have actual full-screen samples. The budget is zero
+for every widget and for terminal draws in both cache modes. Any allocation,
+growth or free in an individual fixture fails the check. Run the strict timing checks on
 a quiet machine to include the CPU cost without shared-runner noise.
 The combined `--check --check-frames` command compares the number
-of samples for each fixture and widget in both 400×120 passes, scaled
-to the requested repetitions. It checks nested calls and full draws.
+of samples for each fixture and widget in the 400×120 allocation and
+timing passes for each cache mode, scaled to the requested repetitions. It checks nested calls and full draws.
 Losing or double counting samples across rounds fails the run.
 
-The driver writes `components.csv`, `components-cold.csv` and
-`components-400x120.csv` under `target` or `CARGO_TARGET_DIR`. These
+The driver writes `components.csv`, `components-cold.csv`,
+`components-400x120.csv` and `components-400x120-cold.csv` under `target` or `CARGO_TARGET_DIR`. These
 include timings, calls and bytes by fixture, counts with child widget
 work subtracted and the observed `samples_400x120` count.
 A parent includes child calls, so adding widget totals double counts work.
@@ -307,7 +309,7 @@ For longer runs, add `--repeats 1000 --rounds 10`. This runs every
 fixture in ten batches of 100 measured repetitions each, reversing
 the order between passes. Each batch has one warmup. The probe pools
 every raw sample for the same fixture and component before selecting
-the percentile. Short system load spikes still count. The three
+the percentile. Short system load spikes still count. The four
 allocation profiles in a combined run remain separate. The default
 is a single batch.
 
@@ -319,7 +321,9 @@ python3 scripts/components/run.py --check --check-frames --repeats 2000 --rounds
     --summary target/component-frames.csv
 ```
 
-The summary has a row for each widget and one for `Terminal::draw`. It
+This produces `component-frames.csv` with the shared cache and
+`component-frames-cold.csv` without it. Each summary has a row for
+each widget and one for `Terminal::draw`. It
 picks the slowest mean, highest p99 and longest single call independently,
 naming the fixture for each. The rate is the reciprocal of the slowest
 mean. The sample count and number over 1 ms include all 400×120 samples
@@ -408,7 +412,7 @@ checks that the app leaves the alternate screen.
 | `Conversation`, `Message`, `Tool` | Borrow message content and reuse prepared Markdown and structured text. Keep completed messages stable. |
 
 All 171 widgets and the terminal draw recorded zero allocations at the
-demo sizes, including the `--cold` profile. That flag disables the shared
+demo sizes and at 400×120, including the `--cold` profiles. That flag disables the shared
 render cache. Some examples supply prepared state, so this check excludes
 constructing data and allocating the terminal itself.
 

@@ -869,13 +869,18 @@ where
             ctx.painter.commit();
             ctx.labels.paint(ctx.painter.buf);
         };
-        const LOCAL: usize = 1024;
-        if words <= LOCAL && halves_len <= LOCAL {
-            let mut bits = [[0u64; 2]; LOCAL];
-            let mut colors = [[Color::Reset; 2]; LOCAL];
-            render(&mut bits[..words], &mut colors[..halves_len]);
+        if words == 0 {
+            render(&mut [], &mut []);
+        } else if words <= 1024 && halves_len == 0 {
+            // Braille and single-ink plots need only the coverage mask.
+            let mut bits = [[0u64; 2]; 1024];
+            render(&mut bits[..words], &mut []);
+        } else if halves_len > 0 && halves_len <= 1024 {
+            CanvasPixels::local::<1024, 16>(words, halves_len, render);
         } else if let Some(pixels) = pixels {
             pixels.draw(words, halves_len, render);
+        } else if halves_len > 0 && halves_len <= 48_000 && !crate::RenderCache::active() {
+            CanvasPixels::uncached(words, halves_len, render);
         } else {
             crate::RenderCache::with_scratch(|scratch: &mut CanvasPixels| {
                 scratch.draw(words, halves_len, render);
