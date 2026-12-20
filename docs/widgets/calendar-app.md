@@ -185,6 +185,31 @@ DayView::new(day: i64)
 .event_at(area: Rect, pos: Position) -> Option<u64>
 ```
 
+#### Moving an appointment in a cached day
+
+For a drag over a retained panel, draw the preview on top. At release,
+save the old slot before rescheduling the appointment. In the next
+`WidgetCache::render_incremental` call, use the saved slot if the old
+panel is exactly the preceding revision and the same day and layout
+are still visible. Otherwise clear the layer and draw a fresh view.
+
+```rust
+let old = before.slot_rect(area, start, end);
+// Construct 'after' over the updated event slice.
+after.repaint_timed(area, layer.buffer_mut(), &[old], Cell::EMPTY);
+```
+
+Pass the same area used by the full render and the blank cell under
+the grid, including any block style. The day view restores the old
+rows and repaints all current timed appointments. This lets their
+overlap columns expand or contract. For several removed or moved
+events, include each old slot. Use an empty slice to add appointments
+or change the selection. Changes to the date, time window, layout,
+all-day band, current-time marker or theme require a full draw.
+
+[Calendar example](../kitchen-sink.md#the-calendar-experience) ·
+[Drop measurements](../benchmarking.md#refreshing-timed-appointments)
+
 **Demo:** `cargo run -p rstui-widgets --example day_view_demo`
 
 ---

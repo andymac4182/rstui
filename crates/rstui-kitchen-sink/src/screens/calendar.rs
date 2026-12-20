@@ -855,6 +855,49 @@ impl State {
         ScreenOutcome::ignored()
     }
 
+    // Only a timed drop within the same day can keep the hour grid.
+    // The previous slot must be captured before rescheduling the event.
+    pub(crate) fn previous_slot(&self, at: Position, content: Rect) -> Option<Rect> {
+        let drag = self.drag?;
+        if self.view_mode != DAY || self.modal != Modal::None || at == drag.origin {
+            return None;
+        }
+        let event = &self.events[self.index_of(drag.id)?];
+        if event.all_day() || event.multi_day() || event.day() != i64::from(self.selected_day) {
+            return None;
+        }
+        let widget = self.day_widget(&self.events);
+        let body = Self::body_area(content);
+        widget.minute_at(body, at)?;
+        Some(widget.slot_rect(body, event.start_min(), event.end_min()))
+    }
+
+    fn themed_day<'a>(&self, theme: &Theme, evs: &'a [CalendarEvent<'a>]) -> DayView<'a> {
+        self.day_widget(evs)
+            .style(theme.body())
+            .ruler_style(theme.caption())
+            .header_style(theme.accent_text())
+            .all_day_style(Style::new().fg(theme.warn).bg(theme.surface))
+            .now_style(Style::new().fg(theme.err))
+            .grid_style(theme.border())
+            .selected_style(theme.selection())
+    }
+
+    pub(crate) fn repaint_day(
+        &self,
+        theme: &Theme,
+        layer: &mut Frame<'_>,
+        content: Rect,
+        old: Rect,
+    ) {
+        self.themed_day(theme, &self.events).repaint_timed(
+            Self::body_area(content),
+            layer.buffer_mut(),
+            &[old],
+            rstui_core::Cell::EMPTY,
+        );
+    }
+
     /// Pointer released: drop the carried event onto the day/slot under it,
     /// preserving its duration.
     pub(crate) fn on_release(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
@@ -1314,16 +1357,9 @@ impl State {
 
         match self.view_mode {
             DAY => frame.render_widget(
-                self.day_widget(evs)
+                self.themed_day(theme, evs)
                     .day_label(period.as_str())
-                    .block(block)
-                    .style(theme.body())
-                    .ruler_style(theme.caption())
-                    .header_style(theme.accent_text())
-                    .all_day_style(Style::new().fg(theme.warn).bg(theme.surface))
-                    .now_style(Style::new().fg(theme.err))
-                    .grid_style(theme.border())
-                    .selected_style(theme.selection()),
+                    .block(block),
                 body,
             ),
             WEEK => frame.render_widget(

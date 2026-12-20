@@ -182,6 +182,9 @@ pub struct KitchenSink {
     // Keep one opaque layer for the active panel and navigation rail.
     // The clock, selections and floating overlays live outside it.
     content_revision: u64,
+    // The slot cleared by the last state change. Only reusable on top
+    // of the immediately preceding revision of the same calendar panel.
+    day_repair: Option<Rect>,
     content_cache: rstui_core::WidgetCache<BodyKey>,
     /// The sidebar cursor (may differ from [`screen`](Self::screen) until
     /// `Enter`).
@@ -299,6 +302,7 @@ impl KitchenSink {
             header_text: RefCell::new(String::with_capacity(64)),
             footer: RefCell::new(None),
             content_revision: 0,
+            day_repair: None,
             content_cache: rstui_core::WidgetCache::new(),
             nav: 0,
             pane: Pane::Sidebar,
@@ -893,6 +897,13 @@ impl App for KitchenSink {
         let drawer_release = self.drawer_drag.is_some() && matches!(message, Msg::MouseUp(_));
         if !overlay_drag && !palette_edit && !drawer_release && !matches!(message, Msg::Tick) {
             self.content_revision = self.content_revision.wrapping_add(1);
+            self.day_repair = match message {
+                Msg::MouseUp(pos) if self.screen == Screen::Calendar && self.screen_drag => self
+                    .screens
+                    .calendar
+                    .previous_slot(pos, self.content_rect()),
+                _ => None,
+            };
             self.overlay_labels = chrome::OverlayLabels::default();
         }
         // The drawer consumes its own pointer stream ahead of the page.
@@ -1281,6 +1292,27 @@ impl App for KitchenSink {
                         fill,
                         draw,
                     );
+                } else if let Some(slot) =
+                    self.day_repair.filter(|_| self.screen == Screen::Calendar)
+                {
+                    let mut previous = panel;
+                    previous.0 = previous.0.wrapping_sub(1);
+                    self.content_cache
+                        .render_incremental(key, body, frame, |old, layer| {
+                            if let Some(old) = old {
+                                if old.panel == previous {
+                                    self.screens.calendar.repaint_day(
+                                        &self.theme,
+                                        layer,
+                                        screens::block_inner(content),
+                                        slot,
+                                    );
+                                    return;
+                                }
+                                layer.buffer_mut().reset();
+                            }
+                            draw(layer);
+                        });
                 } else {
                     self.content_cache.render_frame(key, body, frame, draw);
                 }
@@ -1430,6 +1462,69 @@ impl KitchenSink {
 mod panel_tests {
     use super::*;
     use rstui_core::{Backend, Terminal, TestBackend};
+
+    #[test]
+    fn day_drop_uses_the_previous_grid_only_for_one_revision() {
+        let (width, height) = (400, 120);
+        let mut app = KitchenSink::new(Size::new(width, height));
+        app.nav = Screen::Calendar.index();
+        app.open_selected();
+        let _ = app.screens.calendar.on_key(KeyCode::Char('d'));
+        let mut actual = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut reference = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let compare = |app: &mut KitchenSink,
+                       actual: &mut Terminal<TestBackend>,
+                       reference: &mut Terminal<TestBackend>| {
+            actual.draw(|f| app.view(f)).unwrap();
+            let cache = std::mem::take(&mut app.content_cache);
+            reference.draw(|f| app.view(f)).unwrap();
+            app.content_cache = cache;
+            let body = KitchenSink::shell_rows(Rect::new(0, 0, width, height))[1];
+            for y in body.y..body.bottom() {
+                assert_eq!(
+                    actual.backend().buffer().row_slice(y, 0..width),
+                    reference.backend().buffer().row_slice(y, 0..width),
+                    "row {y}"
+                );
+            }
+        };
+        compare(&mut app, &mut actual, &mut reference);
+        let mut start = Position::new(30, 26);
+        for (i, at) in [
+            Position::new(86, 19),
+            Position::new(243, 91),
+            Position::new(86, 19),
+            Position::new(243, 91),
+            Position::new(86, 19),
+            Position::new(243, 91),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _ = app.update(Msg::MouseDown(start));
+            assert!(app.screen_drag, "start {i}");
+            let _ = app.update(Msg::MouseDrag(at));
+            if i < 3 {
+                compare(&mut app, &mut actual, &mut reference);
+            }
+            let _ = app.update(Msg::MouseUp(at));
+            assert!(app.day_repair.is_some());
+            // Two committed moves sharing one draw must not leave either
+            // the first or the intermediate appointment on the screen.
+            if i != 3 {
+                compare(&mut app, &mut actual, &mut reference);
+            }
+            start = if i % 2 == 0 {
+                Position::new(30, 19)
+            } else {
+                Position::new(214, 90)
+            };
+        }
+        let _ = app.update(Msg::MouseDown(start));
+        let _ = app.update(Msg::MouseUp(start));
+        assert!(app.day_repair.is_none());
+        compare(&mut app, &mut actual, &mut reference);
+    }
 
     #[test]
     fn moving_cards_in_batches_matches_a_fresh_board() {

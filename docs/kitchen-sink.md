@@ -199,7 +199,11 @@ deterministic — ~12 May-2026 events, a fixed "now" 11:30 and "today" the
 14th, no wall clock and no RNG — and the widgets do **no date math** (the
 screen does only static-table day-of-month arithmetic).
 
-Its keys:
+In Day view, drag **Team standup** out of its overlap with **Design
+review**. The other appointment now fills the column. On a single drop
+the [day grid](widgets/calendar-app.md#moving-an-appointment-in-a-cached-day)
+updates the occupied rows and the vacated slot. When more than one drop
+shares a frame, the gallery redraws the panel.
 
 | Key(s) | Action |
 |--------|--------|

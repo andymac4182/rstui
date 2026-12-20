@@ -45,7 +45,7 @@
 
 use std::borrow::Cow;
 
-use rstui_core::{Buffer, Color, Position, Rect, Style, Widget};
+use rstui_core::{Buffer, Cell, Color, Position, Rect, Style, Widget};
 
 use crate::block::Block;
 use crate::event::{CalendarEvent, clock, readable_fg};
@@ -411,6 +411,188 @@ impl<'a> DayView<'a> {
         }
         None
     }
+
+    /// Refresh timed appointments on a previously rendered, opaque day grid.
+    ///
+    /// Pass the original [`slot_rect`](Self::slot_rect) of each moved or
+    /// removed appointment in `vacated`. All rows occupied by the remaining
+    /// appointments are refreshed too, since moving one meeting can change
+    /// the overlap columns of its neighbours. An empty slice is enough for
+    /// additions, title changes and selection changes.
+    ///
+    /// `base` is the blank cell under the grid, including any panel or
+    /// block style applied before the day view's own style.
+    /// Keep the same grid geometry, block, day, hour range, all-day band,
+    /// current-time marker, background and theme. Use a full [`Widget::render`]
+    /// if any of these change. For a retained panel use this method inside
+    /// [`WidgetCache::render_incremental`](rstui_core::WidgetCache::render_incremental).
+    ///
+    /// The row mask uses constant space. For grids taller than 128 rows
+    /// this refreshes the entire timed area, still skipping the frame,
+    /// date, all-day appointments and ruler.
+    pub fn repaint_timed(&self, area: Rect, buf: &mut Buffer, vacated: &[Rect], base: Cell) {
+        let body = self.body(area);
+        if !body.is_empty() {
+            self.draw_grid(body, buf, Some((vacated, base)));
+        }
+    }
+
+    fn draw_grid(&self, body: Rect, buf: &mut Buffer, update: Option<(&[Rect], Cell)>) {
+        let grid_x = body.left();
+        let grid_top = body.top();
+        let right = body.right();
+        let left = grid_x.saturating_sub(RULER_W);
+        let grid_h = body.height;
+        let (s_h, e_h) = self.window();
+        let win_lo = u32::from(s_h) * 60;
+        let win_hi = u32::from(e_h) * 60;
+        let win = win_hi - win_lo;
+        let rows = u32::from(grid_h);
+        let laid = crate::event::pack_visible(self.events, self.day);
+        let band = |start: u16, end: u16| {
+            block_rows(
+                u32::from(start),
+                u32::from(end),
+                win_lo,
+                win_hi,
+                grid_top,
+                rows,
+            )
+        };
+        let mut dirty = u128::MAX;
+        if let Some((vacated, mut base)) = update {
+            base.apply_style(self.style);
+            if rows > 128 {
+                buf.fill_region(body, base);
+            } else {
+                dirty = 0;
+                let mut mark = |top: u16, height: u16| {
+                    if height > 0 {
+                        dirty |= (u128::MAX >> (128 - height)) << (top - grid_top);
+                    }
+                };
+                for &slot in vacated {
+                    let clipped = slot.intersection(body);
+                    if !clipped.is_empty() {
+                        mark(clipped.top(), clipped.height);
+                    }
+                }
+                for packed in laid.iter() {
+                    let (top, height) = band(packed.layout.start_min, packed.layout.end_min);
+                    mark(top, height);
+                }
+                // Merge touching bands. Even with many overlapping meetings
+                // each row is cleared exactly once.
+                let mut mask = dirty;
+                while mask != 0 {
+                    let first = mask.trailing_zeros();
+                    let height = (mask >> first).trailing_ones();
+                    buf.fill_region(
+                        Rect::new(
+                            grid_x,
+                            grid_top.saturating_add(first as u16),
+                            body.width,
+                            height as u16,
+                        ),
+                        base,
+                    );
+                    mask &= !((u128::MAX >> (128 - height)) << first);
+                }
+            }
+        }
+        let changed = |row: u32| row >= 128 || dirty & (1u128 << row) != 0;
+
+        // Per-hour ruler labels + grid lines. The label sits on the row the
+        // hour boundary maps to; the faint grid line fills the rest of that
+        // row across the event column (drawn first, so blocks paint over it).
+        let ruler_glyph = self.style.patch(self.ruler_style);
+        let grid_glyph = self.style.patch(self.grid_style);
+        for h in s_h..=e_h {
+            let minute = u32::from(h) * 60;
+            // The half-open grid maps the bottom boundary (`== e_h`) to
+            // exactly `rows`; pin its label to the last row so the closing
+            // hour ("HH:00") is still visible (the standard calendar gutter).
+            let yo = ((minute - win_lo) * rows / win).min(rows - 1);
+            let y = grid_top.saturating_add(yo as u16);
+            if update.is_none() {
+                put(buf, &clock(minute as u16), ruler_glyph, left, y, grid_x);
+            } else if !changed(yo) {
+                continue;
+            }
+            // The faint hour grid line across the event column (drawn before
+            // the blocks so they paint over it).
+            buf.paint_region(Rect::new(grid_x, y, right - grid_x, 1), '·', grid_glyph);
+        }
+
+        // Timed events: those covering this day that are not all-day. Tile
+        // them across the single wide column by pack_day's (column, columns).
+        for packed in laid.iter() {
+            let layout = packed.layout;
+            let (bx, bw) = column_span(body, layout.column, layout.columns);
+            if bw == 0 {
+                continue;
+            }
+            let (top, h) = band(layout.start_min, layout.end_min);
+            if h == 0 {
+                continue;
+            }
+            let ev = &self.events[packed.source];
+            // The block fill carries a contrast label colour (a category
+            // tint must never render unreadable text); `Reset` keeps the
+            // panel's own colours. `selected_style` is patched last.
+            let mut fill = self.style;
+            if ev.color() != Color::Reset {
+                fill = fill.patch(Style::new().bg(ev.color()).fg(readable_fg(ev.color())));
+            }
+            if self.selected_event == Some(ev.id()) {
+                fill = fill.patch(self.selected_style);
+            }
+            let block_rect = Rect::new(bx, top, bw, h).intersection(body);
+            if block_rect.is_empty() {
+                continue;
+            }
+            buf.set_style(block_rect, fill);
+            // Title on the first row; a "HH:MM–HH:MM" + location subtitle when
+            // the block is at least 3 rows tall (the richer-than-WeekView
+            // affordance), each clipped to the block's right edge.
+            let bx_right = bx.saturating_add(bw);
+            put(buf, ev.title(), fill, bx, top, bx_right);
+            if h >= 3 {
+                let span =
+                    rstui_core::format_inline!("{}–{}", clock(ev.start_min()), clock(ev.end_min()));
+                put(buf, &span, fill, bx, top.saturating_add(1), bx_right);
+                if !ev.location().is_empty() {
+                    put(
+                        buf,
+                        ev.location(),
+                        fill,
+                        bx,
+                        top.saturating_add(2),
+                        bx_right,
+                    );
+                }
+            }
+        }
+
+        // The now-line, drawn last over the whole event column so it reads as
+        // one rule. Only when the minute is inside the visible window.
+        if let Some(n) = self.now {
+            let nm = u32::from(n);
+            if nm >= win_lo && nm < win_hi {
+                let yo = (nm - win_lo) * rows / win;
+                if (yo as u16) < grid_h && changed(yo) {
+                    let y = grid_top.saturating_add(yo as u16);
+                    let marker = self.style.patch(self.now_style);
+                    buf.paint_region(Rect::new(grid_x, y, right - grid_x, 1), '▔', marker);
+                    // A one-cell caret in the ruler's separator column points
+                    // at the now-row without clobbering an "HH:00" label.
+                    if update.is_none() && grid_x > left {
+                        buf.set_cell(Position::new(grid_x.saturating_sub(1), y), '►', marker);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The `[x, width)` of cluster column `column` of `columns` across the grid
@@ -481,7 +663,6 @@ impl Widget for DayView<'_> {
         let left = inner.left();
         let right = inner.right();
         let bottom = inner.bottom();
-        let (s_h, e_h) = self.window();
 
         // Row 0: the caller-formatted header.
         put(
@@ -537,106 +718,7 @@ impl Widget for DayView<'_> {
             return;
         }
         let body = Rect::new(grid_x, grid_top, grid_w, grid_h);
-        let win_lo = u32::from(s_h) * 60;
-        let win_hi = u32::from(e_h) * 60;
-        let win = win_hi - win_lo;
-        let rows = u32::from(grid_h);
-
-        // Per-hour ruler labels + grid lines. The label sits on the row the
-        // hour boundary maps to; the faint grid line fills the rest of that
-        // row across the event column (drawn first, so blocks paint over it).
-        let ruler_glyph = self.style.patch(self.ruler_style);
-        let grid_glyph = self.style.patch(self.grid_style);
-        for h in s_h..=e_h {
-            let minute = u32::from(h) * 60;
-            // The half-open grid maps the bottom boundary (`== e_h`) to
-            // exactly `rows`; pin its label to the last row so the closing
-            // hour ("HH:00") is still visible (the standard calendar gutter).
-            let yo = ((minute - win_lo) * rows / win).min(rows - 1);
-            let y = grid_top.saturating_add(yo as u16);
-            // "HH:00" in the ruler gutter.
-            put(buf, &clock(minute as u16), ruler_glyph, left, y, grid_x);
-            // The faint hour grid line across the event column (drawn before
-            // the blocks so they paint over it).
-            buf.paint_region(Rect::new(grid_x, y, right - grid_x, 1), '·', grid_glyph);
-        }
-
-        // Timed events: those covering this day that are not all-day. Tile
-        // them across the single wide column by pack_day's (column, columns).
-        let laid = crate::event::pack_visible(self.events, self.day);
-        for packed in laid.iter() {
-            let layout = packed.layout;
-            let (bx, bw) = column_span(body, layout.column, layout.columns);
-            if bw == 0 {
-                continue;
-            }
-            let (top, h) = block_rows(
-                u32::from(layout.start_min),
-                u32::from(layout.end_min),
-                win_lo,
-                win_hi,
-                grid_top,
-                rows,
-            );
-            if h == 0 {
-                continue;
-            }
-            let ev = &self.events[packed.source];
-            // The block fill carries a contrast label colour (a category
-            // tint must never render unreadable text); `Reset` keeps the
-            // panel's own colours. `selected_style` is patched last.
-            let mut fill = self.style;
-            if ev.color() != Color::Reset {
-                fill = fill.patch(Style::new().bg(ev.color()).fg(readable_fg(ev.color())));
-            }
-            if self.selected_event == Some(ev.id()) {
-                fill = fill.patch(self.selected_style);
-            }
-            let block_rect = Rect::new(bx, top, bw, h).intersection(body);
-            if block_rect.is_empty() {
-                continue;
-            }
-            buf.set_style(block_rect, fill);
-            // Title on the first row; a "HH:MM–HH:MM" + location subtitle when
-            // the block is at least 3 rows tall (the richer-than-WeekView
-            // affordance), each clipped to the block's right edge.
-            let bx_right = bx.saturating_add(bw);
-            put(buf, ev.title(), fill, bx, top, bx_right);
-            if h >= 3 {
-                let span =
-                    rstui_core::format_inline!("{}–{}", clock(ev.start_min()), clock(ev.end_min()));
-                put(buf, &span, fill, bx, top.saturating_add(1), bx_right);
-                if !ev.location().is_empty() {
-                    put(
-                        buf,
-                        ev.location(),
-                        fill,
-                        bx,
-                        top.saturating_add(2),
-                        bx_right,
-                    );
-                }
-            }
-        }
-
-        // The now-line, drawn last over the whole event column so it reads as
-        // one rule. Only when the minute is inside the visible window.
-        if let Some(n) = self.now {
-            let nm = u32::from(n);
-            if nm >= win_lo && nm < win_hi {
-                let yo = (nm - win_lo) * rows / win;
-                if (yo as u16) < grid_h {
-                    let y = grid_top.saturating_add(yo as u16);
-                    let marker = self.style.patch(self.now_style);
-                    buf.paint_region(Rect::new(grid_x, y, right - grid_x, 1), '▔', marker);
-                    // A one-cell caret in the ruler's separator column points
-                    // at the now-row without clobbering an "HH:00" label.
-                    if grid_x > left {
-                        buf.set_cell(Position::new(grid_x.saturating_sub(1), y), '►', marker);
-                    }
-                }
-            }
-        }
+        self.draw_grid(body, buf, None);
     }
 }
 
@@ -672,6 +754,70 @@ mod tests {
         CalendarEvent::new(id, title)
             .with_day(day)
             .with_span(sh * 60 + sm, eh * 60 + em)
+    }
+
+    #[test]
+    fn timed_repairs_match_a_fresh_day_for_overlaps_removal_and_addition() {
+        let mut base = Cell::EMPTY;
+        base.apply_style(Style::new().bg(Color::Blue));
+        let meeting = ev(1, "Changed", 0, 8, 0, 9, 0).with_color(Color::Green);
+        let band = ev(2, "On call", 0, 0, 0, 23, 59).with_all_day(true);
+        let conflict = ev(3, "Overlap", 0, 9, 10, 11, 15).with_color(Color::Yellow);
+        let quiet = ev(4, "Unmoved", 0, 13, 0, 14, 0);
+        let old = [
+            meeting.clone(),
+            band.clone(),
+            conflict.clone(),
+            quiet.clone(),
+        ];
+        let mut new = [meeting, band, conflict, quiet];
+        // Nonzero origin and a component nested in a larger surface.
+        for (w, h) in [
+            (5, 3),
+            (12, 9),
+            (70, 74),
+            (91, 132),
+            (91, 133),
+            (400, 120),
+            (180, 166),
+        ] {
+            let area = Rect::new(4, 7, w, h);
+            let bounds = Rect::new(1, 2, w + 6, h + 10);
+            let day = DayView::new(0)
+                .hours(8, 16)
+                .now(Some(9 * 60 + 30))
+                .style(Style::new().fg(Color::Red))
+                .block(Block::bordered());
+            let before = day.clone().events(&old).selected_event(Some(3));
+            let occupied = before.slot_rect(area, 8 * 60, 9 * 60);
+            let mut seed = Buffer::filled(bounds, base);
+            before.render(area, &mut seed);
+            for (start, end) in [
+                (320, 300),
+                (490, 495),
+                (545, 600),
+                (612, 720),
+                (940, 1040),
+                (980, 1090),
+                (480, 960),
+            ] {
+                new[0] = new[0].clone().with_span(start, end);
+                for events in [&new[..], &new[1..]] {
+                    let after = day.clone().events(events).selected_event(Some(1));
+                    let mut partial = seed.clone();
+                    after.repaint_timed(area, &mut partial, &[occupied, Rect::ZERO], base);
+                    let mut expected = Buffer::filled(bounds, base);
+                    after.render(area, &mut expected);
+                    assert_eq!(partial, expected, "{area:?}, {start}-{end}");
+                }
+            }
+            let mut added = Buffer::filled(bounds, base);
+            day.clone().events(&old[1..]).render(area, &mut added);
+            day.events(&old)
+                .selected_event(Some(3))
+                .repaint_timed(area, &mut added, &[], base);
+            assert_eq!(added, seed);
+        }
     }
 
     #[test]

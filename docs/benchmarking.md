@@ -1626,6 +1626,63 @@ The probe uses existing frame timestamps and writes samples after
 measurement. Like the PTY trace, elapsed time includes any intervals
 where the process was descheduled.
 
+#### Refreshing timed appointments
+
+Dropping a timed appointment on the same day changes the rows it
+occupied, its destination and the overlap columns of other events.
+[`DayView::repaint_timed`](widgets/calendar-app.md#moving-an-appointment-in-a-cached-day)
+clears those rows, restores their hour lines and draws the current
+events. The [gallery](../crates/rstui-kitchen-sink/src/screens/calendar.rs)
+keeps the prior slot only for the next revision of the same panel.
+Multiple drops in a single frame fall back to a full draw.
+
+```sh
+RSTUI_POINTER_CSV=target/day.csv cargo bench -p rstui-kitchen-sink --bench pointer -- --gestures --xterm day
+python3 scripts/bench-cpu.py --gestures day --runs 9
+python3 scripts/bench-input.py --async --only day --count 420 --check-allocations --summary
+python3 scripts/bench-input.py --async --only day --drag-hz 1000 --count 2000 --cpu --check-allocations --summary
+```
+
+These medians come from nine alternating pairs of 1,000 transfers at
+400×120 on an M1 Pro. The baseline is `64b2d44`. Instructions cover
+the press, motion and release together. The last columns give elapsed
+time from a simulated release through drawing and encoding. Neither
+encoder in this table waits for a terminal.
+
+| Backend | Instructions per transfer | Drop p50 (µs) | Drop p99 (µs) |
+|---|---:|---:|---:|
+| Memory | 997,589 → 404,732 | 76.9 → 27.6 | 110.0 → 35.6 |
+| ANSI | 2,349,845 → 1,442,489 | 129.5 → 65.1 | 178.7 → 82.8 |
+| Xterm | 2,370,880 → 1,463,929 | 125.8 → 63.2 | 180.5 → 87.7 |
+
+With Xterm encoding, mean time in the view fell from 67.9 to 21.0 µs
+and mean time in output from 60.3 to 42.3 µs. The average output per
+drop stayed at 3,309.5 bytes. Handler p99 went from 0.54 to 0.58 µs.
+The new code looks up the vacated slot before moving the event. All
+54,000 transfers recorded zero heap calls. Eleven drops exceeded
+1 ms before the change and none did afterwards in these runs.
+
+The live tests used eight alternating pairs of the async app and a
+draining PTY. Each short run completed 420 drags and checked the
+matching frames. The table gives the median of each run's p99 in
+microseconds. Both columns start at the input write.
+
+| Action | Through the handler | Through the PTY reader |
+|---|---:|---:|
+| Press | 53.4 → 45.6 | 133 → 128 |
+| Move | 46.9 → 48.4 | 162 → 175 |
+| Drop | 44.8 → 47.8 | 332 → 227 |
+
+The benefit was at release. In separate runs with 2,000 moves at
+1 kHz, this change left the preview path alone. Median update p99
+went from 91 to 123 µs and reader p99 from 324 to 430 µs. Of 16,000
+moves on each version, 103 and 99 respectively took over 1 ms to
+update. A single run on the new version reached 9.1 ms update p99.
+The slowest report waited 25.7 ms on prior work, including 23.1 ms
+in the output phase. Elapsed times include scheduling delays. See
+[repeating box characters](#repeated-box-and-block-characters) for
+a separate way to reduce preview traffic on compatible terminals.
+
 #### Moving a column in a large table
 
 The [data grid](widgets/forms-and-data.md#moving-columns) changes the
