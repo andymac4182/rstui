@@ -803,11 +803,17 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.on_input_kind(count as u32, self.kind, self.handled);
         }
+        // Include release so its final paint cannot block the next
+        // press. Each handler still runs before we wait for a slot.
         if more
             && changed
             && matches!(
                 self.kind,
-                InputKind::Press | InputKind::Drag | InputKind::Move | InputKind::Scroll
+                InputKind::Press
+                    | InputKind::Drag
+                    | InputKind::Release
+                    | InputKind::Move
+                    | InputKind::Scroll
             )
             && self.handled < BLOCKED_MOTION_LIMIT
             && backend.poll_frame_ready(None).is_pending()

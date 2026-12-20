@@ -420,9 +420,11 @@ mod tests {
                 }
                 self.x += 1;
                 let kind = match self.x {
-                    1 => MouseEventKind::Down(MouseButton::Left),
-                    2..=9 => MouseEventKind::Drag(MouseButton::Left),
-                    10 => MouseEventKind::Up(MouseButton::Left),
+                    // Finish one drag and grab again. The writer cannot
+                    // accept a paint at the first release.
+                    1 | 6 => MouseEventKind::Down(MouseButton::Left),
+                    2..=4 | 7..=9 => MouseEventKind::Drag(MouseButton::Left),
+                    5 | 10 => MouseEventKind::Up(MouseButton::Left),
                     _ => return Ok(None),
                 };
                 Ok(Some(

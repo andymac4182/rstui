@@ -243,10 +243,12 @@ RSTUI_OUTPUT_THREAD=1 RSTUI_OUTPUT_COALESCE=1 cargo run --release \
   -p rstui-kitchen-sink --example chat
 ```
 
-When there is no free slot after a press, drag, mouse move or scroll
-that requires a paint, the runtime continues handling input and paints
-the latest state once the writer can accept it. Release and keyboard
-reports use normal batching. All input reaches the app in order. The
+When a press, drag, release, mouse move or scroll requires a paint
+and no slot is free, the runtime continues handling input. It paints
+the latest state once the writer can accept it. This keeps the next
+[grab](benchmarking.md#picking-up-another-room-immediately-after-a-drop)
+responsive while a drop is pending. Keyboard reports use normal
+batching. All input reaches the app in order. The
 synchronous loop waits in interruptible 100 µs input polls. Tokio waits
 on the input source and the writer's wakeup together. The 1,024-event
 limit still applies. After 50 ms the next motion ends the extended

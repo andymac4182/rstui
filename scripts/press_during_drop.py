@@ -7,10 +7,16 @@ from input_stages import monotonic_ns
 from pty_session import run_session
 
 
-def press_during_drop(binary, stages, count, hold_ms, options, moves=0, drop=False, live=False):
+def press_during_drop(binary, stages, count, hold_ms, options, moves=0, drop=False, live=False,
+                      regrab=False):
     """Pause the reader at the start of a 400×120 two-room repaint."""
     action = "pin_follow_drop" if drop else "pin_follow" if moves else "pin_after_drop"
     expected = ["press"] + ["drag"] * moves + (["release"] if drop else [])
+    if regrab:
+        # Keep the second label visible. A single screen check can then
+        # prove both the first drop and the next drag were applied.
+        action = "pin_regrab"
+        expected.extend(("press", "drag"))
     arrivals = []
     holds = []
     lead = []
@@ -45,7 +51,11 @@ def press_during_drop(binary, stages, count, hold_ms, options, moves=0, drop=Fal
                 until = writes[0] + n * 1_000_000
                 while monotonic_ns() < until:
                     pass
-                if n > moves:
+                if n == moves + 2:
+                    writes.append(send(pointer(5, 8, "press")))
+                elif n == moves + 3:
+                    writes.append(send(pointer(299, 82, "move")))
+                elif n > moves:
                     writes.append(send(pointer(250 + moves, 80, "drop")))
                 else:
                     writes.append(send(pointer(250 + n, 80, "move")))
@@ -55,6 +65,9 @@ def press_during_drop(binary, stages, count, hold_ms, options, moves=0, drop=Fal
             holds.append(monotonic_ns() - writes[0])
 
             def matches(view):
+                if regrab:
+                    return ("PINNED  # design" in view.line(2)
+                            and view.line(82).startswith("PIN # random", 300))
                 if drop:
                     return "PINNED  # design" in view.line(2) and "p unpin" in view.line(-1)
                 if "PINNED  # engineering" not in view.line(2):
@@ -74,7 +87,7 @@ def press_during_drop(binary, stages, count, hold_ms, options, moves=0, drop=Fal
             if live:
                 send(b" ")
                 wait_for("PAUSED", 0)
-            if not drop:
+            if not drop or regrab:
                 send(pointer(16, 21, "drop"))
                 wait_for("p unpin", -1)
             send(b"p")

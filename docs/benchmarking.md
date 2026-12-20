@@ -956,6 +956,45 @@ waited 3.78 ms for pickup. Each handler in the batch ran in at most
 1.1 µs. The repeat measured 274 µs p99 and still had three events
 over 1 ms. Keep the individual reports when comparing runs.
 
+#### Picking up another room immediately after a drop
+
+```sh
+python3 scripts/bench-input.py --output-thread --coalesce-output \
+  --hold-output-ms 18 --hold-moves 8 --hold-drop --hold-regrab \
+  --inbox --count 100 --check-allocations --summary
+```
+
+Replace `--inbox` with `--hold-live` to try the synchronous timer,
+or with `--async --hold-live` for a Tokio timer. These three cases
+run in `cargo xtask bench --check-input --output-thread --coalesce-output`.
+
+The reader pauses during the first pin. While it waits, the driver
+grabs design, moves eight times, releases, then grabs random one
+millisecond later and moves it. It checks both the new pinned room
+and the next drag label on a single screen. The trace times all
+12 reports through their individual handlers. The last move starts
+the PTY measurement.
+
+A release used to end the extended batch even when the output slot
+was full. Its flush blocked the next press. With coalescing enabled,
+the release can now share a paint with the next drag. The app still
+processes both gestures in order.
+
+Medians of four alternating pairs on the M1 Pro, in µs, with one
+coalescing slot. The median actual pause was 21.5 ms. Each trial
+recorded 100 two-gesture sequences and 1,200 event updates. The second
+press column counts only the 100 reports that grabbed the next room.
+
+| Source | All updates p99 before | All updates p99 after | Second press p99 before | Second press p99 after | Last move to PTY p99 after |
+|---|---:|---:|---:|---:|---:|
+| Sync timer | 11,926 | 52 | 12,060 | 53 | 11,399 |
+| Tokio timer | 11,966 | 94 | 12,120 | 40 | 11,441 |
+| Inbox producer | 11,919 | 53 | 12,084 | 53 | 11,546 |
+
+Across all 14,400 reports per build, the number taking over 1 ms fell
+from 2,403 to two. The last move still waited for the reader. Both
+builds already deferred background work while the writer was busy.
+
 #### Resizing during a drag
 
 A timer can draw at the new size before the resize signal reaches the

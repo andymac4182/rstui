@@ -247,13 +247,19 @@ impl InputWriter {
     // drop. The coalescing suite uses exactly one slot throughout.
     fn flags(self, file: &str) -> Option<&'static [&'static str]> {
         match (self, file) {
-            (Self::Coalescing, "backpressure-live.csv") => {
+            (Self::Coalescing, "backpressure-live.csv" | "backpressure-regrab.csv") => {
                 Some(&["--output-thread", "--coalesce-output", "--hold-live"])
             }
-            (Self::Coalescing, "inbox-backpressure.csv") => {
+            (Self::Coalescing, "inbox-backpressure.csv" | "inbox-regrab.csv") => {
                 Some(&["--output-thread", "--coalesce-output", "--inbox"])
             }
-            (_, "backpressure-live.csv" | "inbox-backpressure.csv") => None,
+            (
+                _,
+                "backpressure-live.csv"
+                | "inbox-backpressure.csv"
+                | "backpressure-regrab.csv"
+                | "inbox-regrab.csv",
+            ) => None,
             (Self::Direct, _) if file.starts_with("backpressure") => None,
             (Self::Direct, _) => Some(&[]),
             (Self::Thread, "backpressure-motion.csv") => {
@@ -316,6 +322,17 @@ fn check_input(root: &Path, writer: InputWriter) -> ExitCode {
 
     let mut traces = Vec::new();
     let mut complete = true;
+    const REGRAB_DURING_PAUSE: &[&str] = &[
+        "--count",
+        "100",
+        "--hold-output-ms",
+        "18",
+        "--hold-moves",
+        "8",
+        "--hold-drop",
+        "--hold-regrab",
+    ];
+
     for (prefix, driver) in [("", &[][..]), ("async-", &["--async"][..])] {
         for (file, options) in [
             ("actions.csv", &["--count", "420", "--check-resize"][..]),
@@ -338,6 +355,8 @@ fn check_input(root: &Path, writer: InputWriter) -> ExitCode {
             ("backpressure-drop.csv", DROP_DURING_PAUSE),
             ("backpressure-live.csv", DROP_DURING_PAUSE),
             ("inbox-backpressure.csv", DROP_DURING_PAUSE),
+            ("backpressure-regrab.csv", REGRAB_DURING_PAUSE),
+            ("inbox-regrab.csv", REGRAB_DURING_PAUSE),
             ("motion.csv", &["--count", "2000", "--drag-hz", "1000"][..]),
             (
                 "table.csv",
@@ -482,6 +501,8 @@ mod tests {
         for (file, source) in [
             ("backpressure-live.csv", "--hold-live"),
             ("inbox-backpressure.csv", "--inbox"),
+            ("backpressure-regrab.csv", "--hold-live"),
+            ("inbox-regrab.csv", "--inbox"),
         ] {
             assert_eq!(InputWriter::Direct.flags(file), None);
             assert_eq!(InputWriter::Thread.flags(file), None);
