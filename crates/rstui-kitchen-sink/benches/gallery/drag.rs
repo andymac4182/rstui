@@ -4,7 +4,7 @@ use rstui_core::{
     Buffer, Event, KeyCode, MouseButton, MouseEvent, MouseEventKind, Position, Size, Terminal,
     TestBackend,
 };
-use rstui_devtools::alloc::snapshot;
+use rstui_devtools::alloc::HeapCounters;
 use rstui_kitchen_sink::KitchenSink;
 use rstui_runtime::App;
 use std::time::{Duration, Instant};
@@ -78,7 +78,7 @@ fn replay(name: &str, mode: Gesture) -> bool {
     };
     terminal.draw(|f| app.view(f)).unwrap();
     let mut stages: [Vec<(Duration, Duration)>; 3] = std::array::from_fn(|_| Vec::with_capacity(N));
-    let mut baseline = snapshot();
+    let mut baseline = HeapCounters::read();
     let mut start = subject(terminal.backend().buffer());
     for i in 0..N + WARMUP {
         let end = if mode == Gesture::Drawer {
@@ -110,7 +110,7 @@ fn replay(name: &str, mode: Gesture) -> bool {
             Position::new(243, 91)
         };
         if i == WARMUP {
-            baseline = snapshot();
+            baseline = HeapCounters::read();
         }
         let left = MouseButton::Left;
         for ((kind, pos), samples) in [
@@ -143,15 +143,15 @@ fn replay(name: &str, mode: Gesture) -> bool {
         }
         start = next;
     }
-    let delta = snapshot().delta(&baseline);
+    let delta = HeapCounters::read().delta(&baseline);
     let mut ok = true;
     println!(
         "{name}: {N} transfers, {} allocations, {} bytes",
         delta.allocs, delta.bytes
     );
     assert_eq!(
-        (delta.allocs, delta.bytes),
-        (0, 0),
+        delta,
+        HeapCounters::default(),
         "{name} allocated after warmup"
     );
     for (stage, mut samples) in ["press", "move", "drop"].into_iter().zip(stages) {

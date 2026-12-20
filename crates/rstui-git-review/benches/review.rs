@@ -6,7 +6,7 @@ use std::fmt::Write;
 use std::time::Instant;
 
 use rstui_core::{KeyCode, KeyEvent, Terminal, TestBackend};
-use rstui_devtools::alloc::{CountingAllocator, snapshot};
+use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
 use rstui_git_review::{Commit, Config, GitReview, Loaded, LogRow, Msg};
 use rstui_runtime::App;
 
@@ -78,7 +78,7 @@ fn main() {
         press(&mut terminal, KeyCode::PageUp);
         assert_eq!(terminal.backend().buffer(), &first);
         let start = Instant::now();
-        let before = snapshot();
+        let before = HeapCounters::read();
         for i in 0..1000 {
             press(
                 &mut terminal,
@@ -89,9 +89,9 @@ fn main() {
                 },
             );
         }
-        let delta = snapshot().delta(&before);
+        let delta = HeapCounters::read().delta(&before);
         let fps = 1000.0 / start.elapsed().as_secs_f64();
-        assert_eq!((delta.allocs, delta.bytes), (0, 0), "{layout}");
+        assert_eq!(delta, HeapCounters::default(), "{layout}");
         assert_eq!(terminal.backend().buffer(), &first);
         println!(
             "Git review {layout} at 400×120, 1,000 frames, {fps:.0} FPS, 0 allocations and 0 bytes"
@@ -113,14 +113,14 @@ fn main() {
     }
     assert!(terminal.backend().to_string().contains("Commits 400"));
     let first = terminal.backend().buffer().clone();
-    let before = snapshot();
+    let before = HeapCounters::read();
     for _ in 0..25 {
         for key in edit {
             press(&mut terminal, key);
         }
     }
-    let delta = snapshot().delta(&before);
-    assert_eq!((delta.allocs, delta.bytes), (0, 0), "edit an ASCII filter");
+    let delta = HeapCounters::read().delta(&before);
+    assert_eq!(delta, HeapCounters::default(), "edit an ASCII filter");
     assert_eq!(terminal.backend().buffer(), &first);
     assert!(terminal.backend().to_string().contains("lib0.rs"));
     println!("Git review filter, same selected commit, 125 frames, 0 allocations and 0 bytes");

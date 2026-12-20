@@ -20,6 +20,9 @@ use crate::ci::cargo_bin;
 /// compile chatter so the first thing printed is the benchmark header.
 pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
     let cargo = cargo_bin();
+    if extra == ["--check-input"] {
+        return check_input(root);
+    }
     if extra == ["--check-allocations"] {
         // Keep deterministic allocation limits separate from wall-time
         // thresholds, which depend on the machine running the suite.
@@ -38,7 +41,6 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
         for (package, bench) in [
             ("rstui-git-review", "review"),
             ("rstui-kitchen-sink", "gallery"),
-            ("rstui-kitchen-sink", "pointer"),
         ] {
             let result = execute(Command::new(&cargo).current_dir(root).args([
                 "bench",
@@ -50,6 +52,9 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
             if result != ExitCode::SUCCESS {
                 return result;
             }
+        }
+        if pointer(root, false) != ExitCode::SUCCESS {
+            return ExitCode::FAILURE;
         }
         // Both processes count allocations independently after reserving
         // their receive buffers. This checks payloads and order as well.
@@ -75,6 +80,10 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
             "--all-features",
             "--test",
             "prepared",
+            "--test",
+            "heap",
+            "--test",
+            "viewport",
             "--test",
             "panels",
             "--",
@@ -161,12 +170,111 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
     status
 }
 
+// Both pointer suites exercise complete runtime loops. Keep allocator
+// checks deterministic while allowing a separate wall-time gate.
+fn pointer(root: &Path, timed: bool) -> ExitCode {
+    for gestures in [false, true] {
+        let mut cmd = Command::new(cargo_bin());
+        cmd.current_dir(root).args([
+            "bench",
+            "--package",
+            "rstui-kitchen-sink",
+            "--bench",
+            "pointer",
+        ]);
+        if timed {
+            cmd.env("RSTUI_CHECK_FRAMES", "1");
+        }
+        if gestures {
+            cmd.args(["--", "--gestures"]);
+        }
+        if execute(&mut cmd) != ExitCode::SUCCESS {
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn check_input(root: &Path) -> ExitCode {
+    if !cfg!(unix) {
+        eprintln!("The input replay requires a POSIX pseudo-terminal and Python 3.");
+        return ExitCode::FAILURE;
+    }
+    let dir = root
+        .join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
+        .join("input");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("Failed to prepare {} for input traces: {e}", dir.display());
+        return ExitCode::FAILURE;
+    }
+
+    // Retain measurements from the other paths even if a timing check
+    // fails. Scheduling delays can affect any one case independently.
+    let mut status = pointer(root, true);
+    if execute(
+        Command::new(cargo_bin())
+            .current_dir(root)
+            .env("RSTUI_CHECK_FRAMES", "1")
+            .args([
+                "test",
+                "--release",
+                "--package",
+                "rstui",
+                "--features",
+                "async",
+                "--test",
+                "pointer_cost",
+                "--",
+                "--nocapture",
+            ]),
+    ) != ExitCode::SUCCESS
+    {
+        status = ExitCode::FAILURE;
+    }
+
+    for (file, options) in [
+        ("actions.csv", &["--count", "420", "--check-resize"][..]),
+        ("motion.csv", &["--count", "2000", "--drag-hz", "1000"][..]),
+        (
+            "drawer.csv",
+            &["--count", "2000", "--drag-hz", "1000", "--only", "drawer"][..],
+        ),
+    ] {
+        let path = dir.join(file);
+        eprintln!(
+            "Checking input through state update at 400x120. Saving {}",
+            path.display()
+        );
+        if execute(
+            Command::new("python3")
+                .current_dir(root)
+                .args([
+                    "-B",
+                    "scripts/bench-input.py",
+                    "--check-allocations",
+                    "--p99-update-ms",
+                    "1",
+                    "--csv",
+                ])
+                .arg(path)
+                .args(options),
+        ) != ExitCode::SUCCESS
+        {
+            status = ExitCode::FAILURE;
+        }
+    }
+    status
+}
+
 fn execute(cmd: &mut Command) -> ExitCode {
     match cmd.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(err) => {
-            eprintln!("xtask bench: could not launch cargo: {err}");
+            eprintln!(
+                "xtask bench: could not launch {:?}: {err}",
+                cmd.get_program()
+            );
             ExitCode::FAILURE
         }
     }

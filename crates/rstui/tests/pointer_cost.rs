@@ -14,7 +14,7 @@ use rstui::{
     },
     widgets::Markdown,
 };
-use rstui_devtools::alloc::{AllocSnapshot, CountingAllocator, snapshot};
+use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
 use std::{
     convert::Infallible,
     num::NonZeroUsize,
@@ -139,7 +139,8 @@ struct Sample {
 struct Meter<'a> {
     trace: &'a Mutex<Trace>,
     samples: Vec<Sample>,
-    base: AllocSnapshot,
+    base: HeapCounters,
+    end: Option<HeapCounters>,
     previous: usize,
     worst: usize,
     input: usize,
@@ -172,7 +173,10 @@ impl FrameObserver for Meter<'_> {
                         total,
                     });
                 } else if self.input == WARMUP {
-                    self.base = snapshot();
+                    self.base = HeapCounters::read();
+                }
+                if self.input == WARMUP + REPORTS {
+                    self.end = Some(HeapCounters::read());
                 }
                 self.previous = 0;
                 trace.queued = Instant::now();
@@ -210,7 +214,8 @@ async fn queued_pointer_under_backpressure() {
     let mut meter = Meter {
         trace: &trace,
         samples: Vec::with_capacity(REPORTS),
-        base: snapshot(),
+        base: HeapCounters::read(),
+        end: None,
         previous: 0,
         worst: 0,
         input: 0,
@@ -227,7 +232,13 @@ async fn queued_pointer_under_backpressure() {
     .await
     .unwrap()
     .into_inner();
-    let cost = snapshot().delta(&meter.base);
+    // Terminal and runtime buffers are freed after the final draw.
+    let shutdown = HeapCounters::read().delta(&meter.base);
+    assert_eq!(
+        (shutdown.allocs, shutdown.reallocs, shutdown.bytes),
+        (0, 0, 0)
+    );
+    let cost = meter.end.unwrap().delta(&meter.base);
     assert_eq!(meter.samples.len(), REPORTS);
     assert_eq!(events.count, done.drags);
     assert_eq!(meter.input, done.drags);
@@ -250,7 +261,7 @@ async fn queued_pointer_under_backpressure() {
     report("update", |s| s.update);
     let (mean, tail) = report("frame", |s| s.total);
     assert!(meter.worst <= 1);
-    assert_eq!((cost.allocs, cost.bytes), (0, 0));
+    assert_eq!(cost, HeapCounters::default());
     if std::env::var_os("RSTUI_CHECK_FRAMES").is_some() {
         assert!(mean < Duration::from_millis(1) && tail <= Duration::from_millis(1));
     }

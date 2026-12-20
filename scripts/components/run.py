@@ -21,7 +21,22 @@ ALLOCATION_REPEATS = 20
 FIELDS = ["fixture", "crate", "component", "samples", "allocations", "max_calls",
           "allocated_bytes", "total_ns", "min_ns", "own_allocations", "own_bytes",
           "max_ns", "over_1ms", "samples_400x120", "total_ns_400x120",
-          "p99_ns_400x120", "max_ns_400x120", "over_1ms_400x120", "deallocations"]
+          "p99_ns_400x120", "max_ns_400x120", "over_1ms_400x120", "deallocations", "reallocations"]
+
+
+def instrument_reallocations(path):
+    """Older --source worktrees need the same counter in the temporary copy."""
+    src = path.read_text()
+    if "pub fn reallocations()" in src:
+        return
+    hook = "if !new_ptr.is_null() {"
+    if src.count(hook) != 1 or "System.realloc(ptr, layout, new_size)" not in src:
+        sys.exit("Unsupported --source counting allocator, cannot measure reallocations")
+    src = src.replace(hook, hook + "\n            TOTAL_REALLOCS.fetch_add(1, REL);")
+    path.write_text(src + """
+static TOTAL_REALLOCS: AtomicU64 = AtomicU64::new(0);
+pub fn reallocations() -> u64 { TOTAL_REALLOCS.load(REL) }
+""")
 
 
 def prepare(source, folder, repeats):
@@ -30,6 +45,7 @@ def prepare(source, folder, repeats):
         if (source / file).exists():
             shutil.copy2(source / file, folder)
     shutil.copytree(source / "crates", crates, ignore=shutil.ignore_patterns("target", ".git"))
+    instrument_reallocations(crates / "rstui-devtools/src/alloc.rs")
     core = crates / "rstui-core" / "src"
     shutil.copy2(HERE / "probe.rs", core)
     with (core / "lib.rs").open("a") as f:
@@ -117,7 +133,7 @@ static ALLOCATOR: CountingAllocator = CountingAllocator::system();
 fn main() {
     rstui_core::probe::COUNTERS.set(|| {
         let a = snapshot();
-        (a.total_allocs, a.total_bytes, a.total_deallocs)
+        (a.total_allocs, a.total_bytes, a.total_deallocs, rstui_devtools::alloc::reallocations())
     }).unwrap();
     let wide = std::env::args().any(|arg| arg == "--full-screen");
     rstui_core::probe::FULL_SCREEN.store(wide, std::sync::atomic::Ordering::Relaxed);
@@ -255,9 +271,10 @@ def check_budgets(path):
             count = int(row["samples"])
             size = int(row["allocated_bytes"])
             frees = int(row["deallocations"])
-            if item not in budgets or count < 1 or peak or total or size or frees:
+            resizes = int(row["reallocations"])
+            if item not in budgets or count < 1 or peak or total or size or frees or resizes:
                 failures.append(f"{row['fixture']} / {item}: {peak} peak calls, "
-                                f"{total} calls, {size} bytes and {frees} frees across {count} samples")
+                                f"{total} calls, {size} bytes, {resizes} reallocations and {frees} frees across {count} samples")
     for missing in sorted(budgets.keys() - seen):
         failures.append(f"Missing component {missing}")
     if failures:
@@ -307,7 +324,7 @@ def write_summary(source, output):
         writer.writerow(["crate", "component", "fixtures", "samples_400x120",
                          "max_calls", "allocated_bytes", "slowest_mean_us",
                          "min_calls_per_second", "mean_fixture", "highest_p99_us", "p99_fixture",
-                         "over_1ms_400x120", "max_us", "max_fixture", "deallocations"])
+                         "over_1ms_400x120", "max_us", "max_fixture", "deallocations", "reallocations"])
         for (crate, component), rows in sorted(groups.items()):
             def mean(row):
                 return int(row["total_ns_400x120"]) / int(row["samples_400x120"])
@@ -324,7 +341,8 @@ def write_summary(source, output):
                              f"{int(tail['p99_ns_400x120']) / 1000:.3f}", tail["fixture"],
                              sum(int(r["over_1ms_400x120"]) for r in rows),
                              f"{int(peak['max_ns_400x120']) / 1000:.3f}", peak["fixture"],
-                             sum(int(r["deallocations"]) for r in rows)])
+                             sum(int(r["deallocations"]) for r in rows),
+                             sum(int(r["reallocations"]) for r in rows)])
     print(f"Full-screen component summary in {output}")
 
 
@@ -379,7 +397,7 @@ def main():
     parser.add_argument("--check-frames", action="store_true",
                         help="require zero allocations, mean <1 ms and p99 ≤1 ms on 400x120")
     parser.add_argument("--check", action="store_true",
-                        help="check zero allocations and frees in both cache modes unless --cold")
+                        help="check zero allocations, reallocations and frees in both cache modes unless --cold")
     parser.add_argument("--cold", action="store_true", help="only run without the shared RenderCache")
     parser.add_argument("--full-screen", action="store_true",
                         help="use a 400x120 test terminal and check actual surface coverage")

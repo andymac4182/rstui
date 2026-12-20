@@ -25,6 +25,17 @@ from bench_grid import add_size_option, grids as selected_grids
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def parse_summary(name, summary):
+    match = re.search(rb"1000 frames in [\d.]+s, ([\d.]+) fps, (\d+) allocation calls, (\d+) bytes, "
+                      rb"p99 work [^,\r\n]+, (\d+) reallocations, (\d+) deallocations", summary)
+    if not match:
+        raise RuntimeError(f"{name}: missing frame or heap counters")
+    fps, calls, size, resizes, frees = match.groups()
+    if any(map(int, (calls, size, resizes, frees))):
+        raise RuntimeError(f"{name}: steady-state heap activity in {match[0]!r}")
+    return float(fps), int(calls), int(size), int(resizes), int(frees)
+
+
 def trial(binary, flags, cols, rows, *, verify_scroll=None, counters=None):
     # A separate stderr pipe carries two single-byte checkpoints. The child
     # only waits for an acknowledgment in terminal CPU measurement mode.
@@ -95,15 +106,12 @@ def trial(binary, flags, cols, rows, *, verify_scroll=None, counters=None):
     # The initial draw and 100 warmup frames precede the 1,000 samples.
     output, _, summary = data.rpartition(b"\x1b[?1049l")
     updates = output.count(b"\x1b[?2026h")
-    match = re.search(rb"1000 frames in [\d.]+s, ([\d.]+) fps, (\d+) allocation calls, (\d+) bytes", summary)
     if (status or updates != 1101 or output.count(b"\x1b[?2026l") != updates
-            or not match or b"38;2;" not in output):
+            or b"38;2;" not in output):
         raise RuntimeError(f"{binary.name}: incomplete playback ({status=}, {updates=})")
-    fps, calls, size = match.groups()
-    print(f"  {float(fps):8.1f} fps   {int(calls)} allocations   {int(size)} allocated bytes"
-          f"   {len(output):,} terminal bytes")
-    if int(calls) or int(size):
-        raise RuntimeError(f"{binary.name}: steady-state heap activity")
+    fps, calls, size, resizes, frees = parse_summary(binary.name, summary)
+    print(f"  {fps:8.1f} fps   {calls} allocations   {size} allocated bytes"
+          f"   {resizes} resizes   {frees} frees   {len(output):,} terminal bytes")
     if counters is not None:
         if len(readings) != 2:
             raise RuntimeError(f"{binary.name}: missing terminal CPU checkpoints")
@@ -113,7 +121,7 @@ def trial(binary, flags, cols, rows, *, verify_scroll=None, counters=None):
         return sample
     if verify_scroll is not None:
         return output
-    return float(fps), int(calls), int(size), len(output)
+    return fps, calls, size, len(output), resizes, frees
 
 
 def main():
@@ -157,7 +165,8 @@ def main():
         with args.csv.open("w", newline="") as output:
             writer = csv.writer(output)
             writer.writerow(["grid", "workload", "mode", "trial", "frames", "fps", "messages_per_second",
-                             "allocation_calls", "allocated_bytes", "terminal_bytes_including_warmup"])
+                             "allocation_calls", "allocated_bytes", "terminal_bytes_including_warmup",
+                             "reallocations", "deallocations"])
             writer.writerows(records)
     if args.verify_screen:
         from pty_screen import compare_frames
@@ -194,12 +203,12 @@ def measure(args, binaries, cols, rows, failures, records):
             flags = ([flag] if flag else []) + extra
             runs = []
             for index in range(1, args.runs + 1):
-                fps, calls, size, output = trial(binaries[name], flags, cols, rows)
+                fps, calls, size, output, resizes, frees = trial(binaries[name], flags, cols, rows)
                 runs.append(fps)
                 rate = round(fps * 50) if name == "chat" else ""
                 workload = " ".join([name, *extra])
                 records.append([f"{cols}x{rows}", workload, mode, index, 1000, fps,
-                                rate, calls, size, output])
+                                rate, calls, size, output, resizes, frees])
             median = statistics.median(runs)
             rate = f"   {median * 50:,.0f} messages/s" if name == "chat" else ""
             print(f"  median {median:,.1f} fps{rate}   range {min(runs):,.1f}–{max(runs):,.1f}", flush=True)

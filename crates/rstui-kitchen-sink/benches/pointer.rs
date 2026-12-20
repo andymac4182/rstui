@@ -10,7 +10,7 @@ use rstui_core::{
     Size, TestBackend,
 };
 use rstui_crossterm::CrosstermBackend;
-use rstui_devtools::alloc::{AllocSnapshot, CountingAllocator, snapshot};
+use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
 use rstui_kitchen_sink::{KitchenSink, Msg};
 use rstui_runtime::{App, Cmd, Frame, FrameMetrics, FrameObserver, run_with_observer};
 use rstui_widgets::RenderCache;
@@ -158,8 +158,8 @@ struct Observer<'a> {
     counters: bool,
     trace: &'a Trace,
     samples: [Vec<Timing>; 5],
-    start: AllocSnapshot,
-    end: AllocSnapshot,
+    start: HeapCounters,
+    end: HeapCounters,
     view: Duration,
     flush: Duration,
     events: usize,
@@ -195,10 +195,10 @@ impl FrameObserver for Observer<'_> {
             if self.counters {
                 checkpoint("start");
             }
-            self.start = snapshot();
+            self.start = HeapCounters::read();
         }
         if self.events == (WARMUP + CYCLES) * events {
-            self.end = snapshot();
+            self.end = HeapCounters::read();
             if self.counters {
                 checkpoint("finish");
             }
@@ -225,8 +225,8 @@ fn trial<B: Backend>(
         counters,
         trace: &trace,
         samples: std::array::from_fn(|_| Vec::with_capacity(CYCLES)),
-        start: AllocSnapshot::default(),
-        end: AllocSnapshot::default(),
+        start: HeapCounters::default(),
+        end: HeapCounters::default(),
         view: Duration::ZERO,
         flush: Duration::ZERO,
         events: 0,
@@ -252,13 +252,14 @@ fn trial<B: Backend>(
         println!("{CYCLES} transfers in {ns} ns");
     }
     println!(
-        "{gesture:?} {label} 400x120: {CYCLES} drops, {} inputs, {} allocations, {} deallocations, {} bytes",
+        "{gesture:?} {label} 400x120: {CYCLES} drops, {} inputs, {} allocations, {} deallocations, {} reallocations, {} bytes",
         events * CYCLES,
         delta.allocs,
         delta.deallocs,
+        delta.reallocs,
         delta.bytes
     );
-    let mut passed = delta.allocs == 0 && delta.deallocs == 0 && delta.bytes == 0;
+    let mut passed = delta.is_zero();
     for (stage, mut rows) in NAMES.into_iter().zip(observer.samples) {
         if gesture != Gesture::Board && matches!(stage, "cross" | "burst") {
             assert!(rows.is_empty());

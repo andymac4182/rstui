@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128
     })
     .with_frame_times()
+    .with_event_times(80_000)
     .with_allocations();
     let mut trace = trace.with_observer(&mut observer);
     rstui_widgets::RenderCache::new()

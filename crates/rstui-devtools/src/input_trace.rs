@@ -1,12 +1,12 @@
 //! Correlate decoded input, reducer completion and flush with an external
 //! input driver. Only timings and counts are retained.
-use crate::alloc::{AllocDelta, AllocSnapshot, snapshot};
+use crate::alloc::{AllocDelta, AllocSnapshot, reallocations, snapshot};
 use rstui_runtime::{FrameCause, FrameMetrics, FrameObserver};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 /// One input batch measured on the driver's clock. A burst of motion
-/// reports can share one update and one draw.
+/// reports has individual handlers and can share one draw.
 #[derive(Clone, Copy, Debug)]
 pub struct InputBatch {
     /// Runtime batch number, including any intervening non-input batches.
@@ -29,6 +29,9 @@ pub struct InputBatch {
     /// Process-wide allocation deltas since the preceding runtime batch.
     /// Includes input polling and decoding. See [`InputTrace::with_allocations`].
     pub allocations: Option<AllocDelta>,
+    /// Successful reallocations in the same window, including shrinkage.
+    /// Zero when allocation tracing is disabled.
+    pub reallocations: u64,
     /// Duration of the app's view within this draw.
     pub view_ns: u128,
     /// Last observation boundary before input receipt, on the same clock.
@@ -46,7 +49,10 @@ pub struct InputTrace<'a> {
     now_ns: fn() -> u128,
     samples: Vec<InputBatch>,
     missed: usize,
-    baseline: Option<AllocSnapshot>,
+    event_times: Option<Vec<Duration>>,
+    event_limit: usize,
+    missed_events: usize,
+    baseline: Option<(AllocSnapshot, u64)>,
     frame_times: bool,
     previous_end: Option<Instant>,
     observer: Option<&'a mut dyn FrameObserver>,
@@ -62,11 +68,39 @@ impl<'a> InputTrace<'a> {
             now_ns,
             samples: Vec::with_capacity(limit),
             missed: 0,
+            event_times: None,
+            event_limit: 0,
+            missed_events: 0,
             baseline: None,
             frame_times: false,
             previous_end: None,
             observer: None,
         }
+    }
+
+    /// Record a completion time for each handler, even when many
+    /// reports share one draw. Reserve for all events, including warmup
+    /// and exit. The runtime already takes these timestamps to bound
+    /// each burst. Recording needs no clock calls or heap growth.
+    #[must_use]
+    pub fn with_event_times(mut self, limit: usize) -> Self {
+        self.event_times = Some(Vec::with_capacity(limit));
+        self.event_limit = limit;
+        self.missed_events = 0;
+        self
+    }
+
+    /// Handler completion offsets since the first event in each batch,
+    /// in receipt order. Read [`InputBatch::events`] offsets per batch.
+    #[must_use]
+    pub fn event_times(&self) -> Option<&[Duration]> {
+        self.event_times.as_deref()
+    }
+
+    /// Number of reports that did not fit in the event timing buffer.
+    #[must_use]
+    pub fn missed_events(&self) -> usize {
+        self.missed_events
     }
 
     /// Report allocation activity through the backend flush of each input
@@ -77,7 +111,7 @@ impl<'a> InputTrace<'a> {
     /// Use an isolated process to measure one input path.
     #[must_use]
     pub fn with_allocations(mut self) -> Self {
-        self.baseline = Some(snapshot());
+        self.baseline = Some((snapshot(), reallocations()));
         self
     }
 
@@ -96,7 +130,7 @@ impl<'a> InputTrace<'a> {
             self.previous_end = Some(Instant::now());
         }
         if self.baseline.is_some() {
-            self.baseline = Some(snapshot());
+            self.baseline = Some((snapshot(), reallocations()));
         }
     }
 
@@ -120,16 +154,33 @@ impl<'a> InputTrace<'a> {
         self.missed
     }
 
-    /// Save a complete trace in nanoseconds.
+    /// Save a complete trace in nanoseconds. With per-event timing,
+    /// `event_updates_ns` holds one space-separated absolute driver
+    /// timestamp per report in each batch.
     ///
     /// # Errors
-    /// Returns an error if any batch was lost or a write failed.
+    /// Returns an error if any batch or event time was lost or a write failed.
     pub fn write_csv(&self, mut out: impl Write) -> io::Result<()> {
         if self.missed != 0 {
             return Err(io::Error::other("input trace exceeded its batch limit"));
         }
+        let events = if let Some(times) = &self.event_times {
+            if self.missed_events != 0
+                || times.len()
+                    != self
+                        .samples
+                        .iter()
+                        .map(|b| b.events as usize)
+                        .sum::<usize>()
+            {
+                return Err(io::Error::other("incomplete per-event input trace"));
+            }
+            ",event_updates_ns"
+        } else {
+            ""
+        };
         let extra = if self.baseline.is_some() {
-            ",allocations,allocated_bytes,deallocations,net_live_bytes"
+            ",allocations,allocated_bytes,deallocations,net_live_bytes,reallocations"
         } else {
             ""
         };
@@ -140,8 +191,9 @@ impl<'a> InputTrace<'a> {
         };
         writeln!(
             out,
-            "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns{extra}{phases}"
+            "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns{extra}{phases}{events}"
         )?;
+        let mut offset = 0;
         for b in &self.samples {
             write!(
                 out,
@@ -158,12 +210,20 @@ impl<'a> InputTrace<'a> {
             if let Some(delta) = b.allocations {
                 write!(
                     out,
-                    ",{},{},{},{}",
-                    delta.allocs, delta.bytes, delta.deallocs, delta.net_live
+                    ",{},{},{},{},{}",
+                    delta.allocs, delta.bytes, delta.deallocs, delta.net_live, b.reallocations
                 )?;
             }
             if self.frame_times {
                 write!(out, ",{},{}", b.previous_end_ns, b.view_ns)?;
+            }
+            if let Some(times) = &self.event_times {
+                let end = offset + b.events as usize;
+                for (i, t) in times[offset..end].iter().enumerate() {
+                    let sep = if i == 0 { ',' } else { ' ' };
+                    write!(out, "{sep}{}", b.received_ns + t.as_nanos())?;
+                }
+                offset = end;
             }
             writeln!(out)?;
         }
@@ -175,7 +235,13 @@ impl<'a> InputTrace<'a> {
             self.missed += 1;
             return;
         }
-        let allocations = self.baseline.map(|b| snapshot().delta(&b));
+        let (allocations, reallocations) = match self.baseline {
+            Some((b, calls)) => (
+                Some(snapshot().delta(&b)),
+                reallocations().saturating_sub(calls),
+            ),
+            None => (None, 0),
+        };
         // Translate the measured boundary *after* the frame. Polling
         // the external clock never adds time to the recorded reducer
         // or draw. Retry a wide bracket caused by preemption.
@@ -204,6 +270,7 @@ impl<'a> InputTrace<'a> {
             finished_ns: received_ns + metrics.total.as_nanos(),
             bracket_ns,
             allocations,
+            reallocations,
             view_ns: metrics.view.as_nanos(),
             previous_end_ns: self.previous_end.map_or(0, |end| {
                 received_ns.saturating_sub(start.saturating_duration_since(end).as_nanos())
@@ -232,6 +299,19 @@ impl FrameObserver for InputTrace<'_> {
             observer.on_batch(cause, metrics);
         }
         self.advance();
+    }
+
+    fn on_input_update(&mut self, report: u32, handled: Duration) {
+        if let Some(times) = self.event_times.as_mut() {
+            if times.len() < self.event_limit {
+                times.push(handled);
+            } else {
+                self.missed_events += 1;
+            }
+        }
+        if let Some(observer) = self.observer.as_deref_mut() {
+            observer.on_input_update(report, handled);
+        }
     }
 
     fn on_input_batch(&mut self, received: Instant, handled: Duration, metrics: &FrameMetrics) {
@@ -293,20 +373,72 @@ mod tests {
             trace.write_csv(&mut out).unwrap();
             let text = String::from_utf8(out).unwrap();
             assert_eq!(
-                text.contains("allocations,allocated_bytes,deallocations,net_live_bytes"),
+                text.contains(
+                    "allocations,allocated_bytes,deallocations,net_live_bytes,reallocations"
+                ),
                 enabled
             );
             assert_eq!(text.contains("previous_end_ns,view_ns"), timed);
             for line in text.lines() {
                 assert_eq!(
                     line.split(',').count(),
-                    8 + 4 * usize::from(enabled) + 2 * usize::from(timed)
+                    8 + 5 * usize::from(enabled) + 2 * usize::from(timed)
                 );
             }
             assert!(ready.0);
         }
     }
 
+    #[test]
+    fn coalesced_events_use_distinct_timestamps_and_a_fixed_limit() {
+        #[derive(Default)]
+        struct Events(u32);
+        impl FrameObserver for Events {
+            fn on_frame(&mut self, _: &FrameMetrics) {}
+            fn on_input_update(&mut self, report: u32, elapsed: Duration) {
+                self.0 += 1;
+                assert_eq!(report, self.0);
+                assert_eq!(elapsed, Duration::from_nanos(90 * u64::from(report)));
+            }
+        }
+        for limit in [0, 1, 3] {
+            let mut events = Events::default();
+            let mut trace = InputTrace::new(1, || 4_000_000_000)
+                .with_event_times(limit)
+                .with_observer(&mut events);
+            let start = Instant::now();
+            for i in 1..=3 {
+                trace.on_input_update(i, Duration::from_nanos(90 * u64::from(i)));
+            }
+            let metrics = FrameMetrics {
+                events_coalesced: 3,
+                logic: Duration::from_nanos(300),
+                total: Duration::from_nanos(450),
+                ..Default::default()
+            };
+            trace.on_input_batch(start, Duration::from_nanos(270), &metrics);
+            assert_eq!(trace.event_times().unwrap().len(), limit);
+            assert_eq!(trace.missed_events(), 3 - limit);
+            let mut csv = Vec::new();
+            let result = trace.write_csv(&mut csv);
+            if limit < 3 {
+                assert!(result.is_err());
+                assert!(csv.is_empty());
+            } else {
+                result.unwrap();
+                let data = String::from_utf8(csv).unwrap();
+                assert!(data.lines().next().unwrap().ends_with(",event_updates_ns"));
+                let start = trace.samples()[0].received_ns;
+                assert!(data.ends_with(&format!(
+                    ",{} {} {}\n",
+                    start + 90,
+                    start + 180,
+                    start + 270
+                )));
+            }
+            assert_eq!(events.0, 3);
+        }
+    }
     #[test]
     fn first_event_to_update_and_flush_share_the_original_clock() {
         let meter = crate::PerfMeter::with_capacity(4);
@@ -319,6 +451,7 @@ mod tests {
             panic!("expected one input batch")
         };
         assert!(b.allocations.is_none());
+        assert_eq!(b.reallocations, 0);
         assert!(b.produced);
         assert_eq!(b.events, 1);
         assert!(

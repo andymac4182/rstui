@@ -63,28 +63,47 @@ class InputTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     stages.totals()
 
+    def test_per_event_clock_in_split_bursts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "batches.csv"
+            header = "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns,event_updates_ns\n"
+            first = "1,2,1,11100,12200,12400,12500,15,11200 12200\n"
+            for stamps in ["13100 13300", "13100", "13300 13100", "12000 13300", "bad", "", "13100 13200"]:
+                path.write_text(header + first + f"2,2,1,13000,13300,13500,14000,30,{stamps}\n")
+                stages = InputStages(path)
+                stages.record("burst", 10000, 15000, 4)
+                if stamps == "13100 13300":
+                    totals = stages.totals()
+                    self.assertEqual(totals["burst_update"], [3300])
+                    self.assertEqual(totals["burst_event_update"], [1200, 2200, 3100, 3300])
+                else:
+                    with self.subTest(stamps=stamps), self.assertRaisesRegex(RuntimeError, "handler time"):
+                        stages.totals()
+
     def test_allocation_check_includes_warmup_and_split_bursts(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "batches.csv"
             header = "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns"
             row = "2,3,1,12000,13000,14000,15000,40"
             path.write_text(f"{header}\n{row}\n")
+            with self.assertRaisesRegex(RuntimeError, "Missing per-event"):
+                InputStages(path, check_events=True).batches()
             stages = InputStages(path, check_allocations=True)
             stages.record("move", 10000, 22000, 3)
             with self.assertRaisesRegex(RuntimeError, "Missing allocation counters"):
                 stages.totals()
-            for delta in ["0,0,0,0", "1,0,0,0", "0,3,0,0", "0,0,1,0", "0,0,0,-1", "early"]:
-                early = "1,1,1,0" if delta == "early" else "0,0,0,0"
-                move = "0,0,0,0" if delta == "early" else delta
+            for delta in ["0,0,0,0,0", "1,0,0,0,0", "0,3,0,0,0", "0,0,1,0,0", "0,0,0,-1,0", "0,0,0,0,1", "early"]:
+                early = "1,1,1,0,0" if delta == "early" else "0,0,0,0,0"
+                move = "0,0,0,0,0" if delta == "early" else delta
                 path.write_text(
-                    f"{header},allocations,allocated_bytes,deallocations,net_live_bytes\n"
+                    f"{header},allocations,allocated_bytes,deallocations,net_live_bytes,reallocations\n"
                     f"0,1,1,100,200,300,400,10,{early}\n"
                     f"{row},{move}\n"
-                    "4,2,1,16000,17000,18000,21000,40,0,0,0,0\n"
+                    "4,2,1,16000,17000,18000,21000,40,0,0,0,0,0\n"
                 )
                 stages = InputStages(path, check_allocations=True)
                 stages.record("burst", 10000, 22000, 5)
-                if delta == "0,0,0,0":
+                if delta == "0,0,0,0,0":
                     stages.totals()
                     self.assertEqual((stages.checked_batches, stages.checked_reports), (3, 6))
                     with self.assertRaisesRegex(RuntimeError, "counted twice"):
@@ -143,6 +162,11 @@ class InputTests(unittest.TestCase):
         frames = [(painted(prior), 10700), (painted(middle), 11800), (painted(final), 13700)]
         measured = verify("board", batches, sent, iter(frames), prior, final)
         self.assertEqual(measured["board_stream_update"], [1400, 400, 1400])
+        stamped = [batches[0], batches[1] | {"event_updates_ns": [10500, 11400]},
+                   batches[2] | {"event_updates_ns": [12700, 13400]}]
+        timed = verify("board", stamped, sent, iter(frames), prior, final)
+        self.assertEqual(timed["board_stream_event_update"], [500, 400, 700])
+        self.assertEqual(timed["board_stream_drop_update"], [400])
         self.assertEqual(measured["board_stream_flush"], [3600, 2600, 3600])
         self.assertEqual(measured["board_stream"], [1800, 800, 1700])
         self.assertEqual(measured["board_stream_latest"], [800])

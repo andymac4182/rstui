@@ -1,5 +1,5 @@
 //! [`CountingAllocator`] — a `#[global_allocator]`-installable shim over
-//! the system allocator that counts allocations, deallocations, and
+//! the system allocator that counts allocations, deallocations, reallocations and
 //! live/peak/total bytes with relaxed atomics (ADR 0018 §2).
 //!
 //! This is the **only** module in `rstui-devtools` that uses `unsafe`: a
@@ -42,6 +42,7 @@ const REL: Ordering = Ordering::Relaxed;
 static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
 static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
 static TOTAL_ALLOCS: AtomicU64 = AtomicU64::new(0);
+static TOTAL_REALLOCS: AtomicU64 = AtomicU64::new(0);
 static TOTAL_DEALLOCS: AtomicU64 = AtomicU64::new(0);
 static TOTAL_BYTES: AtomicU64 = AtomicU64::new(0);
 
@@ -107,6 +108,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
         if !new_ptr.is_null() {
+            TOTAL_REALLOCS.fetch_add(1, REL);
             let old = layout.size();
             if new_size >= old {
                 let grew = new_size - old;
@@ -179,6 +181,71 @@ pub struct AllocDelta {
 fn sample_sizes(live: &AtomicUsize, peak: &AtomicUsize) -> (usize, usize) {
     let bytes = live.load(REL);
     (bytes, peak.load(REL).max(bytes))
+}
+
+/// Monotonic counters for measuring all successful heap operations.
+/// Unlike [`snapshot`], this leaves out the live and peak sizes. The
+/// counters cover every thread in the process. For isolated checks use a
+/// dedicated test binary with [`CountingAllocator`] as the global allocator.
+///
+/// ```
+/// use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
+/// #[global_allocator]
+/// static GLOBAL: CountingAllocator = CountingAllocator::system();
+///
+/// let before = HeapCounters::read();
+/// std::hint::black_box([1, 2, 3]);
+/// let activity = HeapCounters::read().delta(&before);
+/// assert!(activity.is_zero(), "{activity:?}");
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeapCounters {
+    /// Successful allocations, including zero-initialized storage.
+    pub allocs: u64,
+    /// Successful reallocations, including in-place and shrinking calls.
+    pub reallocs: u64,
+    /// Calls to `dealloc`.
+    pub deallocs: u64,
+    /// Bytes allocated plus growth in existing allocations.
+    pub bytes: u64,
+}
+
+impl HeapCounters {
+    /// Read process totals without allocating.
+    #[must_use]
+    pub fn read() -> Self {
+        Self {
+            allocs: TOTAL_ALLOCS.load(REL),
+            reallocs: reallocations(),
+            deallocs: TOTAL_DEALLOCS.load(REL),
+            bytes: TOTAL_BYTES.load(REL),
+        }
+    }
+
+    /// Count operations since an earlier reading.
+    #[must_use]
+    pub fn delta(self, earlier: &Self) -> Self {
+        Self {
+            allocs: self.allocs.saturating_sub(earlier.allocs),
+            reallocs: self.reallocs.saturating_sub(earlier.reallocs),
+            deallocs: self.deallocs.saturating_sub(earlier.deallocs),
+            bytes: self.bytes.saturating_sub(earlier.bytes),
+        }
+    }
+
+    /// Return true if no counter changed in the measured span.
+    #[must_use]
+    pub fn is_zero(self) -> bool {
+        self == Self::default()
+    }
+}
+
+/// Number of successful `realloc` requests, including in-place growth,
+/// shrinkage and same-size requests. Compare readings around your work
+/// alongside [`snapshot`]. [`AllocDelta::bytes`] counts growth only.
+#[must_use]
+pub fn reallocations() -> u64 {
+    TOTAL_REALLOCS.load(REL)
 }
 
 /// Reads the process-global allocation counters. Never allocates.

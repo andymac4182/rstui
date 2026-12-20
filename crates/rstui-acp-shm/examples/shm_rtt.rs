@@ -2,7 +2,7 @@
 //! Run with `cargo run --release -p rstui-acp-shm --example shm_rtt`.
 //! Add `-- --owned` for the version returning a new vector per reply.
 use rstui_acp_shm::ShmChannel;
-use rstui_devtools::alloc::{AllocSnapshot, CountingAllocator, snapshot};
+use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
 use std::time::Instant;
 
 #[global_allocator]
@@ -20,14 +20,14 @@ fn receive(chan: &mut ShmChannel, out: &mut Vec<u8>, owned: bool) {
     }
 }
 
-fn check(side: &str, owned: bool, before: AllocSnapshot) {
-    let cost = snapshot().delta(&before);
+fn check(side: &str, owned: bool, before: HeapCounters) {
+    let cost = HeapCounters::read().delta(&before);
     println!(
-        "{side} {} allocations, {} bytes over {ITERS} messages",
-        cost.allocs, cost.bytes
+        "{side} {} allocations, {} bytes, {} resizes, {} frees over {ITERS} messages",
+        cost.allocs, cost.bytes, cost.reallocs, cost.deallocs
     );
     if !owned {
-        assert_eq!((cost.allocs, cost.bytes), (0, 0));
+        assert_eq!(cost, HeapCounters::default());
     }
 }
 
@@ -46,7 +46,7 @@ fn main() {
         for _ in 0..WARM {
             echo();
         }
-        let before = snapshot();
+        let before = HeapCounters::read();
         for _ in 0..ITERS {
             echo();
         }
@@ -70,7 +70,7 @@ fn main() {
         host.send(&PAYLOAD).expect("send");
         receive(&mut host, &mut bytes, owned);
     }
-    let before = snapshot();
+    let before = HeapCounters::read();
     for i in 0..ITERS {
         let mut payload = PAYLOAD;
         payload[..8].copy_from_slice(&(i as u64).to_le_bytes());

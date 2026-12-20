@@ -269,6 +269,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128
         })
         .with_frame_times()
+        .with_event_times(4096)
         .with_allocations();
         let app = rstui::run_with_observer(reader, &mut trace)?;
         trace.write_csv(std::io::BufWriter::new(out))?;

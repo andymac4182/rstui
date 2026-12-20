@@ -2,7 +2,7 @@
 //! still updates and draws each step. The driver supplies repeatable inputs
 //! in place of the interactive app's timer and keyboard events.
 
-use rstui_devtools::alloc::{AllocSnapshot, CountingAllocator, snapshot};
+use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
 
 use rstui_runtime::{App, Cmd, Event, FRAME_BUDGET, Frame, FrameMetrics, FrameObserver, Harness};
 use std::time::{Duration, Instant};
@@ -63,10 +63,9 @@ impl<A: App> App for Playback<A> {
 struct Meter {
     terminal_cpu: bool,
     seen: u32,
-    start: Option<(Instant, AllocSnapshot)>,
+    start: Option<(Instant, HeapCounters)>,
     elapsed: Duration,
-    calls: u64,
-    bytes: u64,
+    heap: HeapCounters,
     work: Vec<Duration>,
     logic: Duration,
     view: Duration,
@@ -83,16 +82,14 @@ impl FrameObserver for Meter {
             if self.terminal_cpu {
                 terminal_checkpoint(b'S');
             }
-            self.start = Some((Instant::now(), snapshot()));
+            self.start = Some((Instant::now(), HeapCounters::read()));
         } else if let Some((start, before)) = self.start {
             self.elapsed = start.elapsed();
             self.work.push(frame.total);
             self.logic += frame.logic;
             self.view += frame.view;
             self.flush += frame.flush;
-            let delta = snapshot().delta(&before);
-            self.calls = delta.allocs;
-            self.bytes = delta.bytes;
+            self.heap = HeapCounters::read().delta(&before);
             if self.terminal_cpu && self.seen == WARMUP + FRAMES {
                 terminal_checkpoint(b'F');
             }
@@ -154,10 +151,12 @@ pub(super) fn run<A: App>(
     meter.work.sort_unstable();
     let p99 = meter.work[(frames - 1 - frames / 100) as usize];
     println!(
-        "{frames} frames in {seconds:.3}s, {:.1} fps, {} allocation calls, {} bytes, p99 work {p99:?}",
+        "{frames} frames in {seconds:.3}s, {:.1} fps, {} allocation calls, {} bytes, p99 work {p99:?}, {} reallocations, {} deallocations",
         f64::from(frames) / seconds,
-        meter.calls,
-        meter.bytes
+        meter.heap.allocs,
+        meter.heap.bytes,
+        meter.heap.reallocs,
+        meter.heap.deallocs
     );
     println!(
         "Mean work per frame  update {:?}  view {:?}  flush {:?}",
@@ -178,8 +177,7 @@ pub(super) fn run<A: App>(
         if frames != FRAMES
             || meter.elapsed >= FRAME_BUDGET * frames
             || p99 > FRAME_BUDGET
-            || meter.calls != 0
-            || meter.bytes != 0
+            || !meter.heap.is_zero()
         {
             return Err("application frame budget exceeded".into());
         }

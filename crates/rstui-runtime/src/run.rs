@@ -616,6 +616,16 @@ pub trait FrameObserver {
         self.on_frame(metrics);
     }
 
+    /// Called once per decoded event, immediately after its handler and
+    /// immediate commands. `report` starts at one for each input batch.
+    /// `handled` is elapsed since the **first** event in that batch. It
+    /// reuses the burst budget timestamp, taken before polling again.
+    /// Keep this hook short. Its cost can affect subsequent events and
+    /// the time left for coalescing. No key, pointer or text is exposed.
+    fn on_input_update(&mut self, report: u32, handled: Duration) {
+        let _ = (report, handled);
+    }
+
     /// Called after each input batch instead of [`Self::on_batch`].
     /// `received` is the first decoded report. `handled` measures the
     /// interval from there through the final event and its immediate
@@ -655,6 +665,9 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
             return false;
         }
         self.handled = start.elapsed();
+        if let Some(observer) = self.observer.as_deref_mut() {
+            observer.on_input_update(count as u32, self.handled);
+        }
         more && self.handled < COALESCE_TIME_BUDGET
     }
 

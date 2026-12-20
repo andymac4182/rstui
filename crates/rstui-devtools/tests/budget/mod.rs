@@ -1,6 +1,6 @@
 //! Count whole draws in a dedicated single-test process. Set
 //! RSTUI_CHECK_FRAMES=1 to opt into strict release timing as well.
-use rstui_devtools::alloc::{CountingAllocator, snapshot};
+use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
 use std::time::{Duration, Instant};
 
 #[global_allocator]
@@ -15,14 +15,14 @@ pub fn measure(name: &str, mut draw: impl FnMut(usize)) {
         1_000
     };
     let mut times = Vec::with_capacity(n);
-    let start = snapshot();
+    let start = HeapCounters::read();
     for i in 0..n {
         let t = Instant::now();
         draw(i);
         times.push(t.elapsed());
     }
-    let d = snapshot().delta(&start);
-    assert_eq!((d.allocs, d.bytes), (0, 0), "{name}");
+    let d = HeapCounters::read().delta(&start);
+    assert!(d.is_zero(), "{name}: {d:?}");
     let first = times[0];
     times.sort_unstable();
     let avg = times.iter().sum::<Duration>() / n as u32;

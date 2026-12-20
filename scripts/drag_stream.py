@@ -89,7 +89,13 @@ def verify(name, batches, sent, frames, previous, destination):
         else:
             raise RuntimeError(f"Missing {name} feedback for report {end}")
         previous = target
+        updates = batch.get("event_updates_ns")
+        if updates is not None:
+            if len(updates) != end - first or any(t + 2_000 < sent[first+j] for j, t in enumerate(updates)):
+                raise RuntimeError(f"Invalid {name} event completion time at frame {batch['frame']}")
         for i in range(first, end - int(dropping)):
+            if updates is not None:
+                results.setdefault(name + "_stream_event_update", []).append(max(0, updates[i-first] - sent[i]))
             results[name + "_stream_update"].append(max(0, batch["updated_ns"] - sent[i]))
             results[name + "_stream_flush"].append(max(0, batch["finished_ns"] - sent[i]))
             delay.append(arrival - sent[i])

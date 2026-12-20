@@ -134,8 +134,8 @@ fn main() -> ExitCode {
             );
             #[cfg(feature = "alloc")]
             print!(
-                ",\"p99_ns\":{},\"samples\":{},\"allocs\":{},\"bytes\":{}",
-                s.p99_ns, s.samples, s.allocs, s.bytes
+                ",\"p99_ns\":{},\"samples\":{},\"allocs\":{},\"bytes\":{},\"reallocs\":{},\"deallocs\":{}",
+                s.p99_ns, s.samples, s.heap.allocs, s.heap.bytes, s.heap.reallocs, s.heap.deallocs
             );
             print!("}}");
         }
@@ -159,7 +159,10 @@ fn main() -> ExitCode {
         "scenario", "min", "median", "mean", "p99"
     );
     #[cfg(feature = "alloc")]
-    print!("{:>14}{:>16}", "allocs/iter", "bytes/iter");
+    print!(
+        "{:>14}{:>16}{:>16}{:>14}",
+        "allocs/iter", "bytes/iter", "reallocs/iter", "frees/iter"
+    );
     println!();
     for (name, scenario) in selected {
         let stats = scenario(&bench);
@@ -172,9 +175,11 @@ fn main() -> ExitCode {
         );
         #[cfg(feature = "alloc")]
         print!(
-            "{:>14.2}{:>16.2}",
-            stats.allocs as f64 / f64::from(stats.samples),
-            stats.bytes as f64 / f64::from(stats.samples)
+            "{:>14.2}{:>16.2}{:>16.2}{:>14.2}",
+            stats.heap.allocs as f64 / f64::from(stats.samples),
+            stats.heap.bytes as f64 / f64::from(stats.samples),
+            stats.heap.reallocs as f64 / f64::from(stats.samples),
+            stats.heap.deallocs as f64 / f64::from(stats.samples)
         );
         println!();
     }

@@ -12,6 +12,18 @@ import run
 
 
 class ProfileTests(unittest.TestCase):
+    def test_source_counter_instruments_only_the_known_success_branch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "alloc.rs"
+            path.write_text("fn realloc() {}")
+            with self.assertRaisesRegex(SystemExit, "Unsupported --source"):
+                run.instrument_reallocations(path)
+            path.write_text("let new_ptr = System.realloc(ptr, layout, new_size);\n"
+                            "if !new_ptr.is_null() { }")
+            run.instrument_reallocations(path)
+            run.instrument_reallocations(path)
+            self.assertEqual(path.read_text().count("TOTAL_REALLOCS.fetch_add"), 1)
+
     def test_combined_check_adds_a_separate_timing_pass(self):
         sizes = [(c, w, False) for w in [False, True] for c in [False, True]]
         timing = [(False, True, True)]
@@ -89,7 +101,7 @@ class AllocationTests(unittest.TestCase):
 
     def check(self, **values):
         defaults = dict(fixture="scroll", crate="widgets", component="Card",
-                        samples=20, allocations=0, max_calls=0, allocated_bytes=0, deallocations=0)
+                        samples=20, allocations=0, max_calls=0, allocated_bytes=0, deallocations=0, reallocations=0)
         with self.path.open("w", newline="") as stream:
             writer = csv.DictWriter(stream, run.FIELDS)
             writer.writeheader()
@@ -99,7 +111,7 @@ class AllocationTests(unittest.TestCase):
 
     def test_require_all_zero_even_if_one_counter_is_zero(self):
         self.check()
-        for counter in ("max_calls", "allocated_bytes", "allocations", "deallocations"):
+        for counter in ("max_calls", "allocated_bytes", "allocations", "deallocations", "reallocations"):
             with self.subTest(counter=counter), self.assertRaisesRegex(SystemExit, "scroll"):
                 self.check(**{counter: 1})
 
@@ -168,7 +180,7 @@ class TimingTests(unittest.TestCase):
                         ("tail", 200, 70_000_000, 900_000),
                         ("narrow", 0, 0, 0)]:
                     writer.writerow(dict(fixture=fixture, crate="widgets", component="Card",
-                                         max_calls=0, allocated_bytes=0, deallocations=0, samples_400x120=n,
+                                         max_calls=0, allocated_bytes=0, deallocations=0, reallocations=0, samples_400x120=n,
                                          total_ns_400x120=total, p99_ns_400x120=tail,
                                          max_ns_400x120=2_000_000 if n == 100 else tail,
                                          over_1ms_400x120=int(n == 100)))

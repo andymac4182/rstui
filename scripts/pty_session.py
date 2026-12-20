@@ -24,6 +24,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     the last processed batch. Send timestamps immediately before writing.
     With with_resize, drive receives an additional resize(cols, rows) that
     waits for the full redraw following a real PTY window-size change.
+    It returns the time just before the ioctl and the final frame read.
     With with_stream, it receives stream(reports, hz, final_marker, y, x).
     This sends scheduled reports while draining output, returning write
     timestamps and an iterator over received frames for offline checks.
@@ -131,6 +132,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
         # A resize invalidates the whole viewport. Ignore in-flight old
         # frames until the terminal clears for the new dimensions.
         start = len(capture)
+        sent = clock()
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         clear = b"\x1b[2J"
         while (boundary := capture.find(clear, start)) < 0:
@@ -140,6 +142,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
         while not any(screen.frames(capture)):
             if not read():
                 raise RuntimeError(f"Missing repaint after resize to {cols}x{rows}")
+        return sent, received
 
     def stream(reports, hz, marker, row, column):
         # Keep parsing, fixture checks and file I/O out of the measured

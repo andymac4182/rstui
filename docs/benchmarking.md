@@ -14,6 +14,7 @@ Run the release checks on an idle machine from the repository root.
 
 ```sh
 cargo xtask bench --check-frames
+cargo xtask bench --check-input
 cargo xtask bench --check-allocations
 python3 scripts/components/run.py --check-frames
 cargo xtask bench --alloc runtime/
@@ -21,14 +22,28 @@ cargo xtask bench --alloc --json runtime/
 ```
 
 `--check-frames` fails on a mean of **1 ms or more**, a p99 above **1 ms**
-or **any allocation calls or allocated bytes** in its measurement
+or **any allocation, reallocation or free** in its measurement
 window. It runs four runtime workloads and two applications in separate
 benchmark binaries using a **400×120** in-memory terminal (48,000 cells).
-Chat runs in three configurations on grids at least 180 columns wide.
+Chat runs in four configurations on grids at least 180 columns wide.
 Each workload defaults to
 100 warmup frames and 1,000 measured frames. A millisecond per frame
 corresponds to 1,000 fps. Keep this timing check separate from `xtask ci`
 because other processes can affect tail latency.
+
+Run `--check-input` on a quiet Unix host with Python 3 for
+[latency through the input handler](#input-to-matching-screen-update).
+It replays the in-process pointer and queued input benchmarks, then
+checks live keys, press, drag, release and resizing over 400×120 PTYs.
+It samples 420 actions of each ordinary kind, then 2,000 moves at 1 kHz
+per continuous drag. Each tracked PTY action must reach the reducer and
+finish its input handlers within 1 ms at p99. This includes the waits
+for the process to read input. The script checks the resulting cells
+separately and reports latency through terminal output. It also rejects
+heap activity in traced input batches. Find the raw observations in
+`target/input/actions.csv`, `motion.csv` and `drawer.csv`, under
+`CARGO_TARGET_DIR` if configured. Run `scripts/bench-input.py` directly
+to set a separate output latency target with `--p99-ms`.
 
 Run `--check-allocations` for the [widget audit](component-performance.md)
 and [data examples](building-apps.md#verify-the-app). This check enforces
@@ -47,7 +62,7 @@ python3 scripts/components/run.py --check --check-frames --repeats 500
 ```
 
 This starts six separate processes. The four allocation profiles
-use 20 repeats apiece. They reject allocations, heap growth and
+use 20 repeats apiece. They reject allocations, reallocations, heap growth and
 deallocations during rendering, including complete terminal draws.
 Two more processes apply the requested timing count (default 100)
 at 400×120, once per cache mode. The detailed reports go to
@@ -210,7 +225,10 @@ After 20 warmup rounds, each timed sample starts just before writing the
 key, mouse report or burst. Each read is timestamped before parsing.
 The driver decodes synchronized frames until the expected change appears
 and uses the timestamp of that read. The next input waits for the match.
-The CSV retains every sample in nanoseconds. The report gives the median,
+The CSV retains every sample in nanoseconds.
+New builds record each report as well as the end of a batch. With
+`--bin-dir`, older builds can omit the individual timestamps when
+comparing revisions. The allocation check always requires all counters. The report gives the median,
 nearest-rank p95 and p99, and maximum for each action. An optional
 `--p99-ms` bound applies to every action separately. Use `--only` to
 select `markdown`, `chat`, `pin`, `board`, `day`, `week`, `month`, `agenda`,
@@ -240,6 +258,7 @@ same action and sample number across these CSV rows.
 | Example row | End of measurement |
 |---|---|
 | `board_move_decoded` | The runtime receives the first decoded report. |
+| `board_burst_event_update` | A single input handler finishes. A burst of 32 produces 32 observations. |
 | `board_move_update` | The last input handler and its immediate commands finish. |
 | `board_move_ready` | The batch is ready to paint after the final poll and any due tick. |
 | `board_move_flush` | The app finishes drawing and flushing the backend. |
@@ -250,10 +269,12 @@ The [matcher](../scripts/input_stages.py) counts all 32 reports in a
 burst, even across multiple draws. It rejects a missing update, skipped
 final frame, bad count or clock read bracket wider than 2 µs. On the
 tested Mac the shared clock has 1 µs resolution. Use in-process timings
-for sub-microsecond work. The emission and storage cost of the trace
-occurs after the measured draw. With `--bin-dir`, supply `board_input`
+for sub-microsecond work. Each handler stores its completion time in a
+preallocated buffer. The clock calibration runs after the draw and CSV
+export runs after terminal restoration. With `--bin-dir`, supply `board_input`
 for a staged board replay. Use `--p99-update-ms` for a per-action limit
-through the last handler, including transport, queueing and decode.
+through individual handlers and the last handler of a batch, including
+transport, queueing and decode.
 
 In the app, the [Events tab](devtools.md#explore-a-long-history)
 reports handler, ready and flush times relative to the first decoded
@@ -271,9 +292,12 @@ python3 scripts/bench-input.py --check-allocations --drag-hz 1000 --count 2000
 The allocation check enables the [input observer](devtools.md#match-state-changes-to-external-input)
 and checks **all traced input batches**, including warmup, the first
 report, split bursts and exit. It rejects absent counters, heap growth
-and any allocation or free even if the net change is zero. Resize
-playback runs in a separate process and checks the display, without
-a heap budget. Growing a terminal buffer can allocate.
+and any allocation, reallocation or free even if the net change is zero. With
+`--check-resize`, the driver checks the same counters in a separate
+process while switching between 240×80 and 400×120. The two
+`board_resize_` measurements run from the window-size request to the
+first full repaint. Their `_event_update` rows stop at the handler.
+Growing beyond the original terminal capacity can still allocate.
 
 The synchronous shell now prepares crossterm's queue after entering
 raw mode, before drawing. Its zero-time poll leaves pending events
@@ -304,6 +328,14 @@ from the actual write if more than a third of an interval elapsed.
 Use the reported rate and gaps to check how closely the host matched
 the requested frequency. The driver itself can occupy one core.
 
+The first three 1 kHz runs with per-event tracing on a busy M1 Pro
+all passed the heap checks and all missed at least one 1 ms input
+target. In the first run, individual handler completion p99 was
+1.38 ms for board motion, 0.75 ms for pinning and 1.18 ms for the
+drawer. Pinning reached 2.76 ms in the second run. This is why the
+check includes queueing and reports late events even when a newer
+pointer position has already superseded them.
+
 If both PTY buffers fill, the driver keeps reading output while waiting
 for input space. It records the timestamp of the first write attempt
 and retries only the unsent bytes. This preserves report order and
@@ -317,13 +349,14 @@ the card, pinned room or resized drawer. Chat continues receiving messages.
 
 | Metric suffix | Time from the report's actual write |
 |---|---|
+| `_stream_event_update` | Through this report’s own handler, including immediate commands |
 | `_stream_update` | Through the last handler in its batch, an upper bound for an earlier report in the batch |
 | `_stream_flush` | Through completion of that batch's draw |
 | `_stream` | Through receipt of the new position or drop that superseded it |
 | `_stream_latest` | Through receipt, counting only the final move visible in each painted batch |
 | `_stream_drop_update`, `_stream_drop` | The single release through its handler and verified presentation |
 
-The first three metrics include every motion report, even those sharing
+The first four metrics include every motion report, even those sharing
 a redraw. The script prints the number of distinct positions that were
 painted. For a distribution across many releases, use the ordinary
 `--only board`, `--only pin` or `--only drawer` test. These tests end at the PTY
@@ -333,7 +366,7 @@ The CSV includes a second set of timings for every **distinct painted
 motion**. Join these by sample number within a gesture. Release and
 superseded reports stay in the original per-report measurements.
 
-| Suffix after `board_stream` or `pin_stream` | Interval |
+| Suffix after `board_stream`, `pin_stream` or `drawer_stream` | Interval |
 |---|---|
 | `_dispatch` | First write in this batch to the first decoded event |
 | `_busy` | Portion of dispatch time before the prior batch finished, including ticks |
@@ -481,6 +514,8 @@ the screen happens outside the timer and inside the allocation check.
 The replay fails if the appointment or column stays put, a column
 leaves its data behind, a width fails to change or a transfer allocates.
 The optional timing check applies separately to every action.
+The app checks, pointer checks, gallery and widget probe all reject
+successful reallocations, even those that reduce memory use.
 
 When a drawer dims the same cached panel across two frames, the
 renderer records the exact style patch. Only the old and new drawer
@@ -505,7 +540,7 @@ python3 scripts/bench-cpu.py --gestures drawer day column --runs 5 --csv target/
 The benchmark checks 1,000 full transfers per case after 20 warmups.
 The [paths](../crates/rstui-kitchen-sink/benches/pointer/gesture.rs)
 alternate destinations and check specific cells in each frame. Each
-transfer includes press, move and release. No allocation or free is
+transfer includes press, move and release. No allocation, reallocation or free is
 allowed in the measured loop. The Xterm case writes to a byte counter.
 The separate PTY check above includes operating system delivery.
 

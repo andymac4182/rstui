@@ -2,7 +2,7 @@
 //! Run with `cargo bench -p rstui-kitchen-sink --bench gallery`.
 
 use rstui_core::{KeyCode, KeyModifiers, Position, Size, Terminal, TestBackend};
-use rstui_devtools::alloc::{CountingAllocator, snapshot};
+use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
 use rstui_kitchen_sink::{KitchenSink, Msg};
 use rstui_runtime::App;
 use rstui_widgets::RenderCache;
@@ -57,11 +57,11 @@ fn measure(name: &str, mut app: KitchenSink, ticking: bool) -> bool {
         draw();
     }
     let start = Instant::now();
-    let before = snapshot();
+    let before = HeapCounters::read();
     for _ in 0..FRAMES {
         draw();
     }
-    let delta = snapshot().delta(&before);
+    let delta = HeapCounters::read().delta(&before);
     let us = start.elapsed().as_secs_f64() * 1e6 / FRAMES as f64;
     if name == "Text drag" {
         assert!(app.last_selection().lines().count() > 80);
@@ -86,10 +86,10 @@ fn measure(name: &str, mut app: KitchenSink, ticking: bool) -> bool {
         );
     }
     println!(
-        "{name:25} {us:8.2} µs/frame {:8} calls {:10} bytes",
-        delta.allocs, delta.bytes
+        "{name:25} {us:8.2} µs/frame {:8} calls {:10} bytes {:8} resizes {:8} frees",
+        delta.allocs, delta.bytes, delta.reallocs, delta.deallocs
     );
-    delta.allocs == 0 && delta.bytes == 0
+    delta.is_zero()
 }
 
 fn key(app: &mut KitchenSink, code: KeyCode) {

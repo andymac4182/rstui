@@ -221,8 +221,10 @@ def pin(binary, count, column_scroll=False, stages=None):
     return {"pin_" + key: values for key, values in timings.items()}
 
 
-def resize_board(binary):
+def resize_board(binary, stages=None):
     """Invalidate a live drag and move the card using the resized geometry."""
+    timings = {}
+
     def drive(screen, wait_for, send, resize):
         wait_for("Kanban Board")
         x, y = locate(screen, "Kanban Board")
@@ -234,7 +236,11 @@ def resize_board(binary):
             dx, _ = locate(screen, "In Progress")
             send(pointer(sx, sy, "press") + pointer(dx + 6, 22, "move"))
             wait_for(CARD, 23, column=dx + 7)
-            resize(cols, rows)
+            sent, arrived = resize(cols, rows)
+            stage = f"board_resize_{cols}x{rows}"
+            timings.setdefault(stage, []).append(arrived - sent)
+            if stages:
+                stages.record(stage, sent, arrived)
             wait_for(CARD)
             target = locate(screen, "In Progress")
             if (target == original) != (cols == 400) or target[0] == dx:
@@ -250,9 +256,13 @@ def resize_board(binary):
         wait_for(CARD, sy + 6, column=dx)
         send(b"qy")
 
-    run_session(binary, [], drive, minimum=24, with_resize=True,
-                child_env={"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
+    options = session_options(stages, {"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
+    run_session(binary, [], drive, minimum=24, with_resize=True, **options)
+    if stages:
+        timings.update(stages.totals())
+        stages.report("resize")
     print("Board survived 10 live resizes and a final drop at 400×120")
+    return timings
 
 
 def main():
@@ -268,7 +278,7 @@ def main():
                         help="enable stages and reject any heap activity in traced input batches, including warmup")
     parser.add_argument("--stages", action="store_true",
                         help="also measure PTY write to decoded input, handler completion, ready state and flush")
-    parser.add_argument("--p99-update-ms", type=float, help="enable stages and enforce p99 through the last handler")
+    parser.add_argument("--p99-update-ms", type=float, help="enable stages and enforce p99 for each event and through the last handler")
     parser.add_argument("--p99-ms", type=float, help="fail if any action exceeds this p99 in ms")
     parser.add_argument("--bin-dir", type=Path, help="use a directory with prebuilt binaries")
     args = parser.parse_args()
@@ -292,8 +302,6 @@ def main():
     def binary(package, name, kind="--example"):
         return args.bin_dir.resolve() / name if args.bin_dir else build(package, name, kind)
 
-    if args.check_resize:
-        resize_board(binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
     reader = binary("rstui", "reader") if not args.drag_hz and args.only in (None, "markdown") else None
     campfire = binary("rstui-kitchen-sink", "chat") if args.only in (None, "chat", "pin") else None
     pins = campfire if args.only in (None, "pin") else None
@@ -305,6 +313,12 @@ def main():
                    else binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
     results = {}
     with tempfile.TemporaryDirectory() as d:
+        if args.check_resize:
+            stages = (InputStages(Path(d) / "resize.csv", check_allocations=args.check_allocations,
+                                  check_events=args.bin_dir is None) if args.stages else None)
+            resize_exe = gallery or (binary("rstui-kitchen-sink", "board_input") if args.stages
+                                     else binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
+            results.update(resize_board(resize_exe, stages))
         board_exe = gallery if args.only in (None, "board") else None
         cases = [("markdown", reader), ("chat", campfire), ("board", board_exe), ("pin", pins)]
         if args.drag_hz and args.only == "drawer":
@@ -314,7 +328,8 @@ def main():
         for name, exe in cases:
             if exe is None:
                 continue
-            stages = (InputStages(Path(d) / (name + ".csv"), check_allocations=args.check_allocations)
+            stages = (InputStages(Path(d) / (name + ".csv"), check_allocations=args.check_allocations,
+                                  check_events=args.bin_dir is None)
                       if args.stages else None)
             if args.drag_hz:
                 results.update(continuous_drag(exe, name, args.count, args.drag_hz, args.column_scroll, stages))
@@ -343,7 +358,8 @@ def main():
             limit = args.p99_update_ms
         if limit and p99 > limit * 1e6:
             failed.append(f"{name} ({limit:g} ms)")
-        print(f"{name} 400×120, {len(times)} samples, median {statistics.median(times) / 1e6:.3f} ms,"
+        grid = name.split("_")[2].replace("x", "×") if name.startswith("board_resize_") else "400×120"
+        print(f"{name} {grid}, {len(times)} samples, median {statistics.median(times) / 1e6:.3f} ms,"
               f" p95 {p95 / 1e6:.3f} ms, p99 {p99 / 1e6:.3f} ms, max {max(times) / 1e6:.3f} ms")
     if args.csv:
         with args.csv.open("w", newline="") as f:

@@ -352,7 +352,9 @@ uses `rustix` on Unix and forwards to the existing performance meter.
 let mut trace = rstui_devtools::InputTrace::new(4096, || {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     t.tv_sec as u128 * 1_000_000_000 + t.tv_nsec as u128
-});
+})
+.with_event_times(80_000)
+.with_frame_times();
 rstui::run_with_observer(app, &mut trace)?;
 trace.write_csv(std::fs::File::create_new("input.csv")?)?;
 ```
@@ -364,12 +366,38 @@ for each later batch and rejects incomplete exports. CSV writing happens
 after terminal teardown. Use the [paired PTY driver](benchmarking.md#input-batch-timing)
 to check which visible change each batch produced.
 
+For continuous pointer motion, `.with_event_times(limit)` reserves one
+slot per **report**. Each `event_updates_ns` field lists absolute
+handler completion times, separated by spaces, in input order.
+The last value equals `updated_ns` for the batch. The runtime calls
+`FrameObserver::on_input_update(report, handled)` after each event using
+the same timestamp as the burst time budget. This includes immediate
+commands. The report number starts at one for each batch.
+`event_times()` exposes these offsets from receipt of the first event,
+in batch order. Check `missed_events()` before analyzing a trace in
+memory. A full event buffer stops recording and prevents CSV export.
+
 To count allocations as well, install [`CountingAllocator`](../crates/rstui-devtools/src/alloc.rs)
 as the program's global allocator and call `.with_allocations()` after
-`InputTrace::new`. This adds four CSV columns, `allocations`,
-`allocated_bytes`, `deallocations` and `net_live_bytes`. The optional
-`InputBatch::allocations` field carries the same deltas. Without the
+`InputTrace::new`. This adds five CSV columns. `allocations`,
+`allocated_bytes`, `deallocations` and `net_live_bytes` correspond to
+the optional `InputBatch::allocations` field. `reallocations` counts
+successful resizes, including shrinking and same-size requests.
+`InputBatch::reallocations` is zero when tracing is disabled. Without the
 counting allocator the counters have no data.
+
+To enforce a zero-heap budget over a smaller region, sample
+`rstui_devtools::alloc::HeapCounters` with the same global allocator.
+A request that resizes a buffer in place still counts.
+
+```rust,ignore
+use rstui_devtools::alloc::HeapCounters;
+
+let before = HeapCounters::read();
+terminal.draw(|frame| app.view(frame))?;
+let activity = HeapCounters::read().delta(&before);
+assert!(activity.is_zero(), "{activity:?}");
+```
 
 The first interval begins at `FrameObserver::on_initial_frame`, after
 the initial draw. Subsequent intervals start after each observer callback,

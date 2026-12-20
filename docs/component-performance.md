@@ -1,6 +1,6 @@
 # Widget allocation audit
 
-**All 171 widgets recorded zero allocations, growth bytes and frees
+**All 171 widgets recorded zero allocations, reallocations and frees
 during rendering.** This includes 17,040 complete terminal draws at
 demo sizes and at 400×120, with and without the shared render cache. The previous
 pass at `522a628` reached 118 of 132 widgets. The current pass covers those
@@ -236,7 +236,7 @@ All 4,260 draws in each full-screen profile used the large terminal.
 on pushes to main and pull requests. A widget must appear in the budget
 file exactly once and have actual full-screen samples. The budget is zero
 for every widget and for terminal draws in both cache modes. Any allocation,
-growth or free in an individual fixture fails the check. Run the strict timing checks on
+reallocation, byte growth or free in an individual fixture fails the check. Run the strict timing checks on
 a quiet machine to include the CPU cost without shared-runner noise.
 The combined `--check --check-frames` command compares the number
 of samples for each fixture and widget in the 400×120 allocation and
@@ -245,7 +245,7 @@ Losing or double counting samples across rounds fails the run.
 
 The driver writes `components.csv`, `components-cold.csv`,
 `components-400x120.csv` and `components-400x120-cold.csv` under `target` or `CARGO_TARGET_DIR`. These
-include timings, calls and bytes by fixture, counts with child widget
+include timings, allocations, bytes, reallocations and frees by fixture, counts with child widget
 work subtracted and the observed `samples_400x120` count.
 A parent includes child calls, so adding widget totals double counts work.
 The complete draw includes constructors inside the view. Any allocation

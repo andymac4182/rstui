@@ -16,7 +16,7 @@ struct Expected {
 }
 
 pub(super) fn run(mut chat: Chat, hot: bool, advance: fn(&mut Chat, u32)) {
-    use rstui_devtools::alloc::snapshot;
+    use rstui_devtools::alloc::HeapCounters;
 
     let size = measurement::screen::size();
     let mut terminal = Terminal::new(TestBackend::new(size.width, size.height)).unwrap();
@@ -40,7 +40,7 @@ pub(super) fn run(mut chat: Chat, hot: bool, advance: fn(&mut Chat, u32)) {
     // Advance a round-robin cursor independently of the generator's
     // division-based addressing. Forced posts replace a scheduled slot.
     let mut next = 1 + (first - first / 5000) % (CHANNELS - 1);
-    let before = snapshot();
+    let before = HeapCounters::read();
     let start = Instant::now();
     for (i, ns) in times.iter_mut().enumerate() {
         let step = PRIME + i as u32;
@@ -77,8 +77,8 @@ pub(super) fn run(mut chat: Chat, hot: bool, advance: fn(&mut Chat, u32)) {
         }
     }
     let wall = start.elapsed();
-    let delta = snapshot().delta(&before);
-    assert_eq!((delta.allocs, delta.bytes), (0, 0));
+    let delta = HeapCounters::read().delta(&before);
+    assert_eq!(delta, HeapCounters::default());
     assert_eq!(chat.received as usize, first + BATCH * STEPS);
     let mut min = usize::MAX;
     assert_eq!(chat.active, active);

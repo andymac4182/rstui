@@ -10,7 +10,7 @@ use rstui::{
     },
     widgets::Markdown,
 };
-use rstui_devtools::alloc::{AllocSnapshot, CountingAllocator, snapshot};
+use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
 use std::{
     convert::Infallible,
     num::NonZeroUsize,
@@ -68,9 +68,10 @@ impl App for Stream {
 }
 
 struct Meter {
-    start: Option<(Instant, AllocSnapshot, usize)>,
+    start: Option<(Instant, HeapCounters, usize)>,
     samples: Vec<(Duration, Duration)>,
     previous: Instant,
+    end: Option<HeapCounters>,
     messages: usize,
 }
 
@@ -87,7 +88,12 @@ impl FrameObserver for Meter {
         if self.start.is_some() {
             self.samples.push((m.total, now - self.previous));
         } else if self.messages >= 2048 {
-            self.start = Some((now, snapshot(), self.messages));
+            self.start = Some((now, HeapCounters::read(), self.messages));
+        }
+        // Stop before runtime and channel teardown. Still check for new
+        // allocations through shutdown below.
+        if self.messages == ITEMS {
+            self.end = Some(HeapCounters::read());
         }
         self.previous = now;
     }
@@ -96,7 +102,7 @@ impl FrameObserver for Meter {
 #[tokio::test(flavor = "current_thread")]
 async fn bounded_delivery_and_cached_view_reuse_storage() {
     let (tx, mut inbox) = MessageInbox::channel(NonZeroUsize::new(512).unwrap());
-    let before = snapshot();
+    let before = HeapCounters::read();
     for _ in 0..1000 {
         for n in 0..512 {
             tx.try_send(n).unwrap();
@@ -105,8 +111,8 @@ async fn bounded_delivery_and_cached_view_reuse_storage() {
             assert_eq!(inbox.try_recv().unwrap(), n);
         }
     }
-    let ring = snapshot().delta(&before);
-    assert_eq!((ring.allocs, ring.bytes), (0, 0));
+    let ring = HeapCounters::read().delta(&before);
+    assert_eq!(ring, HeapCounters::default());
 
     let screen = TestBackend::new(400, 120);
     let app = CachedApp::new(Stream {
@@ -116,10 +122,13 @@ async fn bounded_delivery_and_cached_view_reuse_storage() {
     let mut meter = Meter {
         previous: Instant::now(),
         start: None,
+        end: None,
         samples: Vec::with_capacity(ITEMS),
         messages: 0,
     };
-    let producer = async move {
+    // Keep the last sender alive through the last draw. Otherwise completion
+    // of this future frees its Arc<Producers> while messages are in flight.
+    let producer = async {
         for seq in 1..=ITEMS {
             tx.send(seq).await.unwrap();
         }
@@ -131,9 +140,23 @@ async fn bounded_delivery_and_cached_view_reuse_storage() {
     let (time, base, skip) = meter.start.unwrap();
     let accepted = done.unwrap().into_inner().accepted;
     assert!(inbox.is_empty());
+    let close = HeapCounters::read();
+    drop(tx);
+    assert_eq!(
+        HeapCounters::read().delta(&close),
+        HeapCounters {
+            deallocs: 1,
+            ..Default::default()
+        }
+    );
     drop(inbox);
     let elapsed = time.elapsed();
-    let measured = snapshot().delta(&base);
+    let shutdown = HeapCounters::read().delta(&base);
+    assert_eq!(
+        (shutdown.allocs, shutdown.reallocs, shutdown.bytes),
+        (0, 0, 0)
+    );
+    let measured = meter.end.unwrap().delta(&base);
     assert_eq!(accepted, ITEMS);
     assert_eq!(meter.messages, ITEMS);
     let frames = meter.samples.len();
@@ -146,7 +169,7 @@ async fn bounded_delivery_and_cached_view_reuse_storage() {
         "live: {frames} frames, {rate:.0} FPS, {throughput:.0} messages/s, p99 work {p99:?}, p99 interval {interval:?}, {} calls, {} bytes",
         measured.allocs, measured.bytes
     );
-    assert_eq!((measured.allocs, measured.bytes), (0, 0));
+    assert_eq!(measured, HeapCounters::default());
     if std::env::var_os("RSTUI_CHECK_FRAMES").is_some() {
         assert!(rate > 1000. && p99.max(interval) <= Duration::from_millis(1));
     }

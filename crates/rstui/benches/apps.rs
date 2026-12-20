@@ -31,16 +31,16 @@ mod history;
 
 use inbox::model::{Config, Source};
 use rstui::prelude::*;
-use rstui_devtools::alloc::{CountingAllocator, snapshot};
+use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::system();
 
 fn measure(label: &str, run: &mut dyn FnMut()) {
-    let start = snapshot();
+    let start = HeapCounters::read();
     run();
-    let delta = snapshot().delta(&start);
-    assert_eq!((delta.allocs, delta.bytes), (0, 0), "{label}");
+    let delta = HeapCounters::read().delta(&start);
+    assert_eq!(delta, HeapCounters::default(), "{label}");
     println!("{label} passed with 0 allocations and 0 bytes");
 }
 
@@ -1067,7 +1067,7 @@ fn graph_benchmark(stage: &str, counters: bool) {
     graph.set_limit(width);
     graph.reserve_requests(width);
     let mut batch = Vec::with_capacity(width);
-    let setup = snapshot();
+    let setup = HeapCounters::read();
     graph.watch(&targets, now).unwrap();
     let finish = |graph: &mut QueryGraph<usize, usize, ()>| {
         let mut n = 0;
@@ -1092,13 +1092,13 @@ fn graph_benchmark(stage: &str, counters: bool) {
         }
     }
     assert_eq!(count, N);
-    let initial = snapshot().delta(&setup);
-    assert_eq!((initial.allocs, initial.bytes), (0, 0));
+    let initial = HeapCounters::read().delta(&setup);
+    assert_eq!(initial, HeapCounters::default());
     if stage == "switch" {
         graph.watch(&[3], now).unwrap();
     }
     cpu_checkpoint(counters, "start");
-    let before = snapshot();
+    let before = HeapCounters::read();
     let timer = Instant::now();
     for i in 0..1000 {
         let root = (i * 997 % ROOMS) * 4;
@@ -1134,7 +1134,7 @@ fn graph_benchmark(stage: &str, counters: bool) {
         }
     }
     let elapsed = timer.elapsed();
-    let cost = snapshot().delta(&before);
+    let cost = HeapCounters::read().delta(&before);
     cpu_checkpoint(counters, "finish");
     println!(
         "1000 batches in {elapsed:?} ({stage}, {N} queries, {:.3} µs/batch, {} allocations, {} bytes)",
@@ -1142,7 +1142,7 @@ fn graph_benchmark(stage: &str, counters: bool) {
         cost.allocs,
         cost.bytes
     );
-    assert_eq!((cost.allocs, cost.bytes), (0, 0));
+    assert_eq!(cost, HeapCounters::default());
     assert_eq!((graph.queued(), graph.in_flight()), (0, 0));
 }
 
@@ -1185,7 +1185,7 @@ fn query_benchmark(stage: &str, counters: bool) {
         }
     }
     cpu_checkpoint(counters, "start");
-    let before = snapshot();
+    let before = HeapCounters::read();
     let timer = Instant::now();
     for i in 0..1000 {
         let now = start + Duration::from_micros((N + i) as u64);
@@ -1242,7 +1242,7 @@ fn query_benchmark(stage: &str, counters: bool) {
         }
     }
     let elapsed = timer.elapsed();
-    let delta = snapshot().delta(&before);
+    let delta = HeapCounters::read().delta(&before);
     cpu_checkpoint(counters, "finish");
     println!(
         "1000 batches in {elapsed:?} ({stage}, 100,000 cached results, {:.3} µs/batch, {} allocations, {} bytes)",
@@ -1250,7 +1250,7 @@ fn query_benchmark(stage: &str, counters: bool) {
         delta.allocs,
         delta.bytes
     );
-    assert_eq!((delta.allocs, delta.bytes), (0, 0));
+    assert_eq!(delta, HeapCounters::default());
     if stage == "replace" {
         assert_eq!(results.stats().evictions, 1000);
     }
@@ -1304,19 +1304,19 @@ fn window_benchmark(stage: &str, counters: bool) {
         scan(i);
     }
     cpu_checkpoint(counters, "start");
-    let before = snapshot();
+    let before = HeapCounters::read();
     let timer = Instant::now();
     for i in 0..1000 {
         scan(i);
     }
     let elapsed = timer.elapsed();
-    let delta = snapshot().delta(&before);
+    let delta = HeapCounters::read().delta(&before);
     cpu_checkpoint(counters, "finish");
     println!(
         "1000 batches in {elapsed:?} ({stage}, {n} rows, {} allocations, {} bytes)",
         delta.allocs, delta.bytes
     );
-    assert_eq!((delta.allocs, delta.bytes), (0, 0));
+    assert_eq!(delta, HeapCounters::default());
 }
 
 fn activity_check() {
@@ -1492,18 +1492,18 @@ fn network_frames(size: Size, regions: bool, counters: bool) {
         "Network"
     };
     cpu_checkpoint(counters, "start");
-    let before = snapshot();
+    let before = HeapCounters::read();
     for (i, t) in times.iter_mut().enumerate() {
         let start = Instant::now();
         step(i);
         *t = start.elapsed().as_nanos() as u64;
     }
-    let cost = snapshot().delta(&before);
+    let cost = HeapCounters::read().delta(&before);
     cpu_checkpoint(counters, "finish");
     if counters {
         println!("1000 frames in {} ns", times.iter().sum::<u64>());
     }
-    assert_eq!((cost.allocs, cost.bytes), (0, 0), "{label}");
+    assert_eq!(cost, HeapCounters::default(), "{label}");
     println!(
         "{label}, 128 moving nodes at {}x{}, 0 allocations and 0 bytes",
         size.width, size.height

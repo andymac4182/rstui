@@ -29,20 +29,36 @@ def frame_phases(sent, batches):
     return phases
 
 
+def parse_batch(row):
+    stamps = row.pop("event_updates_ns", None)
+    batch = {key: int(value) for key, value in row.items()}
+    if stamps is not None:
+        try:
+            values = [int(stamp) for stamp in stamps.split()]
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid handler time at frame {batch['frame']}") from exc
+        if (not values or len(values) != batch["events"] or values != sorted(values)
+                or values[0] < batch["received_ns"] or values[-1] != batch["updated_ns"]):
+            raise RuntimeError(f"Invalid handler times at frame {batch['frame']}")
+        batch["event_updates_ns"] = values
+    return batch
+
+
 class InputStages:
     """Match a PTY write and verified frame to every intervening Rust input batch."""
 
-    def __init__(self, path, *, check_allocations=False):
+    def __init__(self, path, *, check_allocations=False, check_events=False):
         self.path = path
         self.steps = []
         self.check_allocations = check_allocations
+        self.check_events = check_events
         self.checked_batches = 0
         self.checked_reports = 0
         self.last_frame = -1
 
     def audit(self, action, batch):
         """Include first use, warmup, every part of a split burst and exit."""
-        fields = ("allocations", "allocated_bytes", "deallocations", "net_live_bytes")
+        fields = ("allocations", "allocated_bytes", "deallocations", "net_live_bytes", "reallocations")
         if not all(k in batch for k in fields):
             raise RuntimeError(f"Missing allocation counters for {action}. Rebuild the input examples")
         if batch["frame"] <= self.last_frame:
@@ -59,15 +75,16 @@ class InputStages:
             if not self.checked_batches:
                 raise RuntimeError(f"No {name} input batches checked")
             print(f"{name} checked {self.checked_batches} input batches, {self.checked_reports} reports, "
-                  "0 allocations, 0 allocated bytes, 0 deallocations")
+                  "0 allocations, 0 allocated bytes, 0 deallocations, 0 reallocations")
 
     def record(self, action, sent, arrived, reports=1):
         self.steps.append((action, sent, arrived, reports))
 
     def batches(self):
         with self.path.open(newline="") as trace:
-            batches = [{key: int(value) for key, value in row.items()}
-                       for row in csv.DictReader(trace)]
+            batches = [parse_batch(row) for row in csv.DictReader(trace)]
+        if self.check_events and (not batches or any("event_updates_ns" not in b for b in batches)):
+            raise RuntimeError(f"Missing per-event updates for {self.path.stem}")
         times = [b["received_ns"] for b in batches]
         if times != sorted(times):
             raise RuntimeError("Input trace is out of order")
@@ -105,6 +122,12 @@ class InputStages:
             for phase, stamp in (("decoded", times[first]), ("update", last["updated_ns"]),
                                  ("ready", last["ready_ns"]), ("flush", last["finished_ns"])):
                 results.setdefault(f"{stage}_{phase}", []).append(max(0, stamp - sent))
+            # A burst is one PTY write. Keep all handler observations,
+            # including the ones preceding the final shared repaint.
+            if "event_updates_ns" in last:
+                timings = results.setdefault(f"{stage}_event_update", [])
+                for b in batches[first:end]:
+                    timings.extend(max(0, t - sent) for t in b["event_updates_ns"])
             phases = frame_phases(sent, batches[first:end])
             if "view" in phases:
                 # _decoded already records this interval.

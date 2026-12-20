@@ -13,7 +13,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 #[cfg(feature = "alloc")]
-use rstui_devtools::alloc::{CountingAllocator, snapshot};
+use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
 
 #[cfg(feature = "alloc")]
 #[global_allocator]
@@ -50,7 +50,7 @@ impl Bench {
         // The benchmark binary runs one scenario at a time. Exclude fixture
         // setup, warmup, sample storage, sorting and reporting from deltas.
         #[cfg(feature = "alloc")]
-        let before = snapshot();
+        let before = HeapCounters::read();
         for _ in 0..self.iters {
             let start = Instant::now();
             let out = op();
@@ -60,10 +60,9 @@ impl Bench {
         }
         #[cfg(feature = "alloc")]
         {
-            let delta = snapshot().delta(&before);
+            let delta = HeapCounters::read().delta(&before);
             Stats {
-                allocs: delta.allocs,
-                bytes: delta.bytes,
+                heap: delta,
                 ..Stats::from_nanos(nanos)
             }
         }
@@ -89,9 +88,7 @@ pub(crate) struct Stats {
     pub(crate) p99_ns: u64,
     /// Totals across measured iterations, to avoid rounding away rare calls.
     #[cfg(feature = "alloc")]
-    pub(crate) allocs: u64,
-    #[cfg(feature = "alloc")]
-    pub(crate) bytes: u64,
+    pub(crate) heap: HeapCounters,
 }
 
 impl Stats {
@@ -116,9 +113,7 @@ impl Stats {
             mean_ns: u64::try_from(sum / n as u128).unwrap_or(u64::MAX),
             p99_ns: samples[n - 1 - n / 100],
             #[cfg(feature = "alloc")]
-            allocs: 0,
-            #[cfg(feature = "alloc")]
-            bytes: 0,
+            heap: HeapCounters::default(),
         }
     }
 }

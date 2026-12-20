@@ -18,13 +18,14 @@ pub fn grid(width: u16, height: u16) -> (u16, u16) {
 }
 use std::time::Instant;
 
-pub static COUNTERS: OnceLock<fn() -> (u64, u64, u64)> = OnceLock::new();
+pub static COUNTERS: OnceLock<fn() -> (u64, u64, u64, u64)> = OnceLock::new();
 
 #[derive(Default, Clone, Copy)]
 struct Record {
     n: u64,
     allocs: u64,
     frees: u64,
+    resizes: u64,
     max_allocs: u64,
     bytes: u64,
     ns: u64,
@@ -82,19 +83,21 @@ pub struct Sample {
     start: Instant,
     allocs: u64,
     frees: u64,
+    resizes: u64,
     bytes: u64,
     siblings: (u64, u64),
 }
 
 pub fn begin(id: usize, area: crate::Rect) -> Sample {
     let siblings = STATE.with_borrow_mut(|s| std::mem::take(&mut s.nested));
-    let (allocs, bytes, frees) = COUNTERS.get().unwrap()();
+    let (allocs, bytes, frees, resizes) = COUNTERS.get().unwrap()();
     Sample {
         id,
         full_screen: (area.width, area.height) == (400, 120),
         start: Instant::now(),
         allocs,
         frees,
+        resizes,
         bytes,
         siblings,
     }
@@ -103,7 +106,7 @@ pub fn begin(id: usize, area: crate::Rect) -> Sample {
 impl Drop for Sample {
     fn drop(&mut self) {
         let ns = self.start.elapsed().as_nanos() as u64;
-        let (a, b, frees) = COUNTERS.get().unwrap()();
+        let (a, b, frees, resizes) = COUNTERS.get().unwrap()();
         let (calls, bytes) = (a - self.allocs, b - self.bytes);
         STATE.with_borrow_mut(|state| {
             let (child_calls, child_bytes) = state.nested;
@@ -115,6 +118,7 @@ impl Drop for Sample {
             rec.full_screen += u64::from(self.full_screen);
             rec.allocs += calls;
             rec.frees += frees - self.frees;
+            rec.resizes += resizes - self.resizes;
             rec.own_allocs += calls - child_calls;
             rec.bytes += bytes;
             rec.own_bytes += bytes - child_bytes;
@@ -156,6 +160,7 @@ impl Aggregate {
                 all.full_screen += r.full_screen;
                 all.allocs += r.allocs;
                 all.frees += r.frees;
+                all.resizes += r.resizes;
                 all.bytes += r.bytes;
                 all.own_allocs += r.own_allocs;
                 all.own_bytes += r.own_bytes;
@@ -194,7 +199,7 @@ fn print_samples(label: &str, records: &[Record], samples: &mut [Vec<u64>]) {
             *times.select_nth_unstable(n - 1 - n / 100).1
         };
         eprintln!(
-            "RSTUI_SAMPLE,{label},{id},{},{},{},{},{},{},{},{},{},{},{},{total},{p99},{max},{slow},{}",
+            "RSTUI_SAMPLE,{label},{id},{},{},{},{},{},{},{},{},{},{},{},{total},{p99},{max},{slow},{},{}",
             r.n,
             r.allocs,
             r.max_allocs,
@@ -206,7 +211,8 @@ fn print_samples(label: &str, records: &[Record], samples: &mut [Vec<u64>]) {
             r.max_ns,
             r.over_budget,
             r.full_screen,
-            r.frees
+            r.frees,
+            r.resizes
         );
     }
 }
