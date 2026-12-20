@@ -80,6 +80,10 @@ pub mod app;
 pub mod cmd;
 pub mod differential;
 pub mod harness;
+#[cfg(feature = "async")]
+mod message_inbox;
+#[cfg(feature = "async")]
+pub use message_inbox::{MessageInbox, MessageSender};
 pub mod run;
 
 pub use app::App;
@@ -95,7 +99,10 @@ pub use run::{
 /// only with the `async` cargo feature (the default build stays
 /// dependency-free — ADR 0011).
 #[cfg(feature = "async")]
-pub use run::{AsyncEventSource, run_async, run_async_with_observer};
+pub use run::{
+    AsyncEventSource, run_async, run_async_with_inbox, run_async_with_inbox_and_observer,
+    run_async_with_observer,
+};
 
 // Re-exported so an `App` implementor needs only `rstui_runtime` in scope for
 // the trait's own signatures.

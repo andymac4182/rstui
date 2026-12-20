@@ -146,11 +146,59 @@ deadline. OS scheduling, slow reducers, a cold document parse and terminal
 I/O can all reduce the delivered rate. Use the [frame benchmarks](benchmarking.md#frame-budgets)
 to measure rendering cost and terminal throughput separately.
 
+### Wake an idle app with new messages
+
+With the `async` feature, a producer can wake the app immediately when
+a record arrives. This is useful for a socket, a database subscription
+or a log reader. Keep a single `MessageInbox<AppMessage>` in the UI task.
+Give each producer a clone of its sender. Set capacity to bound the number
+of messages that can wait. The ring reserves all slots up front.
+
+```rust
+use rstui_runtime::{App, AsyncEventSource, MessageInbox, run_async_with_inbox};
+use rstui_core::Backend;
+use std::num::NonZeroUsize;
+
+async fn listen<A, B, S>(app: A, backend: B, events: &mut S, first: A::Message)
+    -> Result<A, rstui_runtime::RunError<B::Error, S::Error>>
+where
+    A: App,
+    A::Message: Send + 'static,
+    B: Backend,
+    S: AsyncEventSource,
+{
+    let (tx, mut inbox) = MessageInbox::channel(NonZeroUsize::new(512).unwrap());
+    // In an application, move tx into the task reading the stream.
+    tx.send(first).await.expect("the UI still owns the receiver");
+    drop(tx);
+    run_async_with_inbox(app, backend, events, &mut inbox).await
+}
+```
+
+- `send(value).await` waits for a slot. A producer that must retain the
+  message on cancellation should keep a copy or use `try_send`. The
+  nonwaiting call returns `TrySendError::Full(value)` on backpressure.
+  Closed queues return the value to the producer.
+- The reducer receives every accepted value in insertion order. Each
+  batch draws once. Multiple producers can interleave. Use sequence IDs
+  to restore ordering across independent connections if the protocol
+  needs it.
+- Dropping the last sender lets the UI finish the backlog and continue
+  handling input. To close a screen after its last record, send an
+  explicit completion message and return `Cmd::quit()` in the reducer.
+- Quitting leaves any later messages in the borrowed inbox. After the
+  driver returns, call `inbox.close()` before draining to release waiting
+  producers, or drop the inbox to discard the backlog. Persist changes
+  that must survive process exit with the [offline queue](building-apps.md#save-and-replay-offline-edits).
+- `run_async_with_inbox_and_observer` reports `FrameCause::Messages(n)`.
+  See the [delivery and shutdown tests](../crates/rstui-runtime/tests/inbox.rs)
+  and the [simultaneous input test](../crates/rstui-runtime/src/run/observation.rs).
+
 ### Observe input, worker results and ticks
 
 The async loop initially gives input priority when several sources are
 ready. After each batch it checks the next source first, cycling through
-input, command results and ticks. Each input or result batch ends at
+input, command results, optional inbox messages and ticks. Each input or result batch ends at
 1,024 items or 500 µs. Individual reducers still run to completion.
 The rotation prevents a stream of ready pointer events from blocking a
 completed query or a due tick. It also gives input a turn when a worker

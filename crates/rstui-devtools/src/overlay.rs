@@ -326,9 +326,10 @@ impl DevTools<'_> {
             ),
             rstui_core::format_inline!("fps (window)             : {:.1}", s.fps()),
             rstui_core::format_inline!(
-                "input / replies / ticks  : {} / {} / {}",
+                "input {}  replies {}  messages {}  ticks {}",
                 s.totals().input,
                 s.totals().replies,
+                s.totals().messages,
                 s.totals().ticks
             ),
             rstui_core::format_inline!(

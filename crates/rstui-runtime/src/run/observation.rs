@@ -168,3 +168,102 @@ async fn continuously_ready_input_cannot_starve_timers_or_commands() {
         &mut input,
     ));
 }
+
+#[cfg(feature = "async")]
+#[tokio::test(start_paused = true)]
+async fn inbox_and_keyboard_flood_allow_command_and_tick_progress() {
+    #[derive(Default)]
+    struct AppState {
+        tick: bool,
+        reply: bool,
+        received: usize,
+        input: usize,
+    }
+    enum Msg {
+        Tick,
+        Reply,
+        Key,
+        Data(usize),
+    }
+    impl App for AppState {
+        type Message = Msg;
+        fn init(&mut self) -> Cmd<Msg> {
+            Cmd::tick(Duration::from_millis(2), || Msg::Reply)
+        }
+        fn tick_rate(&self) -> Option<Duration> {
+            Some(Duration::from_millis(1))
+        }
+        fn on_tick(&self) -> Option<Msg> {
+            Some(Msg::Tick)
+        }
+        fn on_event(&self, _: Event) -> Option<Msg> {
+            Some(Msg::Key)
+        }
+        fn update(&mut self, message: Msg) -> Cmd<Msg> {
+            match message {
+                Msg::Tick => self.tick = true,
+                Msg::Reply => self.reply = true,
+                Msg::Key => self.input += 1,
+                Msg::Data(expected) => {
+                    assert_eq!(self.received, expected);
+                    self.received += 1;
+                }
+            }
+            if self.tick && self.reply && self.received > 0 && self.input > 0 {
+                Cmd::quit()
+            } else {
+                Cmd::none()
+            }
+        }
+        fn view(&self, _: &mut rstui_core::Frame<'_>) {}
+    }
+
+    let capacity = COALESCE_LIMIT * 64;
+    let (tx, mut inbox) = crate::MessageInbox::channel(NonZeroUsize::new(capacity).unwrap());
+    for message in 0..capacity {
+        assert!(tx.try_send(Msg::Data(message)).is_ok());
+    }
+    let clock = tokio::spawn(async {
+        for _ in 0..64 {
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+    });
+    let mut input = Flood(0);
+    let mut trace = Trace::default();
+    let app = run_async_with_inbox_and_observer(
+        AppState::default(),
+        TestBackend::new(4, 1),
+        &mut input,
+        &mut inbox,
+        &mut trace,
+    )
+    .await
+    .unwrap();
+    clock.await.unwrap();
+    assert!(app.reply && app.tick && app.input > 0 && app.received > 0);
+    assert!(matches!(trace.0[0].0, FrameCause::Input(_)));
+    assert!(
+        trace
+            .0
+            .iter()
+            .any(|(cause, _)| *cause == FrameCause::Commands(1))
+    );
+    assert!(trace.0.iter().any(|(cause, _)| *cause == FrameCause::Tick));
+    assert!(
+        trace
+            .0
+            .iter()
+            .any(|(cause, _)| matches!(cause, FrameCause::Messages(_)))
+    );
+    assert_eq!(inbox.len() + app.received, capacity);
+    assert!(!inbox.is_empty());
+    assert!(matches!(inbox.try_recv(),Ok(Msg::Data(n)) if n==app.received));
+
+    fn assert_send(_: impl Send) {}
+    assert_send(run_async_with_inbox(
+        AppState::default(),
+        TestBackend::new(1, 1),
+        &mut input,
+        &mut inbox,
+    ));
+}

@@ -117,6 +117,8 @@ pub struct WindowTotals {
     pub input: u64,
     /// Worker and timer completions reported through the batch observer.
     pub replies: u64,
+    /// Messages delivered from bounded async inboxes, excluding command replies.
+    pub messages: u64,
     /// Standalone periodic ticks.
     pub ticks: usize,
     /// Allocation calls.
@@ -152,6 +154,7 @@ impl WindowTotals {
         adjust!(nanos, sample.total.as_nanos());
         match entry.cause {
             Some(FrameCause::Commands(n)) => adjust!(replies, u64::from(n)),
+            Some(FrameCause::Messages(n)) => adjust!(messages, u64::from(n)),
             Some(FrameCause::Tick) => adjust!(ticks, 1),
             _ => {}
         }
@@ -581,6 +584,7 @@ mod rolling {
                 let cause = match state % 4 {
                     0 => FrameCause::Tick,
                     1 => FrameCause::Commands(state % 29),
+                    2 => FrameCause::Messages(state % 1024 + 1),
                     _ => FrameCause::Input(v.events_coalesced.max(1)),
                 };
                 v.events_coalesced = if let FrameCause::Input(n) = cause {
@@ -647,6 +651,16 @@ mod rolling {
                             u64::from(*n)
                         } else {
                             0
+                        })
+                        .sum::<u64>()
+                );
+                assert_eq!(
+                    t.messages,
+                    oracle
+                        .iter()
+                        .map(|(_, cause)| match cause {
+                            FrameCause::Messages(n) => u64::from(*n),
+                            _ => 0,
                         })
                         .sum::<u64>()
                 );

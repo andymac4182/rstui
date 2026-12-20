@@ -37,6 +37,7 @@ impl InspectorPanel for PerfSession {
             match self.cause(index) {
                 Some(FrameCause::Input(n)) => row.write(format_args!("{n} input")),
                 Some(FrameCause::Commands(n)) => row.write(format_args!("{n} replies")),
+                Some(FrameCause::Messages(n)) => row.write(format_args!("{n} messages")),
                 Some(FrameCause::Tick) => row.write("tick"),
                 _ => {}
             }

@@ -302,8 +302,9 @@ The median uses the lower middle sample, p95 and p99 use nearest rank.
 `Phase::InputLatency` only measures input batches. The active FPS value
 includes skipped paints and excludes idle waits, so it describes loop
 throughput. Count `totals().produced` over wall time to measure paints.
-The Inspect tab also distinguishes input events, worker replies and
+The Inspect tab also distinguishes input events, worker replies, queued messages and
 periodic ticks from the [batch observer](runtime.md#observe-input-worker-results-and-ticks).
+Read `totals().messages` to count live inbox deliveries over the retained window. Only batch counts are stored.
 
 * At most 256 retained samples use a fixed scratch array. Larger windows
   reserve five rank indexes with the ring. Adding an observation takes

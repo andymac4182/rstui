@@ -404,13 +404,37 @@ pub trait AsyncEventSource {
 #[cfg(feature = "async")]
 pub(crate) struct TokioCommandExecutor<M> {
     handle: tokio::runtime::Handle,
-    sender: tokio::sync::mpsc::UnboundedSender<M>,
+    replies: Option<(
+        tokio::sync::mpsc::UnboundedSender<M>,
+        tokio::sync::mpsc::UnboundedReceiver<M>,
+    )>,
+}
+
+#[cfg(feature = "async")]
+impl<M> TokioCommandExecutor<M> {
+    // An app driven by terminal input, ticks or a live inbox need not
+    // allocate a worker channel. Keep the original sender alive once
+    // started, so recv cannot close between two background jobs.
+    fn sender(&mut self) -> tokio::sync::mpsc::UnboundedSender<M> {
+        let (sender, _) = self
+            .replies
+            .get_or_insert_with(tokio::sync::mpsc::unbounded_channel);
+        sender.clone()
+    }
+
+    async fn recv(&mut self) -> Option<M> {
+        self.replies.as_mut()?.1.recv().await
+    }
+
+    fn try_recv(&mut self) -> Option<M> {
+        self.replies.as_mut()?.1.try_recv().ok()
+    }
 }
 
 #[cfg(feature = "async")]
 impl<M: Send + 'static> CommandExecutor<M> for TokioCommandExecutor<M> {
     fn perform(&mut self, work: Box<dyn FnOnce() -> M + Send + 'static>) -> Option<M> {
-        let sender = self.sender.clone();
+        let sender = self.sender();
         // Detached like the std-thread executor's thread handle; explicit
         // `drop` (not `let _ =`) because a `JoinHandle` is itself a `Future`.
         drop(self.handle.spawn_blocking(move || {
@@ -425,7 +449,7 @@ impl<M: Send + 'static> CommandExecutor<M> for TokioCommandExecutor<M> {
         aligned: bool,
         work: Box<dyn FnOnce() -> M + Send + 'static>,
     ) -> Option<M> {
-        let sender = self.sender.clone();
+        let sender = self.sender();
         drop(self.handle.spawn(async move {
             let wait = if aligned {
                 until_next_multiple(delay)
@@ -549,11 +573,13 @@ pub enum FrameCause {
     Input(u32),
     /// A batch from the worker pool, a background command or an async timer.
     Commands(u32),
+    /// Direct application messages from a bounded live inbox.
+    Messages(u32),
     /// The application's periodic tick.
     Tick,
 }
 
-/// A caller-supplied observer for input, command and tick batches (ADR 0018).
+/// A caller-supplied observer for input, command, message and tick batches (ADR 0018).
 ///
 /// Pass one to [`run_with_observer`] or the other observed entry points.
 /// The observer receives phase timings even for skipped repaints. Setup
@@ -827,21 +853,28 @@ where
     )
 }
 
-// Rotate which of the three sources wins a tie. A burst is already
-// coalesced below, so a continuously ready source gets at most one
-// batch before the others are checked. Keep a deterministic first pick.
+// Rotate the first branch after each bounded batch. A producer with work
+// always ready must still give input, the clock and command results a turn.
 #[cfg(feature = "async")]
 #[derive(Clone, Copy)]
 enum Priority {
     Input,
     Command,
+    Inbox,
     Tick,
+}
+
+#[cfg(feature = "async")]
+#[derive(Clone, Copy)]
+enum BatchSource {
+    Commands,
+    Inbox,
 }
 
 #[cfg(feature = "async")]
 enum Wake<M, E> {
     Input(Result<Option<rstui_core::Event>, E>),
-    Command(M),
+    Batch(M, BatchSource),
     Tick,
 }
 
@@ -849,11 +882,13 @@ enum Wake<M, E> {
 async fn wait_for_work<S: AsyncEventSource, M>(
     priority: Priority,
     events: &mut S,
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<M>,
+    exec: &mut TokioCommandExecutor<M>,
+    inbox: Option<&mut crate::MessageInbox<M>>,
     ticker: &mut Option<tokio::time::Interval>,
 ) -> Wake<M, S::Error> {
     let input = events.next_event();
-    let result = rx.recv();
+    let result = exec.recv();
+    let incoming = async { inbox?.recv().await };
     let tick = async {
         if let Some(timer) = ticker {
             timer.tick().await;
@@ -861,24 +896,36 @@ async fn wait_for_work<S: AsyncEventSource, M>(
             std::future::pending::<()>().await;
         }
     };
+    // Some(message) disables an absent or drained inbox for the rest
+    // of this select. Closing a feed never ends terminal input.
     match priority {
         Priority::Input => tokio::select! {
             biased;
             event = input => Wake::Input(event),
-            Some(message) = result => Wake::Command(message),
+            Some(message) = result => Wake::Batch(message, BatchSource::Commands),
+            Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
             () = tick => Wake::Tick,
         },
         Priority::Command => tokio::select! {
             biased;
-            Some(message) = result => Wake::Command(message),
+            Some(message) = result => Wake::Batch(message, BatchSource::Commands),
+            Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
             () = tick => Wake::Tick,
             event = input => Wake::Input(event),
+        },
+        Priority::Inbox => tokio::select! {
+            biased;
+            Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
+            () = tick => Wake::Tick,
+            event = input => Wake::Input(event),
+            Some(message) = result => Wake::Batch(message, BatchSource::Commands),
         },
         Priority::Tick => tokio::select! {
             biased;
             () = tick => Wake::Tick,
             event = input => Wake::Input(event),
-            Some(message) = result => Wake::Command(message),
+            Some(message) = result => Wake::Batch(message, BatchSource::Commands),
+            Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
         },
     }
 }
@@ -933,7 +980,7 @@ where
     B: Backend,
     S: AsyncEventSource,
 {
-    run_async_core::<_, _, _, dyn FrameObserver + Send>(app, backend, events, None).await
+    run_async_core::<_, _, _, dyn FrameObserver + Send>(app, backend, events, None, None).await
 }
 
 /// Runs the async loop with input, tick and background result observations.
@@ -957,7 +1004,61 @@ where
     S: AsyncEventSource,
     O: FrameObserver + ?Sized,
 {
-    run_async_core(app, backend, events, Some(observer)).await
+    run_async_core(app, backend, events, None, Some(observer)).await
+}
+
+/// Drive an asynchronous app with live data in addition to input,
+/// command results and ticks. A queued message wakes an idle app.
+/// The reducer receives each message in FIFO order. The driver batches
+/// ready updates into a single paint and rotates priority between sources.
+///
+/// Closing the inbox ends just that stream. On quit or end of input the
+/// caller retains the inbox, including any messages awaiting delivery.
+/// Drop or close it to release producers waiting for space.
+///
+/// # Errors
+///
+/// Identical to [`run_async`].
+#[cfg(feature = "async")]
+pub async fn run_async_with_inbox<A, B, S>(
+    app: A,
+    backend: B,
+    events: &mut S,
+    inbox: &mut crate::MessageInbox<A::Message>,
+) -> Result<A, RunError<B::Error, S::Error>>
+where
+    A: App,
+    A::Message: Send + 'static,
+    B: Backend,
+    S: AsyncEventSource,
+{
+    run_async_core::<_, _, _, dyn FrameObserver + Send>(app, backend, events, Some(inbox), None)
+        .await
+}
+
+/// Like [`run_async_with_inbox`] with a borrowed observer. Live messages
+/// are reported as [`FrameCause::Messages`], independently of keyboard
+/// input and [`FrameCause::Commands`].
+///
+/// # Errors
+///
+/// Identical to [`run_async`].
+#[cfg(feature = "async")]
+pub async fn run_async_with_inbox_and_observer<A, B, S, O>(
+    app: A,
+    backend: B,
+    events: &mut S,
+    inbox: &mut crate::MessageInbox<A::Message>,
+    observer: &mut O,
+) -> Result<A, RunError<B::Error, S::Error>>
+where
+    A: App,
+    A::Message: Send + 'static,
+    B: Backend,
+    S: AsyncEventSource,
+    O: FrameObserver + ?Sized,
+{
+    run_async_core(app, backend, events, Some(inbox), Some(observer)).await
 }
 
 #[cfg(feature = "async")]
@@ -965,6 +1066,7 @@ async fn run_async_core<A, B, S, O>(
     mut app: A,
     backend: B,
     events: &mut S,
+    mut inbox: Option<&mut crate::MessageInbox<A::Message>>,
     observer: Option<&mut O>,
 ) -> Result<A, RunError<B::Error, S::Error>>
 where
@@ -978,14 +1080,9 @@ where
     let mut priority = Priority::Input;
     let mut terminal = Terminal::new(backend).map_err(RunError::Backend)?;
 
-    // The command-result channel the loop `select!`s on. `Handle::current()`
-    // is valid because this future is polled inside the caller's tokio
-    // runtime; the sender lives in `exec` (this frame) for the whole loop, so
-    // `rx.recv()` never sees a closed channel while running.
-    let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut exec = TokioCommandExecutor {
         handle: tokio::runtime::Handle::current(),
-        sender,
+        replies: None,
     };
 
     // Mirror `run_core`/`Harness::new`: init, settle, first frame — so an
@@ -1014,7 +1111,15 @@ where
             last_rate = rate;
         }
 
-        match wait_for_work(priority, events, &mut rx, &mut ticker).await {
+        match wait_for_work(
+            priority,
+            events,
+            &mut exec,
+            inbox.as_deref_mut(),
+            &mut ticker,
+        )
+        .await
+        {
             Wake::Input(event) => match event {
                 Ok(Some(event)) => {
                     priority = Priority::Command;
@@ -1092,39 +1197,42 @@ where
                 Err(error) => return Err(RunError::Input(error)),
             },
 
-            Wake::Command(message) => {
-                priority = Priority::Tick;
-                // This clock bounds result batching even without an observer.
+            Wake::Batch(message, source) => {
+                priority = match source {
+                    BatchSource::Commands => Priority::Inbox,
+                    BatchSource::Inbox => Priority::Tick,
+                };
                 let start = Instant::now();
                 let mut outcome = step(&mut app, message, &mut exec);
-                // Fold a ready burst up to the same half-frame budget
-                // as input. A single slow reducer can still overrun it.
-                let mut coalesced = 0usize;
+                let mut count = 1;
                 while outcome == Settled::Running
-                    && coalesced + 1 < COALESCE_LIMIT
-                    && !rx.is_empty()
+                    && count < COALESCE_LIMIT
                     && start.elapsed() < COALESCE_TIME_BUDGET
                 {
-                    match rx.try_recv() {
-                        Ok(next) => {
-                            outcome = step(&mut app, next, &mut exec);
-                            coalesced += 1;
+                    let next = match source {
+                        BatchSource::Commands => exec.try_recv(),
+                        BatchSource::Inbox => {
+                            inbox.as_deref_mut().and_then(|queue| queue.try_recv().ok())
                         }
-                        Err(_) => break, // empty (or closed): nothing more now
-                    }
+                    };
+                    let Some(next) = next else { break };
+                    outcome = step(&mut app, next, &mut exec);
+                    count += 1;
                 }
-                if outcome == Settled::Quit {
-                    running = false;
-                }
+                running = outcome == Settled::Running;
+                let cause = match source {
+                    BatchSource::Commands => FrameCause::Commands(count as u32),
+                    BatchSource::Inbox => FrameCause::Messages(count as u32),
+                };
                 frames
-                    .finish(
-                        &mut terminal,
-                        &app,
-                        start,
-                        FrameCause::Commands((coalesced + 1) as u32),
-                        true,
-                    )
+                    .finish(&mut terminal, &app, start, cause, true)
                     .map_err(RunError::Backend)?;
+                // An always-ready producer on a different thread may not
+                // consume Tokio's cooperative budget. Hand the runtime back
+                // after a batch before accepting more application messages.
+                if running && matches!(source, BatchSource::Inbox) {
+                    tokio::task::yield_now().await;
+                }
             }
             Wake::Tick => {
                 priority = Priority::Input;
