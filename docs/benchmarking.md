@@ -42,8 +42,8 @@ finish its input handlers within 1 ms at p99. This includes the waits
 for the process to read input. The script checks the resulting cells
 separately and reports latency through terminal output. It also rejects
 heap activity in traced input batches. Find the raw observations in
-`target/input/actions.csv`, `motion.csv`, `drawer.csv`, `table.csv` and
-`calendar.csv`. The matching
+`target/input/actions.csv`, `motion.csv`, `drawer.csv`, `table.csv`,
+`calendar.csv` and `events.csv`. The matching
 Tokio files use the prefix `async-`. Two more traces, `async-inbox.csv`
 and `async-inbox-motion.csv`, cover dragging a channel while a worker
 delivers messages. These paths follow `CARGO_TARGET_DIR`
@@ -352,6 +352,32 @@ before any reads. The previous lazy queue setup used 20 allocator
 calls and 13,408 bytes on the first input on the M1 Pro. Setup now
 happens at startup. On a Unix TTY the sync and async loops use the
 same [raw reader](adr/0011-async-event-loop.md#raw-input-on-unix).
+
+#### DevTools during a drag
+
+```sh
+python3 scripts/bench-input.py --only events --check-allocations --summary
+python3 scripts/bench-input.py --only events --async --check-allocations --summary
+```
+
+The [DevTools replay](../scripts/devtools_input.py) sends a fixed
+300 motions, checks the card at every position, drops it, then opens
+DevTools with the legacy F12 sequence. It verifies that the last 256
+motions and both presses and releases appear in the
+[Events table](devtools.md#inspect-individual-input-reports), visits
+all four tabs and closes the overlay. The moved card must still be
+in its new column. `events.csv` and `async-events.csv` include handler
+and terminal times from the PTY write. The live table starts at
+dispatch, after input delivery and decoding.
+
+The [observer microbenchmark](../crates/rstui-devtools/tests/history.rs)
+recorded 17,600 synthetic reports across 1,600 batches on the M1 Pro.
+Updating the histories averaged 4.57 µs per 11-report batch. Including
+a 400×120 redraw of Events on the memory backend, the mean was 39.4 µs
+and p99 was 44.7 µs. There were no allocations, resizes or frees from
+the first dispatch through clearing the histories. The supplied frame
+timings in this test are synthetic. Use the PTY replay above to include
+actual dispatch and rendering.
 
 #### Split mouse reports
 

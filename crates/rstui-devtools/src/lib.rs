@@ -83,4 +83,4 @@ pub use inspector::{
 };
 pub use observer::{DevToolsAdapter, PerfMeter};
 pub use overlay::DevTools;
-pub use session::{Aggregate, FrameSample, PerfSession, Phase, WindowTotals};
+pub use session::{Aggregate, FrameSample, InputStats, PerfSession, Phase, WindowTotals};

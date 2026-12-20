@@ -285,6 +285,7 @@ editor). They have app-scale coverage in
 | `?` | Help overlay — the **live** keymap (reverse-looked-up, follows remaps) |
 | `g`, or `?`→`k` | Settings drawer. Drag the left edge to resize it. Escape during the drag restores its width. The keymap manager uses the shared [`KeymapView`](widgets/overlays-and-control.md#keymapview) widget (capture-to-rebind, disable, theme). `?`→`k` is the universal gateway, the same two keystrokes in every rstui app |
 | `F2` | Cycle keymap: Default → Vim → opencode-style Leader |
+| `F12`, then `3` | Open [DevTools input history](devtools.md#inspect-individual-input-reports) for presses, motion and releases. Use `1`–`4` or `Tab` to switch tabs and `F12` or `Esc` to return. |
 | `q` / `Esc` | Quit (opens a confirm modal; `y`/`Enter` confirms) |
 | typing | Into focused inputs; filters the palette |
 | mouse / scroll | Click hit-testing; wheel/PageUp-Down scrolling; **drag-and-drop** on the Kanban board (press a card, drag it to another column — see the reusable pointer-gesture recipe in [composition.md](composition.md#mouse-clicks-drags-and-reusable-pointer-gestures)) |

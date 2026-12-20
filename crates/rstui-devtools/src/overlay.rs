@@ -267,7 +267,77 @@ impl DevTools<'_> {
         note(&verdict, hist, buf);
     }
 
+    // Make room for individual reports only on a tall enough viewport.
+    // The compact view keeps the four existing batch cards and totals.
+    fn input_rows(&self, body: Rect, buf: &mut Buffer) -> Rect {
+        use rstui_core::{Position, Size};
+        use rstui_runtime::InputKind;
+        if body.width < 76 || body.height < 19 {
+            return body;
+        }
+        let rows = [
+            ("Press", InputKind::Press),
+            ("Drag", InputKind::Drag),
+            ("Release", InputKind::Release),
+            ("Scroll", InputKind::Scroll),
+            ("Key", InputKind::Key),
+            ("Move", InputKind::Move),
+            ("Paste", InputKind::Paste),
+            ("Resize", InputKind::Resize(Size::default())),
+            ("Focus", InputKind::Focus),
+            ("Other", InputKind::Unknown),
+        ]
+        .map(|(label, kind)| (label, self.meter.input_stats(kind)));
+        let count = rows.iter().filter(|(_, v)| v.is_some()).count() as u16;
+        if count == 0 {
+            return body;
+        }
+        let [rest, area] = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length((count + 3).min(body.height - 13)),
+        ])
+        .areas(body);
+        let block = Block::bordered().title_str(" Individual reports · times from dispatch ");
+        let inner = block.inner(area);
+        block.render(area, buf);
+        if inner.is_empty() {
+            return rest;
+        }
+        buf.set_fmt(
+            Position::new(inner.x, inner.y),
+            inner.width,
+            format_args!(
+                "{:<9}{:>9}{:>14}{:>14}{:>12}{:>14}",
+                "Input", "Reports", "Handler p50", "Handler p99", "With frame", "Flush p99"
+            ),
+            Style::new(),
+        );
+        let present = rows
+            .into_iter()
+            .filter_map(|(label, stats)| Some((label, stats?)));
+        for (y, (label, stats)) in (inner.y + 1..inner.bottom()).zip(present) {
+            let flush = stats
+                .to_flush
+                .map_or_else(|| rstui_core::format_inline!("—"), |times| dur(times.p99));
+            buf.set_fmt(
+                Position::new(inner.x, y),
+                inner.width,
+                format_args!(
+                    "{label:<9}{:>9}{:>14}{:>14}{:>12}{:>14}",
+                    stats.reports,
+                    dur(stats.handler.median).as_str(),
+                    dur(stats.handler.p99).as_str(),
+                    stats.with_frame,
+                    flush.as_str()
+                ),
+                Style::new(),
+            );
+        }
+        rest
+    }
+
     fn events(&self, s: &PerfSession, body: Rect, buf: &mut Buffer) {
+        let body = self.input_rows(body, buf);
         let update = s.phase(Phase::InputUpdate);
         let paint = s.phase(Phase::InputLatency);
         let totals = s.totals();
@@ -397,6 +467,9 @@ impl Widget for DevTools<'_> {
         if area.is_empty() {
             return;
         }
+        // This is an opaque overlay. A style alone preserves the
+        // background's glyphs, including in the block's padding.
+        buf.clear_region(area);
         let inner = match &self.block {
             Some(b) => b.inner(area),
             None => area,
@@ -466,6 +539,48 @@ mod tests {
     }
 
     #[test]
+    fn the_overlay_replaces_underlying_glyphs_and_styles_only_inside_its_area() {
+        use rstui_core::{Cell, Color};
+        let meter = PerfMeter::with_capacity(16).with_input_history(8);
+        feed(&meter, 5);
+        let outer = Rect::new(3, 2, 126, 31);
+        let area = Rect::new(6, 5, 114, 26);
+        let behind = Cell {
+            fg: Color::Red,
+            ..Cell::new('▓')
+        };
+        for tab in 0..TABS.len() {
+            for block in [false, true] {
+                let paint = |buf: &mut Buffer| {
+                    let panel = DevTools::new(&meter)
+                        .tab(tab)
+                        .style(Style::new().bg(Color::Blue));
+                    if block {
+                        panel.block(Block::bordered()).render(area, buf);
+                    } else {
+                        panel.render(area, buf);
+                    }
+                };
+                let mut blank = Buffer::empty(outer);
+                let mut layered = Buffer::filled(outer, behind);
+                paint(&mut blank);
+                paint(&mut layered);
+                for y in outer.y..outer.bottom() {
+                    for x in outer.x..outer.right() {
+                        let p = Position::new(x, y);
+                        let expected = if area.contains(p) {
+                            blank.get(p)
+                        } else {
+                            Some(&behind)
+                        };
+                        assert_eq!(layered.get(p), expected, "tab {tab}, block {block}, {p:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_tab_renders_a_non_empty_panel_and_is_total() {
         let meter = PerfMeter::with_capacity(120);
         feed(&meter, 60);
@@ -490,6 +605,55 @@ mod tests {
         assert!(events.contains("82.00 µs"));
         let inspect = render_tab(&meter, 3);
         assert!(inspect.contains("frames recorded"));
+    }
+
+    #[test]
+    fn events_show_the_drop_even_after_many_more_moves() {
+        use rstui_runtime::InputKind;
+        let meter = PerfMeter::with_capacity(10).with_input_history(3);
+        let mut dt = DevToolsAdapter::new(&meter);
+        for i in 0..10 {
+            let now = std::time::Instant::now();
+            let (kind, elapsed) = if i == 0 {
+                (InputKind::Release, Duration::from_micros(12))
+            } else {
+                (InputKind::Drag, Duration::from_nanos(75))
+            };
+            dt.on_input_start(1, now);
+            dt.on_input_kind(1, kind, elapsed);
+            dt.on_input_batch(
+                now,
+                elapsed,
+                &FrameMetrics {
+                    frame: i,
+                    logic: elapsed,
+                    view: Duration::ZERO,
+                    flush: Duration::ZERO,
+                    total: elapsed,
+                    produced: i != 0,
+                    events_coalesced: 1,
+                    input_latency: elapsed,
+                },
+            );
+        }
+        let area = Rect::new(1, 2, 78, 22);
+        let mut b = Buffer::empty(area);
+        DevTools::new(&meter).tab(2).render(area, &mut b);
+        let row = |name: &str| {
+            b.cells()
+                .chunks(78)
+                .map(|cells| cells.iter().map(|c| c.symbol).collect::<String>())
+                .find(|line| line.contains(name))
+                .unwrap()
+        };
+        let drag = row("Drag");
+        assert!(drag.contains("75 ns") && drag.contains(" 3 "), "{drag}");
+        let release = row("Release");
+        assert!(
+            release.contains("12.00 µs") && release.contains('—'),
+            "{release}"
+        );
+        assert!(!render_tab(&meter, 2).contains("Individual reports"));
     }
 
     #[test]

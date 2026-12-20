@@ -30,6 +30,7 @@ fn sample(i: u64) -> FrameMetrics {
 fn main() {
     let check = std::env::var_os("RSTUI_CHECK_FRAMES").is_some();
     let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    individual_input(&mut terminal, check);
     // A session can grow these labels past 128 bytes even when no
     // allocations occur during the rendering of the overlay itself.
     let mut history = rstui_devtools::PerfSession::with_capacity(1024);
@@ -157,5 +158,86 @@ fn main() {
             cleared.delta(&pre_clear),
             snapshot().delta(&cleared)
         );
+    }
+}
+
+// Include the first dispatch, ring wrap, redraw, query, pause and
+// clear. A move and a drop can be coalesced into the same frame.
+fn individual_input(terminal: &mut Terminal<TestBackend>, check: bool) {
+    use rstui_devtools::alloc::HeapCounters;
+    use rstui_runtime::InputKind;
+    let meter = PerfMeter::with_capacity(257).with_input_history(256);
+    let mut adapter = DevToolsAdapter::new(&meter);
+    let kinds = [
+        InputKind::Press,
+        InputKind::Drag,
+        InputKind::Drag,
+        InputKind::Release,
+        InputKind::Scroll,
+        InputKind::Key,
+        InputKind::Paste,
+        InputKind::Resize(rstui_core::Size::new(400, 120)),
+        InputKind::Move,
+        InputKind::Focus,
+        InputKind::Unknown,
+    ];
+    let repeats: usize = if cfg!(debug_assertions) && !check {
+        32
+    } else {
+        1600
+    };
+    let mut times = Vec::with_capacity(repeats);
+    let mut inputs = Duration::ZERO;
+    let start = HeapCounters::read();
+    for i in 0..repeats {
+        let now = Instant::now();
+        for (j, &kind) in kinds.iter().enumerate() {
+            let n = j as u32 + 1;
+            adapter.on_input_start(n, now);
+            adapter.on_input_kind(n, kind, now.elapsed());
+        }
+        let handled = now.elapsed();
+        let metrics = FrameMetrics {
+            logic: handled,
+            flush: Duration::from_micros(7),
+            view: Duration::from_micros(3),
+            total: handled + Duration::from_micros(10),
+            produced: true,
+            input_latency: handled + Duration::from_micros(10),
+            events_coalesced: kinds.len() as u32,
+            frame: i as u64,
+        };
+        adapter.on_input_batch(now, handled, &metrics);
+        inputs += now.elapsed();
+        terminal
+            .draw(|f| f.render_widget(DevTools::new(&meter).tab(2), f.area()))
+            .unwrap();
+        times.push(now.elapsed());
+    }
+    let moves = meter.input_stats(InputKind::Drag).unwrap();
+    assert_eq!(moves.reports, (repeats * 2).min(256));
+    assert_eq!(moves.with_frame, moves.reports);
+    assert!(moves.to_flush.unwrap().max >= moves.handler.max);
+    assert_eq!(
+        meter.input_stats(InputKind::Release).unwrap().reports,
+        repeats.min(256)
+    );
+    meter.set_paused(true);
+    meter.clear();
+    meter.set_paused(false);
+    assert!(meter.input_stats(InputKind::Drag).is_none());
+    let heap = HeapCounters::read().delta(&start);
+    assert!(heap.is_zero(), "{heap:?}");
+    times.sort_unstable();
+    let mean = times.iter().sum::<Duration>() / repeats as u32;
+    let p99 = times[(repeats * 99).div_ceil(100) - 1];
+    println!(
+        "Individual inputs: {} reports, 0 heap calls, {:?}/batch, {:.1} FPS including Events, mean {mean:?}, p99 {p99:?}",
+        repeats * kinds.len(),
+        inputs / repeats as u32,
+        1.0 / mean.as_secs_f64()
+    );
+    if check {
+        assert!(mean < Duration::from_millis(1) && p99 <= Duration::from_millis(1));
     }
 }

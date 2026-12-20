@@ -13,6 +13,7 @@ import tempfile
 
 from pty_session import run_session
 from gallery_input import GESTURES, GROUPS, continuous_gallery, exercise, gallery_cases
+from devtools_input import devtools
 from drag_stream import CARD, continuous_drag, locate, pointer
 from input_stages import InputStages, monotonic_ns
 from input_report import summary
@@ -316,7 +317,7 @@ def main():
     parser.add_argument("--csv", type=Path, help="write every sample in nanoseconds")
     parser.add_argument("--repeat-chars", action="store_true", help="model support for CSI Ps b (REP)")
     parser.add_argument("--column-scroll", action="store_true", help="enable left/right margins")
-    parser.add_argument("--only", choices=["board", "chat", "markdown", "wheel", "pin", *GESTURES, *GROUPS], help="limit the workload")
+    parser.add_argument("--only", choices=["board", "events", "chat", "markdown", "wheel", "pin", *GESTURES, *GROUPS], help="limit the workload")
     parser.add_argument("--check-resize", action="store_true", help="exercise live resizes during a drag")
     parser.add_argument("--drag-hz", type=int,
                         help="send continuous drag motion at 125 to 8000 Hz and measure every report")
@@ -354,7 +355,7 @@ def main():
         os.environ.pop("RSTUI_NO_SCROLL", None)
     else:
         os.environ.pop("RSTUI_REPEAT", None)
-    if args.check_allocations or args.async_runtime or args.summary:
+    if args.check_allocations or args.async_runtime or args.summary or args.only == "events":
         args.stages = True
     if args.drag_hz is not None:
         if not 125 <= args.drag_hz <= 8000 or args.only not in (None, "board", "pin", *GESTURES, *GROUPS):
@@ -386,7 +387,7 @@ def main():
         campfire = None
     gallery = None
     selected = gallery_cases(args.only, args.drag_hz is not None)
-    if args.only in (None, "board") or selected:
+    if args.only in (None, "board", "events") or selected:
         gallery = (binary("rstui-kitchen-sink", "board_input") if args.stages
                    else binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
     results = {}
@@ -400,6 +401,8 @@ def main():
         board_exe = gallery if args.only in (None, "board") else None
         cases = [(name, reader) for name in ("markdown", "wheel") if args.only in (None, name)]
         cases.extend([("chat", campfire), ("board", board_exe), ("pin", pins)])
+        if args.only == "events":
+            cases.append(("events", gallery))
         cases.extend((g, gallery) for g in selected)
         for name, exe in cases:
             if exe is None:
@@ -411,6 +414,9 @@ def main():
             if args.drag_hz:
                 stream = continuous_drag if name in ("board", "pin", "drawer") else continuous_gallery
                 results.update(stream(exe, name, args.count, args.drag_hz, args.column_scroll, stages))
+            elif name == "events":
+                options = session_options(stages, {"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
+                results.update(devtools(exe, stages, options, args.column_scroll))
             elif name in GESTURES:
                 options = session_options(stages, {"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
                 results.update(exercise(exe, name, WARMUP, args.count, stages, options, args.column_scroll))

@@ -260,6 +260,13 @@ due tick. This uses the runtime's existing coalescing clock. The hook
 receives the batch after the draw and forwards to `on_batch` by default.
 A custom implementation takes over just the input callbacks.
 
+To separate a drag from the release in the same batch, use
+[per-kind input history](devtools.md#inspect-individual-input-reports).
+An observer that wraps the DevTools adapter should forward
+`on_input_start` immediately before dispatch, `on_input_kind` after
+each update and `on_input_batch` when the batch ends. Keep the first
+two callbacks short. They run on the input path, before painting.
+
 The [SDK](../crates/rstui/src/lib.rs) provides `rstui::run_with_observer`.
 It uses the same caches and four-worker pool as `rstui::run`. Use
 `rstui_crossterm::run_app_pooled_with_observer` for custom terminal

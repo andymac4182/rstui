@@ -246,6 +246,7 @@ fn check_input(root: &Path) -> ExitCode {
     for (prefix, driver) in [("", &[][..]), ("async-", &["--async"][..])] {
         for (file, options) in [
             ("actions.csv", &["--count", "420", "--check-resize"][..]),
+            ("events.csv", &["--only", "events"][..]),
             ("motion.csv", &["--count", "2000", "--drag-hz", "1000"][..]),
             (
                 "table.csv",

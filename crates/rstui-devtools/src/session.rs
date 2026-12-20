@@ -78,6 +78,9 @@ pub struct Aggregate {
 }
 
 const INLINE: usize = 256;
+mod input;
+pub(crate) use input::InputHistory;
+pub use input::InputStats;
 mod ranks;
 use ranks::Ranks;
 use rstui_runtime::FrameCause;

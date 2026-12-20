@@ -169,8 +169,12 @@ impl Ranks {
         }
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.nodes[self.root as usize].count as usize
+    }
+
     pub(super) fn aggregate(&self) -> Aggregate {
-        let n = self.nodes[self.root as usize].count as usize;
+        let n = self.len();
         if n == 0 {
             return Aggregate::default();
         }

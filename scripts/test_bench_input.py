@@ -6,6 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 
+from devtools_input import verify_counts
 from input_stages import InputStages
 from pty_session import run_session
 
@@ -14,6 +15,13 @@ DRIVER = runpy.run_path(str(Path(__file__).with_name("bench-input.py")))
 
 
 class InputTests(unittest.TestCase):
+    def test_independent_gesture_history_counts(self):
+        lines = ["│Press    2    1 µs", "│Drag     256     87 ns", "│Release      2      1 µs"]
+        verify_counts(lines)
+        for bad in [lines[:-1], lines[1:], [lines[0], "│Drag 2560 87 ns", lines[-1]]]:
+            with self.assertRaisesRegex(RuntimeError, "reports"):
+                verify_counts(bad)
+
     def test_inbox_counts_distinguish_processing_from_shutdown(self):
         with tempfile.TemporaryDirectory() as d:
             stages = InputStages(Path(d) / "pin.csv", async_runtime=True, inbox=True)

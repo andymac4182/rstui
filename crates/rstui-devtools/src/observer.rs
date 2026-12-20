@@ -39,10 +39,10 @@
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use rstui_runtime::{FrameCause, FrameMetrics, FrameObserver};
+use rstui_runtime::{FrameCause, FrameMetrics, FrameObserver, InputKind};
 
 use crate::alloc::{self, AllocSnapshot};
-use crate::session::{FrameSample, PerfSession};
+use crate::session::{FrameSample, InputHistory, InputStats, PerfSession};
 
 /// Caller-owned perf history with interior mutability (the ADR-0012 §P1
 /// `FpsMeter` pattern). Hold one in your model — typically behind `Rc` so
@@ -51,6 +51,7 @@ use crate::session::{FrameSample, PerfSession};
 #[derive(Debug)]
 pub struct PerfMeter {
     session: RefCell<PerfSession>,
+    inputs: Option<Box<RefCell<InputHistory>>>,
     /// The allocator counters as of the previous [`record`](Self::record),
     /// so each frame is attributed only *its* heap delta.
     prev_alloc: Cell<AllocSnapshot>,
@@ -71,9 +72,37 @@ impl PerfMeter {
     pub fn from_session(session: PerfSession) -> Self {
         Self {
             session: RefCell::new(session),
+            inputs: None,
             prev_alloc: Cell::new(alloc::snapshot()),
             paused: Cell::new(false),
         }
+    }
+
+    /// Keep up to `per_kind` individual reports (at least one) for
+    /// each input class. A stream of moves cannot evict a rare release.
+    /// Reserves all storage now. The default meter tracks batches only.
+    /// Use [`DevToolsAdapter`] to record events and [`Self::input_stats`]
+    /// to inspect them. This adds a clock read after the first report
+    /// in each burst for every subsequent report.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `per_kind` is at least `u32::MAX`.
+    #[must_use]
+    pub fn with_input_history(mut self, per_kind: usize) -> Self {
+        self.inputs = Some(Box::new(RefCell::new(InputHistory::new(per_kind))));
+        self.prev_alloc.set(alloc::snapshot());
+        self
+    }
+
+    /// Latency of one class of decoded input. Returns `None` until a
+    /// report of that kind has completed in the current capture. Resize
+    /// reports share one window across all sizes. No coordinates, text
+    /// or key identities are stored. The measurements start at dispatch,
+    /// so they exclude terminal transport, waiting and decoding.
+    #[must_use]
+    pub fn input_stats(&self, kind: InputKind) -> Option<InputStats> {
+        self.inputs.as_ref()?.borrow().stats(kind)
     }
 
     /// Records one loop iteration: pairs the runtime [`FrameMetrics`] with
@@ -91,6 +120,11 @@ impl PerfMeter {
     /// Stop recording while keeping all samples available. Resuming resets
     /// the allocation baseline so the first delta excludes the pause.
     pub fn set_paused(&self, paused: bool) {
+        if paused {
+            if let Some(inputs) = &self.inputs {
+                inputs.borrow_mut().discard();
+            }
+        }
         if self.paused.replace(paused) && !paused {
             self.prev_alloc.set(alloc::snapshot());
         }
@@ -102,9 +136,12 @@ impl PerfMeter {
         self.paused.get()
     }
 
-    /// Remove retained frames without changing capacity or the pause state.
+    /// Remove retained frames and reports without changing capacity or the pause state.
     pub fn clear(&self) {
         self.session.borrow_mut().clear();
+        if let Some(inputs) = &self.inputs {
+            inputs.borrow_mut().clear();
+        }
         self.prev_alloc.set(alloc::snapshot());
     }
 
@@ -165,6 +202,9 @@ impl<'a> DevToolsAdapter<'a> {
 
 impl FrameObserver for DevToolsAdapter<'_> {
     fn on_initial_frame(&mut self) {
+        if let Some(inputs) = &self.meter.inputs {
+            inputs.borrow_mut().discard();
+        }
         self.meter.prev_alloc.set(alloc::snapshot());
     }
 
@@ -175,7 +215,32 @@ impl FrameObserver for DevToolsAdapter<'_> {
         self.meter.record_batch(metrics, cause);
     }
 
+    fn on_input_start(&mut self, report: u32, received: std::time::Instant) {
+        if let Some(inputs) = &self.meter.inputs {
+            if !self.meter.paused() {
+                inputs.borrow_mut().begin(report, received);
+            }
+        }
+    }
+
+    fn on_input_update(&mut self, report: u32, handled: Duration) {
+        self.on_input_kind(report, InputKind::Unknown, handled);
+    }
+
+    fn on_input_kind(&mut self, report: u32, kind: InputKind, handled: Duration) {
+        if let Some(inputs) = &self.meter.inputs {
+            if !self.meter.paused() {
+                inputs.borrow_mut().handled(report, kind, handled);
+            }
+        }
+    }
+
     fn on_input_batch(&mut self, _: std::time::Instant, handled: Duration, metrics: &FrameMetrics) {
+        if let Some(inputs) = &self.meter.inputs {
+            inputs
+                .borrow_mut()
+                .commit(metrics.produced.then_some(metrics.total));
+        }
         self.meter.record_from(
             metrics,
             Some(FrameCause::Input(metrics.events_coalesced)),
@@ -199,6 +264,36 @@ mod tests {
             events_coalesced: coalesced,
             input_latency: Duration::from_micros(total_us),
         }
+    }
+
+    #[test]
+    fn per_kind_windows_follow_pause_clear_and_missing_callbacks() {
+        use std::time::Instant;
+        let meter = PerfMeter::with_capacity(2).with_input_history(4);
+        let mut dt = DevToolsAdapter::new(&meter);
+        let now = Instant::now();
+        let mut push = || {
+            dt.on_input_start(1, now);
+            dt.on_input_kind(1, InputKind::Drag, Duration::from_nanos(7));
+            dt.on_input_batch(now, Duration::from_nanos(7), &metrics(1, 100, true, 1));
+        };
+        push();
+        meter.set_paused(true);
+        push();
+        meter.set_paused(false);
+        push();
+        assert_eq!(meter.input_stats(InputKind::Drag).unwrap().reports, 2);
+        meter.clear();
+        assert_eq!(meter.input_stats(InputKind::Drag), None);
+        dt.on_input_kind(1, InputKind::Key, Duration::from_nanos(10));
+        dt.on_input_batch(now, Duration::from_nanos(10), &metrics(2, 100, true, 1));
+        assert_eq!(meter.input_stats(InputKind::Key), None);
+        dt.on_input_start(1, now);
+        meter.set_paused(true);
+        meter.set_paused(false);
+        dt.on_input_update(1, Duration::from_nanos(1));
+        dt.on_input_batch(now, Duration::from_nanos(1), &metrics(3, 100, true, 1));
+        assert_eq!(meter.input_stats(InputKind::Unknown), None);
     }
 
     #[test]

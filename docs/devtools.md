@@ -340,6 +340,47 @@ times presses, moves, crossings and drops separately. A
 [PTY trace](benchmarking.md#input-to-matching-screen-update) also covers
 time spent waiting for the process to receive the input.
 
+#### Inspect individual input reports
+
+In the [gallery](kitchen-sink.md#keybindings), drag a card between
+Kanban columns, press F12 and select **3 · Events**. The lower table
+groups the last 256 reports of each kind. A long drag can fill its own
+window without evicting the press or release. On a small terminal the
+overlay keeps the batch cards first. The per-kind statistics remain
+available through the API.
+
+```rust,ignore
+use rstui::runtime::InputKind;
+use rstui_devtools::{DevToolsAdapter, PerfMeter};
+
+let meter = PerfMeter::with_capacity(240).with_input_history(256);
+let mut observer = DevToolsAdapter::new(&meter);
+rstui::run_with_observer(app, &mut observer)?;
+if let Some(stats) = meter.input_stats(InputKind::Drag) {
+    println!("{} motions, handler p99 {:?}", stats.reports, stats.handler.p99);
+    if let Some(timing) = stats.to_flush {
+        println!("{} motions sharing a flush, flush p99 {:?}", stats.with_frame, timing.p99);
+    }
+}
+```
+
+The **handler** clock starts at dispatch for each individual report. It
+ends after that handler and its immediate commands. A bypassed repaint
+still contributes a handler sample. **Flush** uses the same start and
+includes later handlers in the same batch and the resulting draw.
+Several reports can share one flush. A superseded motion can therefore
+contribute a sample without ever appearing as a separate image. Use the
+[continuous motion replay](benchmarking.md#continuous-pointer-motion)
+to measure which positions reached the PTY.
+
+`with_input_history` reserves the storage when the meter is built.
+It stores durations and counts, omitting coordinates, keys and text.
+Each input kind retains its own exact ranks. `clear()` empties the
+histories in place. `set_paused(true)` discards any partial batch.
+Without this option a meter tracks batches only. A custom observer
+wrapping `DevToolsAdapter` must forward `on_input_start`,
+`on_input_kind` and `on_input_batch` for the individual samples.
+
 #### Match state changes to external input
 
 [`InputTrace`](../crates/rstui-devtools/src/input_trace.rs) captures

@@ -353,7 +353,9 @@ impl KitchenSink {
             drawer_drag: None,
             rebind: None,
             fps: rstui_widgets::FpsMeter::new(),
-            perf: std::rc::Rc::new(rstui_devtools::PerfMeter::with_capacity(240)),
+            perf: std::rc::Rc::new(
+                rstui_devtools::PerfMeter::with_capacity(240).with_input_history(256),
+            ),
             devtools_tab: 0,
         }
     }
@@ -1188,6 +1190,12 @@ impl App for KitchenSink {
         // Record exactly what this frame lays out so the click/scroll
         // reducer hit-tests the real geometry, not a guessed size.
         self.geom.set(Self::compute_geom(area));
+        // DevTools is opaque and covers the entire screen. Keep notices
+        // live, but skip the hidden gallery and its selection.
+        if self.overlay == Overlay::DevTools {
+            chrome::view_overlays(self, frame, area, false);
+            return;
+        }
         // Each band owns its full background, including the sidebar
         // and body panels. Painting the whole screen first is redundant.
         let [header, body, footer] = Self::shell_rows(area);
