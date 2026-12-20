@@ -375,6 +375,38 @@ python3 scripts/input_report.py --csv target/input-latency.csv \
   target/input/*.csv target/input-threaded/*.csv
 ```
 
+To replay every workload with one output slot and coalescing, use
+`cargo xtask bench --check-input --output-thread --coalesce-output`.
+This third run stores its files in `target/input-coalesced/`. Include
+`target/input-coalesced/*.csv` in the reporter command above. These
+traces carry the `coalesced-` prefix and the output column still
+says `thread` because submit ends at the worker handoff.
+
+The single-slot check includes a press, eight moves and a drop
+while output is blocked. It repeats the test with a live timer on both
+runtimes and an independent message producer on Tokio. Its limits apply to each report through
+the handler, including superseded moves, and to the last handler in
+a batch. It still waits for the matching terminal output. The limit
+does not apply to the time spent waiting for a deliberately paused
+reader to resume.
+
+Each check saves its own summary next to the raw trace directory.
+
+| Writer | Summary under the Cargo target directory |
+|---|---|
+| Direct | `input-summary.csv` |
+| Threaded | `input-threaded-summary.csv` |
+| Coalescing | `input-coalesced-summary.csv` |
+
+The last lines show the total reports, how many took over 1 ms
+and which action had the largest per-event p99. The totals include
+every superseded motion and count each release once. Rows ending in
+`_stream_latest` are subsets of those moves and stay in the CSV for
+comparison. Complete replays that miss the timing limit still
+contribute to the report and fail the command. An interrupted run
+leaves the previous summary in place and prints a warning. To combine
+successful checks, pass their raw traces to the script as shown above.
+
 The [reporter](../scripts/input_report.py) checks each input file
 and writes one row per action and source trace. Run it without
 `--csv` to read a timing summary in the terminal. The raw traces

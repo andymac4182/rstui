@@ -123,7 +123,20 @@ def csv_rows(source, samples):
         yield row
 
 
-def write_report(paths, destination):
+def report_totals(rows):
+    """Count each report once. Painted positions are a subset of the motion stream."""
+    timed = [r for r in rows if r["event_samples"] and not r["action"].endswith("_stream_latest")]
+    if not timed:
+        return "No per-event timings in these traces."
+    count = sum(r["event_samples"] for r in timed)
+    late = sum(r["event_over_1ms"] for r in timed)
+    tail = max(timed, key=lambda r: r["event_p99_us"])
+    return (f"{count:,} input reports timed through handler completion. {late:,} took over 1 ms.\n"
+            f"Highest action p99 {tail['event_p99_us']:,.1f} µs for {tail['action']} "
+            f"({tail['output']}, {tail['trace']}, {tail['event_samples']:,} reports).")
+
+
+def write_report(paths, destination, *, totals=False):
     """Validate the full input set before writing the compact report."""
     if destination.exists() and any(destination.samefile(source) for source in paths):
         raise ValueError("Summary destination must differ from every raw trace")
@@ -134,10 +147,13 @@ def write_report(paths, destination):
         rows.extend(csv_rows(source, samples))
     if not rows:
         raise ValueError("No input traces")
+    destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
+    if totals:
+        print(report_totals(rows))
     return len(rows)
 
 
@@ -197,8 +213,8 @@ if __name__ == "__main__":
     parser.add_argument("--csv", type=Path, help="save one validated row per action and trace")
     args = parser.parse_args()
     if args.csv:
-        count = write_report(args.files, args.csv)
-        print(f"Saved {count} action rows from {len(args.files)} traces to {args.csv}")
+        count = write_report(args.files, args.csv, totals=True)
+        print(f"Saved {args.csv} with {count:,} action rows")
     else:
         for source in args.files:
             print(source)

@@ -20,8 +20,14 @@ use crate::ci::cargo_bin;
 /// compile chatter so the first thing printed is the benchmark header.
 pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
     let cargo = cargo_bin();
-    if extra == ["--check-input"] || extra == ["--check-input", "--output-thread"] {
-        return check_input(root, extra.len() == 2);
+    if extra.first().is_some_and(|arg| arg == "--check-input") {
+        let Some(writer) = InputWriter::parse(&extra[1..]) else {
+            eprintln!(
+                "usage: cargo xtask bench --check-input [--output-thread [--coalesce-output]]"
+            );
+            return ExitCode::FAILURE;
+        };
+        return check_input(root, writer);
     }
     if extra == ["--check-allocations"] {
         // Keep deterministic allocation limits separate from wall-time
@@ -207,14 +213,68 @@ fn pointer(root: &Path, timed: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn check_input(root: &Path, threaded: bool) -> ExitCode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputWriter {
+    Direct,
+    Thread,
+    Coalescing,
+}
+
+impl InputWriter {
+    fn parse(flags: &[String]) -> Option<Self> {
+        if flags.is_empty() {
+            Some(Self::Direct)
+        } else if flags == ["--output-thread"] {
+            Some(Self::Thread)
+        } else if flags == ["--output-thread", "--coalesce-output"] {
+            Some(Self::Coalescing)
+        } else {
+            None
+        }
+    }
+
+    fn directory(self) -> &'static str {
+        match self {
+            Self::Direct => "input",
+            Self::Thread => "input-threaded",
+            Self::Coalescing => "input-coalesced",
+        }
+    }
+
+    // The direct writer waits for the device, so deliberately pausing
+    // the reader would measure the imposed stall against the 1 ms limit.
+    // The threaded suite includes both a deeper queue and a coalesced
+    // drop. The coalescing suite uses exactly one slot throughout.
+    fn flags(self, file: &str) -> Option<&'static [&'static str]> {
+        match (self, file) {
+            (Self::Coalescing, "backpressure-live.csv") => {
+                Some(&["--output-thread", "--coalesce-output", "--hold-live"])
+            }
+            (Self::Coalescing, "inbox-backpressure.csv") => {
+                Some(&["--output-thread", "--coalesce-output", "--inbox"])
+            }
+            (_, "backpressure-live.csv" | "inbox-backpressure.csv") => None,
+            (Self::Direct, _) if file.starts_with("backpressure") => None,
+            (Self::Direct, _) => Some(&[]),
+            (Self::Thread, "backpressure-motion.csv") => {
+                Some(&["--output-thread", "--output-frames", "9"])
+            }
+            (Self::Coalescing, _) | (Self::Thread, "backpressure-drop.csv") => {
+                Some(&["--output-thread", "--coalesce-output"])
+            }
+            (Self::Thread, _) => Some(&["--output-thread"]),
+        }
+    }
+}
+
+fn check_input(root: &Path, writer: InputWriter) -> ExitCode {
     if !cfg!(unix) {
         eprintln!("The input replay requires a POSIX pseudo-terminal and Python 3.");
         return ExitCode::FAILURE;
     }
     let dir = root
         .join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
-        .join(if threaded { "input-threaded" } else { "input" });
+        .join(writer.directory());
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("Failed to prepare {} for input traces: {e}", dir.display());
         return ExitCode::FAILURE;
@@ -244,6 +304,18 @@ fn check_input(root: &Path, threaded: bool) -> ExitCode {
         status = ExitCode::FAILURE;
     }
 
+    const DROP_DURING_PAUSE: &[&str] = &[
+        "--count",
+        "100",
+        "--hold-output-ms",
+        "12",
+        "--hold-moves",
+        "8",
+        "--hold-drop",
+    ];
+
+    let mut traces = Vec::new();
+    let mut complete = true;
     for (prefix, driver) in [("", &[][..]), ("async-", &["--async"][..])] {
         for (file, options) in [
             ("actions.csv", &["--count", "420", "--check-resize"][..]),
@@ -261,23 +333,11 @@ fn check_input(root: &Path, threaded: bool) -> ExitCode {
                     "12",
                     "--hold-moves",
                     "8",
-                    "--output-frames",
-                    "9",
                 ][..],
             ),
-            (
-                "backpressure-drop.csv",
-                &[
-                    "--count",
-                    "100",
-                    "--hold-output-ms",
-                    "12",
-                    "--hold-moves",
-                    "8",
-                    "--hold-drop",
-                    "--coalesce-output",
-                ][..],
-            ),
+            ("backpressure-drop.csv", DROP_DURING_PAUSE),
+            ("backpressure-live.csv", DROP_DURING_PAUSE),
+            ("inbox-backpressure.csv", DROP_DURING_PAUSE),
             ("motion.csv", &["--count", "2000", "--drag-hz", "1000"][..]),
             (
                 "table.csv",
@@ -308,41 +368,71 @@ fn check_input(root: &Path, threaded: bool) -> ExitCode {
                 ][..],
             ),
         ] {
-            // The direct backend deliberately waits for a complete
-            // terminal write, so the forced stalls exceed its target.
-            if !threaded && file.starts_with("backpressure") {
+            let Some(flags) = writer.flags(file) else {
                 continue;
-            }
+            };
             // Worker delivery uses the async driver only.
             if driver.is_empty() && file.starts_with("inbox") {
                 continue;
             }
-            let path = dir.join(format!("{prefix}{file}"));
+            // Keep trace names unambiguous in combined CSV reports.
+            let mode = if writer == InputWriter::Coalescing {
+                "coalesced-"
+            } else {
+                ""
+            };
+            let path = dir.join(format!("{mode}{prefix}{file}"));
             eprintln!(
                 "Checking input through state update at 400x120. Saving {}",
                 path.display()
             );
-            if execute(
-                Command::new("python3")
-                    .current_dir(root)
-                    .args([
-                        "-B",
-                        "scripts/bench-input.py",
-                        "--check-allocations",
-                        "--summary",
-                        "--p99-update-ms",
-                        "1",
-                        "--csv",
-                    ])
-                    .arg(path)
-                    .args(threaded.then_some("--output-thread"))
-                    .args(driver)
-                    .args(options),
-            ) != ExitCode::SUCCESS
-            {
-                status = ExitCode::FAILURE;
+            let outcome = Command::new("python3")
+                .current_dir(root)
+                .args([
+                    "-B",
+                    "scripts/bench-input.py",
+                    "--check-allocations",
+                    "--summary",
+                    "--p99-update-ms",
+                    "1",
+                    "--csv",
+                ])
+                .arg(&path)
+                .args(flags)
+                .args(driver)
+                .args(options)
+                .status();
+            match outcome {
+                Ok(code) if code.success() => {}
+                // bench-input exits with 3 only after writing a complete
+                // trace that exceeded a timing limit. Retain those samples.
+                Ok(code) if code.code() == Some(3) => status = ExitCode::FAILURE,
+                other => {
+                    eprintln!("Incomplete input replay for {} ({other:?})", path.display());
+                    complete = false;
+                    status = ExitCode::FAILURE;
+                }
             }
+            traces.push(path);
         }
+    }
+    let report = dir.with_file_name(format!("{}-summary.csv", writer.directory()));
+    // Pass only this invocation's files. A failed launch could leave an
+    // old trace in place. Never include it in a fresh summary.
+    if !complete {
+        eprintln!(
+            "Incomplete input traces. Did not refresh {}",
+            report.display()
+        );
+    } else if execute(
+        Command::new("python3")
+            .current_dir(root)
+            .args(["-B", "scripts/input_report.py", "--csv"])
+            .arg(report)
+            .args(traces),
+    ) != ExitCode::SUCCESS
+    {
+        status = ExitCode::FAILURE;
     }
     status
 }
@@ -358,5 +448,64 @@ fn execute(cmd: &mut Command) -> ExitCode {
             );
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InputWriter;
+
+    #[test]
+    fn single_slot_replays_include_stalls_and_never_expand_the_queue() {
+        let coalesce = "--coalesce-output".to_owned();
+        let thread = "--output-thread".to_owned();
+        assert_eq!(InputWriter::parse(std::slice::from_ref(&coalesce)), None);
+        let writer = InputWriter::parse(&[thread, coalesce]).unwrap();
+        assert_eq!(writer.directory(), "input-coalesced");
+        for file in [
+            "actions.csv",
+            "backpressure.csv",
+            "backpressure-motion.csv",
+            "backpressure-drop.csv",
+            "calendar.csv",
+            "inbox-motion.csv",
+        ] {
+            assert_eq!(
+                writer.flags(file).unwrap(),
+                ["--output-thread", "--coalesce-output"]
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_live_traffic_uses_one_output_slot() {
+        for (file, source) in [
+            ("backpressure-live.csv", "--hold-live"),
+            ("inbox-backpressure.csv", "--inbox"),
+        ] {
+            assert_eq!(InputWriter::Direct.flags(file), None);
+            assert_eq!(InputWriter::Thread.flags(file), None);
+            assert_eq!(
+                InputWriter::Coalescing.flags(file).unwrap(),
+                ["--output-thread", "--coalesce-output", source]
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_profiles_keep_their_distinct_stall_checks() {
+        let direct = InputWriter::parse(&[]).unwrap();
+        assert_eq!(direct.flags("motion.csv"), Some(&[][..]));
+        assert_eq!(direct.flags("backpressure-drop.csv"), None);
+        let thread = InputWriter::parse(&["--output-thread".to_owned()]).unwrap();
+        assert_eq!(thread.flags("motion.csv").unwrap(), ["--output-thread"]);
+        assert_eq!(
+            thread.flags("backpressure-motion.csv").unwrap(),
+            ["--output-thread", "--output-frames", "9"]
+        );
+        assert_eq!(
+            thread.flags("backpressure-drop.csv").unwrap(),
+            ["--output-thread", "--coalesce-output"]
+        );
     }
 }

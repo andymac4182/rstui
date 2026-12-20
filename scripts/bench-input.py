@@ -586,7 +586,10 @@ def main():
             for name, times in results.items():
                 writer.writerows((name, i, ns) for i, ns in enumerate(times, 1))
     if failed:
-        raise SystemExit("Missed p99 for " + ", ".join(failed))
+        # Distinguish a complete trace over budget from an interrupted
+        # run. xtask can include the former in its report and still fail.
+        print("Missed p99 for " + ", ".join(failed), file=sys.stderr)
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":

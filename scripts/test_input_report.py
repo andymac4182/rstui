@@ -6,11 +6,29 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from input_report import csv_rows, event_tail, read_samples, summary, write_report
+from input_report import csv_rows, event_tail, read_samples, report_totals, summary, write_report
 from input_stages import parse_batch, record_event
 
 
 class InputReportTests(unittest.TestCase):
+    def test_totals_do_not_double_count_the_last_move_in_a_batch(self):
+        raw = {
+            "pin_stream": [100, 300], "pin_stream_update": [90, 280],
+            "pin_stream_event_update": [50, 1_100_000],
+            "pin_stream_latest": [300], "pin_stream_latest_update": [1_100_000],
+            "pin_stream_drop": [100], "pin_stream_drop_update": [30],
+            "pin_stream_submit": [95, 295],
+        }
+        lines = report_totals(list(csv_rows(Path("motion.csv"), raw)))
+        self.assertIn("3 input reports", lines)
+        self.assertIn("1 took over 1 ms", lines)
+        self.assertIn("1,100.0 µs for pin_stream (thread, motion.csv, 2 reports)", lines)
+        self.assertNotIn("latest", lines)
+
+    def test_totals_tolerate_an_older_trace_with_only_batch_times(self):
+        rows = list(csv_rows(Path("batch.csv"), {"drag": [100], "drag_update": [90]}))
+        self.assertIn("No per-event", report_totals(rows))
+
     def test_worker_submission_and_matching_frame_are_distinct(self):
         row = {"pin_after_drop": [2_100_000], "pin_after_drop_update": [10_000]}
         self.assertNotIn("Output thread", summary(row))
