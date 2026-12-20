@@ -13,8 +13,8 @@ import time
 from pty_screen import Screen
 
 
-def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=False):
-    """Drive receives the screen, wait_for(text, row=None), and send(bytes).
+def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=False, child_env=None):
+    """Drive receives the screen, wait_for(text, row=None, column=None), and send(bytes).
 
     Each call to wait_for returns the timestamp of the read completing
     the last processed batch. Send timestamps immediately before writing.
@@ -32,6 +32,8 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
             os.environ.update(TERM="xterm-256color", COLORTERM="truecolor")
             if server is not None:
                 os.environ.update(NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+            if child_env:
+                os.environ.update(child_env)
             os.execv(binary, [str(binary), *map(str, args)])
         finally:
             os._exit(127)
@@ -65,11 +67,14 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
 
     screen = Screen(400, 120)
 
-    def wait_for(marker, row=None):
+    def wait_for(marker, row=None, *, column=None):
         while True:
             for _ in screen.frames(capture):
                 pass
-            found = screen.contains(marker) if row is None else marker in screen.line(row)
+            if column is not None:
+                found = screen.line(row).startswith(marker, column)
+            else:
+                found = screen.contains(marker) if row is None else marker in screen.line(row)
             if found:
                 return received
             try:

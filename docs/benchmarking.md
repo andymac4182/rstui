@@ -155,35 +155,103 @@ machine to limit scheduling delays.
 These tests measure the local UI and simulation. To include terminal
 encoding and backpressure, use the PTY tests above.
 
-### Key to matching screen update
+### Input to matching screen update
 
 ```sh
-python3 scripts/bench-input.py --count 500 --csv target/keys.csv
-python3 scripts/bench-input.py --column-scroll --count 500
+python3 scripts/bench-input.py --count 500 --csv target/inputs.csv
+python3 scripts/bench-input.py --column-scroll --only chat --count 500
+python3 scripts/bench-input.py --only board --count 500 --p99-ms 4
 ```
 
-This starts the actual [reader](../crates/rstui/examples/reader.rs) and
-[chat](../crates/rstui-kitchen-sink/examples/chat/main.rs) in a 400×120
-PTY. The reader scrolls a 10,000-task Markdown list and reverses every
+This opens the [reader](../crates/rstui/examples/reader.rs),
+[chat](../crates/rstui-kitchen-sink/examples/chat/main.rs) and
+[board](../crates/rstui-kitchen-sink/src/screens/board.rs) in separate
+400×120 PTYs. The reader scrolls a 10,000-task Markdown list and reverses every
 32 keys. Chat pins a room, searches 10,000 channels, edits a draft in the
 last channel while traffic continues, then checks that the submitted
 message appears in the transcript.
 
-After 20 warmup inputs the driver sends one key at a time. The clock
-starts just before writing the key. A read is timestamped before parsing.
-The driver decodes synchronized frames until the expected row changes
+On the Kanban board the driver picks up a card, moves it within a column,
+crosses into another column, sends 32 motion reports in one write and
+releases. Each transfer reverses the last one. The driver checks the exact
+row and column of the moving title, the active drop target and the card's
+final position. The burst measures time to the **last** reported position.
+An earlier repaint or a tick can't satisfy the check.
+
+After 20 warmup rounds, each timed sample starts just before writing the
+key, mouse report or burst. Each read is timestamped before parsing.
+The driver decodes synchronized frames until the expected change appears
 and uses the timestamp of that read. The next input waits for the match.
-Each CSV row is one latency in nanoseconds. The command reports median,
-nearest-rank p99 and maximum.
+The CSV retains every sample in nanoseconds. The report gives the median,
+nearest-rank p95 and p99, and maximum for each action. An optional
+`--p99-ms` bound applies to every action separately. Use `--only` to
+select `markdown`, `chat` or `board`. To compare revisions, put the
+prebuilt executables together and pass their directory to `--bin-dir`.
 
 The result includes scheduling, input polling, application work, ANSI
 encoding, PTY writes and delivery to the reader process. It excludes
-painting by a graphical terminal and display refresh. Unlike a throughput
-run, this test makes no attempt to pipeline keys. On the M1 Pro a sample
+painting by a graphical terminal and display refresh. On the M1 Pro a sample
 of 420 keys with default margins gave 0.215 ms median and 1.418 ms p99
 for Markdown, 0.244 ms median and 1.710 ms p99 for chat. Memory pressure
 can increase individual delays to tens of milliseconds. Check the
 distribution alongside [frame budgets](#frame-budgets).
+
+### Pointer latency inside the runtime
+
+```sh
+cargo bench -p rstui-kitchen-sink --bench pointer
+RSTUI_CHECK_FRAMES=1 cargo bench -p rstui-kitchen-sink --bench pointer
+python3 scripts/bench-cpu.py --pointer --runs 5 --csv target/pointer.csv
+```
+
+The [replay](../crates/rstui-kitchen-sink/benches/pointer.rs) uses the
+same five actions in the synchronous event loop. It runs 20 warmup
+transfers and measures 1,000 more at 400×120 on each backend. A timer
+starts when the first event becomes available. **Update** stops after
+the last reducer call for the action. **Total** includes repainting and
+flushing through a memory display, the plain ANSI backend or its xterm
+configuration with scroll regions. Both encoders use a counting writer.
+The bytes column gives mean output per action. The view and flush
+columns show their individual medians. They include
+intermediate draws if a burst spans several batches. Percentiles of
+individual phases need not add up to the total percentile.
+
+This excludes OS input handling, transport and display refresh. The replay
+disables animation ticks, checks the card at every painted position and
+requires zero allocations and bytes across 36,000 reports on each backend.
+It runs with `cargo xtask bench --check-allocations`. The optional timing
+gate checks mean below 1 ms and p99 at most 1 ms for each action separately
+on an idle machine.
+
+On macOS the CPU counters cover all five actions, including the entire
+burst. One unit is a complete transfer. Four M1 Pro trials with the same
+replay before and after the board changes gave these medians.
+
+| Backend | Instructions at `7cc8a08` | Instructions after | Cycles before | Cycles after |
+| --- | ---: | ---: | ---: | ---: |
+| Memory | 5,377,573 | 2,025,300 | 2,279,598 | 730,884 |
+| ANSI | 18,020,974 | 4,566,515 | 3,855,398 | 1,114,683 |
+| Xterm | 18,317,351 | 4,823,274 | 4,061,821 | 1,138,121 |
+
+The old loop allocated 229 times per transfer. The new one borrows the
+card and toast text, reserves capacity in each column and reuses the board
+and sidebar. Changed tiles cover both the previous and new pointer position.
+Highlighting the destination header keeps the xterm output for a crossing
+to 804 bytes. Repainting the full-height target borders took 3,455 bytes.
+
+The table below separates in-process measurements from the transport.
+The runtime sample uses 1,000 xterm transfers. The PTY samples pool
+four alternating pairs of runs with 200 transfers per version. All
+figures are microseconds at 400×120. The PTY tail includes scheduling
+delays. Press and motion p99 increased in this run despite lower medians.
+
+| Action | Runtime p50 | Runtime p99 | PTY p50 before → after | PTY p99 before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Press | 66 | 337 | 415 → 165 | 1,076 → 1,458 |
+| Move | 68 | 292 | 383 → 160 | 1,039 → 1,552 |
+| Cross | 70 | 292 | 477 → 164 | 2,362 → 1,377 |
+| 32 moves | 71 | 269 | 452 → 203 | 1,143 → 1,383 |
+| Drop | 72 | 288 | 517 → 193 | 2,005 → 1,901 |
 
 ### Scrolling inside one pane
 

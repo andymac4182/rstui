@@ -799,3 +799,63 @@ fn kanban_press_drag_release_never_panics() {
         "the board still renders after a flailing drag"
     );
 }
+
+#[test]
+fn board_keeps_only_the_current_drop_target_and_restores_covered_content() {
+    let mut h = Harness::new(KitchenSink::new(Size::new(400, 120)), 400, 120);
+    goto(&mut h, "Kanban Board");
+    let (sx, sy) = cell_of(&h, "Audit widget catalog");
+    let (dx, _) = cell_of(&h, "Review");
+    let (ex, _) = cell_of(&h, "In Progress");
+    let before = h.snapshot();
+    mouse(&mut h, MouseEventKind::Down(MouseButton::Left), sx, sy);
+    for (x, title) in [(dx, "Review"), (ex, "In Progress"), (dx, "Review")] {
+        mouse(&mut h, MouseEventKind::Drag(MouseButton::Left), x, sy);
+        let now = h.snapshot();
+        assert_eq!(now.matches('⤵').count(), 1);
+        assert!(now.contains(&format!("{title} ⤵")));
+        assert_eq!(now.matches("Audit widget catalog").count(), 2);
+    }
+    // Dropping outside cancels the drag, including the last marker.
+    mouse(&mut h, MouseEventKind::Up(MouseButton::Left), 0, 0);
+    // The frame rate in the first row is live.
+    assert!(h.snapshot().lines().skip(1).eq(before.lines().skip(1)));
+}
+
+#[test]
+fn kanban_does_not_pick_up_cards_from_headers_or_borders() {
+    let mut h = harness();
+    goto(&mut h, "Kanban Board");
+    let (bx, by) = cell_of(&h, "Backlog");
+    let (dx, _) = cell_of(&h, "Done");
+    for (x, y) in [(bx, by), (bx, by + 1), (bx, by + 2), (bx - 2, by + 4)] {
+        drag(&mut h, x, y, dx, by + 5);
+        assert!(!h.snapshot().contains("Moved to"));
+    }
+}
+
+#[test]
+fn kanban_cancels_interrupted_drags_and_ignores_stray_releases() {
+    let mut h = harness();
+    goto(&mut h, "Kanban Board");
+    let (bx, by) = cell_of(&h, "Backlog");
+    let (dx, _) = cell_of(&h, "Done");
+    for event in [
+        Event::FocusLost,
+        key(KeyCode::Esc),
+        Event::Resize(Size::new(120, 40)),
+    ] {
+        mouse(&mut h, MouseEventKind::Down(MouseButton::Left), bx, by + 4);
+        mouse(&mut h, MouseEventKind::Drag(MouseButton::Left), dx, by + 9);
+        assert!(
+            h.snapshot().contains("Done ⤵"),
+            "drag before {event:?} from {bx},{by} to {dx} displayed:\n{}",
+            h.snapshot()
+        );
+        h.handle(event);
+        assert!(!h.snapshot().contains('⤵'));
+        mouse(&mut h, MouseEventKind::Up(MouseButton::Left), dx, by + 9);
+        assert!(!h.snapshot().contains("Moved to"));
+        assert_eq!(h.app().active_screen(), "Kanban Board");
+    }
+}

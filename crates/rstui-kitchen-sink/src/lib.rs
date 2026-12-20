@@ -66,7 +66,7 @@ pub(crate) struct Notice {
     /// The severity, which picks the toast colour.
     pub(crate) level: ToastLevel,
     /// The single-line body.
-    pub(crate) body: String,
+    pub(crate) body: std::borrow::Cow<'static, str>,
     /// The [`KitchenSink::tick`] value when this notice was raised.
     pub(crate) born: u64,
 }
@@ -126,6 +126,8 @@ pub enum Msg {
     /// Left button released here — finalises a drag-selection (copy) or, if
     /// there was no drag, routes the click.
     MouseUp(Position),
+    /// Focus was lost while the pointer was held. Discard the gesture.
+    CancelPointer,
     /// The scroll wheel moved (`up`) at this cell.
     Scroll {
         /// `true` for wheel-up / scroll-back.
@@ -169,10 +171,10 @@ pub struct KitchenSink {
     screen_titles: Vec<rstui_core::Line<'static>>,
     header_text: RefCell<String>,
     footer: RefCell<Option<chrome::Footer>>,
-    // Only the active static panel stays in memory. The clock, selections
-    // and overlays live outside it. All input advances the content key.
+    // Keep one opaque layer for the active panel and navigation rail.
+    // The clock, selections and floating overlays live outside it.
     content_revision: u64,
-    content_cache: rstui_core::WidgetCache<(u64, Screen, Pane, Theme)>,
+    content_cache: rstui_core::WidgetCache<(u64, Screen, usize, Pane, Theme)>,
     /// The sidebar cursor (may differ from [`screen`](Self::screen) until
     /// `Enter`).
     nav: usize,
@@ -199,7 +201,6 @@ pub struct KitchenSink {
     notices: Vec<Notice>,
     // Prepared labels live only until their underlying settings change.
     overlay_labels: chrome::OverlayLabels,
-    toast_labels: std::cell::OnceCell<Vec<rstui_widgets::ToastMessage<'static>>>,
     /// Display labels, independent of the query and the palette's theme.
     palette_labels: std::cell::OnceCell<Vec<rstui_core::Line<'static>>>,
     /// The command-palette query buffer (a real editable [`TextEdit`]).
@@ -298,7 +299,6 @@ impl KitchenSink {
             theme_restore: None,
             notices: Vec::with_capacity(4),
             overlay_labels: chrome::OverlayLabels::default(),
-            toast_labels: std::cell::OnceCell::new(),
             palette_labels: std::cell::OnceCell::new(),
             palette_query: TextEdit::new(),
             palette_row: 0,
@@ -436,8 +436,11 @@ impl KitchenSink {
     }
 
     /// Raise a toast that will live ~40 ticks.
-    pub(crate) fn notify(&mut self, level: ToastLevel, body: impl Into<String>) {
-        self.toast_labels.take();
+    pub(crate) fn notify(
+        &mut self,
+        level: ToastLevel,
+        body: impl Into<std::borrow::Cow<'static, str>>,
+    ) {
         // Only four notices are visible. Older ones also expire first.
         if self.notices.len() == 4 {
             self.notices.remove(0);
@@ -840,21 +843,40 @@ impl App for KitchenSink {
                 let key = event.as_key_press()?;
                 Some(Msg::Key(key.code, key.modifiers))
             }
+            Event::FocusLost if self.press.is_some() => Some(Msg::CancelPointer),
             Event::FocusGained | Event::FocusLost => None,
         }
     }
 
     fn update(&mut self, message: Msg) -> Cmd<Msg> {
-        // A text drag projects a highlight over an unchanged panel. A
-        // card/event drag, in contrast, edits the panel itself.
-        let text_drag = matches!(message, Msg::MouseDrag(_)) && !self.screen_drag;
+        // Selection highlights and the moving card are overlays. Keep the
+        // panel drawn on press until release. Other screens edit in place.
+        let overlay_drag = matches!(message, Msg::MouseDrag(_))
+            && (!self.screen_drag || self.screen == Screen::Board);
         let palette_edit =
             self.overlay == Overlay::Palette && matches!(message, Msg::Key(..) | Msg::Paste(_));
-        if !text_drag && !palette_edit && !matches!(message, Msg::Tick) {
+        if !overlay_drag && !palette_edit && !matches!(message, Msg::Tick) {
             self.content_revision = self.content_revision.wrapping_add(1);
             self.overlay_labels = chrome::OverlayLabels::default();
         }
+        // Never deliver a release to a new screen, to a card displaced
+        // by a key, or to a target from a stale layout. Escape cancels
+        // instead of also operating on the underlying screen.
+        if self.screen_drag && !matches!(message, Msg::Tick | Msg::MouseDrag(_) | Msg::MouseUp(_)) {
+            self.screens.cancel_drag(self.screen);
+            self.press = None;
+            self.screen_drag = false;
+            self.drag_moved = false;
+            if matches!(message, Msg::Key(KeyCode::Esc, _)) {
+                return Cmd::none();
+            }
+        }
         match message {
+            Msg::CancelPointer => {
+                self.clear_selection();
+                self.press = None;
+                self.drag_moved = false;
+            }
             Msg::Quit => return Cmd::quit(),
             Msg::Tick => {
                 self.tick = self.tick.wrapping_add(1);
@@ -866,7 +888,6 @@ impl App for KitchenSink {
                     .is_some_and(|n| now.saturating_sub(n.born) >= 40)
                 {
                     self.notices.retain(|n| now.saturating_sub(n.born) < 40);
-                    self.toast_labels.take();
                 }
                 // Drop a stale leader prefix so its armed hint doesn't
                 // linger. `now` is a frame counter; the keymap clock is
@@ -1110,20 +1131,21 @@ impl App for KitchenSink {
         let [sidebar, content] = Self::body_split(body);
 
         chrome::view_header(self, frame, header);
-        chrome::view_sidebar(self, frame, sidebar);
         if self.screen.cache_panel() {
-            // The landing page has no input-driven content of its own.
-            let revision = if self.screen == Screen::Welcome {
+            // The landing page is static. The board paints all mutable
+            // cards and selection styles over its four cached frames.
+            let revision = if matches!(self.screen, Screen::Welcome | Screen::Board) {
                 0
             } else {
                 self.content_revision
             };
-            let key = (revision, self.screen, self.pane, self.theme);
-            self.content_cache
-                .render_frame(key, content, frame, |layer| {
-                    chrome::view_content(self, layer, content);
-                });
+            let key = (revision, self.screen, self.nav, self.pane, self.theme);
+            self.content_cache.render_frame(key, body, frame, |layer| {
+                chrome::view_content(self, layer, content);
+                chrome::view_sidebar(self, layer, sidebar);
+            });
         } else {
+            chrome::view_sidebar(self, frame, sidebar);
             chrome::view_content(self, frame, content);
         }
         self.screens.animate(

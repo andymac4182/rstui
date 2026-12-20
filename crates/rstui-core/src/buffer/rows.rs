@@ -63,6 +63,10 @@ impl Buffer {
             && self.area.intersection(layer.area) == layer.area
         {
             self.origin = layer.origin;
+            if let Some(origin) = layer.origin {
+                self.damage
+                    .copied_layer(self.area, layer.area, origin.identity);
+            }
         }
     }
 

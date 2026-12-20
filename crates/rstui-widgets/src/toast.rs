@@ -76,14 +76,26 @@ pub enum ToastLevel {
     Error,
 }
 
-/// One notification: a [`Line`] body plus its [`ToastLevel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Body<'a> {
+    Rich(Line<'a>),
+    Plain(&'a str, Style),
+}
+
+impl Default for Body<'_> {
+    fn default() -> Self {
+        Self::Rich(Line::default())
+    }
+}
+
+/// One notification with a rich [`Line`] or a borrowed plain body and its [`ToastLevel`].
 ///
 /// Build one from anything a [`Line`] is built from (it defaults to
 /// [`ToastLevel::Info`], mirroring [`ListItem`](crate::ListItem)'s `From`
 /// family), or pick the level explicitly with [`ToastMessage::new`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ToastMessage<'a> {
-    body: Line<'a>,
+    body: Body<'a>,
     level: ToastLevel,
 }
 
@@ -92,7 +104,17 @@ impl<'a> ToastMessage<'a> {
     /// [`Line`]).
     pub fn new(level: ToastLevel, body: impl Into<Line<'a>>) -> Self {
         Self {
-            body: body.into(),
+            body: Body::Rich(body.into()),
+            level,
+        }
+    }
+
+    /// Borrow text directly, without allocating a line or spans. Line
+    /// breaks are preserved and each line wraps to the toast width.
+    #[must_use]
+    pub fn plain(level: ToastLevel, body: &'a str) -> Self {
+        Self {
+            body: Body::Plain(body, Style::new()),
             level,
         }
     }
@@ -101,7 +123,10 @@ impl<'a> ToastMessage<'a> {
     /// patched under the box's level accent at render time.
     #[must_use]
     pub fn style(mut self, style: Style) -> Self {
-        self.body = self.body.style(style);
+        match &mut self.body {
+            Body::Rich(line) => line.style = style,
+            Body::Plain(_, base) => *base = style,
+        }
         self
     }
 }
@@ -357,9 +382,12 @@ impl Widget for Toast<'_> {
             // Height = wrapped line count at the inner width (+ frame rows),
             // clamped into the overlay — reusing Paragraph's wrap, never a
             // second algorithm.
-            let wrapped = Paragraph::from_lines(std::slice::from_ref(&message.body))
-                .wrap(TOAST_WRAP)
-                .line_count(inner_w);
+            let wrapped = match &message.body {
+                Body::Rich(line) => Paragraph::from_lines(std::slice::from_ref(line))
+                    .wrap(TOAST_WRAP)
+                    .line_count(inner_w),
+                Body::Plain(text, _) => Paragraph::plain(text).wrap(TOAST_WRAP).line_count(inner_w),
+            };
             let lines = u16::try_from(wrapped).unwrap_or(u16::MAX);
             let box_h = lines.saturating_add(frame_v).min(area.height).max(1);
 
@@ -385,14 +413,21 @@ impl Widget for Toast<'_> {
             // Opaque box (Modal's clear_region affordance), then the
             // accent-tinted, soft-wrapped body through Paragraph.
             Block::opaque_panel(box_rect, buf, Style::new(), self.block.as_ref());
-            let paragraph = Paragraph::from_lines(std::slice::from_ref(&message.body))
-                .wrap(TOAST_WRAP)
-                .style(self.style.patch(self.accent(message.level)));
+            let base = self.style.patch(self.accent(message.level));
             let inner = self
                 .block
                 .as_ref()
                 .map_or(box_rect, |block| block.inner(box_rect));
-            paragraph.render(inner, buf);
+            match &message.body {
+                Body::Rich(line) => Paragraph::from_lines(std::slice::from_ref(line))
+                    .wrap(TOAST_WRAP)
+                    .style(base)
+                    .render(inner, buf),
+                Body::Plain(text, style) => {
+                    buf.set_style(inner, base);
+                    Paragraph::render_plain(text, base.patch(*style), Some(TOAST_WRAP), inner, buf);
+                }
+            }
 
             if top_anchored {
                 cursor = start_y.saturating_add(box_h).saturating_add(self.gap);
@@ -424,6 +459,31 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn borrowed_toast_matches_rich_text_across_wraps_and_clips() {
+        for width in 1..=35 {
+            for text in ["", "warn", "  Hello λ  world ", "Moved to In Progress"] {
+                let render = |msg: ToastMessage<'_>| {
+                    let mut buf = Buffer::empty(Rect::new(2, 3, width, 7));
+                    let messages = [msg.style(Style::new().bg(Color::Magenta)), "older".into()];
+                    Toast::new(&messages)
+                        .width(Constraint::Length(width))
+                        .render(buf.area(), &mut buf);
+                    buf
+                };
+                assert_eq!(
+                    render(ToastMessage::plain(ToastLevel::Info, text)),
+                    render(ToastMessage::new(ToastLevel::Info, text))
+                );
+            }
+        }
+        let messages = [ToastMessage::plain(ToastLevel::Info, "a\nb")];
+        assert_eq!(
+            lines(Toast::new(&messages).width(Constraint::Length(3)), 3, 2),
+            "a  \nb  \n"
+        );
     }
 
     #[test]

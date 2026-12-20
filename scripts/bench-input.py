@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time one key through the next matching synchronized PTY frame at 400×120."""
+"""Time keys and pointer gestures through the matching synchronized PTY frame at 400×120."""
 
 import argparse
 import csv
@@ -17,9 +17,9 @@ ROOT = Path(__file__).resolve().parent.parent
 WARMUP = 20
 
 
-def build(package, name):
+def build(package, name, kind="--example"):
     messages = subprocess.check_output(
-        ["cargo", "build", "--release", "-p", package, "--example", name,
+        ["cargo", "build", "--release", "-p", package, kind, name,
          "--message-format=json-render-diagnostics"],
         cwd=ROOT, text=True,
     )
@@ -99,31 +99,124 @@ def chat(binary, count, column_scroll=False):
     return samples
 
 
+CARD = "Audit widget catalog"
+BURST = 32
+
+
+def pointer(x, y, phase):
+    """SGR mouse reports use one-based coordinates and bit 32 for motion."""
+    code, end = {"press": (0, "M"), "move": (32, "M"), "drop": (0, "m")}[phase]
+    return f"\x1b[<{code};{x + 1};{y + 1}{end}".encode()
+
+
+def locate(screen, text):
+    for y in range(screen.height):
+        x = screen.line(y).find(text)
+        if x >= 0:
+            return x, y
+    raise RuntimeError(f"Could not locate {text!r}")
+
+
+def board(binary, count, column_scroll=False):
+    """Carry a real card between columns. Verify the ghost, target and drop."""
+    timings = {stage: [] for stage in ("press", "move", "cross", "burst", "drop")}
+
+    def drive(screen, wait_for, send):
+        wait_for("Kanban Board")
+        x, y = locate(screen, "Kanban Board")
+        send(pointer(x, y, "press") + pointer(x, y, "drop"))
+        wait_for(CARD)
+        columns = ["Backlog", "In Progress"]
+        origins = [locate(screen, name) for name in columns]
+        # The destination already holds two other cards. Cards have a
+        # three-row stride. The first move is included in warmup.
+        first_x, first_y = locate(screen, CARD)
+        if first_x != origins[0][0] or origins[0][1] != origins[1][1]:
+            raise RuntimeError("Unexpected column layout")
+        landed_y = first_y + 6
+        for i in range(count + WARMUP):
+            def step(stage, keys, row, x):
+                if screen.line(row).startswith(CARD, x):
+                    raise RuntimeError(f"Stale {stage} target ({x}, {row})")
+                sent = send(keys)
+                arrived = wait_for(CARD, row, column=x)
+                if arrived <= sent:
+                    raise RuntimeError(f"Stale {stage} frame")
+                if i >= WARMUP:
+                    timings[stage].append(arrived - sent)
+
+            source, dest = i % 2, (i + 1) % 2
+            sx, dx = origins[source][0], origins[dest][0]
+            sy = landed_y if i else first_y
+            if not screen.line(sy).startswith(CARD, sx):
+                raise RuntimeError(f"Missing source card on cycle {i}")
+            step("press", pointer(sx, sy, "press"), sy + 1, sx + 1)
+            step("move", pointer(sx + 10, 25, "move"), 26, sx + 11)
+            step("cross", pointer(dx + 10, 32, "move"), 33, dx + 11)
+            if columns[dest] + " ⤵" not in screen.line(origins[dest][1]):
+                raise RuntimeError("The destination did not highlight")
+            # One write simulates an already queued motion burst. Check
+            # the last point, allowing earlier samples to share a draw.
+            burst = b"".join(pointer(dx + 10 + j, 32 + j, "move")
+                             for j in range(1, BURST + 1))
+            step("burst", burst, 33 + BURST, dx + 11 + BURST)
+            step("drop", pointer(dx + 10 + BURST, 32 + BURST, "drop"), landed_y, dx)
+            if (CARD in screen.line(33 + BURST) or "⤵" in screen.line(origins[dest][1])
+                    or screen.line(sy).startswith(CARD, sx)):
+                raise RuntimeError("Drop did not clear the source, target and ghost")
+        send(b"qy")
+
+    run_session(binary, [], drive, minimum=2 + (WARMUP + count) * len(timings),
+                column_scroll=column_scroll,
+                child_env={"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
+    return {"board_" + key: values for key, values in timings.items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--count", type=int, default=300, help="measured keys per application")
+    parser.add_argument("--count", type=int, default=300, help="measured samples per action")
     parser.add_argument("--csv", type=Path, help="write every sample in nanoseconds")
     parser.add_argument("--column-scroll", action="store_true", help="enable left/right margins")
+    parser.add_argument("--only", choices=["board", "chat", "markdown"], help="limit the workload")
+    parser.add_argument("--p99-ms", type=float, help="fail if any action exceeds this p99 in ms")
+    parser.add_argument("--bin-dir", type=Path, help="use a directory with prebuilt binaries")
     args = parser.parse_args()
     if not 100 <= args.count <= 2000:
         parser.error("--count must be between 100 and 2000")
-    reader = build("rstui", "reader")
-    campfire = build("rstui-kitchen-sink", "chat")
-    with tempfile.TemporaryDirectory() as d:
-        results = {
-            "markdown": markdown(reader, Path(d), args.count, args.column_scroll),
-            "chat": chat(campfire, args.count, args.column_scroll),
-        }
+    if args.p99_ms is not None and (not math.isfinite(args.p99_ms) or args.p99_ms <= 0):
+        parser.error("--p99-ms needs a positive finite number")
+
+    def binary(package, name, kind="--example"):
+        return args.bin_dir.resolve() / name if args.bin_dir else build(package, name, kind)
+
+    reader = binary("rstui", "reader") if args.only in (None, "markdown") else None
+    campfire = binary("rstui-kitchen-sink", "chat") if args.only in (None, "chat") else None
+    gallery = binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin") if args.only in (None, "board") else None
+    results = {}
+    if reader:
+        with tempfile.TemporaryDirectory() as d:
+            results["markdown"] = markdown(reader, Path(d), args.count, args.column_scroll)
+    if campfire:
+        results["chat"] = chat(campfire, args.count, args.column_scroll)
+    if gallery:
+        results.update(board(gallery, args.count, args.column_scroll))
+    failed = []
     for name, times in results.items():
-        p99 = sorted(times)[math.ceil(len(times) * .99) - 1]
-        print(f"{name} 400×120, {len(times)} keys, median {statistics.median(times) / 1e6:.3f} ms,"
-              f" p99 {p99 / 1e6:.3f} ms, max {max(times) / 1e6:.3f} ms")
+        ordered = sorted(times)
+        p95 = ordered[math.ceil(len(times) * .95) - 1]
+        p99 = ordered[math.ceil(len(times) * .99) - 1]
+        if args.p99_ms and p99 > args.p99_ms * 1e6:
+            failed.append(name)
+        print(f"{name} 400×120, {len(times)} samples, median {statistics.median(times) / 1e6:.3f} ms,"
+              f" p95 {p95 / 1e6:.3f} ms, p99 {p99 / 1e6:.3f} ms, max {max(times) / 1e6:.3f} ms")
     if args.csv:
         with args.csv.open("w", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["workload", "key", "latency_ns"])
+            writer.writerow(["workload", "sample", "latency_ns"])
             for name, times in results.items():
                 writer.writerows((name, i, ns) for i, ns in enumerate(times, 1))
+    if failed:
+        raise SystemExit(f"Missed {args.p99_ms:g} ms p99 for " + ", ".join(failed))
 
 
 if __name__ == "__main__":

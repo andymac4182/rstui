@@ -11,14 +11,21 @@
 //! / [`on_release`](State::on_release) seam (the same `Cell`/geometry mouse
 //! discipline the rest of the kitchen sink uses).
 
-use rstui_core::{Constraint, KeyCode, Layout, Line, Position, Rect, Style, stylize::Stylize};
+use rstui_core::{Constraint, KeyCode, Layout, Margin, Modifier, Position, Rect, Style};
 use rstui_runtime::Frame;
-use rstui_widgets::{Badge, BadgeLevel, Block, BorderType, Paragraph, Wrap};
+use rstui_widgets::{Badge, BadgeLevel, Block, BorderType, Borders, Paragraph, Wrap};
 
 use crate::screens::ScreenOutcome;
 use crate::theme::Theme;
 
 const COLUMNS: [&str; 4] = ["Backlog", "In Progress", "Review", "Done"];
+
+const MOVED: [&str; 4] = [
+    "Moved to Backlog",
+    "Moved to In Progress",
+    "Moved to Review",
+    "Moved to Done",
+];
 
 /// An in-flight card drag: where it was picked up + where the pointer is.
 #[derive(Debug, Clone, Copy)]
@@ -32,7 +39,7 @@ struct Drag {
 /// the optional in-flight drag (all plain model state the pure `view` reads).
 #[derive(Debug)]
 pub(crate) struct State {
-    cards: Vec<Vec<String>>,
+    cards: [Vec<&'static str>; COLUMNS.len()],
     col: usize,
     row: usize,
     drag: Option<Drag>,
@@ -41,19 +48,23 @@ pub(crate) struct State {
 impl State {
     /// A seeded board.
     pub(crate) fn new() -> Self {
-        let cards = vec![
-            vec![
-                "Audit widget catalog".to_string(),
-                "Design 10 experiences".to_string(),
-                "Theme: light mode".to_string(),
+        let seed: [&[&str]; 4] = [
+            &[
+                "Audit widget catalog",
+                "Design 10 experiences",
+                "Theme: light mode",
             ],
-            vec!["Chat composer".to_string(), "Grouped nav rail".to_string()],
-            vec!["Merge-back protocol".to_string()],
-            vec![
-                "Kitchen-sink crate".to_string(),
-                "Harness tests".to_string(),
-            ],
+            &["Chat composer", "Grouped nav rail"],
+            &["Merge-back protocol"],
+            &["Kitchen-sink crate", "Harness tests"],
         ];
+        // Any column can receive every card, including on its first drop.
+        let count = seed.iter().map(|column| column.len()).sum();
+        let cards = seed.map(|items| {
+            let mut column = Vec::with_capacity(count);
+            column.extend_from_slice(items);
+            column
+        });
         Self {
             cards,
             col: 0,
@@ -71,19 +82,22 @@ impl State {
     /// The four column rects for a `content` area — the single source both
     /// `view` and the mouse hit-tests derive geometry from, so they can
     /// never disagree.
-    fn columns(content: Rect) -> Vec<Rect> {
-        Layout::horizontal([Constraint::Fill(1); 4]).split(content)
+    fn columns(content: Rect) -> [Rect; 4] {
+        Layout::horizontal([Constraint::Fill(1); 4]).areas(content)
     }
 
     /// The `(column, card)` under `pos`, if any. Cards start 3 rows down
     /// (border + count) at 3 rows each — the inverse of `view`'s layout.
     fn card_at(&self, pos: Position, content: Rect) -> Option<(usize, usize)> {
         for (ci, c) in Self::columns(content).into_iter().enumerate() {
-            if c.contains(pos) {
-                let idx = usize::from(pos.y.saturating_sub(c.y + 3) / 3);
-                if idx < self.cards[ci].len() {
-                    return Some((ci, idx));
-                }
+            let inner = c.inner(Margin::new(1, 1));
+            if inner.contains(pos) {
+                let idx = (pos.y - inner.y).checked_sub(2)? / 3;
+                // Only complete cards are drawn. The count, frame and
+                // clipped tail must never pick up an invisible card.
+                let fits = idx < inner.height.saturating_sub(2) / 3;
+                return (fits && usize::from(idx) < self.cards[ci].len())
+                    .then_some((ci, usize::from(idx)));
             }
         }
         None
@@ -118,10 +132,7 @@ impl State {
                     self.cards[dst].push(card);
                     self.col = dst;
                     self.row = self.cards[dst].len() - 1;
-                    return ScreenOutcome::with_toast(
-                        crate::screens::ToastLevel::Info,
-                        format!("Moved to {}", COLUMNS[dst]),
-                    );
+                    return ScreenOutcome::with_toast(crate::screens::ToastLevel::Info, MOVED[dst]);
                 }
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
@@ -147,6 +158,11 @@ impl State {
             return ScreenOutcome::consumed();
         }
         ScreenOutcome::ignored()
+    }
+
+    /// Drop pointer capture without applying a move or a click.
+    pub(crate) fn cancel_drag(&mut self) {
+        self.drag = None;
     }
 
     /// Pointer pressed: if it landed on a card, select it and pick it up
@@ -190,70 +206,79 @@ impl State {
                 self.cards[dst].push(card);
                 self.col = dst;
                 self.row = self.cards[dst].len() - 1;
-                return ScreenOutcome::with_toast(
-                    crate::screens::ToastLevel::Info,
-                    format!("Moved to {}", COLUMNS[dst]),
-                );
+                return ScreenOutcome::with_toast(crate::screens::ToastLevel::Info, MOVED[dst]);
             }
         }
         self.clamp();
         ScreenOutcome::consumed()
     }
 
-    /// Draw the board.
+    /// The four inactive frames never change while a card is in flight.
     pub(crate) fn view(&self, theme: &Theme, _tick: u64, frame: &mut Frame<'_>, area: Rect) {
-        let cols = Self::columns(area);
+        for (ci, rect) in Self::columns(area).into_iter().enumerate() {
+            frame.render_widget(
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .title_padded(COLUMNS[ci])
+                    .title_style(theme.caption())
+                    .border_style(theme.border()),
+                rect,
+            );
+        }
+    }
+
+    /// Project cards, highlights and the ghost over the stable board.
+    /// A drop changes two short lists, so avoid invalidating an entire
+    /// full-height panel whenever the user picks up or releases a card.
+    pub(crate) fn view_cards(&self, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         let levels = [
             BadgeLevel::Neutral,
             BadgeLevel::Info,
             BadgeLevel::Warning,
             BadgeLevel::Success,
         ];
-        for (ci, col_rect) in cols.iter().enumerate() {
-            // The column under the pointer while dragging is the drop target.
-            let is_target = self
+        for (ci, rect) in Self::columns(area).into_iter().enumerate() {
+            let target = self
                 .drag
-                .as_ref()
-                .is_some_and(|d| col_rect.contains(d.at) && ci != d.from_col);
-            let active = ci == self.col || is_target;
-            let block = Block::bordered()
-                .border_type(BorderType::Rounded)
-                .title(
-                    Line::from(format!(
-                        " {}{} ",
-                        COLUMNS[ci],
-                        if is_target { " ⤵" } else { "" }
-                    ))
-                    .style(if active {
-                        theme.accent_text()
-                    } else {
-                        theme.caption()
-                    }),
-                )
-                .border_style(if active {
-                    theme.border_focused()
-                } else {
-                    theme.border()
-                })
-                .style(theme.body());
-            let inner = block.inner(*col_rect);
-            frame.render_widget(block, *col_rect);
-
+                .is_some_and(|d| ci != d.from_col && rect.contains(d.at));
+            if !rect.is_empty() && (ci == self.col || target) {
+                // Keep the target unmistakable without sending a pair of
+                // cursor jumps per terminal row when a column changes.
+                frame.render_widget(
+                    Block::new()
+                        .borders(Borders::TOP | Borders::LEFT | Borders::RIGHT)
+                        .border_type(BorderType::Rounded)
+                        .title_parts(&[" ", COLUMNS[ci], if target { " ⤵ " } else { " " }])
+                        .title_style(if target {
+                            theme.selection()
+                        } else {
+                            theme.accent_text()
+                        })
+                        .border_style(theme.border_focused()),
+                    Rect { height: 1, ..rect },
+                );
+            }
+            let inner = rect.inner(Margin::new(1, 1));
+            if inner.is_empty() {
+                continue;
+            }
             frame.render_widget(
-                Badge::new(format!("{} cards", self.cards[ci].len())).level(levels[ci]),
+                Badge::plain(&rstui_core::format_inline!(
+                    "{} cards",
+                    self.cards[ci].len()
+                ))
+                .level(levels[ci]),
                 Rect::new(inner.x, inner.y, inner.width, 1),
             );
 
             for (ri, card) in self.cards[ci].iter().enumerate() {
-                // 3-row stride == the `card_at` hit-test's `/ 3` (unchanged,
-                // so click/drag still lands on the same card). The box is a
-                // full 3 rows so a bordered card actually has a content row
-                // for its title — a 2-row box left zero inner height, which
-                // is why card text was missing.
-                let y = inner.y + 2 + ri as u16 * 3;
-                if y + 3 > inner.bottom() {
+                // A card has a title row and two border rows. Keep the
+                // stride and visibility test in sync with `card_at`.
+                let offset = 2 + ri as u16 * 3;
+                if offset + 3 > inner.height {
                     break;
                 }
+                let y = inner.y + offset;
                 let here = ci == self.col && ri == self.row;
                 // The card being carried is dimmed in place (its ghost is
                 // drawn under the pointer instead).
@@ -272,27 +297,21 @@ impl State {
                         theme.border_focused()
                     } else {
                         theme.border()
-                    })
-                    .style(Style::new().bg(if here { theme.raised } else { theme.surface }));
+                    });
                 let ci_in = cblock.inner(crect);
                 frame.render_widget(cblock, crect);
-                let text = if lifted {
-                    card.clone().fg(theme.dim)
+                let style = if lifted {
+                    theme.body().fg(theme.dim)
                 } else if here {
-                    card.clone().fg(theme.accent).bold()
+                    theme.accent_text()
                 } else {
-                    card.clone().fg(theme.text)
+                    theme.body()
                 };
-                frame.render_widget(
-                    Paragraph::new(Line::from(text))
-                        .wrap(Wrap { trim: true })
-                        .style(theme.body()),
-                    ci_in,
-                );
+                let buf = frame.buffer_mut();
+                Paragraph::render_plain(card, style, Some(Wrap { trim: true }), ci_in, buf);
             }
         }
 
-        // The dragged card as a ghost that follows the pointer.
         if let Some(d) = self.drag {
             if let Some(card) = self.cards.get(d.from_col).and_then(|c| c.get(d.from_row)) {
                 let w = (card.chars().count() as u16 + 4).min(24).min(area.width);
@@ -305,12 +324,17 @@ impl State {
                     .border_style(theme.border_focused())
                     .style(Style::new().bg(theme.raised));
                 let gin = gblock.inner(grect);
-                frame.render_widget(gblock, grect);
-                frame.render_widget(
-                    Paragraph::new(Line::from(card.clone().fg(theme.accent).bold()))
-                        .wrap(Wrap { trim: true })
-                        .style(Style::new().bg(theme.raised)),
+                let buf = frame.buffer_mut();
+                gblock.render_opaque(grect, buf);
+                Paragraph::render_plain(
+                    card,
+                    Style::new()
+                        .fg(theme.accent)
+                        .bg(theme.raised)
+                        .add_modifier(Modifier::BOLD),
+                    Some(Wrap { trim: true }),
                     gin,
+                    buf,
                 );
             }
         }

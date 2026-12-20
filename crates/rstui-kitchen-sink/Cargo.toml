@@ -52,3 +52,7 @@ test = true
 [[bench]]
 name = "gallery"
 harness = false
+
+[[bench]]
+name = "pointer"
+harness = false

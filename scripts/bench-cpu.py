@@ -40,6 +40,8 @@ def trial(binary, mode, grid):
         output, _ = process.communicate(timeout=30)
         batched = binary.name.startswith("input_cpu") or mode[0].startswith(("--query-", "--window-"))
         expected = b"1000 batches in " if batched else b"1000 frames in "
+        if binary.name.startswith("pointer"):
+            expected = b"1000 transfers in "
         if process.returncode or not output.startswith(expected):
             raise RuntimeError(f"Playback failed for {binary}")
         sample = [(end - start) / 1000 for start, end in zip(*readings)]
@@ -58,6 +60,7 @@ def main():
     suite.add_argument("--input", action="store_true", help="count keyboard dispatch, form edits and request completion without drawing")
     suite.add_argument("--windows", action="store_true", help="compare ordered table windows with full scans")
     suite.add_argument("--queries", action="store_true", help="measure cache reads, evictions and live graph updates")
+    suite.add_argument("--pointer", action="store_true", help="measure a complete Kanban card transfer at 400x120")
     suite.add_argument("--network", action="store_true", help="measure moving dependency graphs with and without Voronoi regions")
     suite.add_argument("--telemetry", action="store_true", help="measure ingestion, live sampling and the linked plot/table")
     suite.add_argument("--source", action="store_true", help="count full editor, highlighted code and A2UI preview draws")
@@ -78,7 +81,7 @@ def main():
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
     batched = args.input or args.queries or args.windows
-    specialized = any((batched, args.documents, args.source, args.strips, args.text, args.telemetry, args.network,
+    specialized = any((batched, args.pointer, args.documents, args.source, args.strips, args.text, args.telemetry, args.network,
                        args.plots, args.tables, args.calendar, args.draw, args.charts, args.shapes, args.pixels))
     if specialized and (args.basic or args.terminal):
         parser.error("use --basic and --terminal only with the default playback suite")
@@ -92,12 +95,16 @@ def main():
         targets = ["-p", "rstui-kitchen-sink", "--example", "draw_cpu"]
     if args.telemetry or args.network or args.queries or args.windows:
         targets = ["-p", "rstui", "--bench", "apps"]
+    if args.pointer:
+        if grids != ["400x120"]:
+            parser.error("the Kanban replay uses a fixed 400x120 grid")
+        targets = ["-p", "rstui-kitchen-sink", "--bench", "pointer"]
     if batched:
         grids = ["n/a"]
     if args.input:
         targets = ["-p", "rstui-devtools", "--features", "keymap,ai", "--example", "input_cpu"]
     if args.bin_dir:
-        binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate", "chart_cpu", "draw_cpu", "apps", "input_cpu")}
+        binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate", "chart_cpu", "draw_cpu", "apps", "input_cpu", "pointer")}
     else:
         build = subprocess.check_output(
             ["cargo", "build", "--release", *targets, "--message-format=json-render-diagnostics"],
@@ -124,6 +131,8 @@ def main():
             workloads.append(("chat", ["--bench", "--hot"]))
         if not specialized and not args.basic and int(grid.split("x")[0]) >= 180:
             workloads.append(("chat", ["--bench", "--split"]))
+        if args.pointer:
+            workloads = [("pointer", ["--" + stage]) for stage in ("memory", "ansi", "xterm")]
         if args.network:
             workloads = [("apps", ["--network-" + stage]) for stage in ("nodes", "regions")]
         if args.telemetry:
@@ -168,9 +177,11 @@ def main():
             workloads = [("apps", ["--query-" + stage]) for stage in stages]
         if args.windows:
             workloads = [("apps", ["--window-" + stage]) for stage in ("scan", "ordered", "billion")]
-        unit = "batch" if batched else "frame"
+        unit = "transfer" if args.pointer else "batch" if batched else "frame"
         for name, flags in workloads:
             label = " ".join(flags if specialized else [name, *flags[1:]])
+            if args.pointer:
+                label = flags[0].removeprefix("--")
             if args.telemetry or args.network or args.queries or args.windows:
                 label = flags[0].split("-", 3)[-1]
             results = [measure(binaries[name], flags, grid) for _ in range(args.runs)]
@@ -181,7 +192,7 @@ def main():
     if args.csv:
         with args.csv.open("w", newline="") as output:
             writer = csv.writer(output)
-            samples = "batches" if batched else "frames"
+            samples = "transfers" if args.pointer else "batches" if batched else "frames"
             writer.writerow(["grid", "workload", "trial", samples, f"instructions_per_{unit}", f"cycles_per_{unit}"])
             writer.writerows(records)
 

@@ -38,6 +38,7 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
         for (package, bench) in [
             ("rstui-git-review", "review"),
             ("rstui-kitchen-sink", "gallery"),
+            ("rstui-kitchen-sink", "pointer"),
         ] {
             let result = execute(Command::new(&cargo).current_dir(root).args([
                 "bench",

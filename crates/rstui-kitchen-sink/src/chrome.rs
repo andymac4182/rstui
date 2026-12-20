@@ -298,16 +298,14 @@ pub(crate) fn view_overlays(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect)
     }
 
     if !ks.notices().is_empty() {
-        let msgs = ks.toast_labels.get_or_init(|| {
-            ks.notices()
-                .iter()
-                .rev()
-                .take(4)
-                .map(|n| ToastMessage::new(n.level, n.body.clone()))
-                .collect()
+        let mut newest = ks.notices().iter().rev();
+        let msgs: [_; 4] = std::array::from_fn(|_| {
+            newest.next().map_or_else(ToastMessage::default, |n| {
+                ToastMessage::plain(n.level, &n.body)
+            })
         });
         frame.render_widget(
-            Toast::new(msgs)
+            Toast::new(&msgs[..ks.notices().len()])
                 .corner(ToastCorner::TopRight)
                 .max_visible(4)
                 .gap(1)

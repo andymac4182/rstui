@@ -1,13 +1,15 @@
 //! Conservative coverage of cells that may differ from the base fill in a terminal frame.
 //! One opaque panel may use a second fill. Outside the marked tiles the
-//! base and optional panel describe every cell exactly. Only equal fill
-//! descriptions permit skipping cells in successive frames.
+//! base and optional panel describe every cell exactly. A large opaque
+//! WidgetCache layer can replace these fills with its immutable raster.
+//! Only the same fills or same layer permit skipping cells across frames.
 //! A clear bit means that a tile still matches these fills. A set
 //! bit makes no promise at all. Compare the union of both frames to include
 //! erasures. Never use this metadata to infer equality for moved rows.
 
 use super::{Buffer, Cell};
 use crate::Rect;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
 // Inline and independent of terminal dimensions. At 400×120 each bit
@@ -22,6 +24,7 @@ pub(super) struct Damage {
     rows: [u32; ROWS],
     base: Cell,
     panel: Option<(Rect, Cell)>,
+    layer: Option<NonZeroUsize>,
     x: u8,
     y: u8,
 }
@@ -31,6 +34,7 @@ impl Damage {
         rows: [0; ROWS],
         base: Cell::EMPTY,
         panel: None,
+        layer: None,
         x: DISABLED,
         y: DISABLED,
     };
@@ -45,6 +49,7 @@ impl Damage {
             rows: [0; ROWS],
             base: Cell::EMPTY,
             panel: None,
+            layer: None,
             x: x.saturating_sub(5) as u8,
             y: y.saturating_sub(4) as u8,
         }
@@ -66,15 +71,52 @@ impl Damage {
             self.base = cell;
         }
     }
+    // A freshly copied cache entry completely replaces its own rectangle.
+    // Its identity covers the exact raster and placement, including style.
+    // Treat every tile touching a margin as dirty, even if it was painted
+    // *before* the copy. Later writes simply add to the mask. This proof
+    // survives drawing a cursor, selection, modal or drag over the layer.
+    pub(super) fn copied_layer(&mut self, area: Rect, clip: Rect, id: NonZeroUsize) {
+        if !self.tracked() || clip.area() <= area.area() / 2 {
+            return;
+        }
+        *self = Self::blank(area);
+        self.layer = Some(id);
+        self.mark(area, Rect::new(area.x, area.y, area.width, clip.y - area.y));
+        self.mark(
+            area,
+            Rect::new(
+                area.x,
+                clip.bottom(),
+                area.width,
+                area.bottom() - clip.bottom(),
+            ),
+        );
+        self.mark(
+            area,
+            Rect::new(area.x, clip.y, clip.x - area.x, clip.height),
+        );
+        self.mark(
+            area,
+            Rect::new(
+                clip.right(),
+                clip.y,
+                area.right() - clip.right(),
+                clip.height,
+            ),
+        );
+    }
+
     pub(super) fn uniform(&self) -> Option<Cell> {
-        (self.enabled() && self.panel.is_none() && self.rows == [0; ROWS]).then_some(self.base)
+        (self.enabled() && self.layer.is_none() && self.panel.is_none() && self.rows == [0; ROWS])
+            .then_some(self.base)
     }
     // A freshly cleared frame often starts with an opaque dialog. It
     // may already have exactly the requested fill, including its style.
     // Once any tiles are dirty, use the normal write path.
     #[inline]
     pub(super) fn matches_fill(&self, clip: Rect, cell: Cell) -> bool {
-        if !self.enabled() || self.rows != [0; ROWS] {
+        if !self.enabled() || self.layer.is_some() || self.rows != [0; ROWS] {
             return false;
         }
         match self.panel {
@@ -86,7 +128,7 @@ impl Damage {
     }
 
     pub(super) fn clear_spans(self, area: Rect) -> Option<Spans> {
-        if self.base == Cell::EMPTY && self.panel.is_none() {
+        if self.layer.is_none() && self.base == Cell::EMPTY && self.panel.is_none() {
             self.ranges(&self, area, 5)
         } else {
             None
@@ -96,7 +138,7 @@ impl Damage {
     // A full-screen backdrop transforms every unmarked cell the same
     // way except for this panel. Keep all marks, even inside the panel.
     pub(super) fn backdrop(&self, panel: Rect, style: crate::Style) -> Option<Self> {
-        if !self.enabled() {
+        if !self.enabled() || self.layer.is_some() {
             return None;
         }
         let mut next = *self;
@@ -122,7 +164,7 @@ impl Damage {
         if !self.enabled() {
             return;
         }
-        if clip.area() < area.area() / 8 {
+        if self.layer.is_some() || clip.area() < area.area() / 8 {
             self.mark(area, clip);
             return;
         }
@@ -154,10 +196,11 @@ impl Damage {
         if !self.enabled() {
             return;
         }
-        let track = match self.panel {
-            Some((rect, _)) => rect == clip,
-            None => clip.area() >= area.area() / 8,
-        };
+        let track = self.layer.is_none()
+            && match self.panel {
+                Some((rect, _)) => rect == clip,
+                None => clip.area() >= area.area() / 8,
+            };
         if track {
             self.panel = (cell != self.base).then_some((clip, cell));
         } else {
@@ -211,6 +254,7 @@ impl Damage {
         if !self.enabled()
             || !old.enabled()
             || area.is_empty()
+            || self.layer != old.layer
             || self.base != old.base
             || self.panel != old.panel
         {
@@ -292,7 +336,11 @@ impl Buffer {
         style: crate::Style,
     ) -> bool {
         let area = self.area;
-        if !self.damage.enabled() || clip.width < 64 || clip.area() < area.area() / 4 {
+        if !self.damage.enabled()
+            || self.damage.layer.is_some()
+            || clip.width < 64
+            || clip.area() < area.area() / 4
+        {
             return false;
         }
         let fill = match self.damage.panel {
@@ -433,6 +481,71 @@ mod tests {
             verify_pair(&a, &b);
             verify_pair(&b, &Buffer::empty(area));
         }
+    }
+
+    #[test]
+    fn moving_overlays_compare_both_positions_and_all_margins_of_the_same_layer() {
+        let area = Rect::new(11, 7, 400, 120);
+        let panel = Rect::new(33, 8, 371, 116);
+        let mut layer = Buffer::filled(panel, Cell::new('█'));
+        layer.finish_layer();
+        let mut last = Buffer::frame(area);
+        for i in 0..12 {
+            let mut frame = Buffer::frame(area);
+            let mut reference = Buffer::empty(area);
+            if i == 6 {
+                layer.set_style(panel, Style::new().fg(Color::Blue));
+                layer.finish_layer();
+            }
+            for target in [&mut frame, &mut reference] {
+                // Draw the chrome before copying the opaque panel.
+                target.paint_region(area, char::from(b'A' + i), Style::new());
+                target.copy_layer(&layer);
+                let x = 51 + u16::from(i) * 19;
+                let ghost = Rect::new(x, 33, 24, 3);
+                if i % 3 != 2 {
+                    target.clear_region(ghost);
+                    target.set_str_clipped(ghost.position(), 24, "now", Style::new());
+                }
+                target.get_mut(Position::new(x, 110)).unwrap().symbol = '⤵';
+                target.row_slice_mut(43, x..x + 2)[1].bg = Color::Red;
+            }
+            assert_eq!(frame, reference);
+            if i != 0 {
+                let sparse = frame.damage.ranges(&last.damage, area, 2);
+                assert_eq!(sparse.is_some(), i != 6);
+            }
+            verify_pair(&last, &frame);
+            last = frame;
+        }
+    }
+
+    #[test]
+    fn cached_content_is_never_treated_as_a_flat_fill() {
+        let area = Rect::new(0, 0, 157, 69);
+        let mut layer = Buffer::filled(area, Cell::new('★'));
+        layer.finish_layer();
+        let mut old = Buffer::frame(area);
+        old.copy_layer(&layer);
+        let mut current = old.clone();
+        let mut reference = Buffer::empty(area);
+        reference.copy_layer(&layer);
+        for frame in [&mut current, &mut reference] {
+            frame.clear_region(Rect::new(7, 13, 4, 5));
+            frame.set_style(Rect::new(12, 19, 115, 31), Style::new().fg(Color::Blue));
+            frame.paint_region(Rect::new(2, 6, 111, 15), '!', Style::new());
+            frame.fill_region(Rect::new(23, 23, 120, 18), Cell::new('m'));
+            frame.set_style_around(area, Rect::new(7, 9, 134, 55), Style::new().bg(Color::Red));
+        }
+        assert_eq!(current, reference);
+        verify_pair(&old, &current);
+        current.set_style(area, Style::new().fg(Color::Green));
+        reference.set_style(area, Style::new().fg(Color::Green));
+        assert_eq!(current, reference);
+        verify_pair(&old, &current);
+        current.clear_region(area);
+        assert_eq!(current, Buffer::empty(area));
+        verify_pair(&old, &current);
     }
 
     #[test]

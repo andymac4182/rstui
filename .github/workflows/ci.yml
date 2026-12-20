@@ -74,6 +74,11 @@ jobs:
       - name: Check every widget and terminal draw
         run: python3 scripts/components/run.py --check --full-screen
 
+      - name: Check allocation-free pointer gestures at 400x120
+        env:
+          CARGO_TARGET_DIR: target/components/build
+        run: cargo bench --locked --offline -p rstui-kitchen-sink --bench pointer
+
   # ADR 0003 §8 / Phase 3: the MSRV compatibility leg. Separate job, *not*
   # part of the 5-gate fast loop (`cargo xtask ci`) — its only job is to
   # catch new-language-feature creep past the declared `rust-version`,

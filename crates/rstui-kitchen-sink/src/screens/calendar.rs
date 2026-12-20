@@ -798,6 +798,11 @@ impl State {
 
     // --- mouse ------------------------------------------------------------
 
+    /// Drop pointer capture without applying a move or a click.
+    pub(crate) fn cancel_drag(&mut self) {
+        self.drag = None;
+    }
+
     /// Pointer pressed: if it lands on an event in the active view, select it
     /// and pick it up (claim the gesture). Otherwise defer to the click path.
     pub(crate) fn on_press(&mut self, pos: Position, content: Rect) -> ScreenOutcome {

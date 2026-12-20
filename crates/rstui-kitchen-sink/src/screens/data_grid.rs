@@ -425,6 +425,11 @@ impl State {
             .hit(grid, pos)
     }
 
+    /// Drop pointer capture without applying a move or a click.
+    pub(crate) fn cancel_drag(&mut self) {
+        self.col_drag = None;
+    }
+
     /// Mouse-down on a column **header** claims the press→drag→release
     /// gesture (return *consumed* so the shell routes the drag/release here
     /// instead of starting a text selection). A press anywhere else is

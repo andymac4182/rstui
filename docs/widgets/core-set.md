@@ -378,10 +378,16 @@ Expiry/dismissal is the reducer's job — the widget only projects the live list
 - **State model:** pure projection of a caller-owned `&[ToastMessage]`.
 
 ```rust
-Toast::new()
-.messages(&[ToastMessage]) .width(Constraint) .gap(u16)
-.max_visible(usize) .corner(ToastCorner)
+let messages = [ToastMessage::plain(ToastLevel::Info, "Moved to Review")];
+let toast = Toast::new(&messages)
+    .width(Constraint::Length(32))
+    .gap(1)
+    .max_visible(4)
+    .corner(ToastCorner::TopRight);
 ```
+
+Use `ToastMessage::plain` to borrow a label or multiline text directly.
+`ToastMessage::new` accepts a styled `Line` for rich content.
 
 **Demo:** `cargo run -p rstui-widgets --example toast_demo`
 
