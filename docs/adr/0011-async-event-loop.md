@@ -142,8 +142,9 @@ seam keeps it non-breaking later). The async loop does not require it.
 
 ## Terminal readiness
 
-On a Unix terminal connected to stdin, a dedicated worker waits in
-`rustix::event::poll` for readable input or a resize. The worker
+On a Unix terminal connected to stdin, a dedicated worker waits for
+readable input or a resize. The portable Unix driver uses
+`rustix::event::poll`. The worker
 never consumes terminal bytes. The foreground task drains the input
 buffer and decodes each event in order. This avoids sending a new job down a
 thread channel for each wait, including lazy channel allocations that
@@ -160,6 +161,20 @@ descriptor worker armed while the UI drains pending input. The worker
 can signal readiness or closure during that drain. The reader handles
 that notification after the last buffered event. Dropping the source
 unregisters the notification, interrupts the wait and joins the worker.
+
+Raw macOS terminals use a [kqueue worker](../../crates/rstui-crossterm/src/event_source_async/edge.rs)
+by default. It stays armed between reports, avoiding a round trip to
+rearm the descriptor after every successful read. The foreground task
+registers its waker **before** checking the input level. Bytes that
+arrived before registration remain readable and later edges wake the
+task. A cancelled select leaves all pending bytes with the reader.
+A control wake changes the wait when a lone Escape needs a deadline
+and interrupts an idle worker on shutdown. On hangup, the reader drains
+the last bytes, including events spanning multiple reads.
+
+Use `RSTUI_KQUEUE_INPUT=0` to select the portable Unix worker on macOS.
+The same fallback runs when kqueue setup fails or the raw reader is
+disabled.
 
 Redirected Unix stdin, systems without this watcher and failures to
 initialize it use crossterm's `EventStream`. A subscription survives
@@ -194,7 +209,7 @@ holds just that ambiguous prefix for up to 500 µs by default. A complete
 report has no added delay. A timed caller can return before this window
 expires, including with a zero timeout. Pending bytes and the deadline
 survive a cancelled read. If another task wakes the UI and it finds the
-prefix before the worker does, a socket notification interrupts the
+prefix before the worker does, a control notification interrupts the
 indefinite wait. The next wait includes the deadline. Before reporting
 Escape the reader checks once more for a readable continuation.
 

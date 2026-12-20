@@ -347,7 +347,9 @@ The async loop pins one optional timer in its own future. A rate change
 replaces it in place. When another source wins, the timer keeps its
 deadline. On a Unix TTY, a worker waits for readiness and resize
 signals while the UI thread decodes input. Pending reads survive ticks
-and worker completions. Buffered reports drain immediately. See
+and worker completions. Buffered reports drain immediately. On macOS,
+raw-mode Tokio apps use kqueue to wake the UI task. Set
+`RSTUI_KQUEUE_INPUT=0` to select the portable Unix driver. See
 [terminal readiness](adr/0011-async-event-loop.md#terminal-readiness)
 for the portable fallback and cancellation behavior.
 See [input timing](devtools.md#match-state-changes-to-external-input)

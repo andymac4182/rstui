@@ -2,7 +2,10 @@
 //! skipped — the async dual of [`CrosstermEventSource`](crate::CrosstermEventSource).
 //!
 //! Available only with the `async` cargo feature (ADR 0011). On Unix with
-//! a terminal on stdin a worker waits for readiness. Other configurations use
+//! a terminal on stdin a worker waits for readiness. On macOS the raw-mode
+//! reader uses kqueue by default. Setting `RSTUI_KQUEUE_INPUT=0` or a
+//! failure to set up kqueue selects the ordinary Unix worker.
+//! Other configurations use
 //! [`EventStream`](crossterm::event::EventStream). Both paths translate
 //! each native event through the already-tested [`from_crossterm`] map, so the
 //! deterministic event vocabulary is unchanged: this is the *only* extra
@@ -55,6 +58,9 @@ use rstui_runtime::AsyncEventSource;
 
 use crate::event::from_crossterm;
 
+#[cfg(target_os = "macos")]
+mod edge;
+
 #[cfg(unix)]
 mod tty;
 
@@ -82,6 +88,8 @@ pub struct CrosstermEventStream(Driver);
 
 #[derive(Debug)]
 enum Driver {
+    #[cfg(target_os = "macos")]
+    Edge(edge::Watch),
     #[cfg(unix)]
     Terminal(tty::Watch),
     Stream {
@@ -92,6 +100,13 @@ enum Driver {
 
 impl Default for CrosstermEventStream {
     fn default() -> Self {
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("RSTUI_KQUEUE_INPUT").as_deref() != Some(std::ffi::OsStr::new("0")) {
+            if let Ok(watch) = edge::Watch::start() {
+                return Self(Driver::Edge(watch));
+            }
+        }
+
         #[cfg(unix)]
         if let Ok(watch) = tty::Watch::start() {
             return Self(Driver::Terminal(watch));
@@ -176,6 +191,8 @@ impl AsyncEventReader for CrosstermEventStream {
         std::future::poll_fn(|cx| match &mut self.0 {
             #[cfg(unix)]
             Driver::Terminal(watch) => watch.next(cx),
+            #[cfg(target_os = "macos")]
+            Driver::Edge(watch) => watch.next(cx),
             Driver::Stream {
                 inner,
                 subscription,

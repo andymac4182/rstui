@@ -305,6 +305,43 @@ number of painted positions, actual send rate and terminal bytes too.
 A slower reader can combine many moves in one repaint. Check the event
 and presentation distributions alongside the CPU numbers.
 
+#### Async input on macOS
+
+Run the [continuous drag](#cpu-cost-of-a-continuous-drag) with
+`RSTUI_KQUEUE_INPUT=0` and again with the default kqueue worker to
+compare the two [Unix readiness paths](adr/0011-async-event-loop.md#terminal-readiness).
+Use `--inbox` instead of `--only board` for a drag while chat receives
+50,000 messages per second.
+
+Here are the medians of five paired 400×120 runs on the M1 Pro with
+`--async`, direct output and the CPU counters enabled. Each pair used
+the same executable. The first run in a pair alternated between drivers.
+The board and inbox cases sent 1,600 moves at 1 kHz and 6,400 at 8 kHz.
+The p99 columns include every motion through its own handler. The
+paint count shows the subset with distinct visible feedback.
+
+| Workload | Reader | Instructions/report | Cycles/report | Painted moves | Update p99 (µs) |
+|---|---|---:|---:|---:|---:|
+| Board 1 kHz | poll | 419,894 | 148,367 | 1,600 | 66.3 |
+| Board 1 kHz | kqueue | 398,044 | 146,740 | 1,600 | 73.8 |
+| Inbox 1 kHz | poll | 351,785 | 209,803 | 1,600 | 86.4 |
+| Inbox 1 kHz | kqueue | 328,464 | 157,792 | 1,600 | 63.0 |
+| Board 8 kHz | poll | 416,551 | 130,910 | 6,397 | 53.8 |
+| Board 8 kHz | kqueue | 393,832 | 123,006 | 6,387 | 60.4 |
+| Inbox 8 kHz | poll | 170,915 | 103,200 | 6,372 | 65.4 |
+| Inbox 8 kHz | kqueue | 147,204 | 75,042 | 6,386 | 56.0 |
+
+Both readers handled all the reports with no measured Rust heap
+activity. The kqueue reader used fewer CPU instructions in all four
+workloads. Inbox latency improved while board p99 increased by 6–8 µs
+in these runs. Repeat the comparison under the load your app sees.
+The full-screen check runs without CPU sampling. On this Mac, a day
+drag reached 1.36 ms update p99 on one attempt, including 1.31 ms in
+previous output. A retry had a 9.74 ms p99 for pin motion, with 9.70 ms
+in earlier output. A complete direct-output rerun passed with a worst
+action p99 of 375 µs. Keep failed traces when comparing revisions.
+A blocked terminal can delay even a very short input handler.
+
 #### Compare input traces
 
 ```sh

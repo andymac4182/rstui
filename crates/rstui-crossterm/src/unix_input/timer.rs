@@ -5,9 +5,10 @@ use std::{
 };
 
 // Darwin poll(2) rounds nonzero timeouts up to whole milliseconds.
-// Use a separate kqueue for the sub-millisecond lookahead only. Leave
-// EOF, resize and ordinary indefinite waits with the level-triggered
-// reader. Both descriptors stay open for the lifetime of their poller.
+// The blocking driver uses a separate kqueue for sub-millisecond
+// lookahead. The async worker also uses it to wake the foreground
+// reader on input and resize edges. Both descriptors stay open for
+// the lifetime of their poller.
 pub(crate) struct Timer {
     poller: mio::Poll,
     events: mio::Events,
@@ -31,9 +32,33 @@ impl Timer {
         }
         Ok(Self {
             poller,
-            events: mio::Events::with_capacity(2),
+            // Input, resize, and an optional async deadline/shutdown wake.
+            events: mio::Events::with_capacity(3),
             _inputs: inputs,
         })
+    }
+
+    #[cfg(feature = "async")]
+    pub(crate) fn interrupt(&self) -> io::Result<mio::Waker> {
+        mio::Waker::new(self.poller.registry(), mio::Token(2))
+    }
+
+    #[cfg(feature = "async")]
+    pub(crate) fn next_edge(&mut self, end: Option<Instant>) -> io::Result<super::Ready> {
+        self.poller.poll(
+            &mut self.events,
+            end.map(|d| d.saturating_duration_since(Instant::now())),
+        )?;
+        let mut ready = super::Ready::default();
+        for event in self.events.iter() {
+            match event.token() {
+                mio::Token(0) => ready.input = true,
+                mio::Token(1) => ready.signal = true,
+                _ => continue, // A deadline change or shutdown.
+            }
+            ready.closed |= event.is_error() || event.is_read_closed();
+        }
+        Ok(ready)
     }
 
     pub(crate) fn wait_until(&mut self, end: Instant) -> bool {
