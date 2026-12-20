@@ -22,6 +22,50 @@ the current profiles runs 154 fixtures, including 153 that call
 the original 103-fixture baseline averaged 426.52 calls and 43,837 bytes
 per draw.
 
+## Pointer queries
+
+```sh
+python3 -B scripts/components/run.py --pointers --check --full-screen
+python3 -B scripts/components/run.py --pointers --check --check-frames \
+  --repeats 1000 --rounds 10 --out target/targets-frames.csv \
+  --summary target/targets-summary.csv
+```
+
+The [query list](../scripts/components/targets.py) names each method.
+A separate release build borrows the same widget and layout just before
+the fixture renders it. Ten rotating positions include the edges, first
+few rows, center and points farther inside the viewport. The query
+timer excludes generating the point, constructing the fixture and
+rendering the widget. Only the point and the result cross a compiler
+optimization barrier. The [prepared index fixture](../scripts/components/pointer_models.rs)
+also checks document links and tasks, plot geometry, JSON UI buttons,
+shortcuts and rows in a billion-item list. Its indexes are built before
+the query timers start.
+
+The allocation budget is zero with and without the shared render
+cache, including releases and reallocations. Returning an owned URL,
+committing an edit, inserting data or preparing an index may allocate.
+The Markdown scroll check separately verifies both the event target and
+all rendered cells against an independent layout. An attached
+`MarkdownCache` keeps link locations for the same source, width, focus,
+diagram settings and theme. The retained document API also avoids
+comparing the source on each pointer move.
+
+On an M1 Pro at 400×120, all 101 queries across 198 combinations of
+method and fixture recorded zero heap traffic. This run used ten
+rounds of 100 repeats. A fixture can call a method several times.
+The table shows the highest mean and p99 across cases. It counts
+individual samples over 1 ms, including time spent descheduled.
+
+| Shared cache | Samples | Highest mean | Highest p99 | Over 1 ms |
+|---|---:|---:|---:|---:|
+| [Warm](component-targets.csv) | 385,000 | 3.935 µs | 8.166 µs | 3 |
+| [Disabled](component-targets-cold.csv) | 385,000 | 14.126 µs | 73.042 µs | 13 |
+
+These numbers describe the lookup itself. Use
+[`cargo xtask bench --check-input`](benchmarking.md#input-to-matching-screen-update)
+for waiting, decoding, the handler, redraw and terminal output.
+
 ## Reproduce
 
 ```sh
@@ -31,7 +75,7 @@ cargo xtask bench --check-allocations
 
 This runs the [data app checks](../crates/rstui/benches/apps.rs), the
 [Git review benchmark](../crates/rstui-git-review/benches/review.rs),
-the [gallery](#composed-screens), inspector panels, [prepared documents](#count-the-first-draw-after-preparing-data) and `python3 scripts/components/run.py --check`. The data app checks
+the [gallery](#composed-screens), inspector panels, [prepared documents](#count-the-first-draw-after-preparing-data) and two component probes for rendering and [pointer queries](#pointer-queries). The data app checks
 include 1,000 grouped frames at 400×120 and repeated changes to pins,
 order, widths and expanded groups. Sorting and regrouping 10,000 rows
 also run under the counter after warming all three sort states. The

@@ -34,9 +34,12 @@ per-frame derivation": a **caller-owned, key→`Rc<[Line<'static>]>`
 read-through cache**, lived in the app's model exactly like a
 `ScrollState`, that the widget *reads through* in `view`.
 
-- One internal generic primitive, `rstui_widgets::line_cache::LineCache<K>`
-  (crate-internal): a bounded (`MAX_SLOTS`, clear-on-overflow → total)
-  `RefCell<HashMap<K, Rc<[Line]>>>` with a single `resolve(key, compute)`.
+- The internal `LineCache<K, V>` groups layouts by source and looks
+  them up by borrowed text. `DiagramCache` keeps shared rows.
+  `MarkdownCache` also retains the wrapped link index when there are
+  targets. Rows and target metadata share an entry and count towards
+  its 16 MiB payload budget. A cache holds up to 128 layouts. Oversize
+  entries are rendered without being stored.
 - Public wrappers are thin newtypes choosing the **exact, complete** key:
   `DiagramCache` (`(source, width)`) and `MarkdownCache`
   (`(source, width, focused_link, diagrams, theme)` — every input
@@ -44,7 +47,9 @@ read-through cache**, lived in the app's model exactly like a
   highlighting, the real MD-1 wrinkle, here made impossible).
 - The seam is **opt-in and additive**: no cache attached ⇒ behaviour is
   exactly as before. Attached, the first frame at a key misses and computes
-  **on the unchanged code path**; later frames are `O(1)`.
+  the layout. A hit hashes and compares the source and scans a bounded
+  set of variants. For repeated access without a source lookup, a
+  `MarkdownDocument` owns the prepared rows and pointer index.
 - It does **not** weaken ADR 0012. The cache is caller-owned *model* state
   (the `ScrollState`/`Input`/`Editor` precedent), never widget interior;
   render output stays a pure function of inputs (a hit and a miss are

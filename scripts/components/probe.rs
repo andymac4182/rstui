@@ -216,3 +216,28 @@ fn print_samples(label: &str, records: &[Record], samples: &mut [Vec<u64>]) {
         );
     }
 }
+
+// Include edges and inset rows even on a very large surface. Use the
+// actual widget area for coordinates. Full-screen coverage is determined
+// separately by the underlying buffer. Choosing the position is untimed.
+pub fn pointer(id: usize, area: crate::Rect) -> crate::Position {
+    let n = STATE.with_borrow(|s| s.records[id].n as u16);
+    let x = area.width.saturating_sub(1);
+    let y = area.height.saturating_sub(1);
+    let (dx, dy) = match n % 10 {
+        0 => (0, 0),
+        1 => (1, 1),
+        2 => (x / 2, y / 2),
+        3 => (x, y),
+        4 => (x / 2, 0),
+        5 => (2, 2),
+        6 => (x, y / 2),
+        7 => (0, y / 2),
+        8 => (x / 2, y),
+        _ => (n.wrapping_mul(19) % area.width.max(1), n.wrapping_mul(17) % area.height.max(1)),
+    };
+    std::hint::black_box(crate::Position::new(
+        area.x.saturating_add(dx.min(x)),
+        area.y.saturating_add(dy.min(y)),
+    ))
+}

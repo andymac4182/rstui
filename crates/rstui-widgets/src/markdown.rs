@@ -98,7 +98,8 @@ mod outline;
 use crate::block::Block;
 use crate::diagram_cache::DiagramCache;
 use crate::link::Link;
-use crate::markdown_cache::MarkdownCache;
+use crate::markdown_cache::{CachedMarkdown, MarkdownCache};
+pub(crate) use document::LinkIndex;
 use document::Navigation;
 pub use document::{DocumentBlock, DocumentKind, DocumentView, Heading, MarkdownDocument};
 pub use outline::{DocumentCursor, DocumentOutline, DocumentPosition};
@@ -396,7 +397,8 @@ impl<'a> Markdown<'a> {
     /// is parsed + laid out **once per `(source, width, focused-link,
     /// diagrams, theme)`** instead of every frame.
     ///
-    /// Rendering and [measuring](Self::line_count) reuse cached rows by
+    /// Rendering, [pointer queries](Self::with_link_at) and
+    /// [measuring](Self::line_count) reuse cached rows by
     /// reference. [`lines`](Self::lines) still returns an independent owned
     /// copy. The model owns the cache across frames
     /// ([ADR 0025](https://github.com/andymac4182/rstui/blob/main/docs/adr/0025-caller-owned-line-cache.md),
@@ -452,13 +454,13 @@ impl<'a> Markdown<'a> {
     }
 
     fn cached_lines(&self, width: u16) -> Option<Rc<[Line<'static>]>> {
-        self.with_cache(width, |_, rows| rows)
+        self.with_cache(width, |_, layout| layout.rows)
     }
 
     fn with_cache<R>(
         &self,
         width: u16,
-        use_rows: impl FnOnce(&MarkdownCache, Rc<[Line<'static>]>) -> R,
+        use_rows: impl FnOnce(&MarkdownCache, CachedMarkdown) -> R,
     ) -> Option<R> {
         if width == 0 {
             return None;
@@ -476,7 +478,7 @@ impl<'a> Markdown<'a> {
         };
         #[cfg(feature = "cache-stats")]
         let mut hit = true;
-        let rows = cache.resolve(
+        let layout = cache.resolve(
             &self.source,
             width,
             self.focused_link,
@@ -487,24 +489,26 @@ impl<'a> Markdown<'a> {
                 {
                     hit = false;
                 }
-                self.layout_lines(width)
+                let mut targets = LinkIndex::default();
+                let rows = self.layout(width, Some(&mut targets), None);
+                (rows, targets)
             },
         );
         #[cfg(feature = "cache-stats")]
         if self.cache.is_none() {
             crate::RenderCache::record(|stats| &mut stats.markdown, hit);
         }
-        Some(use_rows(cache, rows))
+        Some(use_rows(cache, layout))
     }
 
     fn layout_lines(&self, width: u16) -> Vec<Line<'static>> {
-        self.layout(width, &mut Vec::new(), None)
+        self.layout(width, None, None)
     }
 
     fn layout(
         &self,
         width: u16,
-        links: &mut Vec<Link<'static>>,
+        mut targets: Option<&mut LinkIndex>,
         mut navigation: Option<&mut Navigation>,
     ) -> Vec<Line<'static>> {
         if width == 0 {
@@ -514,6 +518,10 @@ impl<'a> Markdown<'a> {
         let mut index = navigation
             .as_deref_mut()
             .map(|nav| document::SourceIndex::new(&self.source, nav));
+        let mut discard = Vec::new();
+        let links = targets
+            .as_deref_mut()
+            .map_or(&mut discard, |index| &mut index.registry);
         let blocks = blocks_indexed(
             &src,
             links,
@@ -528,6 +536,7 @@ impl<'a> Markdown<'a> {
             theme: &self.theme,
             diagrams: self.diagrams,
             cache: self.diagram_cache,
+            targets,
             navigation,
         };
         layout_blocks(
@@ -566,6 +575,11 @@ impl<'a> Markdown<'a> {
         if inner.is_empty() {
             return Vec::new();
         }
+        if let Some(index) = self.with_cache(inner.width, |_, layout| layout.targets) {
+            return index.map_or_else(Vec::new, |index| {
+                index.link_regions(inner, self.scroll).collect()
+            });
+        }
         self.prepare(inner.width)
             .link_regions(inner, self.scroll)
             .collect()
@@ -588,8 +602,9 @@ impl<'a> Markdown<'a> {
     /// URL or building an owned [activation](crate::link::LinkActivation).
     /// Calls `visit` exactly once for a hit and never for a miss. The
     /// destination is borrowed for the call, including resolved references.
-    /// For repeated hits on a large document, prepare the layout once and
-    /// use [`MarkdownDocument::link_at`] with [`MarkdownDocument::links`].
+    /// With [a cache](Self::cache), rendering and lookup share the layout
+    /// at the current inner width. For a large document, [`MarkdownDocument::link_at`]
+    /// also skips the source comparison that guards the cache key.
     ///
     /// ```
     /// use rstui_core::{Position, Rect};
@@ -608,6 +623,16 @@ impl<'a> Markdown<'a> {
         let inner = self.inner(area);
         if !inner.contains(position) {
             return None;
+        }
+        if self.is_plain_row(inner.width) {
+            return None;
+        }
+        if let Some(index) = self.with_cache(inner.width, |_, layout| layout.targets) {
+            // No cache borrow crosses the user's callback. It can clear or
+            // repopulate the cache without invalidating the borrowed href.
+            let targets = index?;
+            let index = targets.link_at(position, inner, self.scroll)?;
+            return Some(visit(index, targets.registry[index].href.as_ref()));
         }
         if rich::supports(self) {
             let hit = rich::hit(self, position, inner)?;
@@ -674,8 +699,10 @@ impl Widget for Markdown<'_> {
             }
             base.apply_style(self.style);
             if self
-                .with_cache(inner.width, |cache, rows| {
-                    cache.window.paint(&rows, self.scroll, inner, buf, base)
+                .with_cache(inner.width, |cache, layout| {
+                    cache
+                        .window
+                        .paint(&layout.rows, self.scroll, inner, buf, base)
                 })
                 .unwrap_or(false)
             {
@@ -1498,6 +1525,7 @@ struct LayoutContext<'a> {
     theme: &'a MarkdownTheme,
     diagrams: bool,
     cache: Option<&'a DiagramCache>,
+    targets: Option<&'a mut LinkIndex>,
     navigation: Option<&'a mut Navigation>,
 }
 
@@ -2063,8 +2091,8 @@ fn layout_table(
                 cells[c].spans.clone()
             };
             let (parts, left) = fit_cell(&styled, colw[c], aligns[c]);
-            if let Some(nav) = context.navigation.as_deref_mut() {
-                nav.include(&cells[c], 0..colw[c], origin.1 + row, x + left);
+            if let Some(targets) = context.targets.as_deref_mut() {
+                targets.include(&cells[c], 0..colw[c], origin.1 + row, x + left);
             }
             x += colw[c] + 3;
             spans.extend(parts);
@@ -2108,8 +2136,8 @@ fn wrap_spans(
         if idx == cells.len() || cells[idx].0 == '\n' {
             wrap_segment(&cells[start..idx], avail, |a, b| {
                 let range = (start + a)..(start + b);
-                if let Some(nav) = context.navigation.as_deref_mut() {
-                    nav.include(source, range.clone(), origin.1 + out.len(), origin.0);
+                if let Some(targets) = context.targets.as_deref_mut() {
+                    targets.include(source, range.clone(), origin.1 + out.len(), origin.0);
                 }
                 out.push(Line::from(group_cells(&cells[range])));
             });

@@ -77,6 +77,13 @@ text, content width, focused link, diagram setting and theme. Changing
 the scroll offset or base style reuses the layout. The renderer borrows
 the visible rows and applies the base style without editing cached spans.
 
+`with_link_at` shares the wrapped target index in the same cache entry.
+A hit borrows the URL and a miss skips the callback. Both avoid a second
+layout. You can also clear the cache inside the callback. The current
+entry stays alive until the callback returns. Only the visible links
+are copied if you request an owned `link_regions` vector. For a very
+large source, `MarkdownDocument` avoids hashing the text on every move.
+
 Use `.line_count(inner.width)` for the scroll limit. It reads the cached
 row count without cloning the document. `.lines(width)` still returns an
 owned copy when you need to edit or retain individual rows. Both caches

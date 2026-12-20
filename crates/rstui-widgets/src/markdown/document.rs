@@ -140,7 +140,7 @@ pub struct MarkdownDocument {
     width: u16,
     style: Style,
     rows: PreparedRows,
-    links: Vec<Link<'static>>,
+    links: LinkIndex,
     navigation: Navigation,
 }
 
@@ -151,6 +151,13 @@ pub(super) struct Navigation {
     pub(super) footnotes: HashMap<String, usize>,
     headings: Vec<Heading>,
     ids: HashMap<String, usize>,
+}
+
+/// Geometry shared by the render cache and explicit prepared documents.
+/// Ordinary scrolling only needs these runs, not headings or source maps.
+#[derive(Debug, Default)]
+pub(crate) struct LinkIndex {
+    pub(super) registry: Vec<Link<'static>>,
     runs: Vec<Run>,
 }
 
@@ -198,6 +205,65 @@ impl Navigation {
             next_suffix: 1,
         });
     }
+}
+
+impl LinkIndex {
+    pub(super) fn link_regions(
+        &self,
+        area: Rect,
+        scroll: usize,
+    ) -> impl Iterator<Item = LinkRegion> + '_ {
+        let runs = &self.runs;
+        let first = runs.partition_point(|r| r.row < scroll);
+        let end = scroll.saturating_add(usize::from(area.height));
+        runs[first..]
+            .iter()
+            .take_while(move |r| r.row < end)
+            .filter_map(move |r| {
+                let width = area.width.saturating_sub(r.x).min(r.width);
+                if width == 0 {
+                    return None;
+                }
+                let rect = Rect::new(
+                    area.x.saturating_add(r.x),
+                    area.y.saturating_add((r.row - scroll) as u16),
+                    width,
+                    1,
+                );
+                (!rect.is_empty()).then_some(LinkRegion {
+                    index: r.index,
+                    rect,
+                })
+            })
+    }
+    pub(super) fn link_at(&self, point: Position, area: Rect, scroll: usize) -> Option<usize> {
+        if !area.contains(point) {
+            return None;
+        }
+        let row = scroll.checked_add(usize::from(point.y - area.y))?;
+        let x = point.x - area.x;
+        let runs = &self.runs;
+        let start = runs.partition_point(|r| r.row < row);
+        runs[start..]
+            .iter()
+            .take_while(|r| r.row == row)
+            .find(|r| x >= r.x && x - r.x < r.width)
+            .map(|r| r.index)
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.runs.capacity() * size_of::<Run>()
+            + self.registry.capacity() * size_of::<Link<'static>>()
+            + self
+                .registry
+                .iter()
+                .map(|link| link.label.len() + link.href.len())
+                .sum::<usize>()
+    }
 
     pub(super) fn include(&mut self, text: &Inline, from: Range<usize>, row: usize, x: usize) {
         let first = text
@@ -228,8 +294,8 @@ impl Markdown<'_> {
     #[must_use]
     pub fn prepare(&self, width: u16) -> MarkdownDocument {
         let mut navigation = Navigation::default();
-        let mut links = Vec::new();
-        let rows = self.layout(width, &mut links, Some(&mut navigation));
+        let mut links = LinkIndex::default();
+        let rows = self.layout(width, Some(&mut links), Some(&mut navigation));
         MarkdownDocument {
             width,
             style: self.style,
@@ -313,64 +379,32 @@ impl MarkdownDocument {
     /// Link registry in reading order, including clipped labels.
     #[must_use]
     pub fn links(&self) -> &[Link<'static>] {
-        &self.links
+        &self.links.registry
     }
     /// First link with a visible run on or after a row, including a link
     /// wrapped from the preceding row.
     #[must_use]
     pub fn first_link_at_or_after(&self, row: usize) -> Option<usize> {
-        let runs = &self.navigation.runs;
+        let runs = &self.links.runs;
         runs.get(runs.partition_point(|r| r.row < row))
             .map(|r| r.index)
     }
     /// First visible document row of a link, if any cells survived wrapping.
     #[must_use]
     pub fn link_row(&self, index: usize) -> Option<usize> {
-        let runs = &self.navigation.runs;
+        let runs = &self.links.runs;
         let i = runs.partition_point(|r| r.index < index);
         runs.get(i).filter(|r| r.index == index).map(|r| r.row)
     }
     /// Only the runs intersecting this inner viewport. Regions are in
     /// absolute screen coordinates, with the same scroll as [`Self::view`].
     pub fn link_regions(&self, area: Rect, scroll: usize) -> impl Iterator<Item = LinkRegion> + '_ {
-        let runs = &self.navigation.runs;
-        let first = runs.partition_point(|r| r.row < scroll);
-        let end = scroll.saturating_add(usize::from(area.height));
-        runs[first..]
-            .iter()
-            .take_while(move |r| r.row < end)
-            .filter_map(move |r| {
-                let width = area.width.saturating_sub(r.x).min(r.width);
-                if width == 0 {
-                    return None;
-                }
-                let rect = Rect::new(
-                    area.x.saturating_add(r.x),
-                    area.y.saturating_add((r.row - scroll) as u16),
-                    width,
-                    1,
-                );
-                (!rect.is_empty()).then_some(LinkRegion {
-                    index: r.index,
-                    rect,
-                })
-            })
+        self.links.link_regions(area, scroll)
     }
     /// Resolve a click in logarithmic time plus the links on the clicked row.
     #[must_use]
     pub fn link_at(&self, point: Position, area: Rect, scroll: usize) -> Option<usize> {
-        if !area.contains(point) {
-            return None;
-        }
-        let row = scroll.checked_add(usize::from(point.y - area.y))?;
-        let x = point.x - area.x;
-        let runs = &self.navigation.runs;
-        let start = runs.partition_point(|r| r.row < row);
-        runs[start..]
-            .iter()
-            .take_while(|r| r.row == row)
-            .find(|r| x >= r.x && x - r.x < r.width)
-            .map(|r| r.index)
+        self.links.link_at(point, area, scroll)
     }
     /// Borrow visible rows from `scroll`. A narrower area clips horizontally.
     /// Rebuild on resize to rewrap instead.

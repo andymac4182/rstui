@@ -76,6 +76,8 @@ jobs:
 
       - name: Check every widget and terminal draw
         run: python3 scripts/components/run.py --check --full-screen
+      - name: Check pointer targets in both cache modes
+        run: python3 scripts/components/run.py --check --full-screen --pointers
 
       - name: Check allocation-free pointer gestures at 400x120
         env:

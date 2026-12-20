@@ -39,7 +39,7 @@ pub fn reallocations() -> u64 { TOTAL_REALLOCS.load(REL) }
 """)
 
 
-def prepare(source, folder, repeats):
+def prepare(source, folder, repeats, *, pointers=False):
     crates = folder / "crates"
     for file in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]:
         if (source / file).exists():
@@ -50,13 +50,20 @@ def prepare(source, folder, repeats):
     shutil.copy2(HERE / "probe.rs", core)
     with (core / "lib.rs").open("a") as f:
         f.write("\n#[doc(hidden)]\npub mod probe;\n")
-    names = [("rstui-core", "Terminal::draw")]
+    if pointers:
+        if __package__:
+            from . import targets
+        else:
+            import targets
+    names = [] if pointers else [("rstui-core", "Terminal::draw")]
     for path in sorted(crates.glob("*/src/**/*.rs")):
         package = path.relative_to(crates).parts[0]
         prefix = "crate" if package == "rstui-core" else "rstui_core"
         original = path.read_text()
 
         def mark(match):
+            if pointers:
+                return match[0] + targets.inject(package, match[1], names)
             names.append((package, match[1]))
             return match[0] + f"\n        let _sample = {prefix}::probe::begin({len(names)-1}, buf.area());"
 
@@ -64,7 +71,7 @@ def prepare(source, folder, repeats):
         expected = len(re.findall(r"^impl[^\n]*?\bWidget for ", original, re.M))
         if expected != count:
             raise RuntimeError(f"Instrumented {count}/{expected} implementations in {path}")
-        if path == core / "terminal.rs":
+        if not pointers and path == core / "terminal.rs":
             assert text.count(DRAW) == 1
             text = text.replace(DRAW, "        let _draw = crate::probe::begin(0, self.last_known_area);\n" + DRAW)
         if path == core / "backend.rs":
@@ -75,6 +82,11 @@ def prepare(source, folder, repeats):
             text = text.replace(ctor, ctor + "\n        let (width, height) = crate::probe::grid(width, height);")
         if original != text:
             path.write_text(text)
+    if pointers:
+        prepared_queries = targets.models((HERE / "pointer_models.rs").read_text(), names)
+        missing = targets.inventory() - {name for _, name in names}
+        if missing:
+            raise RuntimeError(f"Missing pointer probes: {sorted(missing)}")
     assert len(names) == len(set(names)), "duplicate component ID"
     runner = crates / "rstui-kitchen-sink"
     with (runner / "Cargo.toml").open("a") as f:
@@ -123,6 +135,9 @@ def prepare(source, folder, repeats):
             '("dense-rgb", dense_heatmap::<false> as fn()),',
             '("dense-histogram", dense_histogram as fn()),',
         ])
+    if pointers:
+        modules.append(prepared_queries)
+        runs.append('("prepared-targets", model_targets as fn()),')
     modules.append((HERE / "prepared.rs").read_text())
     runs.append('("supplement", supplement as fn()),')
     body = """
@@ -250,16 +265,19 @@ fn main() {
     return names
 
 
-def check_budgets(path):
+def check_budgets(path, pointer_names=None):
     """Require the same exact inventory and zero heap calls in either cache mode."""
-    budgets = {}
-    with (HERE / "budgets.csv").open() as f:
-        for row in csv.DictReader(f):
-            item = row["crate"], row["component"]
-            calls = int(row["max_calls"])
-            if item in budgets or calls != 0:
-                sys.exit(f"Duplicate or invalid allocation budget for {item}: {calls}")
-            budgets[item] = calls
+    if pointer_names is not None:
+        budgets = dict.fromkeys(pointer_names, 0)
+    else:
+        budgets = {}
+        with (HERE / "budgets.csv").open() as f:
+            for row in csv.DictReader(f):
+                item = row["crate"], row["component"]
+                calls = int(row["max_calls"])
+                if item in budgets or calls != 0:
+                    sys.exit(f"Duplicate or invalid allocation budget for {item}: {calls}")
+                budgets[item] = calls
     failures = []
     seen = set()
     with path.open() as f:
@@ -370,6 +388,7 @@ def result_paths(args, cold):
     combined = args.check and args.check_frames
     profiles = profile_order(cold=cold, wide=args.full_screen, check=args.check,
                              timed=args.check_frames)
+    base = "targets" if args.pointers else "components"
     outputs = set()
     for position, (uncached, wide, timed) in enumerate(profiles):
         suffix = ("-400x120" if wide else "") + ("-cold" if uncached else "")
@@ -378,7 +397,7 @@ def result_paths(args, cold):
         companion = uncached and not cold
         use_out = timed if combined else wide == args.full_screen or not position
         path = (result_path(args.out, companion) if args.out and use_out
-                else TARGET / f"components{suffix}.csv")
+                else TARGET / f"{base}{suffix}.csv")
         summary = result_path(args.summary, companion) if timed else None
         for dest in (path, summary):
             if dest is not None:
@@ -399,6 +418,8 @@ def main():
     parser.add_argument("--check", action="store_true",
                         help="check zero allocations, reallocations and frees in both cache modes unless --cold")
     parser.add_argument("--cold", action="store_true", help="only run without the shared RenderCache")
+    parser.add_argument("--pointers", action="store_true",
+                        help="measure pointer queries on fixture widgets instead of rendering costs")
     parser.add_argument("--full-screen", action="store_true",
                         help="use a 400x120 test terminal and check actual surface coverage")
     parser.add_argument("--out", type=Path, help="CSV path. Combined checks give uncached results a -cold suffix")
@@ -421,8 +442,10 @@ def main():
     target = TARGET / "components"
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as tmp:
-        names = prepare(args.source.resolve(), Path(tmp), args.repeats)
-        print(f"Instrumenting {len(names)-1} widgets and Terminal::draw", file=sys.stderr)
+        names = prepare(args.source.resolve(), Path(tmp), args.repeats, pointers=args.pointers)
+        mode = (f"{len(names)} pointer queries" if args.pointers
+                else f"{len(names)-1} widgets and Terminal::draw")
+        print(f"Instrumenting {mode}", file=sys.stderr)
         env = dict(os.environ, CARGO_TARGET_DIR=str(target / "build"))
         subprocess.run(["cargo", "build", "--release", "--offline", "-p", "rstui-kitchen-sink",
                         "--example", "component_probe"], cwd=tmp, env=env, check=True)
@@ -446,7 +469,7 @@ def main():
             if run.returncode:
                 print(run.stderr[-1800:], file=sys.stderr)
                 run.check_returncode()
-            counts = save_samples(run.stderr, names, path, args.check or timed, uncached, wide)
+            counts = save_samples(run.stderr, names, path, args.check or timed, uncached, wide, pointers=args.pointers)
             if combined and wide and not timed:
                 references[uncached] = counts
             if timed:
@@ -458,7 +481,7 @@ def main():
     print("Verified cached diagram replay and Markdown / Diff / Conversation scrolling")
 
 
-def save_samples(result, names, path, check, cold, wide):
+def save_samples(result, names, path, check, cold, wide, *, pointers=False):
     print("Cold (no shared cache)" if cold else "Warmed RenderCache",
           "400x120" if wide else "demo dimensions")
     seen = set()
@@ -485,17 +508,19 @@ def save_samples(result, names, path, check, cold, wide):
             counts[key] = (n, large)
             if large:
                 full.add(item)
-    print(f"Covered {len(seen)-1}/{len(names)-1} widgets. Results in {path}")
+    other = 0 if pointers else 1
+    kind = "pointer queries" if pointers else "widgets"
+    print(f"Covered {len(seen)-other}/{len(names)-other} {kind}. Results in {path}")
     if set(names) != seen:
         print("Missing", sorted(set(names)-seen))
         sys.exit(1)
     if wide:
-        print(f"Covered {len(full)-1}/{len(names)-1} widgets on 400x120 buffers")
+        print(f"Covered {len(full)-other}/{len(names)-other} {kind} on 400x120 buffers")
         if set(names) != full:
             print("Missing on full screen", sorted(set(names) - full))
             sys.exit(1)
     if check:
-        check_budgets(path)
+        check_budgets(path, names if pointers else None)
     return counts
 
 

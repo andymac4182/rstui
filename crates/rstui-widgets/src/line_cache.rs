@@ -33,21 +33,25 @@ const MAX_SLOTS: usize = 128;
 // one-shot layouts still render in full but cannot evict the working set.
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
-struct Layout<K> {
+struct Layout<K, V> {
     key: K,
-    rows: Rc<[Line<'static>]>,
+    value: V,
 }
+
+type SourceLayouts<K, V> = HashMap<Box<str>, Vec<Layout<K, V>>>;
 
 // Borrowed str lookup avoids allocating a new key when a viewport switches
 // between documents. The short list holds widths and style variants of the
 // same source. Its length is bounded by MAX_SLOTS as well.
-pub(crate) struct LineCache<K> {
-    sources: RefCell<HashMap<Box<str>, Vec<Layout<K>>>>,
+// Diagrams only need rows. Markdown also retains its link targets in
+// the same entry so both indexes expire together on eviction or clear.
+pub(crate) struct LineCache<K, V = Rc<[Line<'static>]>> {
+    sources: RefCell<SourceLayouts<K, V>>,
     len: std::cell::Cell<usize>,
     bytes: std::cell::Cell<usize>,
 }
 
-impl<K> std::fmt::Debug for LineCache<K> {
+impl<K, V> std::fmt::Debug for LineCache<K, V> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LineCache")
             .field("slots", &self.len.get())
@@ -56,7 +60,7 @@ impl<K> std::fmt::Debug for LineCache<K> {
     }
 }
 
-impl<K> Default for LineCache<K> {
+impl<K, V> Default for LineCache<K, V> {
     fn default() -> Self {
         Self {
             sources: RefCell::default(),
@@ -66,7 +70,7 @@ impl<K> Default for LineCache<K> {
     }
 }
 
-impl<K: Eq> LineCache<K> {
+impl<K: Eq, V: Clone> LineCache<K, V> {
     pub(crate) fn len(&self) -> usize {
         self.len.get()
     }
@@ -81,36 +85,32 @@ impl<K: Eq> LineCache<K> {
         self.bytes.set(0);
     }
 
-    pub(crate) fn resolve(
+    pub(crate) fn resolve_entry(
         &self,
         source: &str,
         key: K,
-        compute: impl FnOnce() -> Vec<Line<'static>>,
-    ) -> Rc<[Line<'static>]> {
+        compute: impl FnOnce() -> (V, usize),
+    ) -> V {
         if let Some(hit) = self
             .sources
             .borrow()
             .get(source)
             .and_then(|entries| entries.iter().find(|item| item.key == key))
         {
-            return Rc::clone(&hit.rows);
+            return hit.value.clone();
         }
         // Do not hold a RefCell borrow across nested rendering.
-        let rows: Rc<[Line<'static>]> = Rc::from(compute());
-        let mut bytes = source.len() + size_of::<Layout<K>>() + size_of_val(&*rows);
-        for row in rows.iter() {
-            bytes += row.spans.capacity() * size_of::<rstui_core::Span<'_>>();
-            bytes += row.spans.iter().map(|s| s.content.len()).sum::<usize>();
-        }
+        let (value, payload) = compute();
+        let bytes = source.len() + size_of::<Layout<K, V>>() + payload;
         if bytes > MAX_BYTES {
-            return rows;
+            return value;
         }
         if self.len() >= MAX_SLOTS || self.bytes.get() + bytes > MAX_BYTES {
             self.clear();
         }
         let entry = Layout {
             key,
-            rows: Rc::clone(&rows),
+            value: value.clone(),
         };
         let mut sources = self.sources.borrow_mut();
         if let Some(layouts) = sources.get_mut(source) {
@@ -120,8 +120,32 @@ impl<K: Eq> LineCache<K> {
         }
         self.len.set(self.len() + 1);
         self.bytes.set(self.bytes.get() + bytes);
-        rows
+        value
     }
+}
+
+impl<K: Eq> LineCache<K> {
+    pub(crate) fn resolve(
+        &self,
+        source: &str,
+        key: K,
+        compute: impl FnOnce() -> Vec<Line<'static>>,
+    ) -> Rc<[Line<'static>]> {
+        self.resolve_entry(source, key, || {
+            let rows: Rc<[Line<'static>]> = Rc::from(compute());
+            let bytes = row_bytes(&rows);
+            (rows, bytes)
+        })
+    }
+}
+
+pub(crate) fn row_bytes(rows: &[Line<'static>]) -> usize {
+    let mut bytes = size_of_val(rows);
+    for row in rows {
+        bytes += row.spans.capacity() * size_of::<rstui_core::Span<'_>>();
+        bytes += row.spans.iter().map(|s| s.content.len()).sum::<usize>();
+    }
+    bytes
 }
 
 #[cfg(test)]

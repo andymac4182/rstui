@@ -110,11 +110,20 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
         if live != ExitCode::SUCCESS {
             return live;
         }
-        return execute(
-            Command::new("python3")
-                .current_dir(root)
-                .args(["scripts/components/run.py", "--check"]),
-        );
+        // A separate build keeps hit tests from warming the render
+        // cache or entering any widget's measured interval.
+        for extra in [&[][..], &["--pointers"][..]] {
+            let result = execute(
+                Command::new("python3")
+                    .current_dir(root)
+                    .args(["-B", "scripts/components/run.py", "--check"])
+                    .args(extra),
+            );
+            if result != ExitCode::SUCCESS {
+                return result;
+            }
+        }
+        return ExitCode::SUCCESS;
     }
     let mut cmd = Command::new(&cargo);
     cmd.current_dir(root)
@@ -232,36 +241,39 @@ fn check_input(root: &Path) -> ExitCode {
         status = ExitCode::FAILURE;
     }
 
-    for (file, options) in [
-        ("actions.csv", &["--count", "420", "--check-resize"][..]),
-        ("motion.csv", &["--count", "2000", "--drag-hz", "1000"][..]),
-        (
-            "drawer.csv",
-            &["--count", "2000", "--drag-hz", "1000", "--only", "drawer"][..],
-        ),
-    ] {
-        let path = dir.join(file);
-        eprintln!(
-            "Checking input through state update at 400x120. Saving {}",
-            path.display()
-        );
-        if execute(
-            Command::new("python3")
-                .current_dir(root)
-                .args([
-                    "-B",
-                    "scripts/bench-input.py",
-                    "--check-allocations",
-                    "--summary",
-                    "--p99-update-ms",
-                    "1",
-                    "--csv",
-                ])
-                .arg(path)
-                .args(options),
-        ) != ExitCode::SUCCESS
-        {
-            status = ExitCode::FAILURE;
+    for (prefix, driver) in [("", &[][..]), ("async-", &["--async"][..])] {
+        for (file, options) in [
+            ("actions.csv", &["--count", "420", "--check-resize"][..]),
+            ("motion.csv", &["--count", "2000", "--drag-hz", "1000"][..]),
+            (
+                "drawer.csv",
+                &["--count", "2000", "--drag-hz", "1000", "--only", "drawer"][..],
+            ),
+        ] {
+            let path = dir.join(format!("{prefix}{file}"));
+            eprintln!(
+                "Checking input through state update at 400x120. Saving {}",
+                path.display()
+            );
+            if execute(
+                Command::new("python3")
+                    .current_dir(root)
+                    .args([
+                        "-B",
+                        "scripts/bench-input.py",
+                        "--check-allocations",
+                        "--summary",
+                        "--p99-update-ms",
+                        "1",
+                        "--csv",
+                    ])
+                    .arg(path)
+                    .args(driver)
+                    .args(options),
+            ) != ExitCode::SUCCESS
+            {
+                status = ExitCode::FAILURE;
+            }
         }
     }
     status

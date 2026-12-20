@@ -63,8 +63,6 @@ fn prepared() {
         let pos = region.rect.position();
         for widget in [&raw, &borrowed] {
             assert_eq!(widget.link_at(pos, area), Some(region.index));
-            let target = ["#ask", "#reply"][region.index];
-            assert_eq!(widget.with_link_at(pos, area, |i, url| (i, url == target)), Some((region.index,true)));
             assert_eq!(widget.link_at(area.position(), area), None);
         }
     }
@@ -87,9 +85,6 @@ fn prepared() {
                 assert_eq!(view.line_count(w),document.line_count());
                 for region in document.link_regions(rect,top) {
                     assert_eq!(view.link_at(region.rect.position(),rect),Some(region.index));
-                    let target = document.links()[region.index].href.as_ref();
-                    let hit = view.with_link_at(region.rect.position(), rect, |i, url| (i, url == target));
-                    assert_eq!(hit, Some((region.index,true)));
                 }
                 view.render(rect,&mut actual);
                 check_allocations(start,"Markdown direct");
@@ -132,7 +127,8 @@ fn prepared() {
     }
 
     // Compare moving viewports against uncached output, including styles.
-    let document = "# Header\n\nSome **bold** text.\n\n".repeat(100);
+    let document = "# Header\n\nSome **bold** [text](/read).\n\n".repeat(100);
+    let indexed = Markdown::new(document.as_str()).prepare(area.width);
     let patch = format!("@@ -1,100 +1,100 @@\n{}", "-old\n+new\n".repeat(100));
     let diff = DiffCache::new();
     let markdown = MarkdownCache::new();
@@ -143,7 +139,20 @@ fn prepared() {
         md.clone().render(area, &mut reference);
         screen.reset();
         let start = snapshot();
-        md.cache(&markdown).render(area, &mut screen);
+        let cached = md.cache(&markdown);
+        cached.clone().render(area, &mut screen);
+        // A matching point on a link, a miss and a point far
+        // down the viewport. The first paint already built the index.
+        for row in [0, 1, 2, 3, 119] {
+            for x in [0, 10, 11, 13, 399] {
+                let point = rstui_core::Position::new(x, row);
+                let expected = indexed.link_at(point, area, usize::from(offset));
+                assert_eq!(cached.with_link_at(point, area, |index, href| {
+                    assert_eq!(href, "/read");
+                    index
+                }), expected);
+            }
+        }
         if offset > 0 {
             check_allocations(start, "Markdown scroll");
         }

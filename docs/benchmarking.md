@@ -35,19 +35,22 @@ Run `--check-input` on a quiet Unix host with Python 3 for
 [latency through the input handler](#input-to-matching-screen-update).
 It replays the in-process pointer and queued input benchmarks, then
 checks live keys, press, drag, release and resizing over 400×120 PTYs.
-It samples 420 actions of each ordinary kind, then 2,000 moves at 1 kHz
+It runs the synchronous and Tokio loops in turn. Each one samples 420
+actions of each ordinary kind, then 2,000 moves at 1 kHz
 per continuous drag. Each tracked PTY action must reach the reducer and
 finish its input handlers within 1 ms at p99. This includes the waits
 for the process to read input. The script checks the resulting cells
 separately and reports latency through terminal output. It also rejects
 heap activity in traced input batches. Find the raw observations in
-`target/input/actions.csv`, `motion.csv` and `drawer.csv`, under
-`CARGO_TARGET_DIR` if configured. Run `scripts/bench-input.py` directly
+`target/input/actions.csv`, `motion.csv` and `drawer.csv`. The matching
+Tokio files use the prefix `async-`. These paths follow `CARGO_TARGET_DIR`
+when configured. Run `scripts/bench-input.py` directly
 to set a separate output latency target with `--p99-ms`.
 
 Run `--check-allocations` for the [widget audit](component-performance.md)
 and [data examples](building-apps.md#verify-the-app). This check enforces
-allocation budgets independently of machine speed. It runs the widgets
+allocation budgets independently of machine speed. It runs widgets and
+[pointer queries](component-performance.md#pointer-queries)
 at demo dimensions and at 400×120, both with and without the shared
 cache. To run only the large profiles use
 `python3 scripts/components/run.py --full-screen --check`. The full suite

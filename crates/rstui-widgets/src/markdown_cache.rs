@@ -18,7 +18,9 @@
 //! `lines()` reads. The cache memoises exactly that tuple: the first frame
 //! at a given key misses and computes it on the **unchanged code path**
 //! (byte-identical). Subsequent frames compare the source by value, then
-//! paint only visible rows by reference. `focused_link` and [`MarkdownTheme`]
+//! paint only visible rows by reference. The same layout records the screen
+//! columns of wrapped link labels. Mouse moves use those rows directly and
+//! never need a second parse on a hit. `focused_link` and [`MarkdownTheme`]
 //! are part of the key because the parse itself depends on them (a
 //! source-only cache would render stale link highlighting — the real
 //! review-1 *MD-1 wrinkle*, here made explicit and impossible to get
@@ -48,7 +50,14 @@ use std::rc::Rc;
 use rstui_core::{Line, RowCache};
 
 use crate::MarkdownTheme;
-use crate::line_cache::LineCache;
+use crate::line_cache::{LineCache, row_bytes};
+use crate::markdown::LinkIndex;
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedMarkdown {
+    pub(crate) rows: Rc<[Line<'static>]>,
+    pub(crate) targets: Option<Rc<LinkIndex>>,
+}
 
 /// The complete set of inputs [`Markdown::lines`](crate::Markdown::lines)
 /// derives its output from — the exact cache key (no value-side
@@ -70,7 +79,7 @@ struct MdKey {
 /// laid-out lines. See the [module docs](self).
 #[derive(Debug, Default)]
 pub struct MarkdownCache {
-    inner: LineCache<MdKey>,
+    inner: LineCache<MdKey, CachedMarkdown>,
     pub(crate) window: RowCache,
 }
 
@@ -116,9 +125,9 @@ impl MarkdownCache {
         focused_link: Option<usize>,
         diagrams: bool,
         theme: &MarkdownTheme,
-        compute: impl FnOnce() -> Vec<Line<'static>>,
-    ) -> Rc<[Line<'static>]> {
-        self.inner.resolve(
+        compute: impl FnOnce() -> (Vec<Line<'static>>, LinkIndex),
+    ) -> CachedMarkdown {
+        self.inner.resolve_entry(
             source,
             MdKey {
                 width,
@@ -126,7 +135,16 @@ impl MarkdownCache {
                 diagrams,
                 theme: *theme,
             },
-            compute,
+            || {
+                let (rows, index) = compute();
+                let rows: Rc<[Line<'static>]> = rows.into();
+                let mut bytes = row_bytes(&rows);
+                let targets = (!index.is_empty()).then(|| {
+                    bytes += index.bytes();
+                    Rc::new(index)
+                });
+                (CachedMarkdown { rows, targets }, bytes)
+            },
         )
     }
 }
@@ -134,6 +152,78 @@ impl MarkdownCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_targets_follow_cached_rows_across_scroll_width_focus_and_source_changes() {
+        use crate::{Block, Markdown, RenderCache};
+        use rstui_core::{Buffer, Position, Rect, Widget};
+
+        let source = format!("{}\n\n[doc]: /ref", "# [Title](#here)\n\n> [wide 文 label][doc] after [x](/x)\n\n- item [a](a)\n\n| text | column |\n| --- | --- |\n| [abc](b) | [cd](c) |\n\n".repeat(32));
+        let changed = source.replace("/ref", "/alt");
+        let cache = MarkdownCache::new();
+        let mut scoped = RenderCache::default();
+        for text in [&source, &changed] {
+            for w in [13, 67, 400] {
+                let area = Rect::new(4, 5, w, 13);
+                let inner = Block::bordered().inner(area);
+                let mut buf = Buffer::empty(area);
+                let base = Markdown::new(text.as_str())
+                    .block(Block::bordered())
+                    .focused_link(1);
+                let doc = base.prepare(inner.width);
+                for offset in [0, 1, 4, 15, 122, 0, usize::MAX] {
+                    let view = base.clone().scroll_rows(offset);
+                    let expected: Vec<_> = doc.link_regions(inner, offset).collect();
+                    let verify = |md: &Markdown<'_>, buf: &mut Buffer| {
+                        md.clone().render(area, buf);
+                        assert_eq!(md.link_regions(area), expected);
+                        for region in &expected {
+                            let i = region.index;
+                            for x in [region.rect.left(), region.rect.right() - 1] {
+                                let pos = Position::new(x, region.rect.top());
+                                assert_eq!(
+                                    md.with_link_at(pos, area, |i, url| (i, url.to_owned())),
+                                    Some((i, doc.links()[i].href.to_string()))
+                                );
+                            }
+                        }
+                        assert_eq!(md.link_at(Position::new(4, 5), area), None);
+                        let point = Position::new(6, 7);
+                        assert_eq!(md.link_at(point, area), doc.link_at(point, inner, offset));
+                    };
+                    verify(&view.clone().cache(&cache), &mut buf);
+                    scoped.scope(|| verify(&view, &mut buf));
+                }
+            }
+        }
+        assert_eq!(cache.len(), 6);
+    }
+
+    #[test]
+    fn link_callback_can_invalidate_and_resolve_another_document() {
+        use crate::Markdown;
+        use rstui_core::{Position, Rect};
+        let cache = MarkdownCache::new();
+        let area = Rect::new(0, 0, 40, 5);
+        let point = Position::new(0, 0);
+        let source = "[read](/long)\n\n".repeat(250);
+        let md = Markdown::new(source.as_str()).cache(&cache);
+        assert_eq!(
+            md.with_link_at(point, area, |i, url| {
+                cache.clear();
+                assert_eq!(
+                    Markdown::new("[go](next)")
+                        .cache(&cache)
+                        .link_at(point, area),
+                    Some(0)
+                );
+                assert_eq!(url, "/long");
+                i
+            }),
+            Some(0)
+        );
+        assert_eq!(cache.len(), 1);
+    }
 
     #[test]
     fn opaque_scrolling_matches_fresh_composition_over_blank_cells() {
@@ -185,12 +275,19 @@ mod tests {
             ..MarkdownTheme::default()
         };
 
-        let mk = |tag: &'static str| move || vec![Line::from(rstui_core::Span::raw(tag))];
+        let mk = |tag: &'static str| {
+            move || {
+                (
+                    vec![Line::from(rstui_core::Span::raw(tag))],
+                    LinkIndex::default(),
+                )
+            }
+        };
         // Base render.
         let _ = cache.resolve("src", 40, None, false, &theme, mk("base"));
         // A hit: identical key reuses it (compute must not run).
         let hit = cache.resolve("src", 40, None, false, &theme, mk("NO"));
-        assert_eq!(hit.first().unwrap().spans[0].content, "base");
+        assert_eq!(hit.rows.first().unwrap().spans[0].content, "base");
         assert_eq!(cache.len(), 1);
         // Each of the five inputs is part of the key ⇒ a distinct slot.
         let _ = cache.resolve("OTHER", 40, None, false, &theme, mk("a"));
@@ -205,14 +302,16 @@ mod tests {
     fn clear_drops_slots_and_rewarms() {
         let cache = MarkdownCache::new();
         let t = MarkdownTheme::default();
-        let _ = cache.resolve("s", 10, None, false, &t, || vec![Line::default()]);
+        let _ = cache.resolve("s", 10, None, false, &t, || {
+            (vec![Line::default()], LinkIndex::default())
+        });
         assert!(!cache.is_empty());
         cache.clear();
         assert!(cache.is_empty());
         let mut ran = false;
         let _ = cache.resolve("s", 10, None, false, &t, || {
             ran = true;
-            vec![Line::default()]
+            (vec![Line::default()], LinkIndex::default())
         });
         assert!(ran, "after clear the next resolve recomputes");
     }

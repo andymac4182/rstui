@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import run
+import targets
 
 
 class ProfileTests(unittest.TestCase):
@@ -139,6 +140,27 @@ class AllocationTests(unittest.TestCase):
             with redirect_stdout(StringIO()), self.assertRaisesRegex(SystemExit, "sample counts"):
                 run.save_samples("\n".join([line] * copies), [("core", "Terminal::draw")],
                                  self.path, False, False, True)
+
+    def test_each_pointer_query_has_its_own_sample_and_zero_budget(self):
+        names = []
+        code = targets.inject("widgets", "WeekView", names)
+        self.assertEqual(code.count("probe::begin("), 4)
+        self.assertEqual(len(set(names)), 4)
+        self.assertTrue({name for _, name in names} <= targets.inventory())
+        lines = []
+        for i in range(len(names)):
+            fields = {k: 0 for k in run.FIELDS[3:]}
+            fields.update(samples=20, samples_400x120=20)
+            lines.append(f"RSTUI_SAMPLE,week,{i}," + ",".join(map(str, fields.values())))
+        with redirect_stdout(StringIO()):
+            def check(items):
+                run.save_samples("\n".join(items), names, self.path, True, False, True, pointers=True)
+
+            check(lines)
+            with self.assertRaises(SystemExit):
+                check(lines[:-1])
+            with self.assertRaisesRegex(SystemExit, "1 reallocations"):
+                check(lines[:-1] + [lines[-1][:-1] + "1"])
 
     def test_wide_check_requires_a_real_full_size_draw_for_each_component(self):
         # A wide parent still needs the child to have been exercised at
