@@ -87,6 +87,24 @@ fn direct_messages() {
 #[test]
 fn fresh_draw_and_scroll() {
     direct_messages();
+    // Count parsing and layout too. Change a node and an edge on every
+    // draw so a cached raster cannot satisfy the next projection.
+    const CANVAS: &str = r##"{"nodes":[
+        {"id":"g","type":"group","label":"Tasks","x":0,"y":0,"width":120,"height":60},
+        {"id":"a","type":"text","text":"Check\nhistory","color":"#86efac","x":4,"y":5,"width":30,"height":26},
+        {"id":"b","type":"file","file":"src/main.rs","subpath":"#top","x":50,"y":23,"width":29,"height":17},
+        {"id":"c","type":"link","url":"https://example.org/","x":90,"y":29,"width":28,"height":27}
+    ],"edges":[{"id":"e","fromNode":"a","toNode":"b","label":"opens"}]}"##;
+    let next = CANVAS
+        .replace("history", "status")
+        .replace("opens", "reads");
+    frames("Canvas direct", |f, i| {
+        let area = f.area();
+        f.render_widget(
+            JsonCanvas::new(if i % 2 == 0 { CANVAS } else { &next }),
+            area,
+        );
+    });
     // No prepared rows or RenderCache. Switch patches every frame and
     // include both row geometry and syntax in the measured interval.
     let make_patch = |v| {

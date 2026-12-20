@@ -11,7 +11,7 @@ throughput, output volume and instructions per frame.
 | Profile | Widgets at zero | Render samples | Draw samples | Mean calls per draw | Mean bytes per draw |
 |---|---:|---:|---:|---:|---:|
 | Previous profile at `522a628` | 118 / 132 | 18,140 | 3,260 | 37.12 | 11,750 |
-| Current without a shared render cache | 166 / 171 | 27,560 | 4,260 | 9.57 | 5,771 |
+| Current without a shared render cache | 167 / 171 | 27,560 | 4,260 | 8.36 | 5,711 |
 | Warmed render cache, demo sizes | 171 / 171 | 27,520 | 4,260 | 0 | 0 |
 | Warmed render cache, 400×120 | 171 / 171 | 65,620 | 4,260 | 0 | 0 |
 
@@ -407,9 +407,9 @@ checks that the app leaves the alternate screen.
 | `Mermaid`, `Structurizr`, `JsonCanvas`, `Diagram` | Reuse layout and raster work with matching source, style and geometry. |
 | `Conversation`, `Message`, `Tool` | Borrow message content and reuse prepared Markdown and structured text. Keep completed messages stable. |
 
-The four plots, `NodeView`, `Diff` and all three chat widgets also reached
-zero without the shared cache. Five widgets still allocated in those
-fixtures. The `--cold` label means
+The four plots, `NodeView`, `Diff`, `JsonCanvas` and all three chat widgets
+also reached zero without the shared cache. Four widgets still allocated
+in those fixtures. The `--cold` label means
 the driver disables that shared cache. An individual fixture can still
 supply prepared state, so this profile does not measure application startup.
 
@@ -452,6 +452,12 @@ averaged 5,226 and 4,283 FPS on the M1 Pro. Their p99 times were 476 and
 261 µs. Both made zero allocations from the first draw through frame
 1,000. See [direct diff rendering](widgets/code.md#diffview) for the
 scratch limits and fallback paths.
+
+The [JSON Canvas](widgets/rich-rendering.md#jsoncanvas) case changes a
+node and an edge on every draw. It includes scanning raw JSON, scaling
+boxes and connectors and painting a 400×120 terminal. On the M1 Pro the
+1,000 draws averaged 11,332 FPS with a 196 µs p99 and zero allocations,
+including the first draw.
 
 The [streaming checks](agent-ui.md#draw-an-answer-while-tokens-are-arriving)
 draw 1,000 changing inputs per case. Constructing input data and terminal
@@ -653,7 +659,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `HelpOverlay` | 20 | 20 | 0 | 0 | 0 | 0 | 1.11 |
 | `Histogram` | 60 | 60 | 0 | 0 | 0 | 0 | 0.99 |
 | `Input` | 960 | 1,820 | 0 | 0 | 0 | 0 | 0.10 |
-| `JsonCanvas` | 100 | 60 | 117 | 114 | 0 | 0 | 1.98 |
+| `JsonCanvas` | 100 | 60 | 117 | 0 | 0 | 0 | 1.98 |
 | `Kbd` | 340 | 340 | 0 | 0 | 0 | 0 | 0.06 |
 | `KeymapView` | 20 | 20 | 0 | 0 | 0 | 0 | 2.07 |
 | `LineChart` | 20 | 20 | 0 | 0 | 0 | 0 | 2.30 |

@@ -417,6 +417,7 @@ pub mod grid;
 pub mod heatmap;
 pub mod help_overlay;
 pub mod histogram;
+mod inline_vec;
 pub mod input;
 pub mod json_canvas;
 pub mod kbd;

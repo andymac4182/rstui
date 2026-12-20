@@ -196,6 +196,14 @@ to place objects itself (advertised via `rstui_jsonui::capability`). Embeds
 **inline** in a [Markdown](#markdown) document — a fenced ` ```canvas `
 block — when the document is built with `.diagrams(true)`.
 
+Direct draws use a flat JSON scanner. Keys and values share space for 256
+tokens and 4,096 bytes of decoded UTF-8. The renderer keeps up to 32 nodes
+and 32 edges inline. Each limit applies independently, so a description
+with many properties can cross the token budget first. Larger inputs
+use dynamic storage. The public `JsonCanvas::parse` still returns an owned
+model. For repeated draws, `from_parsed` skips scanning and
+[`prepare`](#diagramview) also skips layout.
+
 - **Companion types:** `JsonCanvasError`, `JsonCanvasTheme`,
   `json_canvas::Canvas` (AST: `CanvasNode`/`NodeKind`/`CanvasEdge`/
   `Side`/`Endpoint`/`CanvasColor`)

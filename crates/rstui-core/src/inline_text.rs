@@ -31,6 +31,18 @@ impl<const N: usize> InlineText<N> {
         }
     }
 
+    /// Current length in bytes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.overflow.as_ref().map_or(self.len, String::len)
+    }
+
+    /// Whether no text has been written since construction or clearing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Number of UTF-8 bytes that fit without growing storage.
     #[must_use]
     pub fn capacity(&self) -> usize {

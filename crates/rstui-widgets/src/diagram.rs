@@ -219,6 +219,30 @@ impl<'a> Surface<'a> {
         }
     }
 
+    /// Draw a label made from several borrowed parts with a single
+    /// ellipsis budget across the whole label.
+    pub(crate) fn fragments(&mut self, x: i32, y: i32, parts: &[&str], max: i32, style: Style) {
+        if max <= 0 {
+            return;
+        }
+        let mut chars = parts.iter().flat_map(|part| part.chars());
+        for i in 0..max {
+            let Some(ch) = chars.next() else {
+                break;
+            };
+            self.set(
+                x + i,
+                y,
+                if i + 1 == max && chars.next().is_some() {
+                    '…'
+                } else {
+                    ch
+                },
+                style,
+            );
+        }
+    }
+
     /// Centres `text` within `[x, x + width)` on row `y`, clipping with `…`.
     pub(crate) fn text_centered(&mut self, x: i32, y: i32, width: i32, text: &str, style: Style) {
         let n = text.chars().count() as i32;

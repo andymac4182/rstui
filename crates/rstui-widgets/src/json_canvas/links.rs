@@ -1,7 +1,7 @@
 //! Record the topmost clickable node during preparation, using the same
 //! scaled boxes and paint order as the renderer. Nothing is recorded
 //! during ordinary drawing or for a document without links.
-use super::{CanvasNode, NodeKind, Placed};
+use super::{Kind, Node, Placed};
 use crate::{Link, PreparedDiagram, mermaid::LinkRegion};
 use rstui_core::Rect;
 const BLANK: usize = usize::MAX;
@@ -13,21 +13,22 @@ pub(super) struct Targets {
 }
 
 impl Targets {
-    pub(super) fn place(&mut self, node: &CanvasNode, p: &Placed, width: usize, height: usize) {
-        let owner = match &node.kind {
-            NodeKind::Link(url) if !url.is_empty() => {
+    pub(super) fn place(&mut self, node: &Node<'_>, p: &Placed, width: usize, height: usize) {
+        let owner = match node.kind {
+            Kind::Link(url) if !url.is_empty() => {
                 if self.owners.is_empty() {
                     self.owners.resize(width * height, BLANK);
                 }
                 let index = self.links.len();
-                self.links.push(Link::new(node.id.clone(), url.clone()));
+                self.links
+                    .push(Link::new(node.id.to_owned(), url.to_owned()));
                 index
             }
             _ if self.owners.is_empty() => return,
             _ => BLANK,
         };
         // A group frames its members without covering the contents.
-        let group = matches!(node.kind, NodeKind::Group { .. });
+        let group = matches!(node.kind, Kind::Group { .. });
         for y in p.y..p.y + p.h {
             let x = y as usize * width + p.x as usize;
             let row = &mut self.owners[x..x + p.w as usize];

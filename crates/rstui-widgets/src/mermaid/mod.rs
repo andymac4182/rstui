@@ -497,6 +497,9 @@ pub fn css_color(token: &str) -> Option<Color> {
 /// Parses a 3- or 6-digit hex body (no leading `#`) into 8-bit `(r, g, b)`.
 fn parse_hex(hex: &str) -> Option<(u8, u8, u8)> {
     let h = hex.trim();
+    if !h.is_ascii() {
+        return None;
+    }
     let nib = |c: char| c.to_digit(16).map(|d| d as u8);
     match h.len() {
         3 => {
