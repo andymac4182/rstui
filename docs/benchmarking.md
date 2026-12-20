@@ -1944,6 +1944,35 @@ Samples select an optimization. Every region without an exact reuse
 proof still gets a cell comparison. Enabling left and right margins on
 a compatible terminal reduced output to 81,801 bytes.
 
+#### Mixed-width gallery pages
+
+One horizontal rule can occupy the full 374-column document inside
+the 400×120 gallery. Most paragraphs are much shorter. The row cache
+now checks how much of each line differs from the base cell, including
+styled spaces. On a sparse page with an intact or repairable background,
+the cache copies only those prefixes if they need less than half of
+the rectangular transfer. Clipping, dense text and unrelated backgrounds
+keep the rectangular copy.
+
+Five runs per build, alternating order on an M1 Pro, compared the
+gallery's 1,000 measured scrolls with `bfaa82b`. The middle values are
+instructions per frame from `scripts/bench-cpu.py`. FPS was measured
+separately without the counter handshake.
+
+| Gallery Markdown | Before | After | Median unpaced fps, before → after |
+|---|---:|---:|---:|
+| Memory | 804,419 | 745,947 | 10,174 → 11,990 |
+| PTY | 1,307,203 | 1,248,740 | 7,985 → 9,090 |
+| PTY with column margins | 1,188,326 | 1,130,001 | 8,950 → 10,314 |
+
+On pages with uniformly short lines, the previous rectangular copy
+already skipped unused columns. The Markdown and split diff windows
+above stayed within 0.5% of the earlier instruction counts in memory
+and with ANSI. A separate replay checked every glyph and
+style against the earlier renderer for 1,101 frames per run at 400×120,
+317×97 and 240×80 with the default output, column margins and margins
+plus repeat characters.
+
 ### Long rows, editing and syntax highlighting
 
 ```sh

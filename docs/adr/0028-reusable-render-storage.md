@@ -38,7 +38,10 @@ changing content from projecting existing content into a viewport.
    slices use weak references. Prepared Markdown and diff views use an
    immutable vector with a unique ID, so the cache holds no document alive.
    ID exhaustion selects direct painting. Width, height, base cell or source
-   changes invalidate the raster. The default transparent path
+   changes invalidate the raster. For sparse opaque pages the cache copies
+   each row through its last changed cell only when a matching fill is
+   known or can be restored from the panel's dirty tiles. Other pages keep
+   the rectangular copy. The default transparent path
    keeps style composition with earlier widgets.
 5. A private origin on a complete opaque rectangle proves where the same
    cells were painted in the previous frame. It is discarded on mutation

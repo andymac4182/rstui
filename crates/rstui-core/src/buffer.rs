@@ -694,18 +694,7 @@ impl Buffer {
             fill_cells(&mut self.cells, cell);
             return;
         }
-        if let Some(spans) = self.damage.panel_spans(self.area, clip, cell) {
-            let stride = usize::from(self.area.width);
-            let left = usize::from(clip.left() - self.area.left());
-            for run in spans {
-                // Every span fits in one row and intersects the clip.
-                let x = run.start / stride * stride + left;
-                let first = x.max(run.start);
-                let last = (x + usize::from(clip.width)).min(run.end);
-                self.cells[first..last].fill(cell);
-            }
-            self.damage.fill(self.area, clip, cell);
-            self.invalidate_origin(clip);
+        if self.repair_panel(clip, cell) {
             return;
         }
         self.damage.fill(self.area, clip, cell);
@@ -726,6 +715,26 @@ impl Buffer {
                 row[x..x + width].copy_from_slice(seed);
             }
         }
+    }
+
+    // Recover a large nested fill by touching only dirty tiles. The
+    // caller must pass a nonempty rectangle fully inside the buffer.
+    fn repair_panel(&mut self, clip: Rect, cell: Cell) -> bool {
+        if let Some(spans) = self.damage.panel_spans(self.area, clip, cell) {
+            let stride = usize::from(self.area.width);
+            let left = usize::from(clip.left() - self.area.left());
+            for run in spans {
+                // Every span fits in one row and intersects the clip.
+                let x = run.start / stride * stride + left;
+                let first = x.max(run.start);
+                let last = (x + usize::from(clip.width)).min(run.end);
+                self.cells[first..last].fill(cell);
+            }
+            self.damage.fill(self.area, clip, cell);
+            self.invalidate_origin(clip);
+            return true;
+        }
+        false
     }
 
     /// Resets every cell to [`Cell::EMPTY`] without changing the area.

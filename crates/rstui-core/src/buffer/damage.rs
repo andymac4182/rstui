@@ -922,6 +922,58 @@ mod tests {
     }
 
     #[test]
+    fn sparse_cached_rows_restore_dirty_panel_edges_and_keep_exact_diffs() {
+        use crate::{Alignment, Line, PreparedRows, RowCache, Span};
+
+        let screen = Rect::new(11, 9, 192, 62);
+        let panel = Rect::new(15, 12, 182, 56);
+        let pane = Rect::new(18, 14, 176, 52);
+        let accent = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
+        let mut base = Cell::new('.');
+        base.bg = Color::Blue;
+        let document = PreparedRows::new(
+            (0..130)
+                .map(|i| match i % 19 {
+                    0 => Line::from("━".repeat(180)),
+                    1 => Line::from("右界").alignment(Alignment::Right),
+                    2 => Line::from(vec![Span::raw("界"), Span::styled("  ", accent)]),
+                    3 => Line::from(""),
+                    _ => Line::from(format!("row {i}")),
+                })
+                .collect(),
+        );
+        let cache = RowCache::with_size(pane.size());
+        let mut old = Buffer::frame(screen);
+        for view in [pane, Rect::new(4, 7, 176, 52), pane] {
+            for top in [0, 1, 51, 52, 53, 52, 89, 129, 130, usize::MAX, 3] {
+                let mut buf = Buffer::frame(screen);
+                buf.fill_region(panel, base);
+                // A border stroke outside the view must survive. A cursor
+                // in the padding and a previous selection must disappear.
+                buf.set_cell((16, 16).into(), '|', accent);
+                buf.set_cell((191, 27).into(), 'X', accent);
+                buf.set_style(Rect::new(90, 39, 71, 1), accent);
+                let mut expected = buf.clone();
+                let mut full = Buffer::filled(view, base);
+                for (y, line) in document.lines().iter().skip(top).take(52).enumerate() {
+                    let row = Rect::new(view.x, view.y + y as u16, view.width, 1);
+                    line.render_with_style(row, &mut full, Style::new());
+                }
+                expected.copy_region(&full, view);
+                document.render_opaque(&cache, top, view, &mut buf, base);
+                assert_eq!(buf, expected, "view {view:?}, scroll {top}");
+                if let Some((source, target)) = buf.reused_rows(&old) {
+                    for (a, b) in source.positions().zip(target.positions()) {
+                        assert_eq!(old.get(a), buf.get(b));
+                    }
+                }
+                verify_pair(&old, &buf);
+                old = buf;
+            }
+        }
+    }
+
+    #[test]
     fn comparison_rows_respect_empty_resized_and_overflowing_areas() {
         for area in [Rect::ZERO, Rect::new(3, 4, 0, 7), Rect::new(3, 4, 8, 0)] {
             let blank = Buffer::empty(area);

@@ -386,9 +386,10 @@ impl RowCache {
             window.base = base;
             window.tags.fill(CachedRow::EMPTY);
         }
-        // The right padding is already in place when the destination is
-        // still blank. Track the widest painted row, including attributes.
+        // Count the non-padding prefix of each row. The last painted cell
+        // includes attributes on spaces and wide glyph continuations.
         let mut width = 0;
+        let mut used_cells = 0;
         let first = scroll % height;
         for y in visible.top()..visible.bottom() {
             let delta = usize::from(y - area.top());
@@ -416,22 +417,44 @@ impl RowCache {
                 };
             }
             width = width.max(window.tags[slot].width);
+            used_cells += u32::from(window.tags[slot].width);
         }
-        if buf.origin.is_some() || !buf.damage.matches_fill(visible, base) {
-            width = area.width;
-        }
-        let head = area.height - first as u16;
-        buf.blit(
-            &window.cells,
-            Rect::new(0, first as u16, width, head),
-            area.position(),
-        );
-        if first != 0 {
+        // A single full-width rule or aligned heading can otherwise force
+        // a copy of the whole viewport. Only restore sparse rows when the
+        // destination already has the base fill or needs a small repair.
+        let blank = buf.origin.is_none() && buf.damage.matches_fill(visible, base);
+        let copy_width = if blank { width } else { area.width };
+        let copy_cells = u32::from(copy_width) * u32::from(area.height);
+        if visible == area
+            && copy_cells >= 4096
+            && used_cells * 2 < copy_cells
+            && (blank || buf.repair_panel(area, base))
+        {
+            for (delta, y) in (area.top()..area.bottom()).enumerate() {
+                let mut slot = first + delta;
+                if slot >= height {
+                    slot -= height;
+                }
+                let used = window.tags[slot].width;
+                if used > 0 {
+                    buf.row_slice_mut(y, area.x..area.x + used)
+                        .copy_from_slice(window.cells.row_slice(slot as u16, 0..used));
+                }
+            }
+        } else {
+            let head = area.height - first as u16;
             buf.blit(
                 &window.cells,
-                Rect::new(0, 0, width, first as u16),
-                Position::new(area.x, area.y.saturating_add(head)),
+                Rect::new(0, first as u16, copy_width, head),
+                area.position(),
             );
+            if first != 0 {
+                buf.blit(
+                    &window.cells,
+                    Rect::new(0, 0, copy_width, first as u16),
+                    Position::new(area.x, area.y.saturating_add(head)),
+                );
+            }
         }
         if visible == area {
             buf.origin = window.identity.map(|identity| Origin {
