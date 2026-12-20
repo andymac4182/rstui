@@ -187,6 +187,53 @@ def board(binary, count, column_scroll=False, stages=None):
     return {"board_" + key: values for key, values in timings.items()}
 
 
+def pin(binary, count, column_scroll=False, stages=None):
+    """Pin by dragging a room, then click a different room during live delivery."""
+    timings = {stage: [] for stage in ("press", "move", "target", "drop", "click")}
+
+    def drive(screen, wait_for, send):
+        wait_for("LIVE", 0)
+        start = screen.line(0)
+        for i in range(count + WARMUP):
+            def step(stage, keys, expected, row, x=None):
+                line = screen.line(row)
+                stale = expected in line if x is None else line.startswith(expected, x)
+                if stale:
+                    raise RuntimeError(f"Stale pin {stage} at {x}, {row}")
+                sent = send(keys)
+                arrived = wait_for(expected, row, column=x)
+                if arrived <= sent:
+                    raise RuntimeError(f"Stale pin {stage} frame")
+                if i >= WARMUP:
+                    timings[stage].append(arrived - sent)
+                    if stages:
+                        stages.record("pin_" + stage, sent, arrived, 2 if stage == "click" else 1)
+
+            name, row = ("engineering", 6) if i % 2 == 0 else ("design", 7)
+            active, click_y = ("announcements", 5) if i % 2 == 0 else ("general", 4)
+            if not screen.line(row).startswith("# " + name, 1):
+                raise RuntimeError(f"Unexpected channel rail on cycle {i}")
+            step("press", pointer(5, row, "press"), "Drag to the right half to pin", -1)
+            step("move", pointer(89, 31, "move"), "Drag # " + name, 31, 90)
+            step("target", pointer(257, 83, "move"), "PIN # " + name, 83, 258)
+            if "Drag # " in screen.line(31):
+                raise RuntimeError("Drag left a stale label over a message")
+            step("drop", pointer(257, 83, "drop"), "PINNED  # " + name, 2, 214)
+            if "PIN # " in screen.line(83) or "p unpin" not in screen.line(-1):
+                raise RuntimeError("Drop left a stale preview or toolbar")
+            click = pointer(5, click_y, "press") + pointer(5, click_y, "drop")
+            step("click", click, "# " + active, 2, 26)
+            if not screen.line(2).startswith("PINNED  # " + name, 214):
+                raise RuntimeError("Click replaced the pinned transcript")
+        if "LIVE" not in screen.line(0) or start == screen.line(0):
+            raise RuntimeError("Chat traffic stalled while dragging")
+        send(b"q")
+
+    run_session(binary, [], drive, minimum=1 + (WARMUP + count) * len(timings),
+                column_scroll=column_scroll, **session_options(stages))
+    return {"pin_" + key: values for key, values in timings.items()}
+
+
 def resize_board(binary):
     """Invalidate a live drag and move the card using the resized geometry."""
     def drive(screen, wait_for, send, resize):
@@ -226,7 +273,7 @@ def main():
     parser.add_argument("--count", type=int, default=300, help="measured samples per action")
     parser.add_argument("--csv", type=Path, help="write every sample in nanoseconds")
     parser.add_argument("--column-scroll", action="store_true", help="enable left/right margins")
-    parser.add_argument("--only", choices=["board", "chat", "markdown"], help="limit the workload")
+    parser.add_argument("--only", choices=["board", "chat", "markdown", "pin"], help="limit the workload")
     parser.add_argument("--check-resize", action="store_true", help="exercise live resizes during a drag")
     parser.add_argument("--stages", action="store_true",
                         help="also measure PTY write to decoded input, handler completion, ready state and flush")
@@ -250,14 +297,17 @@ def main():
     if args.check_resize:
         resize_board(binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
     reader = binary("rstui", "reader") if args.only in (None, "markdown") else None
-    campfire = binary("rstui-kitchen-sink", "chat") if args.only in (None, "chat") else None
+    campfire = binary("rstui-kitchen-sink", "chat") if args.only in (None, "chat", "pin") else None
+    pins = campfire if args.only in (None, "pin") else None
+    if args.only == "pin":
+        campfire = None
     gallery = None
     if args.only in (None, "board"):
         gallery = (binary("rstui-kitchen-sink", "board_input") if args.stages
                    else binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
     results = {}
     with tempfile.TemporaryDirectory() as d:
-        for name, exe in (("markdown", reader), ("chat", campfire), ("board", gallery)):
+        for name, exe in (("markdown", reader), ("chat", campfire), ("board", gallery), ("pin", pins)):
             if exe is None:
                 continue
             stages = InputStages(Path(d) / (name + ".csv")) if args.stages else None
@@ -265,6 +315,8 @@ def main():
                 results[name] = markdown(exe, Path(d), args.count, args.column_scroll, stages)
             elif name == "chat":
                 results[name] = chat(exe, args.count, args.column_scroll, stages)
+            elif name == "pin":
+                results.update(pin(exe, args.count, args.column_scroll, stages))
             else:
                 results.update(board(exe, args.count, args.column_scroll, stages))
             if stages:

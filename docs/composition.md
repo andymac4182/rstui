@@ -274,6 +274,30 @@ reducer owns the drag/selection.
 | **Dates and events** | `Calendar`, `DatePicker`, `DateRangePicker` | Use `day_at` on the first two. See [date range selection](widgets/forms-and-data.md#daterangepicker) for selecting a span. |
 | **Plot interaction** | [Charts](widgets/charts.md) | Map a cell back to the plot, then show the selected sample or a crosshair. |
 
+### Drag an item between views
+
+Store an `Option<Drag<Id>>` in the model. Capture a stable identifier
+from the row under the pointer. For a card, use `Drag::grab` with its
+rectangle to preserve the grip point. For a room label, `Drag::new`
+places the label at the pointer. A threshold of two cells tolerates
+one cell of motion during a click.
+
+1. On motion, call `move_to`. Use `ghost` to position a clipped preview.
+   Highlight the destination only while it accepts the item.
+2. To scroll near a boundary, apply `edge_scroll(viewport, band)` on
+   a timer. The distance from the edge controls speed, so a faster
+   mouse does not change the scroll rate.
+3. On release, take the capture and call `finish(position)`. For
+   `DragRelease::Click(id)`, check the original row. For
+   `DragRelease::Drop(id)`, hit-test the release location even if
+   the last motion report was elsewhere. Apply the change once.
+4. Clear the capture on Escape, focus loss, resize or source removal.
+
+See the [capture API](../crates/rstui-widgets/src/drag.rs), [card preview](../crates/rstui-kitchen-sink/src/screens/board.rs)
+and [live channel pinning](../crates/rstui-kitchen-sink/examples/chat/pointer.rs).
+Both examples keep the model intact during motion and support keyboard
+alternatives.
+
 ### Resize a panel or column
 
 Capture a [`ResizeDrag`](../crates/rstui-widgets/src/resize.rs) once

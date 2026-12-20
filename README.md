@@ -590,6 +590,9 @@ Run `cargo run --release -p rstui-kitchen-sink --example chat` for a
 and 50,000 simulated messages per second. Press `/` to find a channel,
 `Enter` to write a reply, `Space` to pause and `q` to exit. Press `p` to pin a
 room and open another beside it on terminals at least 180 columns wide.
+You can also click a room to open it or drag its name into the right half
+of the message area to pin it. Try the [input latency replay](docs/benchmarking.md#input-to-matching-screen-update)
+to measure this gesture under load.
 
 ## Build & test
 

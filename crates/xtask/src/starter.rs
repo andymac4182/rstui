@@ -39,7 +39,7 @@ const TEMPLATES: &[(&str, &str, &str)] = &[
     (
         "chat",
         "Simulated live chat with 10,000 channels and pinned panes",
-        "Press / to search, Enter to open a channel or compose, p to pin, Space to pause and q to quit. The feed is generated locally.\n\nRun `RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check` for the headless performance check. Append `--hot` for one busy room or `--split` for two visible rooms. Use `--soak` in place of `--check` to verify five million deliveries and all retained message IDs. The example uses the checkout's rstui-devtools allocator to count allocations.",
+        "Press / to search, Enter to open a channel or compose, p to pin, Space to pause and q to quit. Click a room to open it. At 180 columns or wider, drag a room into the right half of the conversation area to pin it. The feed is generated locally.\n\nRun `RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check` for the headless performance check. Append `--hot` for one busy room or `--split` for two visible rooms. Use `--soak` in place of `--check` to verify five million deliveries and all retained message IDs. Run `--check --pin` to replay pointer gestures during delivery. The example uses the checkout's rstui-devtools allocator to count allocations.",
     ),
     (
         "routes",
@@ -232,11 +232,12 @@ fn sources(root: &Path, template: &str) -> io::Result<Vec<(PathBuf, String)>> {
     if template == "chat" {
         // The live app and its driver share two files with other workspace
         // benchmarks. Put them in normal modules in the generated package
-        // and use the facade's re-exports for the three low-level crates.
+        // and use the facade's re-exports for the low-level crates.
         let mut files = Vec::new();
         for (source, dest) in [
             ("rstui-kitchen-sink/examples/chat/main.rs", "main.rs"),
             ("rstui-kitchen-sink/examples/chat/view.rs", "view.rs"),
+            ("rstui-kitchen-sink/examples/chat/pointer.rs", "pointer.rs"),
             ("rstui-kitchen-sink/examples/chat/tests.rs", "tests.rs"),
             ("rstui-kitchen-sink/examples/chat/soak.rs", "soak.rs"),
             (
@@ -250,6 +251,7 @@ fn sources(root: &Path, template: &str) -> io::Result<Vec<(PathBuf, String)>> {
                 .replace("#[path = \"../measurement/mod.rs\"]\n", "")
                 .replace("#[path = \"../../../rstui-bench/src/screen.rs\"]\n", "")
                 .replace("rstui_core::", "rstui::core::")
+                .replace("rstui_widgets::", "rstui::widgets::")
                 .replace("rstui_runtime::", "rstui::runtime::")
                 .replace("rstui_crossterm::", "rstui::terminal::");
             files.push((PathBuf::from(dest), text));
@@ -377,10 +379,17 @@ mod tests {
             }
             if kind == "chat" {
                 assert!(target.join("src/measurement/screen.rs").is_file());
-                for file in ["main.rs", "soak.rs", "measurement/mod.rs"] {
+                for file in [
+                    "main.rs",
+                    "view.rs",
+                    "pointer.rs",
+                    "soak.rs",
+                    "measurement/mod.rs",
+                ] {
                     let text = fs::read_to_string(target.join("src").join(file)).unwrap();
                     assert!(!text.contains("#[path ="));
                     assert!(!text.contains("rstui_runtime::"));
+                    assert!(!text.contains("rstui_widgets::"));
                 }
             }
             if matches!(kind, "inbox" | "questionnaire") {

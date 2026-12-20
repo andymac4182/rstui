@@ -4,6 +4,7 @@
 
 #[path = "../measurement/mod.rs"]
 mod measurement;
+mod pointer;
 mod soak;
 #[cfg(test)]
 mod tests;
@@ -13,8 +14,9 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use rstui_core::{KeyCode, KeyModifiers, MouseEventKind};
+use rstui_core::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, Rect};
 use rstui_runtime::{App, Cmd, Event, FRAME_BUDGET, Frame};
+use rstui_widgets::Drag;
 
 #[cfg(test)]
 use rstui_runtime::Harness;
@@ -115,6 +117,8 @@ enum Msg {
     Batch(usize),
     Key(KeyCode),
     Paste(String),
+    Pointer(MouseEvent),
+    CancelPointer,
     Quit,
 }
 
@@ -131,6 +135,9 @@ struct Chat {
     channels: Vec<Channel>,
     active: usize,
     pinned: Option<usize>,
+    drag: Option<Drag<usize>>,
+    viewport: std::cell::Cell<Rect>,
+    label: std::cell::Cell<Option<view::Underlay>>,
     // Number of newer posts below the viewport. Zero follows the live tail.
     scroll: usize,
     mode: Mode,
@@ -154,6 +161,9 @@ impl Chat {
             channels: (0..count).map(Channel::new).collect(),
             active: 0,
             pinned: None,
+            drag: None,
+            viewport: std::cell::Cell::new(Rect::ZERO),
+            label: std::cell::Cell::new(None),
             scroll: 0,
             mode: Mode::Browse,
             draft: String::with_capacity(BODY_BYTES),
@@ -265,6 +275,9 @@ impl Chat {
 
     fn key(&mut self, key: KeyCode) -> Cmd<Msg> {
         use KeyCode::*;
+        if self.drag.take().is_some() && key == Esc {
+            return Cmd::none();
+        }
         if self.mode != Mode::Browse {
             match key {
                 Esc => {
@@ -351,9 +364,20 @@ impl App for Chat {
     fn on_event(&self, event: Event) -> Option<Msg> {
         match event {
             Event::Paste(text) => Some(Msg::Paste(text)),
-            Event::Mouse(m) if self.mode == Mode::Browse => match m.kind {
-                MouseEventKind::ScrollUp => Some(Msg::Key(KeyCode::PageUp)),
-                MouseEventKind::ScrollDown => Some(Msg::Key(KeyCode::PageDown)),
+            Event::FocusLost | Event::Resize(_) => Some(Msg::CancelPointer),
+            Event::Mouse(m) if self.mode != Mode::Compose => match m.kind {
+                MouseEventKind::ScrollUp if self.mode == Mode::Browse => {
+                    Some(Msg::Key(KeyCode::PageUp))
+                }
+                MouseEventKind::ScrollDown if self.mode == Mode::Browse => {
+                    Some(Msg::Key(KeyCode::PageDown))
+                }
+                MouseEventKind::Down(MouseButton::Left) => Some(Msg::Pointer(m)),
+                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+                    if self.drag.is_some() =>
+                {
+                    Some(Msg::Pointer(m))
+                }
                 _ => None,
             },
             _ => {
@@ -377,7 +401,15 @@ impl App for Chat {
             Msg::Tick => {}
             Msg::Batch(n) => self.ingest(n),
             Msg::Key(key) => return self.key(key),
-            Msg::Paste(text) => self.type_text(&text),
+            Msg::Paste(text) => {
+                self.drag = None;
+                self.type_text(&text);
+            }
+            Msg::Pointer(mouse) => self.pointer(mouse),
+            Msg::CancelPointer => {
+                self.drag = None;
+                self.viewport.set(Rect::ZERO);
+            }
             Msg::Quit => return Cmd::quit(),
         }
         Cmd::none()
@@ -391,18 +423,20 @@ impl App for Chat {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let mode = args.next();
-    let (hot, split) = match (args.next().as_deref(), args.next()) {
-        (Some("--hot"), None) => (true, false),
-        (Some("--split"), None) => (true, true),
-        (None, None) => (false, false),
-        _ => return Err("expected --hot or --split after the benchmark mode".into()),
+    let (hot, split, pin) = match (args.next().as_deref(), args.next()) {
+        (Some("--hot"), None) => (true, false, false),
+        (Some("--split"), None) => (true, true, false),
+        (Some("--pin"), None) if mode.as_deref() != Some("--soak") => (false, false, true),
+        (None, None) => (false, false, false),
+        _ => return Err("expected --hot, --split or --pin (--pin requires playback)".into()),
     };
     let period = match mode.as_deref() {
         None => {
             #[cfg(unix)]
             if let Some(path) = std::env::var_os("RSTUI_INPUT_TRACE") {
                 let out = std::fs::File::create_new(path)?;
-                let mut trace = rstui_devtools::InputTrace::new(4096, || {
+                // At most 2,020 gestures of six reports in the PTY replay.
+                let mut trace = rstui_devtools::InputTrace::new(12_288, || {
                     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
                     now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128
                 });
@@ -418,6 +452,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--paced") => Some(FRAME_BUDGET),
         _ => return Err("expected --bench, --check, --soak, --paced or --unpaced".into()),
     };
+    if pin {
+        use rstui_core::Backend;
+        let size = if period.is_some() {
+            rstui_crossterm::CrosstermBackend::new(std::io::stdout()).size()?
+        } else {
+            measurement::screen::size()
+        };
+        if pointer::pin_target(Rect::from_size(size)).is_empty() {
+            return Err("channel pin playback needs at least 180 columns and 9 rows".into());
+        }
+    }
     let mut chat = Chat::new(CHANNELS);
     // Fill even the coldest channels so every measured insertion evicts.
     chat.ingest(CHANNELS * (HISTORY + 1));
@@ -427,7 +472,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         chat.open(CHANNELS - 1);
     }
     // Force an actual transcript shift each frame in the hot-room case.
-    let advance: fn(&mut Chat, u32) = if hot {
+    let advance: fn(&mut Chat, u32) = if pin {
+        pointer::playback
+    } else if hot {
         |chat, step| {
             let start = chat.received;
             let _ = chat.update(Msg::Batch(BATCH - 1));
@@ -458,6 +505,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     if split {
         println!("Pinned general alongside the active channel on wide grids");
+    }
+    if pin {
+        println!("Pressed, dragged, pinned and opened rooms during delivery");
     }
     if hot {
         println!("Active channel updated every frame");

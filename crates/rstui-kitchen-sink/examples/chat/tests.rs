@@ -214,3 +214,144 @@ fn full_height_mac_view_shows_113_posts_in_both_panes() {
     }
     assert!(std::mem::size_of::<Post>() <= 120);
 }
+
+fn mouse(kind: MouseEventKind, x: u16, y: u16) -> Event {
+    Event::Mouse(MouseEvent::new(kind, (x, y).into(), KeyModifiers::NONE))
+}
+
+#[test]
+fn click_and_drag_capture_the_visible_room_without_opening_a_pinned_channel() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    let mut h = Harness::new(Chat::new(CHANNELS), 400, 120);
+    h.handle(mouse(Down(Left), 5, 5));
+    h.handle(mouse(Up(Left), 6, 5));
+    assert_eq!(h.app().active, 1);
+    key(&mut h, KeyCode::Char('/'));
+    h.handle(Event::Paste("999".into()));
+    let room = h.app().matches[1];
+    let history = h.app().channels[room].posts.capacity();
+    h.handle(mouse(Down(Left), 1, 5));
+    h.message(Msg::Batch(4096));
+    h.handle(mouse(Drag(Left), 90, 17));
+    let marker = &h.app().channels[room].name;
+    assert!(h.snapshot().contains(&format!("Drag # {marker}")));
+    h.handle(mouse(Drag(Left), 399, 117));
+    assert!(h.snapshot().contains("PIN # "));
+    let unread = h.app().channels[room].unread;
+    h.handle(mouse(Up(Left), 212, 100));
+    assert!(h.app().drag.is_none());
+    assert!(h.app().mode == Mode::Browse);
+    assert_eq!(h.app().active, 1);
+    assert_eq!(h.app().pinned, Some(room));
+    assert_eq!(h.app().channels[room].unread, unread);
+    assert_eq!(h.app().channels[room].posts.capacity(), history);
+    assert!(!h.snapshot().contains("PIN # "));
+    assert!(
+        h.snapshot()
+            .contains(&format!("PINNED  # {}", h.app().channels[room].name))
+    );
+    // No motion report required, including while replacing a pin.
+    h.handle(mouse(Down(Left), 5, 4));
+    h.handle(mouse(Up(Left), 212, 1));
+    assert_eq!(h.app().pinned, Some(0));
+    key(&mut h, KeyCode::Char('p'));
+    assert!(h.app().pinned.is_none());
+}
+
+#[test]
+fn pointer_hits_follow_the_scrolled_rail_and_respect_input_mode() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Up};
+    let mut app = Chat::new(100);
+    app.open(99);
+    let mut h = Harness::new(app, 200, 15);
+    h.handle(mouse(Down(Left), 3, 4));
+    h.handle(mouse(Up(Left), 3, 4));
+    assert_eq!(h.app().active, 90);
+    key(&mut h, KeyCode::Char('i'));
+    h.handle(Event::Paste("keep draft".into()));
+    h.handle(mouse(Down(Left), 3, 7));
+    h.handle(mouse(Up(Left), 199, 7));
+    assert!(h.app().pinned.is_none());
+    assert_eq!(h.app().active, 90);
+    assert_eq!(h.app().draft, "keep draft");
+    key(&mut h, KeyCode::Esc);
+    key(&mut h, KeyCode::Char('/'));
+    h.handle(Event::Paste("does-not-match".into()));
+    h.handle(mouse(Down(Left), 3, 4));
+    assert!(h.app().drag.is_none());
+}
+
+#[test]
+fn an_invalid_drop_or_interruption_clears_all_preview_state() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    let mut h = Harness::new(Chat::new(30), 400, 120);
+    for cancel in 0..6 {
+        h.resize(400, 120);
+        h.handle(mouse(Down(Left), 2, 6));
+        h.handle(mouse(Drag(Left), 215, 88));
+        assert!(h.snapshot().contains("PIN # engineering"));
+        match cancel {
+            0 => h.handle(Event::FocusLost),
+            1 => key(&mut h, KeyCode::Esc),
+            2 => h.resize(240, 60),
+            3 => h.handle(mouse(Up(Left), 211, 90)), // left of the target
+            4 => h.handle(mouse(Up(Left), 214, 118)), // composer
+            _ => h.handle(mouse(Up(Left), 399, 0)),  // app header
+        }
+        h.handle(mouse(Up(Left), 239, 5));
+        assert!(h.app().drag.is_none());
+        assert!(h.app().pinned.is_none());
+        assert_eq!(h.app().active, 0);
+        assert!(h.is_running());
+        assert!(!h.snapshot().contains("PIN # "));
+    }
+    for width in [0, 41, 67, 179] {
+        h.resize(width, 12);
+        h.handle(mouse(Down(Left), 1, 7));
+        h.handle(mouse(Up(Left), width.saturating_sub(1), 7));
+        assert!(h.app().pinned.is_none());
+    }
+}
+
+#[test]
+fn moving_the_label_across_both_transcripts_matches_fresh_paints() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    use rstui_core::{Terminal, TestBackend};
+    let mut app = Chat::new(42);
+    app.pinned = Some(1);
+    let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    let mut oracle = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    terminal.draw(|f| app.view(f)).unwrap();
+    for i in 0..150 {
+        let event = match i % 10 {
+            0 => mouse(Down(Left), 4, 6 + i % 2),
+            9 => mouse(Up(Left), 230, 41),
+            turn => mouse(
+                Drag(Left),
+                [10, 22, 28, 208, 211, 212, 213, 372, 399][turn as usize],
+                (i * 29) % 120,
+            ),
+        };
+        if let Some(m) = app.on_event(event) {
+            let _ = app.update(m);
+        }
+        if i % 3 == 0 {
+            app.ingest(80);
+        }
+        terminal.draw(|f| app.view(f)).unwrap();
+        // Keep the fast path's own reuse history. The oracle always
+        // repaints every channel, header and message from the model.
+        let saved = app.pane.take();
+        oracle.draw(|f| app.view(f)).unwrap();
+        app.pane.set(saved);
+        let fast = terminal.backend().buffer().cells();
+        let full = oracle.backend().buffer().cells();
+        if let Some(cell) = fast.iter().zip(full).position(|(a, b)| a != b) {
+            assert_eq!(fast[cell], full[cell], "step {i} cell {cell}");
+        }
+    }
+}

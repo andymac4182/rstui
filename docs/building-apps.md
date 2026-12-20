@@ -99,6 +99,7 @@ cargo test
 RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check
 RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check --hot
 RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check --split
+RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check --pin
 RSTUI_BENCH_SIZE=400x120 cargo run --release -- --soak --split
 ```
 

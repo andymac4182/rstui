@@ -180,6 +180,7 @@ def workloads(args, cols):
     cases = [("chat", []), ("chat", ["--hot"]), ("frame_rate", [])]
     if cols >= 180:
         cases.append(("chat", ["--split"]))
+        cases.append(("chat", ["--pin"]))
     return [(name, extra) for name, extra in cases if not args.only or args.only == name]
 
 

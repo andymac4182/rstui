@@ -11,9 +11,9 @@
 //! / [`on_release`](State::on_release) seam (the same `Cell`/geometry mouse
 //! discipline the rest of the kitchen sink uses).
 
-use rstui_core::{Constraint, KeyCode, Layout, Margin, Modifier, Position, Rect, Style};
+use rstui_core::{Constraint, KeyCode, Layout, Margin, Modifier, Position, Rect, Size, Style};
 use rstui_runtime::Frame;
-use rstui_widgets::{Badge, BadgeLevel, Block, BorderType, Borders, Paragraph, Wrap};
+use rstui_widgets::{Badge, BadgeLevel, Block, BorderType, Borders, Drag, Paragraph, Wrap};
 
 use crate::screens::ScreenOutcome;
 use crate::theme::Theme;
@@ -27,12 +27,11 @@ const MOVED: [&str; 4] = [
     "Moved to Done",
 ];
 
-/// An in-flight card drag: where it was picked up + where the pointer is.
+/// The source slot stays unchanged while the pointer moves.
 #[derive(Debug, Clone, Copy)]
-struct Drag {
+struct Card {
     from_col: usize,
     from_row: usize,
-    at: Position,
 }
 
 /// The board's caller-owned state: a card list per column, the cursor, and
@@ -42,7 +41,7 @@ pub(crate) struct State {
     cards: [Vec<&'static str>; COLUMNS.len()],
     col: usize,
     row: usize,
-    drag: Option<Drag>,
+    drag: Option<Drag<Card>>,
 }
 
 impl State {
@@ -172,11 +171,16 @@ impl State {
         if let Some((ci, idx)) = self.card_at(pos, content) {
             self.col = ci;
             self.row = idx;
-            self.drag = Some(Drag {
-                from_col: ci,
-                from_row: idx,
-                at: pos,
-            });
+            self.drag = Some(
+                Drag::new(
+                    Card {
+                        from_col: ci,
+                        from_row: idx,
+                    },
+                    pos,
+                )
+                .threshold(0),
+            );
             return ScreenOutcome::consumed();
         }
         self.drag = None;
@@ -187,7 +191,7 @@ impl State {
     /// drop-target highlight.
     pub(crate) fn on_pointer_drag(&mut self, pos: Position, _content: Rect) -> ScreenOutcome {
         if let Some(d) = &mut self.drag {
-            d.at = pos;
+            d.move_to(pos);
             return ScreenOutcome::consumed();
         }
         ScreenOutcome::ignored()
@@ -197,9 +201,10 @@ impl State {
     /// release that did not cross into another column is just the select
     /// the press already made.
     pub(crate) fn on_release(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
-        let Some(d) = self.drag.take() else {
+        let Some(drag) = self.drag.take() else {
             return ScreenOutcome::ignored();
         };
+        let d = drag.payload();
         if let Some(dst) = self.col_at(pos, content) {
             if dst != d.from_col && d.from_row < self.cards[d.from_col].len() {
                 let card = self.cards[d.from_col].remove(d.from_row);
@@ -240,7 +245,7 @@ impl State {
         for (ci, rect) in Self::columns(area).into_iter().enumerate() {
             let target = self
                 .drag
-                .is_some_and(|d| ci != d.from_col && rect.contains(d.at));
+                .is_some_and(|d| ci != d.payload().from_col && rect.contains(d.position()));
             if !rect.is_empty() && (ci == self.col || target) {
                 // Keep the target unmistakable without sending a pair of
                 // cursor jumps per terminal row when a column changes.
@@ -285,7 +290,7 @@ impl State {
                 let lifted = self
                     .drag
                     .as_ref()
-                    .is_some_and(|d| d.from_col == ci && d.from_row == ri);
+                    .is_some_and(|d| d.payload().from_col == ci && d.payload().from_row == ri);
                 let crect = Rect::new(inner.x, y, inner.width, 3);
                 let cblock = Block::bordered()
                     .border_type(if here {
@@ -312,13 +317,11 @@ impl State {
             }
         }
 
-        if let Some(d) = self.drag {
+        if let Some(drag) = self.drag {
+            let d = drag.payload();
             if let Some(card) = self.cards.get(d.from_col).and_then(|c| c.get(d.from_row)) {
-                let w = (card.chars().count() as u16 + 4).min(24).min(area.width);
-                let h = 3u16.min(area.height);
-                let gx = d.at.x.min(area.right().saturating_sub(w)).max(area.x);
-                let gy = d.at.y.min(area.bottom().saturating_sub(h)).max(area.y);
-                let grect = Rect::new(gx, gy, w, h);
+                let w = (card.chars().count() as u16 + 4).min(24);
+                let grect = drag.ghost(area, Size::new(w, 3));
                 let gblock = Block::bordered()
                     .border_type(BorderType::Thick)
                     .border_style(theme.border_focused())

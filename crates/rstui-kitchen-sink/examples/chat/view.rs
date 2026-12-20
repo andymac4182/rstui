@@ -1,7 +1,8 @@
 //! Project only the visible channel and history windows into the frame.
 
+use super::pointer::{self, PIN_WIDTH};
 use super::{Chat, Mode, PaneKey, RATE, USERS};
-use rstui_core::{Buffer, Cell, Color, Modifier, Position, Rect, Style};
+use rstui_core::{Buffer, Cell, Color, Modifier, Position, Rect, Size, Style};
 use rstui_runtime::Frame;
 use std::fmt::{Arguments, Write};
 
@@ -21,6 +22,15 @@ fn fg(color: Color) -> Style {
 
 fn emph(color: Color) -> Style {
     fg(color).add_modifier(Modifier::BOLD)
+}
+
+// Retain just the cells obscured by a drag. When either pane changes,
+// only a pane touching the old label needs to skip history reuse.
+const LABEL_WIDTH: usize = 24;
+
+pub(super) struct Underlay {
+    rect: Rect,
+    cells: [Cell; LABEL_WIDTH],
 }
 
 struct Canvas<'a> {
@@ -57,8 +67,11 @@ impl Canvas<'_> {
 
 pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
     let area = frame.area();
+    app.viewport.set(area);
+    let covered = app.label.take();
     let (w, h) = (area.width, area.height);
     if area.is_empty() {
+        app.pane.set(None);
         return;
     }
     let mut scratch = app.scratch.borrow_mut();
@@ -79,19 +92,15 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
         );
         return;
     }
-    let rail = if w >= 72 { 24 } else { 0 };
+    let window = app.rail(area);
+    let rail = window.rows.width;
     let searching = app.mode == Mode::Search;
     let preview = if searching {
         app.matches.get(app.selected).copied()
     } else {
         Some(app.active)
     };
-    let count = if searching {
-        app.matches.len()
-    } else {
-        app.channels.len()
-    };
-    let cursor = if searching { app.selected } else { app.active };
+    let count = window.count;
     let state = if app.paused { "PAUSED" } else { "LIVE" };
     let color = if app.paused { PEACH } else { MINT };
 
@@ -126,15 +135,15 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
                 if searching { "RESULTS" } else { "CHANNELS" }
             ),
         );
-        let height = usize::from(h - 5);
-        let start = cursor
-            .saturating_sub(height / 2)
-            .min(count.saturating_sub(height));
-        for (row, i) in (start..count).take(height).enumerate() {
-            let id = if searching { app.matches[i] } else { i };
+        for row in 0..window.rows.height {
+            let i = window.first + usize::from(row);
+            let id = app.room_at(i);
             let room = &app.channels[id];
-            let y = 4 + row as u16;
-            let tone = if i == cursor {
+            let y = window.rows.y + row - area.y;
+            let tone = if app.drag.is_some_and(|d| *d.payload() == id) {
+                c.fill(0, y, rail, 1, SELECTED);
+                emph(MINT)
+            } else if i == window.selected {
                 c.fill(0, y, rail, 1, SELECTED);
                 emph(INK)
             } else if room.unread > 0 {
@@ -179,13 +188,19 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
         emph(MINT),
         format_args!("› {prompt}  {}{cursor}", &app.draft[start..]),
     );
-    let pinned = app.pinned.filter(|id| w >= 180 && Some(*id) != preview);
+    let pinned = app
+        .pinned
+        .filter(|id| w >= PIN_WIDTH && Some(*id) != preview);
+    let target = pointer::pin_target(area);
     let hint = match app.mode {
-        Mode::Browse if w >= 180 && app.pinned.is_some() => {
-            "/ find    ↑↓ channels    p unpin    Tab unread    PgUp/Dn history    End latest    Space pause/play    q quit"
+        _ if app.drag.is_some() && !target.is_empty() => {
+            "Drag to the right half to pin    Release over the same row to open    Esc cancel"
         }
-        Mode::Browse if w >= 180 => {
-            "/ find    ↑↓ channels    p pin channel    Tab unread    PgUp/Dn history    End latest    Space pause/play    q quit"
+        Mode::Browse if w >= PIN_WIDTH && app.pinned.is_some() => {
+            "/ find    ↑↓ channels    p unpin    Tab unread    PgUp/Dn history    End latest    Space pause/play    q quit    Drag a room right to pin"
+        }
+        Mode::Browse if w >= PIN_WIDTH => {
+            "/ find    ↑↓ channels    p pin channel    Tab unread    PgUp/Dn history    End latest    Space pause/play    q quit    Drag a room right to pin"
         }
         Mode::Browse if w < 90 => "/ find  ↑↓ rooms  PgUp/Dn history  Space pause  q quit",
         Mode::Browse => {
@@ -197,7 +212,7 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
     c.put(1, h - 1, w - 1, fg(MUTED), format_args!("{hint}"));
 
     let divider = if pinned.is_some() {
-        rail + (w - rail) / 2
+        pointer::divider(w)
     } else {
         w
     };
@@ -206,7 +221,7 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
         Rect::new(whole.x, whole.y, divider - rail, whole.height),
         Rect::new(area.x + divider, whole.y, w - divider, whole.height),
     ];
-    let hint = w >= 180 && app.pinned.is_some() && pinned.is_none();
+    let hint = w >= PIN_WIDTH && app.pinned.is_some() && pinned.is_none();
     let keys = [0, 1].map(|index| {
         [preview, pinned][index].map(|id| PaneKey {
             active: id,
@@ -220,44 +235,85 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
             hint: index == 0 && hint,
         })
     });
-    let previous = app.pane.replace(Some(keys)).unwrap_or([None; 2]);
+    let overlay = app.drag.filter(|d| d.is_dragging() && !target.is_empty());
+    let mut previous = app.pane.replace(Some(keys)).unwrap_or([None; 2]);
     if preview.is_some() && previous == keys && frame.reuse_region(whole) {
-        return;
+        if let Some(Underlay { rect, cells }) = covered {
+            frame
+                .buffer_mut()
+                .row_slice_mut(rect.y, rect.x..rect.right())
+                .copy_from_slice(&cells);
+        }
+    } else {
+        if let Some(old) = covered {
+            for key in &mut previous {
+                if key.is_some_and(|pane| old.rect.intersects(pane.area)) {
+                    *key = None;
+                }
+            }
+        }
+        for (index, id) in [preview, pinned].into_iter().enumerate() {
+            let rect = panes[index];
+            if rect.is_empty() {
+                continue;
+            }
+            if id.is_some() && keys[index] == previous[index] && frame.reuse_region(rect) {
+                continue;
+            }
+            let reused = previous[index]
+                .zip(keys[index])
+                .map_or(0, |(old, new)| copy_posts(app, frame, old, new));
+            let mut c = Canvas {
+                buf: frame.buffer_mut(),
+                scratch: &mut scratch,
+                area,
+            };
+            transcript(
+                app,
+                &mut c,
+                id,
+                rect.x - area.x,
+                rect.right() - area.x,
+                index == 1,
+                reused,
+            );
+            if index == 0 && hint {
+                c.put(
+                    x,
+                    3,
+                    width,
+                    fg(MUTED),
+                    format_args!("Pinned · open another channel to view both"),
+                );
+            }
+        }
     }
-    for (index, id) in [preview, pinned].into_iter().enumerate() {
-        let rect = panes[index];
-        if rect.is_empty() {
-            continue;
-        }
-        if id.is_some() && keys[index] == previous[index] && frame.reuse_region(rect) {
-            continue;
-        }
-        let reused = previous[index]
-            .zip(keys[index])
-            .map_or(0, |(old, new)| copy_posts(app, frame, old, new));
+    if let Some(drag) = overlay {
+        let rect = drag.ghost(whole, Size::new(LABEL_WIDTH as u16, 1));
+        let mut cells = [Cell::EMPTY; LABEL_WIDTH];
+        cells.copy_from_slice(frame.buffer_mut().row_slice(rect.y, rect.x..rect.right()));
+        app.label.set(Some(Underlay { rect, cells }));
+        let ready = target.contains(drag.position());
         let mut c = Canvas {
             buf: frame.buffer_mut(),
             scratch: &mut scratch,
             area,
         };
-        transcript(
-            app,
-            &mut c,
-            id,
-            rect.x - area.x,
-            rect.right() - area.x,
-            index == 1,
-            reused,
+        let x = rect.x - area.x;
+        let y = rect.y - area.y;
+        let (color, label) = if ready {
+            (MINT, "PIN")
+        } else {
+            (LILAC, "Drag")
+        };
+        c.fill(x, y, rect.width, 1, color);
+        c.put(
+            x + 1,
+            y,
+            rect.width - 1,
+            emph(BACK),
+            format_args!("{label} # {}", app.channels[*drag.payload()].name),
         );
-        if index == 0 && hint {
-            c.put(
-                x,
-                3,
-                width,
-                fg(MUTED),
-                format_args!("Pinned · open another channel to view both"),
-            );
-        }
     }
 }
 

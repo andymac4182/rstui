@@ -55,7 +55,7 @@ def main():
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--bin-dir", type=Path, help="use already built release examples")
     add_size_option(parser)
-    parser.add_argument("--basic", action="store_true", help="skip --hot and --split for older comparison builds")
+    parser.add_argument("--basic", action="store_true", help="skip --hot, --split and --pin for older comparison builds")
     suite = parser.add_mutually_exclusive_group()
     suite.add_argument("--input", action="store_true", help="count keyboard dispatch, form edits and request completion without drawing")
     suite.add_argument("--windows", action="store_true", help="compare ordered table windows with full scans")
@@ -131,6 +131,7 @@ def main():
             workloads.append(("chat", ["--bench", "--hot"]))
         if not specialized and not args.basic and int(grid.split("x")[0]) >= 180:
             workloads.append(("chat", ["--bench", "--split"]))
+            workloads.append(("chat", ["--bench", "--pin"]))
         if args.pointer:
             workloads = [("pointer", ["--" + stage]) for stage in ("memory", "ansi", "xterm")]
         if args.network:

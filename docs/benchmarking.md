@@ -161,6 +161,7 @@ encoding and backpressure, use the PTY tests above.
 python3 scripts/bench-input.py --count 500 --csv target/inputs.csv
 python3 scripts/bench-input.py --column-scroll --only chat --count 500
 python3 scripts/bench-input.py --only board --count 500 --p99-ms 4
+python3 scripts/bench-input.py --only pin --stages --count 500 --p99-update-ms 1
 ```
 
 This opens the [reader](../crates/rstui/examples/reader.rs),
@@ -170,6 +171,15 @@ This opens the [reader](../crates/rstui/examples/reader.rs),
 32 keys. Chat pins a room, searches 10,000 channels, edits a draft in the
 last channel while traffic continues, then checks that the submitted
 message appears in the transcript.
+
+The `pin` case presses a room, moves the preview over the transcript,
+crosses the pin target, drops the room and clicks another one. The
+driver checks the exact location and contents of both panes and checks
+that traffic continues. The click includes both press and release.
+For repeatable throughput comparisons, chat playback with `--pin`
+applies this five-frame sequence repeatedly while delivering 50 posts
+per frame. For terminal playback use at least 180×9. The headless driver needs
+at least 180×24.
 
 On the Kanban board the driver picks up a card, moves it within a column,
 crosses into another column, sends 32 motion reports in one write and
@@ -185,7 +195,7 @@ and uses the timestamp of that read. The next input waits for the match.
 The CSV retains every sample in nanoseconds. The report gives the median,
 nearest-rank p95 and p99, and maximum for each action. An optional
 `--p99-ms` bound applies to every action separately. Use `--only` to
-select `markdown`, `chat` or `board`. To compare revisions, put the
+select `markdown`, `chat`, `pin` or `board`. To compare revisions, put the
 prebuilt executables together and pass their directory to `--bin-dir`.
 
 The result includes scheduling, input polling, application work, ANSI
@@ -1614,6 +1624,7 @@ target/release/examples/chat --bench
 target/release/examples/chat --unpaced
 target/release/examples/chat --unpaced --hot
 target/release/examples/chat --unpaced --split
+target/release/examples/chat --unpaced --pin
 target/release/examples/chat --check --split
 target/release/examples/chat --paced
 ```

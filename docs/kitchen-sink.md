@@ -25,11 +25,13 @@ It runs offline. Replies stay in memory for the life of the session.
 cargo run --release -p rstui-kitchen-sink --example chat
 ```
 
-| Keys | Action |
+| Input | Action |
 |---|---|
 | `↑` / `↓` or `k` / `j` | Open the previous or next channel |
 | `/`, then type | Filter channels, use arrows to preview, press Enter to open |
 | `Tab` | Jump to the next unread channel |
+| Click a channel | Open it, including from a filtered list |
+| Drag a channel | At 180+ columns, release over the right half of the message area to pin. Press Esc to cancel. |
 | `p` | Pin or unpin the active channel. At 180+ columns, open a second room to see both. |
 | `Enter` or `i` | Write a local reply, then press Enter to send |
 | `Esc` | Cancel search or composition, or quit from the channel list |
@@ -56,6 +58,13 @@ draws only the visible channels and messages. When the preview, latest
 post and scroll offset are unchanged, it reuses the transcript from the
 last frame. The channel list, input and counters still update.
 
+When you pick up a channel the footer shows where to drop it. Move
+two cells to start dragging. The label follows the pointer and changes
+to **PIN** over the target. The [pointer handler](../crates/rstui-kitchen-sink/examples/chat/pointer.rs)
+keeps the room ID throughout the gesture. Resize, focus loss or release
+outside the target cancels the drag. While composing, a mouse press on
+a channel leaves your draft alone.
+
 Run the same app with `-- --bench` for a 400×120 memory benchmark,
 `-- --unpaced` for terminal throughput or `-- --paced` for a 1 ms
 terminal timer. The finite runs use 50 messages per update with every
@@ -63,6 +72,11 @@ channel full. Add `--hot` after the mode to deliver a post to the open
 channel every frame, e.g. `-- --unpaced --hot`. Use `-- --unpaced --split` for the same load with
 `#general` pinned beside `#team-9999` on a wide display. Use
 `-- --check --split` for the allocation and timing check.
+For a continuous sequence of channel drags and clicks during message
+delivery, run `-- --unpaced --pin` or `-- --check --pin` on a wide grid.
+Headless playback needs at least 180×24, terminal playback at least 180×9.
+The [PTY replay](benchmarking.md#input-to-matching-screen-update) checks
+the result of each step against the decoded screen.
 Run `-- --soak --split` for
 [a longer history check](benchmarking.md#sustained-chat-delivery)
 with five million messages, verifying ordering after repeated eviction.

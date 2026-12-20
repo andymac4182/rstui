@@ -133,8 +133,9 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
         ("chat", None),
         ("chat", Some("--hot")),
         ("chat", Some("--split")),
+        ("chat", Some("--pin")),
     ] {
-        if mode == Some("--split") && !wide {
+        if matches!(mode, Some("--split" | "--pin")) && !wide {
             continue;
         }
         let mut check = Command::new(&cargo);

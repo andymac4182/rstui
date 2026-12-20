@@ -399,6 +399,7 @@ mod diagram;
 pub mod diagram_cache;
 pub mod diagram_view;
 pub mod divider;
+pub mod drag;
 pub mod drawer;
 pub mod event;
 pub mod event_card;
@@ -550,6 +551,7 @@ pub use date_picker::DatePicker;
 pub use date_range::{
     CalendarMonth, DateRangeField, DateRangeHit, DateRangePicker, DateRangeState, DateRangeValue,
 };
+pub use drag::{Drag, DragRelease};
 pub use drawer::{Drawer, DrawerSide};
 pub use flame_graph::{FlameFrame, FlameGraph};
 pub use flow::Flow;
