@@ -146,6 +146,24 @@ impl<'a> CalendarEvent<'a> {
         self
     }
 
+    /// Move an event in place while preserving its inclusive day span.
+    /// Supply a new minute for a timed drop or `None` to change just
+    /// the date. All-day events ignore the minute. A requested start
+    /// too close to midnight is moved earlier to fit the duration.
+    /// The end day saturates at [`i64::MAX`].
+    pub fn reschedule(&mut self, day: i64, minute: Option<u16>) {
+        let days = self.day.abs_diff(self.end_day);
+        self.day = day;
+        self.end_day = day.saturating_add_unsigned(days);
+        if !self.all_day {
+            if let Some(minute) = minute {
+                let duration = self.duration_min();
+                self.start_min = minute.min(MINUTES_PER_DAY - duration);
+                self.end_min = self.start_min + duration;
+            }
+        }
+    }
+
     /// Marks the event as all-day (drawn in a view's all-day band, not the
     /// time grid). The minute span is then ignored by the views.
     #[must_use]
@@ -157,8 +175,13 @@ impl<'a> CalendarEvent<'a> {
     /// Sets the accent [`Color`] a view tints the event block with.
     #[must_use]
     pub fn with_color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.set_color(color);
         self
+    }
+
+    /// Recolour an existing event when the calendar theme changes.
+    pub fn set_color(&mut self, color: Color) {
+        self.color = color;
     }
 
     /// Sets the optional location shown by [`EventCard`](crate::EventCard).
@@ -620,6 +643,33 @@ pub fn readable_fg(bg: Color) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_preserves_event_identity_duration_and_metadata() {
+        let mut event = CalendarEvent::new(7, "λ".to_owned())
+            .with_day(-3)
+            .with_end_day(-1)
+            .with_span(390, 450)
+            .with_location("shop");
+        let storage = event.title().as_ptr();
+        event.reschedule(25, Some(840));
+        assert_eq!((event.day(), event.end_day()), (25, 27));
+        assert_eq!((event.start_min(), event.end_min()), (840, 900));
+        event.reschedule(3, None);
+        assert_eq!((event.start_min(), event.end_min()), (840, 900));
+        event.reschedule(i64::MAX - 1, Some(u16::MAX));
+        assert_eq!(event.end_day(), i64::MAX);
+        assert_eq!((event.start_min(), event.end_min()), (1380, 1440));
+        assert_eq!(event.id(), 7);
+        assert_eq!(event.title().as_ptr(), storage);
+        assert_eq!(event.location(), "shop");
+        event.set_color(Color::Blue);
+        assert_eq!(event.color(), Color::Blue);
+        let mut all_day = event.with_all_day(true);
+        all_day.reschedule(-2, Some(45));
+        assert_eq!((all_day.day(), all_day.end_day()), (-2, -1));
+        assert_eq!(all_day.start_min(), 1380);
+    }
 
     #[test]
     fn builder_sets_and_clamps_every_field() {

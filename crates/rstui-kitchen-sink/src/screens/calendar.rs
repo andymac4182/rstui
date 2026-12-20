@@ -30,9 +30,10 @@
 //! month/weekday name table.
 
 use rstui_code::Editor;
+use rstui_core::format_inline;
 use rstui_core::{
-    Constraint, FocusId, FocusRing, KeyCode, Layout, Line, Position, Rect, Style, TextArea,
-    TextEdit, stylize::Stylize,
+    Constraint, FocusId, FocusRing, InlineText, KeyCode, Layout, Line, Position, Rect, Style,
+    TextArea, TextEdit, stylize::Stylize,
 };
 use rstui_runtime::Frame;
 use rstui_widgets::{
@@ -139,37 +140,31 @@ fn category_color(theme: &Theme, cat: usize) -> rstui_core::Color {
     }
 }
 
-/// One seed event's plain data — kept separate from [`CalendarEvent`] so the
-/// screen can rebuild the themed `&[CalendarEvent]` every frame (colours track
-/// the live theme) without storing borrowed widget types in state.
-#[derive(Debug, Clone)]
+/// Seed or editor input. Move its strings directly into the event model.
 struct Ev {
     id: u64,
-    title: String,
+    title: std::borrow::Cow<'static, str>,
     day: u32,
     end_day: u32,
     start_min: u16,
     end_min: u16,
     all_day: bool,
     cat: usize,
-    location: String,
-    description: String,
+    location: std::borrow::Cow<'static, str>,
+    description: std::borrow::Cow<'static, str>,
 }
 
 impl Ev {
-    /// Project this model row into a themed, owned [`CalendarEvent`].
-    fn to_event(&self, theme: &Theme) -> CalendarEvent<'static> {
-        let mut e = CalendarEvent::new(self.id, self.title.clone())
+    fn into_event(self, colors: &[rstui_core::Color; 4]) -> (CalendarEvent<'static>, usize) {
+        let event = CalendarEvent::new(self.id, self.title)
             .with_day(i64::from(self.day))
             .with_end_day(i64::from(self.end_day))
             .with_all_day(self.all_day)
-            .with_color(category_color(theme, self.cat))
-            .with_location(self.location.clone())
-            .with_description(self.description.clone());
-        if !self.all_day {
-            e = e.with_span(self.start_min, self.end_min);
-        }
-        e
+            .with_span(self.start_min, self.end_min)
+            .with_color(colors[self.cat])
+            .with_location(self.location)
+            .with_description(self.description);
+        (event, self.cat)
     }
 }
 
@@ -220,18 +215,18 @@ impl EditorState {
     }
 
     /// An editor prefilled from an existing model event.
-    fn from_event(ev: &Ev) -> Self {
-        let mut s = Self::new(ev.day);
-        s.edit_id = Some(ev.id);
-        s.title = TextEdit::from_value(ev.title.clone());
-        s.all_day = ev.all_day;
-        s.start_day = ev.day;
-        s.end_day = ev.end_day;
-        s.start_min = ev.start_min;
-        s.end_min = ev.end_min;
-        s.location = TextEdit::from_value(ev.location.clone());
-        s.category = ev.cat;
-        s.description = TextArea::from_value(ev.description.clone());
+    fn from_event(ev: &CalendarEvent<'_>, category: usize) -> Self {
+        let mut s = Self::new(ev.day() as u32);
+        s.edit_id = Some(ev.id());
+        s.title = TextEdit::from_value(ev.title());
+        s.all_day = ev.all_day();
+        s.start_day = ev.day() as u32;
+        s.end_day = ev.end_day() as u32;
+        s.start_min = ev.start_min();
+        s.end_min = ev.end_min();
+        s.location = TextEdit::from_value(ev.location());
+        s.category = category;
+        s.description = TextArea::from_value(ev.description());
         s
     }
 
@@ -267,13 +262,29 @@ impl EditorState {
 #[derive(Debug, Clone, Copy)]
 struct Drag {
     id: u64,
+    origin: Position,
     at: Position,
+    moved: bool,
+    // Keep the particular day and quarter-hour the user picked up
+    // under the pointer, even when the appointment spans several slots.
+    days: i64,
+    minutes: u16,
+}
+
+struct DropTarget {
+    day: u32,
+    minute: Option<u16>,
+    rect: Rect,
 }
 
 /// The calendar's caller-owned state — a plain model the pure `view` reads.
 #[derive(Debug)]
 pub(crate) struct State {
-    events: Vec<Ev>,
+    events: Vec<CalendarEvent<'static>>,
+    // Event colours are presentation data. Keep the corresponding
+    // category index so a palette change only patches the colour.
+    categories: Vec<usize>,
+    colors: [rstui_core::Color; 4],
     next_id: u64,
     view_mode: usize,
     selected_day: u32,
@@ -287,7 +298,7 @@ pub(crate) struct State {
 impl State {
     /// A seeded calendar: ~12 events across May 2026, the 14th selected.
     pub(crate) fn new() -> Self {
-        let events = vec![
+        let seed = [
             Ev {
                 id: 1,
                 title: "Team standup".into(),
@@ -357,7 +368,7 @@ impl State {
                 end_min: 0,
                 all_day: true,
                 cat: 1,
-                location: String::new(),
+                location: "".into(),
                 description: "Office closed.".into(),
             },
             Ev {
@@ -433,8 +444,13 @@ impl State {
                 description: "Morning flow.".into(),
             },
         ];
+        let dark = Theme::new(crate::theme::Mode::Dark);
+        let colors = std::array::from_fn(|cat| category_color(&dark, cat));
+        let (events, categories) = seed.into_iter().map(|e| e.into_event(&colors)).unzip();
         Self {
             events,
+            categories,
+            colors,
             next_id: 13,
             view_mode: MONTH,
             selected_day: TODAY,
@@ -446,49 +462,18 @@ impl State {
         }
     }
 
+    pub(crate) fn set_theme(&mut self, theme: &Theme) {
+        self.colors = std::array::from_fn(|cat| category_color(theme, cat));
+        for (event, &cat) in self.events.iter_mut().zip(&self.categories) {
+            event.set_color(self.colors[cat]);
+        }
+    }
+
     // --- model helpers ----------------------------------------------------
 
     /// The model index of `id`, if present.
     fn index_of(&self, id: u64) -> Option<usize> {
-        self.events.iter().position(|e| e.id == id)
-    }
-
-    /// The events the active period shows, in display order — the list the
-    /// `↑/↓` selection cycles. Day: that day; Week: the 7-day window around
-    /// `selected_day`; Month/Year: every event; Agenda: chronological.
-    fn period_event_ids(&self) -> Vec<u64> {
-        let day = i64::from(self.selected_day);
-        let mut ids: Vec<u64> = match self.view_mode {
-            DAY => self
-                .events
-                .iter()
-                .filter(|e| e.to_owned_covers(day))
-                .map(|e| e.id)
-                .collect(),
-            WEEK => {
-                let (lo, hi) = self.week_window();
-                self.events
-                    .iter()
-                    .filter(|e| {
-                        let s = i64::from(e.day);
-                        let en = i64::from(e.end_day);
-                        s <= i64::from(hi) && en >= i64::from(lo)
-                    })
-                    .map(|e| e.id)
-                    .collect()
-            }
-            _ => self.events.iter().map(|e| e.id).collect(),
-        };
-        // Stable chronological order (day then start), deterministic.
-        ids.sort_by_key(|id| {
-            self.index_of(*id)
-                .map(|i| {
-                    let e = &self.events[i];
-                    (e.day, if e.all_day { 0 } else { e.start_min }, e.id)
-                })
-                .unwrap_or((0, 0, *id))
-        });
-        ids
+        self.events.iter().position(|e| e.id() == id)
     }
 
     /// The inclusive `[lo, hi]` day-of-month window of the week containing
@@ -503,23 +488,32 @@ impl State {
 
     /// Move the selection to the previous / next event in the active period.
     fn cycle_event(&mut self, forward: bool) {
-        let ids = self.period_event_ids();
-        if ids.is_empty() {
-            self.selected_event = None;
-            return;
-        }
-        let cur = self
-            .selected_event
-            .and_then(|id| ids.iter().position(|&i| i == id));
-        let next = match cur {
-            Some(i) if forward => (i + 1) % ids.len(),
-            Some(i) => (i + ids.len() - 1) % ids.len(),
-            None => 0,
+        let (lo, hi) = match self.view_mode {
+            DAY => (self.selected_day, self.selected_day),
+            WEEK => self.week_window(),
+            _ => (1, DAY_COUNT),
         };
-        self.selected_event = Some(ids[next]);
-        // Follow the selection's day so it stays on-screen in Day/Week.
-        if let Some(i) = self.index_of(ids[next]) {
-            self.selected_day = self.events[i].day.clamp(1, DAY_COUNT);
+        let key =
+            |e: &CalendarEvent<'_>| (e.day(), if e.all_day() { 0 } else { e.start_min() }, e.id());
+        let visible = || {
+            self.events
+                .iter()
+                .filter(|e| e.day() <= i64::from(hi) && e.end_day() >= i64::from(lo))
+        };
+        let current = self
+            .selected_event
+            .and_then(|id| visible().find(|e| e.id() == id))
+            .map(key);
+        // Find the next chronological neighbour and the wrap target
+        // without collecting or sorting the model on every arrow key.
+        let next = match current {
+            None => visible().min_by_key(|e| key(e)),
+            Some(k) if forward => visible().min_by_key(|e| (key(e) <= k, key(e))),
+            Some(k) => visible().max_by_key(|e| (key(e) < k, key(e))),
+        };
+        self.selected_event = next.map(|e| e.id());
+        if let Some(e) = next {
+            self.selected_day = e.day() as u32;
         }
     }
 
@@ -527,8 +521,8 @@ impl State {
     fn delete_selected(&mut self) -> Option<String> {
         let id = self.selected_event?;
         let i = self.index_of(id)?;
-        let title = self.events[i].title.clone();
-        self.events.remove(i);
+        let title = self.events.remove(i).title().to_owned();
+        self.categories.remove(i);
         self.selected_event = None;
         Some(title)
     }
@@ -551,22 +545,25 @@ impl State {
         };
         let row = Ev {
             id: ed.edit_id.unwrap_or(self.next_id),
-            title: title.clone(),
+            title: title.clone().into(),
             day: start_day,
             end_day,
             start_min,
             end_min,
             all_day: ed.all_day,
             cat: ed.category.min(CATEGORIES.len() - 1),
-            location: ed.location.value().to_string(),
-            description: ed.description.lines().join("\n"),
+            location: ed.location.value().to_owned().into(),
+            description: ed.description.lines().join("\n").into(),
         };
+        let (row, category) = row.into_event(&self.colors);
         match ed.edit_id.and_then(|id| self.index_of(id)) {
             Some(i) => {
                 self.events[i] = row;
+                self.categories[i] = category;
             }
             None => {
                 self.events.push(row);
+                self.categories.push(category);
                 self.selected_event = Some(self.next_id);
                 self.next_id += 1;
             }
@@ -625,7 +622,7 @@ impl State {
             }
             KeyCode::Char('e') => {
                 if let Some(i) = self.selected_event.and_then(|id| self.index_of(id)) {
-                    self.editor = EditorState::from_event(&self.events[i]);
+                    self.editor = EditorState::from_event(&self.events[i], self.categories[i]);
                     self.modal = Modal::Editor;
                 } else {
                     return ScreenOutcome::with_toast(ToastLevel::Info, "No event selected");
@@ -658,7 +655,7 @@ impl State {
             KeyCode::Esc | KeyCode::Enter => self.modal = Modal::None,
             KeyCode::Char('e') => {
                 if let Some(i) = self.index_of(id) {
-                    self.editor = EditorState::from_event(&self.events[i]);
+                    self.editor = EditorState::from_event(&self.events[i], self.categories[i]);
                     self.modal = Modal::Editor;
                 }
             }
@@ -803,40 +800,55 @@ impl State {
         self.drag = None;
     }
 
-    /// Pointer pressed: if it lands on an event in the active view, select it
-    /// and pick it up (claim the gesture). Otherwise defer to the click path.
+    /// Only a real appointment can claim the gesture. Keep selection in
+    /// the cached background until release so a press only paints feedback.
     pub(crate) fn on_press(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
         if self.modal != Modal::None {
             self.drag = None;
             return ScreenOutcome::ignored();
         }
-        let theme = Theme::new(crate::theme::Mode::Dark);
-        let evs = self.events_for(&theme);
+        let evs = &self.events;
         let body = Self::body_area(content);
-        if let Some(id) = self.event_at(&evs, body, pos) {
-            self.selected_event = Some(id);
-            self.drag = Some(Drag { id, at: pos });
-            return ScreenOutcome::consumed();
-        }
-        // Year shows no event chips to grab, so a press on the year grid
-        // picks up the currently-selected appointment — the drag ghost then
-        // aligns to the mini-month under the pointer (the screen models one
-        // month, so the release is a no-op move, by design).
-        if self.view_mode == YEAR && body.contains(pos) {
-            if let Some(id) = self.selected_event {
-                if self.index_of(id).is_some() {
-                    self.drag = Some(Drag { id, at: pos });
-                    return ScreenOutcome::consumed();
-                }
-            }
-        }
         self.drag = None;
-        ScreenOutcome::ignored()
+        let Some(id) = self.event_at(evs, body, pos) else {
+            return ScreenOutcome::ignored();
+        };
+        let Some(event) = evs.iter().find(|e| e.id() == id) else {
+            return ScreenOutcome::ignored();
+        };
+        let band = event.all_day() || event.multi_day();
+        let (day, minute) = match self.view_mode {
+            DAY if band => return ScreenOutcome::ignored(),
+            DAY => (None, self.day_widget(evs).minute_at(body, pos)),
+            WEEK if band => (self.week_widget(evs).band_day_at(body, pos), None),
+            WEEK => (
+                None,
+                self.week_widget(evs).slot_at(body, pos).map(|(_, t)| t),
+            ),
+            MONTH => (
+                self.month_widget(evs).day_at(body, pos).map(i64::from),
+                None,
+            ),
+            _ => (None, None),
+        };
+        self.drag = Some(Drag {
+            id,
+            origin: pos,
+            at: pos,
+            moved: false,
+            days: day
+                .unwrap_or(event.day())
+                .saturating_sub(event.day())
+                .max(0),
+            minutes: minute.unwrap_or(0).saturating_sub(event.start_min()),
+        });
+        ScreenOutcome::consumed()
     }
 
     /// Pointer moved while carrying an event — track it for the ghost.
     pub(crate) fn on_pointer_drag(&mut self, pos: Position, _content: Rect) -> ScreenOutcome {
         if let Some(d) = &mut self.drag {
+            d.moved |= d.origin != pos;
             d.at = pos;
             return ScreenOutcome::consumed();
         }
@@ -846,66 +858,123 @@ impl State {
     /// Pointer released: drop the carried event onto the day/slot under it,
     /// preserving its duration.
     pub(crate) fn on_release(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
-        let Some(d) = self.drag.take() else {
+        let Some(d) = self.drag else {
             return ScreenOutcome::ignored();
         };
-        let theme = Theme::new(crate::theme::Mode::Dark);
-        let evs = self.events_for(&theme);
-        let body = Self::body_area(content);
-        let Some(i) = self.index_of(d.id) else {
+        if pos == d.origin {
+            self.drag = None;
+            if !d.moved {
+                self.selected_event = Some(d.id);
+                self.modal = Modal::Detail(d.id);
+            }
             return ScreenOutcome::consumed();
-        };
-        let title = self.events[i].title.clone();
-        let dur_days = self.events[i].end_day.saturating_sub(self.events[i].day);
-        let dur_min = self.events[i]
-            .end_min
-            .saturating_sub(self.events[i].start_min);
-
-        let moved = match self.view_mode {
-            WEEK => {
-                let wv = self.week_widget(&evs);
-                wv.slot_at(body, pos).map(|(day, min)| {
-                    let day = (day.clamp(1, i64::from(DAY_COUNT))) as u32;
-                    (day, Some(min))
-                })
-            }
-            DAY => {
-                let dv = self.day_widget(&evs);
-                dv.minute_at(body, pos)
-                    .map(|min| (self.selected_day, Some(min)))
-            }
-            MONTH => {
-                let mv = self.month_widget(&evs);
-                mv.day_at(body, pos).map(|dom| (dom, None))
-            }
-            _ => None,
-        };
-
-        if let Some((day, min)) = moved {
-            let day = day.clamp(1, DAY_COUNT);
-            let e = &mut self.events[i];
-            e.day = day;
-            e.end_day = (day + dur_days).min(DAY_COUNT);
-            if let Some(m) = min {
-                if !e.all_day {
-                    let s = m.min(MINUTES_PER_DAY);
-                    e.start_min = s;
-                    e.end_min = (s.saturating_add(dur_min)).min(MINUTES_PER_DAY);
-                }
-            }
+        }
+        let target = self.index_of(d.id).and_then(|i| {
+            self.drop_target(&self.events[i], content, pos)
+                .map(|slot| (i, slot))
+        });
+        self.drag = None;
+        if let Some((i, slot)) = target {
+            let event = &mut self.events[i];
+            event.reschedule(i64::from(slot.day), slot.minute);
             self.selected_event = Some(d.id);
-            self.selected_day = day;
-            return ScreenOutcome::with_toast(ToastLevel::Info, format!("Moved {title}"));
+            self.selected_day = slot.day;
+            return ScreenOutcome::with_toast(
+                ToastLevel::Info,
+                format_inline!("Moved {}", event.title()),
+            );
         }
         ScreenOutcome::consumed()
+    }
+
+    /// The preview and reducer use the same cell, hour window and frame
+    /// inset. Leave room for multi-day events at the end of the month.
+    fn drop_target(
+        &self,
+        event: &CalendarEvent<'_>,
+        content: Rect,
+        pos: Position,
+    ) -> Option<DropTarget> {
+        let body = Self::body_area(content);
+        let last = DAY_COUNT
+            .saturating_sub(event.span_days().saturating_sub(1))
+            .max(1);
+        let duration = event.duration_min();
+        let grip = self.drag.filter(|d| d.id == event.id());
+        let date = |day: i64| {
+            day.saturating_sub(grip.map_or(0, |d| d.days))
+                .clamp(1, i64::from(last))
+        };
+        let snap = |minute: u16| {
+            if grip.is_some_and(|d| d.origin.y == pos.y) {
+                return event.start_min();
+            }
+            minute
+                .saturating_sub(grip.map_or(0, |d| d.minutes))
+                .max(6 * 60)
+                .min(MINUTES_PER_DAY - duration)
+        };
+        let end = |start: u16| start.saturating_add(duration.max(15)).min(MINUTES_PER_DAY);
+        match self.view_mode {
+            DAY => {
+                let widget = self.day_widget(&self.events);
+                let minute = snap(widget.minute_at(body, pos)?);
+                Some(DropTarget {
+                    day: self.selected_day.min(last),
+                    minute: Some(minute),
+                    rect: widget.slot_rect(body, minute, end(minute)),
+                })
+            }
+            WEEK => {
+                let widget = self.week_widget(&self.events);
+                if event.all_day() || event.multi_day() {
+                    let day = date(widget.band_day_at(body, pos)?);
+                    let rect = widget.band_cell_rect(body, day);
+                    return (!rect.is_empty()).then_some(DropTarget {
+                        day: day as u32,
+                        minute: None,
+                        rect,
+                    });
+                }
+                let (day, minute) = widget.slot_at(body, pos)?;
+                let day = date(day);
+                let minute = snap(minute);
+                let rect = widget.slot_rect(body, day, minute, end(minute));
+                (!rect.is_empty()).then_some(DropTarget {
+                    day: day as u32,
+                    minute: Some(minute),
+                    rect,
+                })
+            }
+            MONTH => {
+                let widget = self.month_widget(&self.events);
+                let day = date(i64::from(widget.day_at(body, pos)?)) as u32;
+                Some(DropTarget {
+                    day,
+                    minute: None,
+                    rect: widget.cell_rect(body, day),
+                })
+            }
+            AGENDA => {
+                let widget = self.agenda_widget(&self.events);
+                let id = widget.event_at(body, pos)?;
+                let other = &self.events[self.index_of(id)?];
+                Some(DropTarget {
+                    day: date(other.day()) as u32,
+                    minute: None,
+                    rect: widget.row_rect(body, pos),
+                })
+            }
+            _ => None,
+        }
     }
 
     /// A plain click (a release with no drag): the toolbar, then the active
     /// view's event / day hit-test, then the open modal.
     pub(crate) fn on_click(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
-        let theme = Theme::new(crate::theme::Mode::Dark);
-        let evs = self.events_for(&theme);
-        let (nav_row, body) = Self::split(content);
+        let evs = &self.events;
+        let (nav_row, outer) = Self::split(content);
+        let body = Block::bordered().inner(outer);
 
         // The editor modal: hit-test its field rects first (it is opaque).
         if self.modal == Modal::Editor {
@@ -918,7 +987,8 @@ impl State {
         }
 
         // The toolbar.
-        let nav = self.nav_widget();
+        let period = self.period_label();
+        let nav = self.nav_widget(&period);
         if let Some(t) = nav.target_at(nav_row, pos) {
             match t {
                 NavTarget::Prev => self.page(false),
@@ -935,7 +1005,7 @@ impl State {
         }
 
         // An event in the body opens its detail.
-        if let Some(id) = self.event_at(&evs, body, pos) {
+        if let Some(id) = self.event_at(evs, body, pos) {
             self.selected_event = Some(id);
             self.modal = Modal::Detail(id);
             return ScreenOutcome::consumed();
@@ -944,19 +1014,19 @@ impl State {
         // Empty grid: select the day; Week/Day also seed a new event there.
         match self.view_mode {
             MONTH => {
-                if let Some(dom) = self.month_widget(&evs).day_at(body, pos) {
+                if let Some(dom) = self.month_widget(evs).day_at(body, pos) {
                     self.selected_day = dom.clamp(1, DAY_COUNT);
                     return ScreenOutcome::consumed();
                 }
             }
             YEAR => {
-                if let Some(_m) = self.year_widget(&evs).month_at(body, pos) {
+                if let Some(_m) = self.year_widget(evs).month_at(body, pos) {
                     // One modelled month — selecting it just keeps the day.
                     return ScreenOutcome::consumed();
                 }
             }
             WEEK => {
-                if let Some((day, min)) = self.week_widget(&evs).slot_at(body, pos) {
+                if let Some((day, min)) = self.week_widget(evs).slot_at(body, pos) {
                     let day = (day.clamp(1, i64::from(DAY_COUNT))) as u32;
                     self.selected_day = day;
                     let mut ed = EditorState::new(day);
@@ -968,7 +1038,7 @@ impl State {
                 }
             }
             DAY => {
-                if let Some(min) = self.day_widget(&evs).minute_at(body, pos) {
+                if let Some(min) = self.day_widget(evs).minute_at(body, pos) {
                     let mut ed = EditorState::new(self.selected_day);
                     ed.start_min = min;
                     ed.end_min = (min.saturating_add(60)).min(MINUTES_PER_DAY);
@@ -1034,9 +1104,8 @@ impl State {
         }
         match self.view_mode {
             AGENDA => {
-                let theme = Theme::new(crate::theme::Mode::Dark);
-                let evs = self.events_for(&theme);
-                let rows = self.agenda_widget(&evs).row_count();
+                let evs = &self.events;
+                let rows = self.agenda_widget(evs).row_count();
                 if up {
                     self.agenda_off = self.agenda_off.saturating_sub(1);
                 } else {
@@ -1078,7 +1147,7 @@ impl State {
 
     /// The body rect alone.
     fn body_area(content: Rect) -> Rect {
-        Self::split(content).1
+        Block::bordered().inner(Self::split(content).1)
     }
 
     /// The editor modal's inner content rect for `content` (the screen area).
@@ -1099,16 +1168,10 @@ impl State {
         m.inner(content)
     }
 
-    /// The themed events slice the views project (rebuilt per call so colours
-    /// track the live theme — the `CalendarEvent` borrows from this `Vec`).
-    fn events_for(&self, theme: &Theme) -> Vec<CalendarEvent<'static>> {
-        self.events.iter().map(|e| e.to_event(theme)).collect()
-    }
-
     // --- widget constructors (one geometry, render + hit-test share) ------
 
-    fn nav_widget(&self) -> DateNavigator<'static> {
-        DateNavigator::new(self.period_label()).mode(self.view_mode)
+    fn nav_widget<'a>(&self, label: &'a str) -> DateNavigator<'a> {
+        DateNavigator::new(label).mode(self.view_mode)
     }
 
     fn month_widget<'a>(&self, evs: &'a [CalendarEvent<'a>]) -> MonthView<'a> {
@@ -1133,7 +1196,6 @@ impl State {
     fn day_widget<'a>(&self, evs: &'a [CalendarEvent<'a>]) -> DayView<'a> {
         DayView::new(i64::from(self.selected_day))
             .events(evs)
-            .day_label(self.day_label())
             .hours(6, 22)
             .now(if self.selected_day == TODAY {
                 Some(NOW_MIN)
@@ -1174,8 +1236,16 @@ impl State {
     /// Find the event under `pos` for the active view.
     fn event_at(&self, evs: &[CalendarEvent<'_>], body: Rect, pos: Position) -> Option<u64> {
         match self.view_mode {
-            DAY => self.day_widget(evs).event_at(body, pos),
-            WEEK => self.week_widget(evs).event_at(body, pos),
+            DAY => {
+                let view = self.day_widget(evs);
+                view.band_event_at(body, pos)
+                    .or_else(|| view.event_at(body, pos))
+            }
+            WEEK => {
+                let view = self.week_widget(evs);
+                view.band_event_at(body, pos)
+                    .or_else(|| view.event_at(body, pos))
+            }
             MONTH => self.month_widget(evs).event_at(body, pos),
             AGENDA => self.agenda_widget(evs).event_at(body, pos),
             _ => None,
@@ -1190,27 +1260,22 @@ impl State {
         WEEKDAYS[wd as usize]
     }
 
-    /// e.g. `"Thu 14 May 2026"`.
-    fn day_label(&self) -> String {
-        format!(
-            "{} {} {} 2026",
-            self.weekday_name(),
-            self.selected_day,
-            MONTHS[4]
-        )
-    }
-
     /// The toolbar's centred period label, per view mode.
-    fn period_label(&self) -> String {
+    fn period_label(&self) -> InlineText {
         match self.view_mode {
-            DAY => self.day_label(),
+            DAY => format_inline!(
+                "{} {} {} 2026",
+                self.weekday_name(),
+                self.selected_day,
+                MONTHS[4]
+            ),
             WEEK => {
                 let (lo, hi) = self.week_window();
-                format!("{} {}–{} 2026", MONTHS[4], lo, hi)
+                format_inline!("{} {}–{} 2026", MONTHS[4], lo, hi)
             }
-            YEAR => "2026".to_string(),
-            AGENDA => format!("Agenda · {} 2026", MONTHS[4]),
-            _ => format!("{} 2026", MONTHS[4]),
+            YEAR => format_inline!("2026"),
+            AGENDA => format_inline!("Agenda · {} 2026", MONTHS[4]),
+            _ => format_inline!("{} 2026", MONTHS[4]),
         }
     }
 
@@ -1218,12 +1283,13 @@ impl State {
 
     /// Draw the calendar. `tick` is unused (deterministic — no animation).
     pub(crate) fn view(&self, theme: &Theme, _tick: u64, frame: &mut Frame<'_>, area: Rect) {
-        let evs = self.events_for(theme);
+        let evs = &self.events;
         let (nav_row, body) = Self::split(area);
 
         // The toolbar.
+        let period = self.period_label();
         frame.render_widget(
-            self.nav_widget()
+            self.nav_widget(&period)
                 .style(Style::new().fg(theme.text).bg(theme.raised))
                 .label_style(Style::new().fg(theme.accent).bg(theme.raised))
                 .button_style(Style::new().fg(theme.dim).bg(theme.raised))
@@ -1241,13 +1307,15 @@ impl State {
         };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
-            .title(Line::from(title).style(theme.accent_text()))
+            .title_str(title)
+            .title_style(theme.accent_text())
             .border_style(theme.border())
             .style(theme.body());
 
         match self.view_mode {
             DAY => frame.render_widget(
-                self.day_widget(&evs)
+                self.day_widget(evs)
+                    .day_label(period.as_str())
                     .block(block)
                     .style(theme.body())
                     .ruler_style(theme.caption())
@@ -1259,7 +1327,7 @@ impl State {
                 body,
             ),
             WEEK => frame.render_widget(
-                self.week_widget(&evs)
+                self.week_widget(evs)
                     .block(block)
                     .style(theme.body())
                     .grid_style(theme.border())
@@ -1271,7 +1339,7 @@ impl State {
                 body,
             ),
             MONTH => frame.render_widget(
-                self.month_widget(&evs)
+                self.month_widget(evs)
                     .block(block)
                     .style(theme.body())
                     .header_style(theme.accent_text())
@@ -1282,7 +1350,7 @@ impl State {
                 body,
             ),
             YEAR => frame.render_widget(
-                self.year_widget(&evs)
+                self.year_widget(evs)
                     .block(block)
                     .style(theme.body())
                     .header_style(theme.accent_text())
@@ -1290,7 +1358,7 @@ impl State {
                 body,
             ),
             _ => frame.render_widget(
-                self.agenda_widget(&evs)
+                self.agenda_widget(evs)
                     .block(block)
                     .style(theme.body())
                     .day_header_style(theme.accent_text())
@@ -1304,10 +1372,14 @@ impl State {
         // explains itself even with no modal).
         let hint =
             "d/w/m/y/a view · ←→ page · t today · ↑↓ event · n new · e edit · ⏎ open · x delete";
-        frame.render_widget(
-            Line::from(hint.fg(theme.dim)),
-            Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
-        );
+        if !area.is_empty() {
+            frame.buffer_mut().set_str_clipped(
+                Position::new(area.x, area.bottom() - 1),
+                area.width,
+                hint,
+                Style::new().fg(theme.dim),
+            );
+        }
 
         // Modals over the whole screen area.
         match self.modal {
@@ -1315,80 +1387,53 @@ impl State {
             Modal::Detail(id) => self.view_detail(theme, frame, area, id),
             Modal::Editor => self.view_editor(theme, frame, area),
         }
+    }
 
-        // The drag ghost, last, following the pointer (the board seam). In
-        // Day view it is the SAME-SIZE, grid-aligned slot the event will
-        // occupy (snapped to 15-min rows, full event-column width) so the
-        // user sees exactly where it lands and which hour it aligns with;
-        // every other view keeps the compact floating box.
-        if let Some(d) = self.drag {
-            if let Some(i) = self.index_of(d.id) {
-                let label = self.events[i].title.clone();
-                // Same block inset as the rendered view (inner geometry
-                // depends only on borders/padding, not title/colour), so
-                // every view's ghost is the SAME-SIZE, grid-aligned target
-                // it will land on — a time block (Day/Week), the day cell
-                // (Month), a mini-month (Year), or a list row (Agenda) —
-                // never a floating box. Year is one modelled month so its
-                // drop is a no-op, but the aligned cue is still shown.
-                let gblk = || Block::bordered().border_type(BorderType::Rounded);
-                let dur = || {
-                    evs.iter()
-                        .find(|e| e.id() == d.id)
-                        .map_or(60, |e| e.duration_min())
-                        .max(15)
-                };
-                let aligned = match self.view_mode {
-                    DAY => {
-                        let dv = self.day_widget(&evs).block(gblk());
-                        dv.minute_at(body, d.at).map(|s| {
-                            let e = s.saturating_add(dur()).min(MINUTES_PER_DAY);
-                            dv.slot_rect(body, s, e)
-                        })
-                    }
-                    WEEK => {
-                        let wv = self.week_widget(&evs).block(gblk());
-                        wv.slot_at(body, d.at).map(|(day, s)| {
-                            let e = s.saturating_add(dur()).min(MINUTES_PER_DAY);
-                            wv.slot_rect(body, day, s, e)
-                        })
-                    }
-                    MONTH => {
-                        let mv = self.month_widget(&evs).block(gblk());
-                        mv.day_at(body, d.at).map(|dom| mv.cell_rect(body, dom))
-                    }
-                    YEAR => {
-                        let yv = self.year_widget(&evs).block(gblk());
-                        yv.month_at(body, d.at).map(|m| yv.cell_rect(body, m))
-                    }
-                    AGENDA => {
-                        let r = self.agenda_widget(&evs).block(gblk()).row_rect(body, d.at);
-                        (!r.is_empty()).then_some(r)
-                    }
-                    _ => None,
-                }
-                .filter(|r| !r.is_empty());
-                let grect = aligned.unwrap_or_else(|| {
-                    let w = (label.chars().count() as u16 + 4).min(28).min(area.width);
-                    let h = 3u16.min(area.height);
-                    let gx = d.at.x.min(area.right().saturating_sub(w)).max(area.x);
-                    let gy = d.at.y.min(area.bottom().saturating_sub(h)).max(area.y);
-                    Rect::new(gx, gy, w, h)
-                });
-                let gblock = Block::bordered()
-                    .border_type(BorderType::Thick)
-                    .border_style(theme.border_focused())
-                    .style(Style::new().bg(theme.raised));
-                let gin = gblock.inner(grect);
-                frame.render_widget(gblock, grect);
-                frame.render_widget(
-                    Paragraph::new(Line::from(label.fg(theme.accent).bold()))
-                        .wrap(Wrap { trim: true })
-                        .style(Style::new().bg(theme.raised)),
-                    gin,
-                );
-            }
+    /// The stable calendar stays cached while the pointer moves. A
+    /// one-row appointment still needs a legible title, so only frame
+    /// the ghost when a title fits between its borders.
+    pub(crate) fn view_drag(&self, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+        let Some(d) = self.drag else {
+            return;
+        };
+        if !area.contains(d.at) {
+            return;
         }
+        if d.at == d.origin {
+            frame
+                .buffer_mut()
+                .set_style(Rect::new(d.at.x, d.at.y, 1, 1), theme.selection());
+            return;
+        }
+        let Some(i) = self.index_of(d.id) else {
+            return;
+        };
+        let event = &self.events[i];
+        let Some(target) = self.drop_target(event, area, d.at) else {
+            // Never advertise a release over a blank day or frame as valid.
+            frame
+                .buffer_mut()
+                .set_str_clipped(d.at, 1, "×", theme.selection());
+            return;
+        };
+        let label = event.title();
+        let rect = target.rect;
+        let buf = frame.buffer_mut();
+        let mut ghost = Block::new().style(theme.selection());
+        if rect.height >= 3 && rect.width >= 3 {
+            ghost = ghost
+                .borders(rstui_widgets::Borders::ALL)
+                .border_type(BorderType::Thick)
+                .border_style(theme.border_focused());
+        }
+        ghost.render_opaque(rect, buf);
+        Paragraph::render_plain(
+            label,
+            theme.selection(),
+            Some(Wrap { trim: true }),
+            ghost.inner(rect),
+            buf,
+        );
     }
 
     /// The [`EventCard`] detail modal.
@@ -1397,10 +1442,8 @@ impl State {
             .block(
                 Block::bordered()
                     .border_type(BorderType::Rounded)
-                    .title(
-                        Line::from(" Event · e edit · x delete · Esc close ")
-                            .style(theme.accent_text()),
-                    )
+                    .title_str(" Event · e edit · x delete · Esc close ")
+                    .title_style(theme.accent_text())
                     .border_style(theme.border_focused())
                     .style(theme.body()),
             )
@@ -1416,20 +1459,20 @@ impl State {
         let Some(i) = self.index_of(id) else {
             return;
         };
-        let evs = self.events_for(theme);
+        let evs = &self.events;
         let ev = &evs[i];
-        let day_label = format!(
+        let day_label = format_inline!(
             "{} {} {} 2026",
             {
-                let wd = (WEEKDAY_OF_FIRST + (self.events[i].day - 1)) % 7;
+                let wd = (WEEKDAY_OF_FIRST + (ev.day() as u32 - 1)) % 7;
                 WEEKDAYS[wd as usize]
             },
-            self.events[i].day,
+            ev.day(),
             MONTHS[4]
         );
         frame.render_widget(
             EventCard::new(ev)
-                .day_label(day_label)
+                .day_label(day_label.as_str())
                 .style(theme.body())
                 .title_style(theme.heading())
                 .time_style(theme.accent_text())
@@ -1654,11 +1697,235 @@ fn focus_to_field(id: FocusId) -> EventEditorField {
     }
 }
 
-/// A tiny model-event helper so `period_event_ids` can ask "does this row
-/// cover axis day `d`" without building a `CalendarEvent` (the screen owns the
-/// day axis = day-of-month).
-impl Ev {
-    fn to_owned_covers(&self, d: i64) -> bool {
-        d >= i64::from(self.day) && d <= i64::from(self.end_day.max(self.day))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area() -> Rect {
+        Rect::new(23, 2, 376, 116)
+    }
+
+    fn pick(state: &mut State, mode: usize, id: u64) -> Position {
+        state.view_mode = mode;
+        let (_, outer) = State::split(area());
+        // Ask the framed widget directly, independent of the shell hit test.
+        let frame = Block::bordered();
+        let pos = match mode {
+            DAY => {
+                let view = state.day_widget(&state.events).block(frame);
+                outer
+                    .positions()
+                    .find(|&p| view.event_at(outer, p) == Some(id))
+            }
+            WEEK => {
+                let view = state.week_widget(&state.events).block(frame);
+                outer
+                    .positions()
+                    .find(|&p| view.event_at(outer, p) == Some(id))
+            }
+            MONTH => {
+                let view = state.month_widget(&state.events).block(frame);
+                outer
+                    .positions()
+                    .find(|&p| view.event_at(outer, p) == Some(id))
+            }
+            _ => unreachable!(),
+        }
+        .expect("appointment on screen");
+        assert!(state.on_press(pos, area()).handled);
+        assert_eq!(state.drag.unwrap().id, id);
+        pos
+    }
+
+    #[test]
+    fn a_click_opens_the_details_and_does_not_reschedule_the_event() {
+        for mode in [DAY, WEEK, MONTH] {
+            let mut state = State::new();
+            let pos = pick(&mut state, mode, 1);
+            assert!(state.on_release(pos, area()).toast.is_none());
+            assert_eq!(state.modal, Modal::Detail(1));
+            assert_eq!(state.events[0].start_min(), 540);
+            assert_eq!(state.events[0].day(), 14);
+        }
+    }
+
+    #[test]
+    fn month_hit_test_preview_and_release_share_framed_geometry() {
+        let (_, outer) = State::split(area());
+        let mut state = State::new();
+        pick(&mut state, MONTH, 1);
+        let view = state.month_widget(&state.events).block(Block::bordered());
+        for day in 1..=DAY_COUNT {
+            let cell = view.cell_rect(outer, day);
+            for point in [
+                cell.position(),
+                Position::new(cell.right() - 1, cell.bottom() - 1),
+            ] {
+                let slot = state.drop_target(&state.events[0], area(), point).unwrap();
+                assert_eq!(slot.day, day);
+                assert_eq!(slot.rect, cell);
+            }
+        }
+        let pos = view.cell_rect(outer, 31).position();
+        state.on_pointer_drag(pos, area());
+        state.on_release(pos, area());
+        assert_eq!(state.events[0].day(), 31);
+        assert_eq!(state.events[0].start_min(), 540);
+        assert!(state.drag.is_none());
+    }
+
+    #[test]
+    fn timed_drops_follow_the_first_and_last_grid_cells_and_ignore_the_frame() {
+        let (_, outer) = State::split(area());
+        for mode in [DAY, WEEK] {
+            for last in [false, true] {
+                let mut state = State::new();
+                pick(&mut state, mode, 1);
+                let day = state.day_widget(&state.events).block(Block::bordered());
+                let week = state.week_widget(&state.events).block(Block::bordered());
+                let grid = if mode == WEEK {
+                    week.body(outer)
+                } else {
+                    day.body(outer)
+                };
+                let pos = if last {
+                    Position::new(grid.right() - 1, grid.bottom() - 1)
+                } else {
+                    grid.position()
+                };
+                let (expected_day, start) = if mode == WEEK {
+                    week.slot_at(outer, pos).unwrap()
+                } else {
+                    (14, day.minute_at(outer, pos).unwrap())
+                };
+                let rect = if mode == WEEK {
+                    week.slot_rect(outer, expected_day, start, start + 30)
+                } else {
+                    day.slot_rect(outer, start, start + 30)
+                };
+                assert!(
+                    state
+                        .drop_target(&state.events[0], area(), outer.position())
+                        .is_none()
+                );
+                let target = state.drop_target(&state.events[0], area(), pos).unwrap();
+                assert_eq!(target.rect, rect);
+                state.on_pointer_drag(pos, area());
+                state.on_release(pos, area());
+                assert_eq!(state.events[0].day(), expected_day);
+                assert_eq!(state.events[0].start_min(), start);
+                assert_eq!(state.events[0].duration_min(), 30);
+            }
+        }
+    }
+
+    #[test]
+    fn blank_dates_and_cancelled_or_returned_drags_never_open_or_move_an_event() {
+        let mut state = State::new();
+        let (_, frame) = State::split(area());
+        let origin = pick(&mut state, MONTH, 1);
+        let first = state
+            .month_widget(&state.events)
+            .block(Block::bordered())
+            .cell_rect(frame, 1);
+        let blank = Position::new(frame.x + 1, first.y);
+        assert!(state.drop_target(&state.events[0], area(), blank).is_none());
+        for (release, cancel) in [(blank, false), (origin, false), (first.position(), true)] {
+            assert!(state.on_press(origin, area()).handled);
+            state.on_pointer_drag(blank, area());
+            if cancel {
+                state.cancel_drag();
+            }
+            assert!(state.on_release(release, area()).toast.is_none());
+            assert_eq!(state.modal, Modal::None);
+            assert_eq!(state.events[0].day(), 14);
+            assert!(state.drag.is_none());
+        }
+        state.view_mode = YEAR;
+        assert!(!state.on_press(first.position(), area()).handled);
+    }
+
+    #[test]
+    fn horizontal_drag_holds_the_original_minute() {
+        let mut state = State::new();
+        state.view_mode = WEEK;
+        let view = state.week_widget(&state.events);
+        let body = State::body_area(area());
+        let block = view.slot_rect(body, 14, 540, 570);
+        let target = view.slot_rect(body, 15, 540, 570);
+        let start = Position::new(block.x, block.bottom() - 1);
+        let end = Position::new(target.x, start.y);
+        assert!(state.on_press(start, area()).handled);
+        assert_eq!(state.drag.unwrap().id, 1);
+        state.on_pointer_drag(end, area());
+        assert!(state.on_release(end, area()).toast.is_some());
+        assert_eq!(state.events[0].day(), 15);
+        assert_eq!(state.events[0].start_min(), 540);
+    }
+
+    #[test]
+    fn all_day_drop_keeps_the_grabbed_day_of_a_long_event_under_the_pointer() {
+        let mut state = State::new();
+        state.selected_day = 19;
+        state.view_mode = WEEK;
+        let view = state.week_widget(&state.events);
+        let body = State::body_area(area());
+        let start = view.band_cell_rect(body, 20).position();
+        let end = view.band_cell_rect(body, 22).position();
+        let rect = view.band_cell_rect(body, 21);
+        let timed = view.body(body).position();
+        assert!(state.on_press(start, area()).handled);
+        assert_eq!(state.drag.unwrap().id, 5);
+        assert!(state.drop_target(&state.events[4], area(), timed).is_none());
+        let target = state.drop_target(&state.events[4], area(), end).unwrap();
+        assert_eq!(target.rect, rect);
+        state.on_pointer_drag(end, area());
+        assert!(state.on_release(end, area()).toast.is_some());
+        assert_eq!(state.events[4].day(), 21);
+        assert_eq!(state.events[4].end_day(), 23);
+        assert!(state.events[4].all_day());
+    }
+
+    #[test]
+    fn agenda_drop_uses_the_target_rows_date_and_keeps_the_original_time() {
+        let mut state = State::new();
+        state.view_mode = AGENDA;
+        let body = State::body_area(area());
+        let agenda = state.agenda_widget(&state.events);
+        let pos = |id| {
+            (body.top()..body.bottom())
+                .map(|y| Position::new(body.x, y))
+                .find(|&p| agenda.event_at(body, p) == Some(id))
+                .unwrap()
+        };
+        let (from, to) = (pos(1), pos(7));
+        assert!(state.on_press(from, area()).handled);
+        state.on_pointer_drag(to, area());
+        assert!(state.on_release(to, area()).toast.is_some());
+        assert_eq!(state.events[0].day(), 11);
+        assert_eq!(state.events[0].start_min(), 540);
+    }
+
+    #[test]
+    fn event_categories_survive_creation_edit_theme_change_and_deletion() {
+        let mut state = State::new();
+        let count = state.events.len();
+        state.editor.category = 3;
+        state.commit_editor();
+        assert_eq!(state.events.len(), count + 1);
+        let id = state.selected_event.unwrap();
+        state.editor.edit_id = Some(id);
+        state.editor.category = 2;
+        state.commit_editor();
+        let light = Theme::new(crate::theme::Mode::Light);
+        state.set_theme(&light);
+        assert_eq!(state.events[count].color(), light.ok);
+        state.selected_event = Some(1);
+        state.delete_selected();
+        assert_eq!(state.events.len(), state.categories.len());
+        state.set_theme(&light);
+        for (e, &cat) in state.events.iter().zip(&state.categories) {
+            assert_eq!(e.color(), category_color(&light, cat));
+        }
     }
 }

@@ -19,6 +19,34 @@ The flagship composition is the kitchen-sink **Calendar** screen — a real
 scheduling app composed from the whole family (see
 [kitchen-sink.md](../kitchen-sink.md)).
 
+## Dragging appointments
+
+The [Calendar screen](../../crates/rstui-kitchen-sink/src/screens/calendar.rs)
+keeps a vector of events and changes only the appointment being moved.
+A press records the event ID and where the user grabbed it. Motion
+draws a preview over the cached calendar. Release resolves the destination
+with the same geometry as the preview. A click opens details. Moving
+away and back, dropping on a blank date, losing focus, resizing or pressing
+Escape cancels the drag.
+
+- Day and week views snap timed appointments to quarter hours. Moving
+  horizontally keeps the exact start time.
+- Week view accepts all-day and multi-day drops in its all-day band.
+  Grabbing the middle day of a conference keeps that day under the
+  pointer. Use `band_event_at` to distinguish a visible chip from a
+  blank slot. Day view also exposes `band_event_at` for opening details
+  and ignores its overflow label.
+- Month view changes the date. In the agenda, dropping on another
+  appointment uses that appointment's date. Both keep the original time.
+  This demo covers May and clamps the last possible start date so the
+  complete appointment stays in that month.
+
+Use `event.reschedule(day, Some(minute))` for a timed drop and
+`event.reschedule(day, None)` to preserve the clock time. Both retain
+the inclusive day span and the duration, subject to the limits of the
+day axis. Timed events move earlier if they would otherwise end past
+midnight. All-day events ignore the minute.
+
 ## The CalendarEvent model
 
 The shared caller-owned input every view borrows. It is a **model, not a
@@ -45,6 +73,9 @@ CalendarEvent::new(id: u64, title: impl Into<Cow<str>>)
 .with_day(i64) .with_end_day(i64) .with_span(start: u16, end: u16)
 .with_all_day(bool) .with_color(Color)
 .with_location(impl Into<Cow<str>>) .with_description(impl Into<Cow<str>>)
+// In-place changes from the reducer
+.reschedule(day: i64, minute: Option<u16>)
+.set_color(color: Color)
 // bare getters the views read (all clamped, total):
 .id() -> u64 .title() -> &str .day() -> i64 .end_day() -> i64
 .span_days() -> u32 .start_min() -> u16 .end_min() -> u16 .duration_min() -> u16
@@ -114,6 +145,9 @@ WeekView::new(start_day: i64, day_count: u16)
 .block(Block) .style(Style) .grid_style(Style) .ruler_style(Style)
 .header_style(Style) .all_day_style(Style) .now_style(Style) .selected_style(Style)
 .body(area: Rect) -> Rect .all_day_band(area: Rect) -> Rect
+.band_event_at(area: Rect, pos: Position) -> Option<u64>
+.band_day_at(area: Rect, pos: Position) -> Option<i64>
+.band_cell_rect(area: Rect, day: i64) -> Rect
 .slot_at(area: Rect, pos: Position) -> Option<(i64, u16)>   // (day, snapped minute)
 .slot_rect(area: Rect, day: i64, start_min: u16, end_min: u16) -> Rect  // same-size drag-ghost slot
 .event_at(area: Rect, pos: Position) -> Option<u64>
@@ -145,6 +179,7 @@ DayView::new(day: i64)
 .block(Block) .style(Style) .ruler_style(Style) .header_style(Style)
 .all_day_style(Style) .now_style(Style) .grid_style(Style) .selected_style(Style)
 .body(area: Rect) -> Rect
+.band_event_at(area: Rect, pos: Position) -> Option<u64>
 .minute_at(area: Rect, pos: Position) -> Option<u16>
 .slot_rect(area: Rect, start_min: u16, end_min: u16) -> Rect  // same-size drag-ghost slot
 .event_at(area: Rect, pos: Position) -> Option<u64>
@@ -249,6 +284,7 @@ TimePicker::new(minute: u16)
 .placeholder(impl Into<Cow<str>>) .highlight(usize) .offset(usize)
 .block(Block) .style(Style) .focus_style(Style) .selected_style(Style)
 .panel(area: Rect) -> Rect          // the dropped time-list panel (empty when closed)
+.band_event_at(area: Rect, pos: Position) -> Option<u64>
 .minute_at(area: Rect, pos: Position) -> Option<u16>
 .panel_in(area: Rect, screen: Rect) -> Rect
 .minute_at_in(area: Rect, screen: Rect, pos: Position) -> Option<u16>

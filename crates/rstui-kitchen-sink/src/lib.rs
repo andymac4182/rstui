@@ -66,7 +66,7 @@ pub(crate) struct Notice {
     /// The severity, which picks the toast colour.
     pub(crate) level: ToastLevel,
     /// The single-line body.
-    pub(crate) body: std::borrow::Cow<'static, str>,
+    pub(crate) body: rstui_core::InlineText,
     /// The [`KitchenSink::tick`] value when this notice was raised.
     pub(crate) born: u64,
 }
@@ -371,7 +371,7 @@ impl KitchenSink {
             rstui_theme::Theme::by_name(name_or_path)
         };
         if let Some(t) = picked {
-            self.theme = Theme::from_palette(&t.palette);
+            self.set_theme(Theme::from_palette(&t.palette));
             self.theme_name = t.name;
         }
         self
@@ -400,6 +400,11 @@ impl KitchenSink {
         base.join("rstui").join("kitchen-sink.theme")
     }
 
+    fn set_theme(&mut self, theme: Theme) {
+        self.screens.calendar.set_theme(&theme);
+        self.theme = theme;
+    }
+
     /// Live-preview the highlighted picker theme by applying its palette to
     /// the whole app (the `Esc` path restores the pre-picker palette from
     /// [`theme_restore`](Self::theme_restore)).
@@ -409,7 +414,7 @@ impl KitchenSink {
             .selected_theme()
             .map(|t| (Theme::from_palette(&t.palette), t.name.clone()));
         if let Some((theme, name)) = pick {
-            self.theme = theme;
+            self.set_theme(theme);
             self.theme_name = name;
         }
     }
@@ -436,11 +441,7 @@ impl KitchenSink {
     }
 
     /// Raise a toast that will live ~40 ticks.
-    pub(crate) fn notify(
-        &mut self,
-        level: ToastLevel,
-        body: impl Into<std::borrow::Cow<'static, str>>,
-    ) {
+    pub(crate) fn notify(&mut self, level: ToastLevel, body: impl Into<rstui_core::InlineText>) {
         // Only four notices are visible. Older ones also expire first.
         if self.notices.len() == 4 {
             self.notices.remove(0);
@@ -701,7 +702,7 @@ impl KitchenSink {
                 match code {
                     KeyCode::Esc | KeyCode::Char('g') => self.overlay = Overlay::None,
                     KeyCode::Char('t') | KeyCode::Char(' ') => {
-                        self.theme = Theme::new(self.theme.mode.toggled());
+                        self.set_theme(Theme::new(self.theme.mode.toggled()));
                         self.theme_name = format!("rstui {}", self.theme.mode.label());
                     }
                     KeyCode::Char('p') => {
@@ -742,7 +743,7 @@ impl KitchenSink {
                 KeyCode::Esc => {
                     // Cancel: restore the palette we had before opening.
                     if let Some((t, n)) = self.theme_restore.take() {
-                        self.theme = t;
+                        self.set_theme(t);
                         self.theme_name = n;
                     }
                     self.overlay = Overlay::None;
@@ -849,10 +850,14 @@ impl App for KitchenSink {
     }
 
     fn update(&mut self, message: Msg) -> Cmd<Msg> {
-        // Selection highlights and the moving card are overlays. Keep the
-        // panel drawn on press until release. Other screens edit in place.
-        let overlay_drag = matches!(message, Msg::MouseDrag(_))
-            && (!self.screen_drag || self.screen == Screen::Board);
+        // Selection and drag feedback are overlays. Keep the panel drawn
+        // on press until release while the pointer moves.
+        let overlay_drag = matches!(message, Msg::MouseDown(_) | Msg::MouseDrag(_))
+            && (!self.screen_drag
+                || matches!(
+                    self.screen,
+                    Screen::Board | Screen::Calendar | Screen::DataGrid
+                ));
         let palette_edit =
             self.overlay == Overlay::Palette && matches!(message, Msg::Key(..) | Msg::Paste(_));
         if !overlay_drag && !palette_edit && !matches!(message, Msg::Tick) {
@@ -1353,7 +1358,7 @@ mod panel_tests {
                 }
                 app.pane = Pane::Sidebar;
                 compare_with_repaint(&app, &mut terminal);
-                app.theme = Theme::new(app.theme.mode.toggled());
+                app.set_theme(Theme::new(app.theme.mode.toggled()));
                 compare_with_repaint(&app, &mut terminal);
             }
         });

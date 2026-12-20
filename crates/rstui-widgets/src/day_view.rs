@@ -264,12 +264,35 @@ impl<'a> DayView<'a> {
     /// The number of all-day band rows for the current events, capped at
     /// [`MAX_ALL_DAY_ROWS`] (so the time grid can never be pushed off-screen).
     fn all_day_rows(&self) -> u16 {
-        let n = self
-            .events
+        self.band_events()
+            .take(usize::from(MAX_ALL_DAY_ROWS))
+            .count() as u16
+    }
+
+    fn band_events(&self) -> impl Iterator<Item = &CalendarEvent<'a>> + Clone {
+        self.events
             .iter()
             .filter(|e| (e.all_day() || e.multi_day()) && e.covers_day(self.day))
-            .count();
-        (n as u16).min(MAX_ALL_DAY_ROWS)
+    }
+
+    /// Visible event in the all-day band, excluding the overflow label.
+    /// Use [`Self::event_at`] in the timed grid.
+    #[must_use]
+    pub fn band_event_at(&self, area: Rect, pos: Position) -> Option<u64> {
+        let inner = self.block.as_ref().map_or(area, |b| b.inner(area));
+        if !inner.contains(pos) {
+            return None;
+        }
+        let row = pos.y.checked_sub(inner.y)?.checked_sub(1)?;
+        if row >= MAX_ALL_DAY_ROWS {
+            return None;
+        }
+        let mut events = self.band_events();
+        let event = events.nth(usize::from(row))?;
+        if row + 1 == MAX_ALL_DAY_ROWS && events.next().is_some() {
+            return None;
+        }
+        Some(event.id())
     }
 
     /// The hour-grid rectangle: the timed-event surface *excluding* the ruler
@@ -473,12 +496,9 @@ impl Widget for DayView<'_> {
         // The all-day band: events that are all-day OR multi-day and cover
         // this day, one per row, capped at MAX_ALL_DAY_ROWS so the grid is
         // never pushed away. The cap row, when overflowing, gets a "+N" tail.
-        let band_rows = self.all_day_rows();
-        let mut all_day = self
-            .events
-            .iter()
-            .filter(|e| (e.all_day() || e.multi_day()) && e.covers_day(self.day));
+        let mut all_day = self.band_events();
         let total = all_day.clone().count();
+        let band_rows = total.min(usize::from(MAX_ALL_DAY_ROWS)) as u16;
         let band_base = self.style.patch(self.all_day_style);
         for row in 0..band_rows {
             let y = inner.top().saturating_add(1).saturating_add(row);
@@ -487,9 +507,9 @@ impl Widget for DayView<'_> {
             }
             // The last band row absorbs every remaining overflow event.
             let is_last = row + 1 == band_rows;
-            let overflow = total as u16 > MAX_ALL_DAY_ROWS;
+            let overflow = total > usize::from(MAX_ALL_DAY_ROWS);
             if is_last && overflow {
-                let hidden = total as u16 - (MAX_ALL_DAY_ROWS - 1);
+                let hidden = total - usize::from(MAX_ALL_DAY_ROWS - 1);
                 let label = rstui_core::format_inline!("+{hidden} more all-day");
                 put(buf, &label, band_base, left, y, right);
                 continue;
@@ -716,6 +736,27 @@ mod tests {
         assert_eq!(buf.get(Position::new(16, 3)).unwrap().bg, Color::Blue);
         // The two lanes tile the full width: x=15 (last of col 0) is still A.
         assert_eq!(buf.get(Position::new(15, 1)).unwrap().bg, Color::Red);
+    }
+
+    #[test]
+    fn all_day_hits_respect_the_frame_and_overflow_row() {
+        let events = [0, 1, 2, 3].map(|id| CalendarEvent::new(id, "Busy").with_all_day(true));
+        let area = Rect::new(7, 5, 40, 16);
+        for count in 0..=4 {
+            let view = DayView::new(0)
+                .events(&events[..count])
+                .block(Block::bordered());
+            assert_eq!(view.band_event_at(area, Position::new(7, 7)), None);
+            assert_eq!(view.band_event_at(area, Position::new(8, 6)), None);
+            for row in 0..5 {
+                let pos = Position::new(8, 7 + row);
+                let visible = usize::from(row) < count && (count <= 3 || row < 2);
+                assert_eq!(
+                    view.band_event_at(area, pos),
+                    visible.then_some(u64::from(row))
+                );
+            }
+        }
     }
 
     #[test]

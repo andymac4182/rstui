@@ -5,7 +5,7 @@ use std::fmt::{self, Write};
 /// UTF-8 scratch space for a single label. Keeps up to `N` bytes inline (128 by default),
 /// spilling to a string for longer labels without truncating the text.
 /// Use [`crate::format_inline!`] to construct one from formatting arguments.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct InlineText<const N: usize = 128> {
     bytes: [u8; N],
     len: usize,
@@ -32,6 +32,28 @@ impl<const N: usize> InlineText<N> {
             // Only complete &str fragments are copied into this prefix.
             std::str::from_utf8(&self.bytes[..self.len]).expect("valid UTF-8")
         })
+    }
+}
+
+impl<const N: usize> From<&str> for InlineText<N> {
+    fn from(text: &str) -> Self {
+        Self::new(format_args!("{text}"))
+    }
+}
+
+impl<const N: usize> From<String> for InlineText<N> {
+    fn from(text: String) -> Self {
+        if text.len() <= N {
+            Self::from(text.as_str())
+        } else {
+            // Keep ownership of the existing allocation, even when the
+            // caller passes a large, already formatted notification.
+            Self {
+                bytes: [0; N],
+                len: 0,
+                overflow: Some(text),
+            }
+        }
     }
 }
 
@@ -92,6 +114,20 @@ macro_rules! format_inline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn converting_owned_text_reuses_large_strings_and_inlines_short_ones() {
+        let label = InlineText::<4>::from("λ".to_owned());
+        assert!(label.overflow.is_none());
+        assert_eq!(label.as_str(), "λ");
+        let long = "🚀→".to_owned();
+        let storage = long.as_ptr();
+        let mut text = InlineText::<4>::from(long);
+        assert_eq!(text.as_ptr(), storage);
+        write!(text, " ready").unwrap();
+        assert_eq!(text.as_str(), "🚀→ ready");
+        assert_eq!(InlineText::<0>::from("a").as_str(), "a");
+    }
 
     #[test]
     fn spills_only_after_capacity_and_keeps_unicode() {

@@ -122,7 +122,7 @@ pub(crate) fn tab_index_at(
 }
 
 /// A side effect a screen handler can ask the shell to perform: a toast.
-pub(crate) type Toastlet = (ToastLevel, std::borrow::Cow<'static, str>);
+pub(crate) type Toastlet = (ToastLevel, rstui_core::InlineText);
 
 /// What a screen handler reports back to the shell reducer.
 #[derive(Debug, Default)]
@@ -152,10 +152,7 @@ impl ScreenOutcome {
     }
 
     /// The screen consumed the input and wants this toast raised.
-    pub(crate) fn with_toast(
-        level: ToastLevel,
-        body: impl Into<std::borrow::Cow<'static, str>>,
-    ) -> Self {
+    pub(crate) fn with_toast(level: ToastLevel, body: impl Into<rstui_core::InlineText>) -> Self {
         Self {
             handled: true,
             toast: Some((level, body.into())),
@@ -786,6 +783,7 @@ impl ScreenState {
     ) {
         match screen {
             Screen::Board => self.board.view_cards(theme, frame, area),
+            Screen::Calendar => self.calendar.view_drag(theme, frame, area),
             Screen::Analytics => self.analytics.animate(theme, tick, frame, area),
             Screen::Chat => self.chat.animate(theme, tick, frame, area),
             Screen::Player => self.player.animate(theme, tick, frame, area),

@@ -11,6 +11,9 @@ use std::time::Instant;
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::system();
 
+#[path = "gallery/drag.rs"]
+mod drag;
+
 const FRAMES: usize = 32;
 
 fn measure(name: &str, mut app: KitchenSink, ticking: bool) -> bool {
@@ -95,7 +98,7 @@ fn key(app: &mut KitchenSink, code: KeyCode) {
 
 fn main() {
     let new = || KitchenSink::new(Size::new(400, 120));
-    let mut failures = 0;
+    let mut failures = RenderCache::new().scope(drag::check);
     for (i, label) in KitchenSink::screen_labels().enumerate() {
         let mut app = new();
         for _ in 0..i {

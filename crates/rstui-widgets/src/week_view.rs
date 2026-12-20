@@ -315,6 +315,45 @@ impl<'a> WeekView<'a> {
         Rect::new(grid_x, band_y, inner.right() - grid_x, 1)
     }
 
+    /// Day under the pointer in the all-day band. Empty slots are
+    /// valid drop targets. The time ruler and hour grid are excluded.
+    #[must_use]
+    pub fn band_day_at(&self, area: Rect, pos: Position) -> Option<i64> {
+        let band = self.all_day_band(area);
+        if !band.contains(pos) {
+            return None;
+        }
+        let column = event::column_at(pos.x - band.x, band.width, self.clamped_count())?;
+        self.start_day.checked_add(i64::from(column))
+    }
+
+    /// Visible chip or empty drop slot for a day in the all-day band.
+    #[must_use]
+    pub fn band_cell_rect(&self, area: Rect, day: i64) -> Rect {
+        let band = self.all_day_band(area);
+        let count = self.clamped_count();
+        let column = day.saturating_sub(self.start_day);
+        if band.is_empty() || !(0..i64::from(count)).contains(&column) {
+            return Rect::ZERO;
+        }
+        let (x, width) = event::column_span(band.x, band.width, column as u16, count);
+        Rect::new(x, band.y, width, 1)
+    }
+
+    fn band_event(&self, day: i64) -> Option<&CalendarEvent<'_>> {
+        self.events
+            .iter()
+            .find(|e| e.covers_day(day) && (e.all_day() || e.multi_day()))
+    }
+
+    /// Visible event in the all-day band. Only the first event covering
+    /// each day is drawn. Use [`Self::event_at`] in the timed grid.
+    #[must_use]
+    pub fn band_event_at(&self, area: Rect, pos: Position) -> Option<u64> {
+        self.band_event(self.band_day_at(area, pos)?)
+            .map(CalendarEvent::id)
+    }
+
     /// The caller-axis day and 15-minute-snapped minute-of-day under `pos`, or
     /// `None` when `pos` is outside the hour grid — the seam a scheduling app
     /// click-creates or drag-moves an event on.
@@ -504,8 +543,7 @@ impl Widget for WeekView<'_> {
         // so its own style owns the whole column.
         self.draw_ruler(buf, inner, win_lo, win_hi);
 
-        // Row 1: the all-day band. All-day events plus any multi-day timed
-        // event are stacked on every column they cover.
+        // Row 1: first all-day or multi-day event in each column.
         let band_y = top.saturating_add(1);
         if band_y < bottom {
             let band_base = self.style.patch(self.all_day_style);
@@ -518,11 +556,7 @@ impl Widget for WeekView<'_> {
                 let Some(day) = self.start_day.checked_add(i64::from(c)) else {
                     break;
                 };
-                if let Some(ev) = self
-                    .events
-                    .iter()
-                    .find(|e| e.covers_day(day) && (e.all_day() || e.multi_day()))
-                {
+                if let Some(ev) = self.band_event(day) {
                     let mut bs = band_base;
                     if ev.color() != Color::Reset {
                         bs = bs.bg(ev.color()).fg(event::readable_fg(ev.color()));
@@ -753,6 +787,34 @@ mod tests {
         // At 09:30 (grid row 3) both are live in their own lane.
         assert_eq!(buf.get(Position::new(6, 3)).unwrap().bg, Color::Red);
         assert_eq!(buf.get(Position::new(13, 3)).unwrap().bg, Color::Green);
+    }
+
+    #[test]
+    fn band_hits_match_visible_chips_and_empty_slots() {
+        let events = [
+            CalendarEvent::new(1, "Trip").with_day(9).with_end_day(11),
+            CalendarEvent::new(2, "Busy")
+                .with_day(10)
+                .with_all_day(true),
+            CalendarEvent::new(3, "Timed")
+                .with_day(12)
+                .with_span(540, 600),
+        ];
+        let view = WeekView::new(9, 4).events(&events).block(Block::bordered());
+        for width in 0..76 {
+            let area = Rect::new(7, 4, width, 12);
+            let band = view.all_day_band(area);
+            for pos in band.positions() {
+                let day = view.band_day_at(area, pos).unwrap();
+                assert!(view.band_cell_rect(area, day).contains(pos));
+                assert_eq!(view.band_event_at(area, pos), (day <= 11).then_some(1));
+                assert_eq!(view.event_at(area, pos), None);
+            }
+            assert_eq!(view.band_day_at(area, area.position()), None);
+            for day in [i64::MIN, 8, 13, i64::MAX] {
+                assert!(view.band_cell_rect(area, day).is_empty());
+            }
+        }
     }
 
     #[test]
