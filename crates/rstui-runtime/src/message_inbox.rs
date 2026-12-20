@@ -194,6 +194,24 @@ impl<M> MessageInbox<M> {
         Ok(item)
     }
 
+    // Wait for data without releasing queue capacity. The driver is the
+    // only receiver, so a buffered message remains available until its
+    // next pop, even if the sender disconnects while output is blocked.
+    pub(crate) async fn readable(&self) -> bool {
+        loop {
+            {
+                let entries = self.0.entries.lock().unwrap();
+                if !entries.is_empty() {
+                    return true;
+                }
+                if self.is_closed() {
+                    return false;
+                }
+            }
+            self.0.ready.notified().await;
+        }
+    }
+
     /// Wait for a message or the end of the stream. Safe to cancel in
     /// `select!`. Dropping a pending receive leaves the next message queued.
     pub async fn recv(&mut self) -> Option<M> {

@@ -268,6 +268,15 @@ frame. A blocked writer can therefore delay command completion and
 fill a bounded inbox. Check [live delivery during a stalled write](benchmarking.md#live-delivery-during-a-stalled-write)
 to measure that tradeoff.
 
+The Tokio loop registers a writer wakeup only when a timer, a queued
+message or a command reply is ready. An empty inbox continues to wake
+on its next message. Waiting for room never frees an inbox slot.
+Checking a Tokio command channel can consume a reply, so the driver
+keeps space for one message at the front of that queue. An intervening
+input event can cancel the wait without discarding or reordering the
+reply. See [writer wakeups](benchmarking.md#writer-wakeups-during-a-drag)
+for the CPU and latency measurements.
+
 Use [per-report timing](benchmarking.md#finishing-the-drop-during-the-pause)
 to check the end of the drag handler independently of the wait before
 painting. For a custom writer, borrow `OutputThread::backend()` for the

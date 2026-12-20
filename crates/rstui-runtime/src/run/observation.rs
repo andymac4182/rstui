@@ -216,6 +216,7 @@ async fn ready_pointer_gets_a_turn_between_background_batches() {
         let mut events = Flood(0);
         let mut exec = TokioCommandExecutor {
             handle: tokio::runtime::Handle::current(),
+            front: None,
             replies: None,
         };
         let (tx, mut inbox) = crate::MessageInbox::channel(NonZeroUsize::new(8).unwrap());
@@ -270,6 +271,81 @@ async fn ready_pointer_gets_a_turn_between_background_batches() {
 
 #[cfg(feature = "async")]
 #[tokio::test(start_paused = true)]
+async fn idle_background_never_arms_a_writer_wakeup() {
+    let mut priority = Priority {
+        background_first: true,
+        next: Background::Command,
+    };
+    let mut input = Flood(0);
+    let mut exec = TokioCommandExecutor::<u8> {
+        handle: tokio::runtime::Handle::current(),
+        front: None,
+        replies: None,
+    };
+    let (_tx, mut inbox) = crate::MessageInbox::channel(NonZeroUsize::new(1).unwrap());
+    let mut timer = std::pin::pin!(tokio::time::sleep(Duration::from_secs(1)));
+    for mask in 1..8 {
+        if mask & 4 != 0 {
+            drop(exec.sender());
+        }
+        let wake = wait_for_work(
+            &mut priority,
+            &mut input,
+            &mut exec,
+            (mask & 2 != 0).then_some(&mut inbox),
+            (mask & 1 != 0).then_some(timer.as_mut()),
+            std::future::poll_fn(|_| panic!("no background work is ready")),
+        )
+        .await;
+        assert!(matches!(wake, Wake::Input(Ok(Some(_)))));
+    }
+}
+
+#[cfg(feature = "async")]
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_paint_keeps_the_first_reply_ahead_of_new_commands() {
+    let mut priority = Priority {
+        background_first: true,
+        next: Background::Command,
+    };
+    let mut input = Flood(0);
+    let mut exec = TokioCommandExecutor {
+        handle: tokio::runtime::Handle::current(),
+        front: None,
+        replies: None,
+    };
+    let sender = exec.sender();
+    for value in 1..=4 {
+        sender.send(value).unwrap();
+        let wake = wait_for_work(
+            &mut priority,
+            &mut input,
+            &mut exec,
+            None,
+            None,
+            std::future::pending(),
+        )
+        .await;
+        assert!(matches!(wake, Wake::Input(Ok(Some(_)))));
+    }
+    let wake = wait_for_work(
+        &mut priority,
+        &mut input,
+        &mut exec,
+        None,
+        None,
+        std::future::ready(()),
+    )
+    .await;
+    assert!(matches!(wake, Wake::Batch(1, BatchSource::Commands)));
+    assert_eq!(exec.try_recv(), Some(2));
+    assert_eq!(exec.try_recv(), Some(3));
+    assert_eq!(exec.try_recv(), Some(4));
+    assert_eq!(exec.try_recv(), None);
+}
+
+#[cfg(feature = "async")]
+#[tokio::test(start_paused = true)]
 async fn blocked_output_keeps_background_work_queued_and_the_pointer_live() {
     let mut priority = Priority {
         background_first: true,
@@ -278,6 +354,7 @@ async fn blocked_output_keeps_background_work_queued_and_the_pointer_live() {
     let mut input = Flood(0);
     let mut exec = TokioCommandExecutor {
         handle: tokio::runtime::Handle::current(),
+        front: None,
         replies: None,
     };
     exec.sender().send(41).unwrap();
@@ -301,6 +378,11 @@ async fn blocked_output_keeps_background_work_queued_and_the_pointer_live() {
         assert!(matches!(wake, Wake::Input(Ok(Some(_)))));
     }
     assert_eq!(input.0, 4);
+    assert_eq!(inbox.len(), 1);
+    assert!(
+        tx.try_send(43).is_err(),
+        "the producer must still see a full queue"
+    );
 
     // A cancelled wait must not consume a message or lose the deadline.
     // Resume the normal input/background alternation in priority order.

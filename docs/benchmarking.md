@@ -995,6 +995,47 @@ Across all 14,400 reports per build, the number taking over 1 ms fell
 from 2,403 to two. The last move still waited for the reader. Both
 builds already deferred background work while the writer was busy.
 
+#### Writer wakeups during a drag
+
+A continuously draining writer can finish one frame during every
+pointer update. Waking the UI task on each completion wastes work
+when no background source is ready. The [Tokio loop](runtime.md#overlap-input-with-terminal-output)
+now waits for a timer, command or inbox delivery before registering
+that wakeup. Press, motion, release and scroll reports can still wake
+it independently.
+
+The M1 Pro comparison below used a single coalescing slot at 400×120.
+Each row shows medians of eight alternating pairs. Both builds already
+handled a second grab during a blocked drop. The only change was the
+registration order for background work. A 1 kHz run contained 2,200
+moves and an 8 kHz run contained 10,000. The CPU counters include the
+release. Update p99 covers every move.
+
+| Chat drag | Instructions/report | Cycles/report | Painted moves | Update p99 (µs) | PTY p99 (µs) |
+|---|---:|---:|---:|---:|---:|
+| Timer 1 kHz | 265,172 → 248,517 | 132,969 → 149,051 | 2,200 → 2,200 | 154.3 → 177.8 | 254.5 → 273.5 |
+| Inbox 1 kHz | 364,509 → 350,214 | 163,607 → 179,048 | 2,200 → 2,200 | 46.4 → 58.9 | 87.0 → 114.5 |
+| Timer 8 kHz | 173,325 → 152,687 | 86,561 → 82,284 | 9,978 → 9,977 | 54.1 → 51.7 | 93.5 → 100.5 |
+| Inbox 8 kHz | 181,558 → 162,418 | 97,242 → 94,432 | 9,976 → 9,979 | 61.7 → 60.1 | 112.5 → 105.5 |
+
+This reduced instructions per report by 4–12% and changed the
+median number of painted positions by at most three. At 8 kHz both
+update p99s changed by less than 3 µs. At 1 kHz the loop spent
+9–12% more CPU cycles and update p99 rose by 13–24 µs. These results
+include queuing and scheduling on this host.
+
+Shorter pairs also show the sensitivity to other work on the host. In
+an earlier four-pair test with 8,000 timer-driven moves at 8 kHz, p99
+went from 67 to 143 µs. The slower reports overlapped earlier timer
+work. A direct 1 kHz inbox control went from 315,963 to 315,174
+instructions per report. Run the [drag CPU check](#cpu-cost-of-a-continuous-drag)
+with and without `--output-thread --coalesce-output` on the target Mac.
+
+In a separate four-pair replay of the [second grab](#picking-up-another-room-immediately-after-a-drop),
+the Tokio timer's median event p99 changed from 105 to 86 µs and the
+inbox result from 71 to 69 µs. The reader still imposed about 11.6 ms
+of latency on the visible response.
+
 #### Resizing during a drag
 
 A timer can draw at the new size before the resize signal reaches the

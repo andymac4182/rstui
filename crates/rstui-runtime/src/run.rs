@@ -451,6 +451,9 @@ pub trait AsyncEventSource {
 #[cfg(feature = "async")]
 pub(crate) struct TokioCommandExecutor<M> {
     handle: tokio::runtime::Handle,
+    // A channel read can become ready before the writer. Keep the
+    // oldest reply here until the selected branch actually runs.
+    front: Option<M>,
     replies: Option<(
         tokio::sync::mpsc::UnboundedSender<M>,
         tokio::sync::mpsc::UnboundedReceiver<M>,
@@ -469,12 +472,20 @@ impl<M> TokioCommandExecutor<M> {
         sender.clone()
     }
 
-    async fn recv(&mut self) -> Option<M> {
-        self.replies.as_mut()?.1.recv().await
+    async fn readable(&mut self) -> bool {
+        if self.front.is_none() {
+            let Some((_, replies)) = &mut self.replies else {
+                return false;
+            };
+            self.front = replies.recv().await;
+        }
+        self.front.is_some()
     }
 
     fn try_recv(&mut self) -> Option<M> {
-        self.replies.as_mut()?.1.try_recv().ok()
+        self.front
+            .take()
+            .or_else(|| self.replies.as_mut()?.1.try_recv().ok())
     }
 }
 
@@ -1150,8 +1161,6 @@ async fn wait_for_work<S: AsyncEventSource, M>(
         priority.background_first = true;
         return Wake::Input(input.await);
     }
-    let result = exec.recv();
-    let incoming = async { inbox?.recv().await };
     let tick = async {
         if let Some(timer) = ticker {
             timer.await;
@@ -1159,32 +1168,51 @@ async fn wait_for_work<S: AsyncEventSource, M>(
             std::future::pending::<()>().await;
         }
     };
-    // A closed inbox disables its own arm. The tick future stays pending
-    // when no interval is armed, even if there are no other live sources.
     let background = async {
-        // A queued reply or timer can otherwise reach a blocking flush
-        // just before a pointer arrives. Leave work in its source until
-        // we can submit the resulting frame. Input stays live throughout.
-        writable.await;
-        match priority.next {
+        // Readiness must survive a cancelled wait. A pending command
+        // stays at the head of its FIFO. The inbox keeps its slot.
+        let result = exec.readable();
+        let incoming = async {
+            match inbox.as_ref() {
+                Some(queue) => queue.readable().await,
+                None => false,
+            }
+        };
+        let source = match priority.next {
             Background::Command => tokio::select! {
                 biased;
-                Some(message) = result => Wake::Batch(message, BatchSource::Commands),
-                Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
-                () = tick => Wake::Tick,
+                true = result => Background::Command,
+                true = incoming => Background::Inbox,
+                () = tick => Background::Tick,
             },
             Background::Inbox => tokio::select! {
                 biased;
-                Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
-                () = tick => Wake::Tick,
-                Some(message) = result => Wake::Batch(message, BatchSource::Commands),
+                true = incoming => Background::Inbox,
+                () = tick => Background::Tick,
+                true = result => Background::Command,
             },
             Background::Tick => tokio::select! {
                 biased;
-                () = tick => Wake::Tick,
-                Some(message) = result => Wake::Batch(message, BatchSource::Commands),
-                Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
+                () = tick => Background::Tick,
+                true = result => Background::Command,
+                true = incoming => Background::Inbox,
             },
+        };
+        // Register a writer waker only if there is background work to
+        // paint. Otherwise every submitted frame would wake the UI task.
+        writable.await;
+        match source {
+            Background::Command => Wake::Batch(
+                exec.try_recv().expect("a command reply is buffered"),
+                BatchSource::Commands,
+            ),
+            Background::Inbox => Wake::Batch(
+                inbox
+                    .and_then(|q| q.try_recv().ok())
+                    .expect("the sole receiver observed a message"),
+                BatchSource::Inbox,
+            ),
+            Background::Tick => Wake::Tick,
         }
     };
     let wake = if priority.background_first {
@@ -1364,6 +1392,7 @@ where
 
     let mut exec = TokioCommandExecutor {
         handle: tokio::runtime::Handle::current(),
+        front: None,
         replies: None,
     };
 
