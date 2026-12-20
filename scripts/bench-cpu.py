@@ -66,7 +66,7 @@ def main():
     suite.add_argument("--source", action="store_true", help="count full editor, highlighted code and A2UI preview draws")
     suite.add_argument("--strips", action="store_true", help="count sparkline, stat panel, tab strip, agenda, radar and dot plot instructions including buffer reset")
     suite.add_argument("--plots", action="store_true", help="count layered plot instructions including buffer reset")
-    suite.add_argument("--tables", action="store_true", help="count virtual table instructions including buffer reset")
+    suite.add_argument("--tables", action="store_true", help="count virtual tables and 10,000-row queries including redraw")
     suite.add_argument("--calendar", action="store_true", help="count day, week and month drawing instructions including buffer reset")
     suite.add_argument("--pixels", action="store_true", help="count sparse and dense Canvas layers, scatter and Sankey drawing")
     suite.add_argument("--shapes", action="store_true", help="count funnel, bar, histogram, heatmap, waterfall, violin and scatter drawing")
@@ -148,7 +148,10 @@ def main():
         if args.plots:
             workloads = [("chart_cpu", [case]) for case in ("area", "ribbon", "overlay", "mesh", "bins", "sunburst")]
         if args.tables:
-            workloads = [("chart_cpu", [case]) for case in ("table", "sheet", "narrow", "labels")]
+            workloads = [("chart_cpu", [case]) for case in (
+                "table", "sheet", "narrow", "labels",
+                "project-filter", "project-group", "project-sort", "project-cache", "project-regroup", "project-reverse", "project-indexed",
+            )]
         if args.calendar:
             workloads = [("chart_cpu", [case]) for case in ("day", "week", "month", "overlaps", "bookings", "trips")]
         if args.pixels:

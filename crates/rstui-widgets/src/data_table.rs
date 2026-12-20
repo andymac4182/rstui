@@ -84,7 +84,8 @@
 //! a future additive over this exact shape.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+mod projection;
+pub use projection::DataProjection;
 
 use crate::block::Block;
 use crate::checkbox::Checkbox;
@@ -469,6 +470,29 @@ impl<'a> DataRow<'a> {
         }
     }
 
+    /// Replace an existing cell of a plain [`Self::text`] row. Reuses the
+    /// cell's owned string when possible. Returns false for a styled row,
+    /// an unchanged value or a missing column.
+    pub fn set_text(&mut self, column: usize, text: &str) -> bool {
+        let DataCells::Text(cells) = &mut self.cells else {
+            return false;
+        };
+        let Some(cell) = cells.get_mut(column) else {
+            return false;
+        };
+        if cell.as_ref() == text {
+            return false;
+        }
+        match cell {
+            Cow::Borrowed(_) => *cell = Cow::Owned(text.to_owned()),
+            Cow::Owned(value) => {
+                value.clear();
+                value.push_str(text);
+            }
+        }
+        true
+    }
+
     // Boolean tokens are at most four bytes, but can cross arbitrarily
     // many styled spans. Ignore surrounding Unicode whitespace, as trim()
     // does on a plain cell, without building the concatenated value.
@@ -647,7 +671,7 @@ pub struct DataTableState {
     /// The order the *groups themselves* are listed in (tier 1); the sort
     /// keys then order rows *within* each group (tier 2).
     group_dir: SortDirection,
-    collapsed: Vec<String>,
+    collapsed: Collapsed,
     selected: Option<usize>,
     vertical: ScrollState,
     /// DT-OPT-3: the horizontal column window offset, in **column** units
@@ -658,6 +682,59 @@ pub struct DataTableState {
     /// fingerprint.
     horizontal: ScrollState,
     editing: Option<(usize, usize)>,
+}
+
+// Preserve insertion order and keep the string buffers of expanded
+// groups available for the next toggle. Spare capacity is not state.
+#[derive(Debug, Default, Clone)]
+struct Collapsed {
+    // Preserve insertion order for the accessor. A separate index avoids
+    // checking every collapsed name at every group header.
+    keys: Vec<String>,
+    by_name: Vec<usize>,
+    len: usize,
+}
+
+impl PartialEq for Collapsed {
+    fn eq(&self, other: &Self) -> bool {
+        self.active() == other.active()
+    }
+}
+impl Eq for Collapsed {}
+
+impl Collapsed {
+    fn active(&self) -> &[String] {
+        &self.keys[..self.len]
+    }
+
+    fn position(&self, key: &str) -> Result<usize, usize> {
+        self.by_name
+            .binary_search_by(|&i| self.keys[i].as_str().cmp(key))
+    }
+
+    fn toggle(&mut self, key: Cow<'_, str>) {
+        match self.position(&key) {
+            Ok(index) => {
+                let i = self.by_name.remove(index);
+                self.keys[i..self.len].rotate_left(1);
+                self.len -= 1;
+                self.keys[self.len].clear();
+                for item in &mut self.by_name {
+                    *item -= usize::from(*item > i);
+                }
+            }
+            Err(index) => {
+                if let Some(slot) = self.keys.get_mut(self.len) {
+                    slot.clear();
+                    slot.push_str(&key);
+                } else {
+                    self.keys.push(key.into_owned());
+                }
+                self.by_name.insert(index, self.len);
+                self.len += 1;
+            }
+        }
+    }
 }
 
 impl DataTableState {
@@ -693,18 +770,18 @@ impl DataTableState {
     /// list with this single key (multi-key is set explicitly via
     /// [`set_sort_keys`](Self::set_sort_keys)/[`push_sort`](Self::push_sort)).
     pub fn toggle_sort(&mut self, column: usize) {
-        self.sort = match self.sort.first().copied() {
+        self.set_sort(match self.sort() {
             Some((c, SortDirection::Ascending)) if c == column => {
-                vec![(column, SortDirection::Descending)]
+                Some((column, SortDirection::Descending))
             }
-            Some((c, SortDirection::Descending)) if c == column => Vec::new(),
-            _ => vec![(column, SortDirection::Ascending)],
-        };
+            Some((c, SortDirection::Descending)) if c == column => None,
+            _ => Some((column, SortDirection::Ascending)),
+        });
     }
 
     /// Sets (or clears) the sort as a **single** key (back-compatible).
     pub fn set_sort(&mut self, sort: Option<(usize, SortDirection)>) {
-        self.sort = sort.into_iter().collect();
+        self.set_sort_keys(sort);
     }
 
     /// Replaces the full ordered key list (primary first) — multi-tier
@@ -713,7 +790,22 @@ impl DataTableState {
     where
         I: IntoIterator<Item = (usize, SortDirection)>,
     {
-        self.sort = keys.into_iter().collect();
+        self.sort.clear();
+        self.sort.extend(keys);
+    }
+
+    /// Cycle one column through ascending, descending and unsorted
+    /// without changing the priority of any other sort key.
+    pub fn toggle_sort_key(&mut self, column: usize) {
+        match self.sort.iter().position(|&(col, _)| col == column) {
+            None => self.sort.push((column, SortDirection::Ascending)),
+            Some(i) if self.sort[i].1 == SortDirection::Ascending => {
+                self.sort[i].1 = SortDirection::Descending;
+            }
+            Some(i) => {
+                self.sort.remove(i);
+            }
+        }
     }
 
     /// Appends a secondary (then tertiary, …) sort key after the existing
@@ -744,6 +836,22 @@ impl DataTableState {
     /// Sets the case-insensitive substring filter applied across every cell.
     pub fn set_filter(&mut self, filter: impl Into<String>) {
         self.filter = filter.into();
+    }
+
+    /// Replace a query while reusing the filter's existing text buffer.
+    pub fn replace_filter(&mut self, filter: &str) {
+        self.filter.clear();
+        self.filter.push_str(filter);
+    }
+
+    /// Append a typed character to the current filter.
+    pub fn push_filter(&mut self, ch: char) {
+        self.filter.push(ch);
+    }
+
+    /// Remove the last Unicode scalar from the current filter.
+    pub fn pop_filter(&mut self) -> Option<char> {
+        self.filter.pop()
     }
 
     /// Clears the filter.
@@ -829,7 +937,7 @@ impl DataTableState {
     /// Whether the group with this key is collapsed.
     #[must_use]
     pub fn is_collapsed(&self, key: &str) -> bool {
-        self.collapsed.iter().any(|k| k == key)
+        self.collapsed.position(key).is_ok()
     }
 
     /// The collapsed-group keys (insertion order) — the projection-affecting
@@ -838,22 +946,23 @@ impl DataTableState {
     /// fingerprints on.
     #[must_use]
     pub fn collapsed(&self) -> &[String] {
-        &self.collapsed
+        self.collapsed.active()
     }
 
     /// Collapses an expanded group / expands a collapsed one.
     pub fn toggle_collapse(&mut self, key: impl Into<String>) {
-        let key = key.into();
-        if let Some(i) = self.collapsed.iter().position(|k| *k == key) {
-            self.collapsed.remove(i);
-        } else {
-            self.collapsed.push(key);
-        }
+        self.collapsed.toggle(Cow::Owned(key.into()));
+    }
+
+    /// Toggle a borrowed group label, reusing storage after expansion.
+    pub fn toggle_collapse_ref(&mut self, key: &str) {
+        self.collapsed.toggle(Cow::Borrowed(key));
     }
 
     /// Forgets every collapsed-group memory (everything expands).
     pub fn expand_all(&mut self) {
-        self.collapsed.clear();
+        self.collapsed.len = 0;
+        self.collapsed.by_name.clear();
     }
 
     // ---- selection ----
@@ -1037,108 +1146,7 @@ impl DataTableState {
 ///   inert key, so the projection is total.
 #[must_use]
 pub fn project(columns: &[DataColumn], rows: &[DataRow], state: &DataTableState) -> Vec<VisualRow> {
-    // 1. Filter — case-insensitive substring across all cells.
-    let needle = state.filter.to_lowercase();
-    let mut kept: Vec<usize> = (0..rows.len())
-        .filter(|&i| {
-            needle.is_empty()
-                || (0..rows[i].cell_count()).any(|c| {
-                    rows[i]
-                        .cell_text(c)
-                        .is_some_and(|t| t.to_lowercase().contains(&needle))
-                })
-        })
-        .collect();
-
-    // DT-OPT-1: precompute each row's sort-key cell text **once**. The
-    // comparator otherwise re-derives `line_text` — a `String` allocation —
-    // *twice per comparison*, i.e. ~N·logN allocations: the millions-row
-    // sort wall measured in `docs/perf-datatable-scale.md` (see
-    // `docs/datatable-optimization-roadmap.md` DT-OPT-1). Built only for the
-    // sort columns and indexed by source-row index, so it is
-    // O(rows × sort-keys) allocations *once* and the comparator is
-    // allocation-free — byte-identical ordering (same text, same compare,
-    // same stable sort).
-    let sort_keys = state.sort_keys();
-    let row_sort_text: Vec<Vec<String>> = if sort_keys.is_empty() {
-        Vec::new()
-    } else {
-        rows.iter()
-            .map(|r| {
-                sort_keys
-                    .iter()
-                    .map(|&(col, _)| r.cell_text(col).map(Cow::into_owned).unwrap_or_default())
-                    .collect()
-            })
-            .collect()
-    };
-
-    // The multi-key row comparator (tier 2): each `(col, dir)` in priority
-    // order; the first non-equal column decides. Stable, so equal rows keep
-    // their source order. An out-of-range column compares as empty (a
-    // no-op key), so it is total.
-    let cmp_keys = |&a: &usize, &b: &usize| -> std::cmp::Ordering {
-        for (ki, &(_, dir)) in sort_keys.iter().enumerate() {
-            let ka = &row_sort_text[a][ki];
-            let kb = &row_sort_text[b][ki];
-            let ord = match dir {
-                SortDirection::Ascending => ka.cmp(kb),
-                SortDirection::Descending => kb.cmp(ka),
-            };
-            if ord != std::cmp::Ordering::Equal {
-                return ord;
-            }
-        }
-        std::cmp::Ordering::Equal
-    };
-
-    // Two-tier: when grouping, order the *groups* (tier 1, by group key in
-    // the caller-chosen `group_direction`) then the rows *within* each group
-    // (tier 2, the multi-key sort) — group column independent of sort keys.
-    // Ungrouped, just the multi-key sort over the whole table.
-    match state.group_by {
-        Some(col) if col < columns.len() => {
-            // DT-OPT-2: O(rows) bucketing. The former
-            // `buckets.iter_mut().find(|(k,_)| *k==key)` per kept row was
-            // O(rows × distinct groups) — quadratic on a many-group grid
-            // (`docs/datatable-optimization-roadmap.md` DT-OPT-2). A hash
-            // map makes it O(rows); members accumulate in the same kept
-            // order, and tier 1 still explicitly sorts the groups by key, so
-            // the output is byte-identical (group keys are unique, so the
-            // map's iteration order never reaches the result).
-            let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
-            for s in kept {
-                by_key.entry(group_key(&rows[s], col)).or_default().push(s);
-            }
-            let mut buckets: Vec<(String, Vec<usize>)> = by_key.into_iter().collect();
-            // Tier 1: order the groups by their key.
-            buckets.sort_by(|(ka, _), (kb, _)| match state.group_direction() {
-                SortDirection::Ascending => ka.cmp(kb),
-                SortDirection::Descending => kb.cmp(ka),
-            });
-            let mut out = Vec::with_capacity(buckets.len());
-            for (key, mut members) in buckets {
-                // Tier 2: sort rows within the group (stable multi-key).
-                members.sort_by(&cmp_keys);
-                let collapsed = state.is_collapsed(&key);
-                out.push(VisualRow::Group {
-                    key,
-                    count: members.len(),
-                    collapsed,
-                });
-                if !collapsed {
-                    out.extend(members.into_iter().map(|source| VisualRow::Data { source }));
-                }
-            }
-            out
-        }
-        _ => {
-            kept.sort_by(&cmp_keys);
-            kept.into_iter()
-                .map(|source| VisualRow::Data { source })
-                .collect()
-        }
-    }
+    project_source(columns, rows, state)
 }
 
 /// The plain text of a [`Line`] (its spans concatenated) — the key sort,
@@ -1147,19 +1155,13 @@ fn line_text(line: &Line) -> String {
     line.spans.iter().map(|s| s.content.as_ref()).collect()
 }
 
-/// A row's group key: its explicit [`DataRow::group`], else the group
-/// column's cell text, else the empty group.
-fn group_key(row: &DataRow, col: usize) -> String {
-    match &row.group {
-        Some(k) => k.as_ref().to_string(),
-        None => row.cell_text(col).map(Cow::into_owned).unwrap_or_default(),
-    }
-}
-
+/// For a borrowed result use [`crate::ProjectionCache::with_rows`]. This
+/// compatibility function copies all output rows on a hit as well as a miss.
+///
 /// [`project`] read through a caller-owned
 /// [`ProjectionCache`](crate::ProjectionCache) — DT-OPT-1, the ADR 0012
 /// §P1 / ADR 0025 caller-owned-cache seam. With unchanged inputs (the cache
-/// fingerprints every one [`project`] reads) this is an `O(1)` slot read
+/// fingerprints every one [`project`] reads) this copies the cached result
 /// instead of re-running the whole filter → group → sort → collapse
 /// pipeline; on a miss it is exactly [`project`] (byte-identical).
 ///
@@ -1211,102 +1213,24 @@ impl<'a> RowSource for [DataRow<'a>] {
     }
 }
 
+/// Reuse [`DataProjection::rebuild_source`] across queries to retain storage.
+///
 /// [`project`] over a [`RowSource`] instead of a materialized `&[DataRow]` —
 /// DT-OPT-5b. Same pipeline (filter → two-tier group/sort → collapse), same
 /// output: `project_source(&rows[..], …)` is byte-identical to
 /// `project(&rows, …)` (gate-enforced) — but the source may generate each
 /// row on demand, so a million-row table need not exist as a million owned
-/// `DataRow`s. Each row is visited `O(1)` times (the DT-OPT-1 sort-key
-/// precompute means the comparator never re-visits).
+/// `DataRow`s. Each row is visited at most once. A natural-order view with
+/// no groups or filters only needs the source length.
 #[must_use]
 pub fn project_source<S: RowSource + ?Sized>(
     columns: &[DataColumn],
     src: &S,
     state: &DataTableState,
 ) -> Vec<VisualRow> {
-    let n = src.row_count();
-    let needle = state.filter.to_lowercase();
-    let mut kept: Vec<usize> = (0..n)
-        .filter(|&i| {
-            needle.is_empty()
-                || src
-                    .with_row(i, |r| {
-                        (0..r.cell_count()).any(|c| {
-                            r.cell_text(c)
-                                .is_some_and(|t| t.to_lowercase().contains(&needle))
-                        })
-                    })
-                    .unwrap_or(false)
-        })
-        .collect();
-
-    // DT-OPT-1 precompute, one visit per row (the comparator is then
-    // allocation- and visit-free).
-    let sort_keys = state.sort_keys();
-    let row_sort_text: Vec<Vec<String>> = if sort_keys.is_empty() {
-        Vec::new()
-    } else {
-        (0..n)
-            .map(|i| {
-                src.with_row(i, |r| {
-                    sort_keys
-                        .iter()
-                        .map(|&(col, _)| r.cell_text(col).map(Cow::into_owned).unwrap_or_default())
-                        .collect()
-                })
-                .unwrap_or_default()
-            })
-            .collect()
-    };
-    let cmp_keys = |&a: &usize, &b: &usize| -> std::cmp::Ordering {
-        for (ki, &(_, dir)) in sort_keys.iter().enumerate() {
-            let ka = &row_sort_text[a][ki];
-            let kb = &row_sort_text[b][ki];
-            let ord = match dir {
-                SortDirection::Ascending => ka.cmp(kb),
-                SortDirection::Descending => kb.cmp(ka),
-            };
-            if ord != std::cmp::Ordering::Equal {
-                return ord;
-            }
-        }
-        std::cmp::Ordering::Equal
-    };
-
-    match state.group_by {
-        Some(col) if col < columns.len() => {
-            let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
-            for s in kept {
-                let key = src.with_row(s, |r| group_key(r, col)).unwrap_or_default();
-                by_key.entry(key).or_default().push(s);
-            }
-            let mut buckets: Vec<(String, Vec<usize>)> = by_key.into_iter().collect();
-            buckets.sort_by(|(ka, _), (kb, _)| match state.group_direction() {
-                SortDirection::Ascending => ka.cmp(kb),
-                SortDirection::Descending => kb.cmp(ka),
-            });
-            let mut out = Vec::with_capacity(buckets.len());
-            for (key, mut members) in buckets {
-                members.sort_by(&cmp_keys);
-                let collapsed = state.is_collapsed(&key);
-                out.push(VisualRow::Group {
-                    key,
-                    count: members.len(),
-                    collapsed,
-                });
-                if !collapsed {
-                    out.extend(members.into_iter().map(|source| VisualRow::Data { source }));
-                }
-            }
-            out
-        }
-        _ => {
-            kept.sort_by(&cmp_keys);
-            kept.into_iter()
-                .map(|source| VisualRow::Data { source })
-                .collect()
-        }
-    }
+    let mut projection = DataProjection::default();
+    projection.rebuild_source(columns, src, state);
+    projection.into_rows()
 }
 
 /// Materialize only the rows a projected `visual` window references, as
@@ -2257,6 +2181,57 @@ mod tests {
             grid(DataTable::new(&c, &r, &v, &st), 9, 3),
             "name city\nbob  nyc \nada  sfo \n"
         );
+    }
+
+    #[test]
+    fn toggling_secondary_sorts_uses_existing_priority_slots() {
+        use SortDirection::{Ascending, Descending};
+        let mut state = DataTableState::new();
+        state.set_sort_keys([(2, Descending), (1, Ascending), (3, Ascending)]);
+        state.toggle_sort_key(1);
+        assert_eq!(
+            state.sort_keys(),
+            &[(2, Descending), (1, Descending), (3, Ascending)]
+        );
+        state.toggle_sort_key(1);
+        state.toggle_sort_key(4);
+        assert_eq!(
+            state.sort_keys(),
+            &[(2, Descending), (3, Ascending), (4, Ascending)]
+        );
+    }
+
+    #[test]
+    fn collapsed_index_tracks_insertion_order_clear_and_reuse() {
+        let mut state = DataTableState::new();
+        let mut expected = Vec::new();
+        for i in 0..4096usize {
+            let key = format!("group{}", (i * 89 + i / 7) % 281);
+            if let Some(index) = expected.iter().position(|k| k == &key) {
+                expected.remove(index);
+            } else {
+                expected.push(key.clone());
+            }
+            if i % 2 == 0 {
+                state.toggle_collapse_ref(&key);
+            } else {
+                state.toggle_collapse(&key);
+            }
+            assert_eq!(state.is_collapsed(&key), expected.contains(&key));
+            assert_eq!(state.collapsed(), expected);
+            if i % 521 == 520 {
+                for group in &expected {
+                    assert!(state.is_collapsed(group));
+                }
+                expected.clear();
+                state.expand_all();
+                assert_eq!(state, DataTableState::new());
+            }
+        }
+        let mut copy = state.clone();
+        copy.expand_all();
+        assert_eq!(copy, DataTableState::new());
+        assert_eq!(state.collapsed(), expected);
     }
 
     #[test]

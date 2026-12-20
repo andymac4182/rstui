@@ -7,20 +7,20 @@
 //! Every bit of interaction — sort, filter, group/collapse, scroll,
 //! selection, the in-progress text edit, *and* the open dropdown — is plain
 //! caller-owned [`DataTableState`] / [`TextEdit`] / [`CellSelectState`]
-//! mutated only here; the reducer re-runs the pure [`project`] pipeline and
-//! the widget only *reads* it (ADR 0012 / ADR 0014). The cell [`Line`] is
-//! always the value of record — toggling a checkbox or choosing a dropdown
-//! option just writes that text back, the same hook a text edit uses.
+//! mutated only here. The reducer reuses a [`DataProjection`] across
+//! query changes. Editing, toggling a checkbox and choosing an option
+//! all update the plain row text in place.
 
 use rstui_core::{
-    Constraint, InlineText, KeyCode, Layout, Line, Position, Rect, TextEdit, format_inline,
+    Constraint, InlineText, KeyCode, Layout, Position, Rect, TextEdit, format_inline,
 };
 use rstui_runtime::Frame;
+#[cfg(test)]
 use rstui_widgets::data_table::project;
 use rstui_widgets::{
-    Block, BorderType, CellField, CellSelectState, DataColumn, DataRow, DataTable, DataTableHit,
-    DataTableState, Paragraph, Scrollbar, ScrollbarOrientation, SortDirection, VisualRow, Wrap,
-    cell_truthy,
+    Block, BorderType, CellField, CellSelectState, DataColumn, DataProjection, DataRow, DataTable,
+    DataTableHit, DataTableState, Paragraph, Scrollbar, ScrollbarOrientation, SortDirection,
+    VisualRow, Wrap, cell_truthy,
 };
 
 use crate::screens::ScreenOutcome;
@@ -78,7 +78,7 @@ pub(crate) struct State {
     edit: TextEdit,
     /// The `role` dropdown's open/highlight (borrowed while open).
     choice: CellSelectState,
-    visual: Vec<VisualRow>,
+    visual: DataProjection,
     /// The column `s`/`e` act on (the keyboard's "active column").
     active_col: usize,
     /// `/` filter-entry mode: typed chars extend the filter live.
@@ -110,10 +110,11 @@ impl State {
         ];
         let rows: Vec<DataRow<'static>> = DATA
             .iter()
-            .map(|r| DataRow::new(r.iter().copied()))
+            .map(|r| DataRow::text(r.iter().copied()))
             .collect();
         let grid = DataTableState::new();
-        let visual = project(&columns, &rows, &grid);
+        let mut visual = DataProjection::default();
+        visual.rebuild(&columns, &rows, &grid);
         Self {
             columns,
             rows,
@@ -131,45 +132,20 @@ impl State {
 
     /// Re-run the pure pipeline after any data/spec change.
     fn reproject(&mut self) {
-        self.visual = project(&self.columns, &self.rows, &self.grid);
+        self.visual.rebuild(&self.columns, &self.rows, &self.grid);
     }
 
     /// The source-row index the selection points at, if it is a data row.
     fn selected_source(&self) -> Option<usize> {
-        match self.visual.get(self.grid.selected()?)? {
+        match self.visual.rows().get(self.grid.selected()?)? {
             VisualRow::Data { source } => Some(*source),
             VisualRow::Group { .. } => None,
         }
     }
 
-    /// The plain text of cell `(src, col)`.
-    fn cell_text(&self, src: usize, col: usize) -> String {
-        self.rows
-            .get(src)
-            .and_then(|r| r.cell(col))
-            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
-            .unwrap_or_default()
-    }
-
-    /// Write `value` into cell `(src, col)` (the consumer's data — the
-    /// "pass the change back" hook), then re-project.
-    fn set_cell(&mut self, src: usize, col: usize, value: String) {
-        if let Some(row) = self.rows.get_mut(src) {
-            let mut cells: Vec<Line<'static>> = (0..self.columns.len())
-                .map(|i| row.cell(i).cloned().unwrap_or_else(|| Line::from("")))
-                .collect();
-            if col < cells.len() {
-                cells[col] = Line::from(value);
-            }
-            *row = DataRow::new(cells);
-        }
-        self.reproject();
-    }
-
-    /// This column's dropdown options, if it is a [`CellField::Select`].
-    fn options(&self, col: usize) -> Option<Vec<String>> {
+    fn options(&self, col: usize) -> Option<&[std::borrow::Cow<'static, str>]> {
         match self.columns.get(col)?.cell_field() {
-            CellField::Select(opts) => Some(opts.iter().map(|c| c.as_ref().to_string()).collect()),
+            CellField::Select(opts) => Some(opts),
             _ => None,
         }
     }
@@ -183,26 +159,29 @@ impl State {
         let col = self.active_col;
         match self.columns.get(col).map(DataColumn::cell_field) {
             Some(CellField::Checkbox) => {
-                let now = !cell_truthy(&self.cell_text(src, col));
-                self.set_cell(src, col, if now { "true" } else { "false" }.into());
+                let now = !self.rows[src]
+                    .cell_text(col)
+                    .is_some_and(|v| cell_truthy(&v));
+                self.rows[src].set_text(col, if now { "true" } else { "false" });
+                self.reproject();
                 ScreenOutcome::with_toast(
                     rstui_widgets::ToastLevel::Info,
-                    format!("active = {now}"),
+                    format_inline!("active = {now}"),
                 )
             }
-            Some(CellField::Select(_)) => {
-                let cur = self.options(col).and_then(|o| {
-                    let t = self.cell_text(src, col);
-                    o.iter().position(|x| *x == t)
-                });
+            Some(CellField::Select(options)) => {
+                let cur = self.rows[src]
+                    .cell_text(col)
+                    .and_then(|value| options.iter().position(|x| *x == value));
                 self.grid.begin_edit(src, col);
                 self.choice.open(cur);
                 ScreenOutcome::consumed()
             }
             _ if self.columns.get(col).is_some_and(DataColumn::is_editable) => {
-                let seed = self.cell_text(src, col);
-                self.edit = TextEdit::from_value(seed);
-                self.edit.move_end();
+                self.edit.clear();
+                if let Some(seed) = self.rows[src].cell_text(col) {
+                    self.edit.insert_str(&seed);
+                }
                 self.grid.begin_edit(src, col);
                 ScreenOutcome::consumed()
             }
@@ -212,43 +191,36 @@ impl State {
 
     /// Commit the open dropdown: write the highlighted option back.
     fn commit_choice(&mut self) -> ScreenOutcome {
-        let Some((src, col)) = self.grid.editing() else {
+        let Some((_, col)) = self.grid.editing() else {
             return ScreenOutcome::ignored();
         };
-        let opts = self.options(col).unwrap_or_default();
-        let picked = self.choice.choose(opts.len());
-        self.grid.commit_edit();
-        if let Some(i) = picked {
-            if let Some(v) = opts.get(i).cloned() {
-                self.set_cell(src, col, v.clone());
-                return ScreenOutcome::with_toast(
-                    rstui_widgets::ToastLevel::Success,
-                    format!("role = {v}"),
-                );
-            }
-        }
-        self.reproject();
-        ScreenOutcome::consumed()
+        let count = self.options(col).map_or(0, <[_]>::len);
+        let picked = self.choice.choose(count);
+        self.finish_choice(picked)
     }
 
     /// A click chose option `index` directly (the mouse dual of
     /// `commit_choice` — `DataTable::hit` already mapped the panel click to
     /// the exact option, so there is no off-by-the-row-below).
     fn pick_option(&mut self, index: usize) -> ScreenOutcome {
-        let Some((src, col)) = self.grid.editing() else {
+        self.finish_choice(Some(index))
+    }
+
+    fn finish_choice(&mut self, picked: Option<usize>) -> ScreenOutcome {
+        let Some((src, col)) = self.grid.commit_edit() else {
             return ScreenOutcome::ignored();
         };
-        let opts = self.options(col).unwrap_or_default();
         self.choice.close();
-        self.grid.commit_edit();
-        if let Some(v) = opts.get(index).cloned() {
-            self.set_cell(src, col, v.clone());
-            return ScreenOutcome::with_toast(
-                rstui_widgets::ToastLevel::Success,
-                format!("role = {v}"),
-            );
+        if let (Some(CellField::Select(options)), Some(index)) =
+            (self.columns.get(col).map(DataColumn::cell_field), picked)
+        {
+            if let Some(value) = options.get(index) {
+                self.rows[src].set_text(col, value);
+                let message = format_inline!("role = {value}");
+                self.reproject();
+                return ScreenOutcome::with_toast(rstui_widgets::ToastLevel::Success, message);
+            }
         }
-        self.reproject();
         ScreenOutcome::consumed()
     }
 
@@ -257,9 +229,9 @@ impl State {
         let Some((src, col)) = self.grid.editing() else {
             return ScreenOutcome::ignored();
         };
-        let value = self.edit.value().to_string();
         self.grid.commit_edit();
-        self.set_cell(src, col, value);
+        self.rows[src].set_text(col, self.edit.value());
+        self.reproject();
         ScreenOutcome::with_toast(rstui_widgets::ToastLevel::Success, "cell updated")
     }
 
@@ -302,7 +274,7 @@ impl State {
 
     /// Route a key to the grid.
     pub(crate) fn on_key(&mut self, code: KeyCode) -> ScreenOutcome {
-        let vlen = self.visual.len();
+        let vlen = self.visual.rows().len();
         let rows = self.body_rows.get().max(1);
 
         // 1. An open dropdown owns navigation until a choice is made.
@@ -351,15 +323,11 @@ impl State {
             match code {
                 KeyCode::Enter => self.filtering = false,
                 KeyCode::Backspace => {
-                    let mut f = self.grid.filter().to_string();
-                    f.pop();
-                    self.grid.set_filter(f);
+                    self.grid.pop_filter();
                     self.reproject();
                 }
                 KeyCode::Char(c) => {
-                    let mut f = self.grid.filter().to_string();
-                    f.push(c);
-                    self.grid.set_filter(f);
+                    self.grid.push_filter(c);
                     self.reproject();
                 }
                 _ => return ScreenOutcome::ignored(),
@@ -402,16 +370,15 @@ impl State {
             }
             KeyCode::Char('c') => {
                 if let Some(VisualRow::Group { key, .. }) =
-                    self.grid.selected().and_then(|i| self.visual.get(i))
+                    self.grid.selected().and_then(|i| self.visual.rows().get(i))
                 {
-                    let key = key.clone();
-                    self.grid.toggle_collapse(key);
+                    self.grid.toggle_collapse_ref(key);
                     self.reproject();
                 }
             }
             KeyCode::Char('/') => {
                 self.filtering = true;
-                self.grid.set_filter(String::new());
+                self.grid.clear_filter();
                 self.reproject();
             }
             // The modal group/sort config panel — pick the group column and
@@ -434,7 +401,7 @@ impl State {
 
     /// Share geometry across painting, capture, feedback and release.
     fn table(&self) -> DataTable<'_> {
-        DataTable::new(&self.columns, &self.rows, &self.visual, &self.grid)
+        DataTable::new(&self.columns, &self.rows, self.visual.rows(), &self.grid)
             .edit(&self.edit)
             .cell_select(&self.choice)
             .config(self.config_open)
@@ -588,17 +555,7 @@ impl State {
             Some(DataTableHit::ConfigSort(col)) => {
                 // Cycle this column in the ordered sort keys:
                 // absent → Ascending → Descending → removed.
-                let mut keys: Vec<_> = self.grid.sort_keys().to_vec();
-                match keys.iter().position(|(c, _)| *c == col) {
-                    None => keys.push((col, SortDirection::Ascending)),
-                    Some(i) if keys[i].1 == SortDirection::Ascending => {
-                        keys[i].1 = SortDirection::Descending;
-                    }
-                    Some(i) => {
-                        keys.remove(i);
-                    }
-                }
-                self.grid.set_sort_keys(keys);
+                self.grid.toggle_sort_key(col);
                 self.reproject();
                 ScreenOutcome::consumed()
             }
@@ -619,9 +576,8 @@ impl State {
             }
             Some(DataTableHit::Group(visual)) => {
                 self.grid.select(Some(visual));
-                if let Some(VisualRow::Group { key, .. }) = self.visual.get(visual) {
-                    let key = key.clone();
-                    self.grid.toggle_collapse(key);
+                if let Some(VisualRow::Group { key, .. }) = self.visual.rows().get(visual) {
+                    self.grid.toggle_collapse_ref(key);
                     self.reproject();
                 }
                 ScreenOutcome::consumed()
@@ -638,7 +594,7 @@ impl State {
 
     /// Wheel scroll — fast, virtualized (the whole point of the grid).
     pub(crate) fn on_scroll(&mut self, up: bool) {
-        let vlen = self.visual.len();
+        let vlen = self.visual.rows().len();
         let rows = self.body_rows.get().max(1);
         self.grid.scroll_by(if up { -3 } else { 3 }, vlen, rows);
     }
@@ -666,7 +622,7 @@ impl State {
         if grid_area.width > 2 && grid_area.height > 2 {
             frame.render_widget(
                 Scrollbar::new(ScrollbarOrientation::VerticalRight)
-                    .content_length(self.visual.len())
+                    .content_length(self.visual.rows().len())
                     .viewport_length(self.body_rows.get().max(1))
                     .position(self.grid.offset())
                     .style(theme.body())
@@ -731,7 +687,7 @@ impl State {
         let label = InlineText::<256>::new(format_args!(
             "live model → sort={sort} filter={filter} group={group} \
              rows={} sel={:?} fields: name=text role=▾ active=☑",
-            self.visual.len(),
+            self.visual.rows().len(),
             self.grid.selected(),
         ));
         Paragraph::render_plain(
@@ -772,7 +728,7 @@ mod tests {
         s.grid.toggle_collapse("Product");
         s.grid.select(Some(1));
         s.reproject();
-        let rows = s.visual.clone();
+        let rows = s.visual.rows().to_vec();
         let selected = s.selected_source();
         for (from, to) in [(2, 0), (1, 3), (3, 0), (0, 2), (2, 1)] {
             let (press, release) = (header(&s, from), header(&s, to));
@@ -784,9 +740,9 @@ mod tests {
             assert_eq!(s.label(to), label);
             assert_eq!(s.label(s.grid.grouped_by().unwrap()), "team");
             assert_eq!(s.label(s.grid.sort().unwrap().0), "name");
-            assert_eq!(s.visual, rows);
+            assert_eq!(s.visual.rows(), rows);
             assert_eq!(s.selected_source(), selected);
-            assert_eq!(s.visual, project(&s.columns, &s.rows, &s.grid));
+            assert_eq!(s.visual.rows(), project(&s.columns, &s.rows, &s.grid));
             assert!(s.col_drag.is_none());
         }
         s.on_key(KeyCode::Char('o'));

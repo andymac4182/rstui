@@ -24,8 +24,7 @@ use rstui_runtime::{App, Cmd, Frame, Harness};
 use rstui_widgets::{
     DataColumn, DataRow, DataTable, DataTableState, JsonCanvas, List, ListItem, Markdown,
     MarkdownCache, Paragraph, ProjectionCache, Row, SortDirection, Structurizr, Table, Tree,
-    TreeItem, Wrap,
-    data_table::{project, project_cached},
+    TreeItem, Wrap, data_table::project,
 };
 
 use crate::measure::{Bench, Stats};
@@ -280,18 +279,15 @@ fn widget_datatable_project_sorted(bench: &Bench) -> Stats {
     bench.run(|| project(&columns, &data, &state).len())
 }
 
-/// `widget/datatable/project_cached` — the same sorted projection read
-/// through a warm caller-owned [`ProjectionCache`] (DT-OPT-1, the ADR 0025
-/// seam, the `widget/markdown/cached` precedent): an unchanged-input
-/// re-projection is an `O(1)` slot read, not the filter→group→sort→collapse
-/// pipeline. Guards that the cache hit stays flat regardless of row count.
+/// `widget/datatable/project_cached` borrows a warm sorted projection.
+/// This times the lookup independently of copying any result rows.
 fn widget_datatable_project_cached(bench: &Bench) -> Stats {
     let (columns, data) = datatable_fixture(2_000, 6);
     let mut state = DataTableState::new();
     state.set_sort(Some((0, SortDirection::Ascending)));
     let cache = ProjectionCache::new();
-    let _ = project_cached(&columns, &data, &state, &cache); // warm the slot
-    bench.run(|| project_cached(&columns, &data, &state, &cache).len())
+    cache.with_rows(&columns, &data, &state, |_| ());
+    bench.run(|| cache.with_rows(&columns, &data, &state, |rows| rows.len()))
 }
 
 /// `widget/tree/render` — a 300-node tree (the files/navigation pane): the

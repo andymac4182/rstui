@@ -1,5 +1,13 @@
 # DataTable optimization roadmap — lighter weight, more rows & columns
 
+> **Current implementation** · This is the historical design review. See
+> [reusing a table projection](widgets/forms-and-data.md#reusing-a-table-projection)
+> for the reducer and borrowing APIs and [interactive table queries](benchmarking.md#interactive-table-queries)
+> for current measurements. `DataProjection` retains filter, group and
+> sort storage across query changes. `ProjectionCache::with_rows` also
+> avoids copying results on a hit. Use [VirtualTable](widgets/forms-and-data.md#virtualtable)
+> for a window into a remote, sparse or very wide data source.
+
 - **Date:** 2026-05-19
 - **Tooling:** code review (`crates/rstui-widgets/src/{data_table,table,scrollbar}.rs`,
   `crates/rstui-core/src/scroll.rs`) + the measured

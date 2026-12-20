@@ -334,6 +334,64 @@ CellSelectState::{open, close, move_highlight, reveal, choose}
 DataTable::virtualized(&dyn CellSource, &TableModel) -> VirtualTable
 ```
 
+### Reusing a table projection
+
+Keep a [`DataProjection`](../../crates/rstui-widgets/src/data_table/projection.rs)
+in your model for changing queries. Rebuild after an edit or a change
+to the filter, grouping, collapsed keys or sort order. For selection
+and scrolling, keep using `view.rows()`.
+
+```rust
+use rstui::prelude::{DataColumn, DataProjection, DataRow, DataTableState};
+use rstui::widgets::SortDirection;
+
+let columns = ["Run", "State"].map(DataColumn::new);
+let mut data = [DataRow::text(["003", "Pending"]), DataRow::text(["002", "Done"])];
+let mut state = DataTableState::new();
+let mut view = DataProjection::default();
+state.replace_filter("pen");
+state.set_sort_keys([(0, SortDirection::Ascending)]);
+view.rebuild(&columns, &data, &state);
+assert_eq!(view.rows().len(), 1);
+
+if data[1].set_text(1, "Pending") {
+    view.rebuild(&columns, &data, &state);
+}
+assert_eq!(view.rows().len(), 2);
+```
+
+Pass the slice to `DataTable::new(&columns, &data, view.rows(), &state)`.
+For a generated `RowSource`, use `rebuild_source`. Each source row is
+visited at most once during the rebuild. Plain rows can use `set_text`
+to replace an existing cell, reusing an owned string where possible.
+`toggle_collapse_ref` reuses space for group labels.
+
+For a single memoized query,
+[`ProjectionCache::with_rows`](../../crates/rstui-widgets/src/projection_cache.rs)
+borrows the current result inside a closure. Hits check the slice
+address and length, column count and active query. **Call `clear()`
+when changing or replacing rows**, even if their length stays the same.
+This invalidates the result and keeps the working storage. The owned
+`project_cached` function still copies every result row and group label.
+
+When a user flips the last sort direction the cache reverses groups of
+equal values while preserving source order within ties. A change to group
+order or collapse state can reuse the existing membership and sort keys.
+
+For frequent searches on a stable table, choose `ProjectionCache::indexed()`.
+The first projection prepares a 24-byte index per row, even if the initial
+filter is empty. This can rule out rows without visiting every cell on
+each keystroke. A candidate still has to pass the exact comparison.
+Unicode rows use the ordinary text comparison. For a table that changes on
+every frame, `ProjectionCache::new()` skips the extra index build.
+
+These APIs reuse capacity. Preparing data, first edits to borrowed text,
+new context-sensitive Unicode mappings and larger results can require
+more memory. See the [10,000-row replay](../benchmarking.md#interactive-table-queries)
+for the measured action sequences.
+
+### Moving columns
+
 The [Data Grid screen](../../crates/rstui-kitchen-sink/src/screens/data_grid.rs)
 uses `hit` on press and release. While dragging it draws just the source
 and target highlights over the cached table using `header_rect`. Both

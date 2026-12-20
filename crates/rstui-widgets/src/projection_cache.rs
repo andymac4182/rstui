@@ -1,62 +1,34 @@
-//! [`ProjectionCache`] — the caller-owned memo of a
-//! [`DataTable`](crate::DataTable)'s [`project`] result (DT-OPT-1, the
-//! ADR 0012 §P1 / ADR 0025 caller-owned-cache seam; the
-//! [`MarkdownCache`](crate::MarkdownCache) / `LineCache` shape, here a
-//! single slot because a grid has exactly one *current* projection).
+//! Caller-owned, single-entry cache for a [`DataTable`](crate::DataTable).
 //!
-//! # The cost this removes
+//! [`ProjectionCache::with_rows`] lets a view borrow the result without
+//! cloning it. Hits compare the slice identity, column count and the
+//! active query. This work is independent of the number of source rows.
+//! An owned [`project_cached`](crate::data_table::project_cached) result
+//! still copies the output, including its group labels.
 //!
-//! `project()` is the once-per-state-change pipeline (filter → group → sort
-//! → collapse). Its dominant term is the multi-key sort; even with the
-//! per-comparison `String` allocation removed (DT-OPT-1's in-`project`
-//! precompute), a re-sort of a million rows is hundreds of milliseconds.
-//! A scroll, a selection move, or a redraw that re-derives the projection
-//! with **unchanged inputs** should pay `O(1)`, not re-run the pipeline —
-//! exactly the immediate-mode caller-owned-cache discipline `Markdown`,
-//! `Diagram`, and `rstui_ai::ConversationCache` already use.
-//!
-//! # The contract
-//!
-//! The projection is a pure, deterministic function of `(columns, rows, the
-//! projecting state)`. The cache fingerprints every input
-//! [`project`] reads — the `rows`/`columns`
-//! slice identity (pointer + length) and the projecting
-//! [`DataTableState`] fields (sort keys, filter,
-//! grouping column + direction, collapsed groups). An identical fingerprint
-//! *is* an identical projection (no value-side re-verification).
-//!
-//! Like [`MarkdownCache`](crate::MarkdownCache)'s source-keyed contract, an
-//! **in-place mutation of a row's contents** (same `Vec`, same length, edited
-//! cell text) does not change the slice identity, so the caller must
-//! [`clear`](ProjectionCache::clear) the cache when it writes a cell back —
-//! which is the same single place it already re-projects (its `reproject`
-//! chokepoint). **Without a cache attached `project()` is unchanged** — this
-//! is a purely additive, opt-in optimisation, gate-enforced cached≡uncached.
+//! Call [`ProjectionCache::clear`] on an in-place edit or when replacing
+//! the source. The same pointer and length can refer to different data,
+//! including after an allocator reuses a previous address.
 //!
 //! ```
 //! use rstui_widgets::{DataColumn, DataRow, DataTableState, ProjectionCache};
-//! use rstui_widgets::data_table::project_cached;
 //!
-//! let cols = [DataColumn::new("a")];
-//! let rows = [DataRow::new(["x"]), DataRow::new(["y"])];
-//! let state = DataTableState::new();
-//! let cache = ProjectionCache::new(); // owned by the model, lives across frames
-//! let a = project_cached(&cols, &rows, &state, &cache);
-//! let b = project_cached(&cols, &rows, &state, &cache); // O(1) hit
-//! assert_eq!(a, b);
+//! let cols = [DataColumn::new("Room")];
+//! let mut rows = [DataRow::text(["general"]), DataRow::text(["dev"])];
+//! let mut state = DataTableState::new();
+//! state.set_filter("gen");
+//! let cache = ProjectionCache::new();
+//! assert_eq!(cache.with_rows(&cols, &rows, &state, |v| v.len()), 1);
+//! rows[0].set_text(0, "support");
+//! cache.clear();
+//! assert!(cache.with_rows(&cols, &rows, &state, |v| v.is_empty()));
 //! ```
 
-use std::cell::RefCell;
-
-use crate::SortDirection;
 use crate::data_table::{VisualRow, project};
-use crate::{DataColumn, DataRow, DataTableState};
+use crate::{DataColumn, DataProjection, DataRow, DataTableState, SortDirection};
+use std::cell::{Cell, RefCell};
 
-/// The complete set of inputs [`project`]
-/// derives its output from — the exact cache fingerprint (an identical
-/// fingerprint *is* an identical projection; there is no value-side
-/// re-verification).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct ProjKey {
     rows_ptr: usize,
     rows_len: usize,
@@ -66,30 +38,80 @@ struct ProjKey {
     group_by: Option<usize>,
     group_dir: SortDirection,
     collapsed: Vec<String>,
+    count: usize,
 }
 
 impl ProjKey {
-    fn of(columns: &[DataColumn], rows: &[DataRow], state: &DataTableState) -> Self {
-        Self {
-            rows_ptr: rows.as_ptr() as usize,
-            rows_len: rows.len(),
-            cols_len: columns.len(),
-            sort: state.sort_keys().to_vec(),
-            filter: state.filter().to_owned(),
-            group_by: state.grouped_by(),
-            group_dir: state.group_direction(),
-            collapsed: state.collapsed().to_vec(),
+    fn same_rows(&self, rows: &[DataRow]) -> bool {
+        self.rows_ptr == rows.as_ptr() as usize && self.rows_len == rows.len()
+    }
+
+    fn same_source(
+        &self,
+        columns: &[DataColumn],
+        rows: &[DataRow],
+        state: &DataTableState,
+    ) -> bool {
+        self.same_rows(rows)
+            && self.cols_len == columns.len()
+            && self.filter == state.filter()
+            && self.group_by == state.grouped_by()
+    }
+
+    fn can_reorder(
+        &self,
+        columns: &[DataColumn],
+        rows: &[DataRow],
+        state: &DataTableState,
+    ) -> bool {
+        self.same_source(columns, rows, state)
+            && self
+                .sort
+                .iter()
+                .map(|k| k.0)
+                .eq(state.sort_keys().iter().map(|k| k.0))
+    }
+
+    fn matches(&self, columns: &[DataColumn], rows: &[DataRow], state: &DataTableState) -> bool {
+        self.same_source(columns, rows, state)
+            && self.sort == state.sort_keys()
+            && self.group_dir == state.group_direction()
+            && &self.collapsed[..self.count] == state.collapsed()
+    }
+
+    fn update(&mut self, columns: &[DataColumn], rows: &[DataRow], state: &DataTableState) {
+        self.rows_ptr = rows.as_ptr() as usize;
+        self.rows_len = rows.len();
+        self.cols_len = columns.len();
+        self.sort.clear();
+        self.sort.extend_from_slice(state.sort_keys());
+        self.filter.clear();
+        self.filter.push_str(state.filter());
+        self.group_by = state.grouped_by();
+        self.group_dir = state.group_direction();
+        self.count = state.collapsed().len();
+        if self.collapsed.len() < self.count {
+            self.collapsed.resize_with(self.count, String::new);
+        }
+        for (slot, key) in self.collapsed.iter_mut().zip(state.collapsed()) {
+            slot.clone_from(key);
         }
     }
 }
 
-/// The caller-owned single-slot memo of a [`DataTable`](crate::DataTable)'s
-/// flattened projection. See the [module docs](self). Owned by the app's
-/// model like a [`ScrollState`](rstui_core::ScrollState); read through it
-/// with [`project_cached`](crate::data_table::project_cached).
+#[derive(Debug, Default)]
+struct Slot {
+    key: ProjKey,
+    projection: DataProjection,
+    index: Option<Vec<[u64; 3]>>,
+}
+
+/// Memoize one table and retain the workspace for subsequent queries.
+/// See the [invalidation contract](crate::projection_cache).
 #[derive(Debug, Default)]
 pub struct ProjectionCache {
-    slot: RefCell<Option<(ProjKey, Vec<VisualRow>)>>,
+    warm: Cell<bool>,
+    slot: RefCell<Slot>,
 }
 
 impl ProjectionCache {
@@ -99,38 +121,80 @@ impl ProjectionCache {
         Self::default()
     }
 
-    /// Whether a projection is currently memoised.
+    /// Build a search index on the first projection. This trades
+    /// 24 bytes per source row and a scan at preparation time for faster
+    /// repeated queries over the same mostly ASCII data. Non-ASCII rows
+    /// and all potential matches receive the full text comparison.
+    ///
+    /// Use [`Self::clear`] after replacing the source or editing a row.
+    /// The index will rebuild on the next projection, even without a filter.
+    #[must_use]
+    pub fn indexed() -> Self {
+        let mut cache = Self::new();
+        cache.slot.get_mut().index = Some(Vec::new());
+        cache
+    }
+
+    /// Whether a projection is currently memoized.
     #[must_use]
     pub fn is_warm(&self) -> bool {
-        self.slot.borrow().is_some()
+        self.warm.get()
     }
 
-    /// Drop the memoised projection — call this when the row **contents**
-    /// were mutated in place (the slice identity is unchanged, so the
-    /// fingerprint cannot see the edit). The next call re-projects.
+    /// Invalidate the result after changing rows in place. Retains storage
+    /// for the next build. Drop the cache to free its buffers.
     pub fn clear(&self) {
-        *self.slot.borrow_mut() = None;
+        self.warm.set(false);
     }
 
-    /// The projection for these exact inputs: the memoised slot when its
-    /// fingerprint matches, else [`project`] is
-    /// run **once** on its unchanged code path, stored, and returned. A hit
-    /// and a miss are byte-identical (gate-enforced).
+    /// Borrow the current projection. Direction and collapse changes can
+    /// reuse the existing groups and sort keys. An inner query for different data during
+    /// a visit gets a temporary result and leaves the outer slot intact.
+    pub fn with_rows<R>(
+        &self,
+        columns: &[DataColumn],
+        rows: &[DataRow],
+        state: &DataTableState,
+        visit: impl FnOnce(&[VisualRow]) -> R,
+    ) -> R {
+        if self.warm.get() {
+            let slot = self.slot.borrow();
+            if slot.key.matches(columns, rows, state) {
+                return visit(slot.projection.rows());
+            }
+        }
+        let Ok(mut slot) = self.slot.try_borrow_mut() else {
+            return visit(&project(columns, rows, state));
+        };
+        let Slot {
+            key,
+            projection,
+            index,
+        } = &mut *slot;
+        let warm = self.warm.replace(false);
+        if warm && key.can_reorder(columns, rows, state) {
+            projection.reorder(state, &key.sort, key.group_dir);
+        } else if let Some(index) = index {
+            if !warm || !key.same_rows(rows) {
+                index.clear();
+            }
+            projection.rebuild_indexed(columns, rows, state, index);
+        } else {
+            projection.rebuild(columns, rows, state);
+        }
+        key.update(columns, rows, state);
+        self.warm.set(true);
+        drop(slot);
+        visit(self.slot.borrow().projection.rows())
+    }
+
     pub(crate) fn resolve(
         &self,
         columns: &[DataColumn],
         rows: &[DataRow],
         state: &DataTableState,
     ) -> Vec<VisualRow> {
-        let key = ProjKey::of(columns, rows, state);
-        if let Some((k, v)) = self.slot.borrow().as_ref() {
-            if *k == key {
-                return v.clone();
-            }
-        }
-        let projected = project(columns, rows, state);
-        *self.slot.borrow_mut() = Some((key, projected.clone()));
-        projected
+        self.with_rows(columns, rows, state, <[VisualRow]>::to_vec)
     }
 }
 

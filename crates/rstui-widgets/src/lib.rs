@@ -506,8 +506,8 @@ pub use checkbox::{CheckState, Checkbox};
 pub use combobox::{Choice, ChoiceRequest, ComboAction, ComboState, Combobox};
 pub use command_palette::CommandPalette;
 pub use data_table::{
-    CellField, CellSelectState, DataColumn, DataRow, DataTable, DataTableHit, DataTableState,
-    RowSource, SortDirection, VisualRow, cell_truthy,
+    CellField, CellSelectState, DataColumn, DataProjection, DataRow, DataTable, DataTableHit,
+    DataTableState, RowSource, SortDirection, VisualRow, cell_truthy,
 };
 pub use description_list::{DescriptionList, DescriptionRow};
 pub use diagram_cache::DiagramCache;

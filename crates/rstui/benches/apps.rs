@@ -166,6 +166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if std::env::args().any(|arg| arg == "--projection") {
         projection_checks();
+        table_projection_checks();
         relation_checks();
         live_checks();
         return Ok(());
@@ -324,6 +325,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "sqlite")]
     history_checks(dir.path())?;
     projection_checks();
+    table_projection_checks();
     relation_checks();
     live_checks();
     data_flow::run(|run| measure("One million updates with 1,954 live sorts", run))
@@ -539,6 +541,133 @@ fn history_checks(dir: &std::path::Path) -> Result<(), DataError> {
 
 // Keep a filtered table live while updating 50 of its 10,000 rows per tick.
 // The two paths must always select and order the same records.
+fn table_projection_checks() {
+    use rstui::core::{Terminal, TestBackend};
+    use rstui::widgets::{
+        SortDirection::{Ascending, Descending},
+        VisualRow,
+    };
+    use std::time::Instant;
+
+    let columns = ["Queue", "Name", "Attempts", "State"].map(DataColumn::new);
+    let mut rows: Vec<_> = (0..10_000)
+        .map(|i| {
+            let k = (i * 4099) % 10_000;
+            DataRow::text([
+                format!("queue {:02}", k % 64),
+                format!("Run #{k:05}"),
+                (k % 17).to_string(),
+                ["Completed", "Pending", "Cancelled"][k % 3].to_owned(),
+            ])
+        })
+        .collect();
+    let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    for action in ["filter", "group", "sort", "cache", "edit"] {
+        let cache = if action == "filter" {
+            ProjectionCache::indexed()
+        } else {
+            ProjectionCache::new()
+        };
+        let mut state = DataTableState::new();
+        if action == "cache" {
+            state.set_group_by(Some(0));
+            state.toggle_collapse_ref("queue 25");
+            state.set_sort(Some((1, Ascending)));
+            state.replace_filter("pend");
+        } else if action == "group" {
+            state.set_group_by(Some(0));
+        }
+        // Present the initial table before the first keystroke.
+        cache.with_rows(&columns, &rows, &state, |_| ());
+        let mut replay = |i: usize| {
+            let even = i % 2 == 0;
+            let start = Instant::now();
+            match action {
+                "filter" => state.replace_filter(if even { "pend" } else { "run #00" }),
+                "sort" => state.set_sort_keys([
+                    (2, Ascending),
+                    (1, if even { Ascending } else { Descending }),
+                ]),
+                "group" => {
+                    state.toggle_group_direction();
+                    state.toggle_collapse_ref("queue 25");
+                }
+                "cache" => {}
+                "edit" => {
+                    assert!(rows[0].set_text(3, if even { "Pending" } else { "Completed" }));
+                    cache.clear();
+                }
+                _ => unreachable!(),
+            }
+            cache.with_rows(&columns, &rows, &state, |visual| {
+                let update = start.elapsed().as_nanos() as u64;
+                terminal
+                    .draw(|frame| {
+                        frame.render_widget(
+                            DataTable::new(&columns, &rows, visual, &state),
+                            frame.area(),
+                        );
+                    })
+                    .unwrap();
+                let total = start.elapsed().as_nanos() as u64;
+                match action {
+                    "filter" => assert_eq!(visual.len(), if even { 3333 } else { 1000 }),
+                    "group" => {
+                        assert_eq!(visual.len(), if even { 9908 } else { 10064 });
+                        let Some(VisualRow::Group { key, .. }) = visual.first() else {
+                            panic!()
+                        };
+                        assert_eq!(key, if even { "queue 63" } else { "queue 00" });
+                    }
+                    "sort" => {
+                        assert_eq!(visual.len(), rows.len());
+                        let Some(VisualRow::Data { source }) = visual.first() else {
+                            panic!()
+                        };
+                        // Attempts are text, so every "0" sorts ahead of "1".
+                        assert_eq!((*source * 4099) % 10_000, if even { 0 } else { 9996 });
+                    }
+                    "cache" => assert_eq!(visual.len(), 3333 + 64 - 52),
+                    "edit" => assert_eq!(visual.len(), rows.len()),
+                    _ => unreachable!(),
+                }
+                (update, total)
+            })
+        };
+        for i in 0..8 {
+            replay(i);
+        }
+        let mut update_times = [0; 500];
+        let mut total_times = [0; 500];
+        let label = format!("DataTable {action} 10,000 rows at 400×120");
+        measure(&label, &mut || {
+            for (i, (update, total)) in update_times.iter_mut().zip(&mut total_times).enumerate() {
+                (*update, *total) = replay(i);
+            }
+        });
+        report_frames(&format!("{label} update"), &mut update_times);
+        report_frames(&format!("{label} total"), &mut total_times);
+    }
+    // One warmup suffices for a repeating set of unequal group lengths.
+    let mut state = DataTableState::new();
+    state.set_group_by(Some(0));
+    let mut projection = DataProjection::default();
+    for (i, text) in ["q", "the very long queue name".repeat(32).as_str(), "short"]
+        .iter()
+        .enumerate()
+    {
+        rows[i].set_text(0, text);
+    }
+    projection.rebuild(&columns, &rows, &state);
+    measure("Reuse group labels in either direction", &mut || {
+        for _ in 0..8 {
+            state.toggle_group_direction();
+            projection.rebuild(&columns, &rows, &state);
+            assert_eq!(projection.rows().len(), 10_067);
+        }
+    });
+}
+
 fn projection_checks() {
     const N: usize = 10_000;
     const BATCH: usize = 50;

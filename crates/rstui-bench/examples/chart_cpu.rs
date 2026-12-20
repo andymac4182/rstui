@@ -1,5 +1,8 @@
 //! Repeated 400×120 chart, table and calendar renders, with optional counter checkpoints for
 //! scripts/bench-cpu.py. Includes clearing, excludes terminal I/O and diff.
+#[path = "chart_cpu/projection.rs"]
+mod projection;
+
 use rstui_core::{Buffer, Color, Rect, Style, Widget};
 use rstui_widgets::{
     BandPoint, Bullet, BulletChart, BulletChartDirection, CalendarEvent, CellSource, CellValue,
@@ -102,6 +105,10 @@ fn run() {
     let (cols, rows) = size.split_once('x').expect("expected COLSxROWS");
     let area = Rect::new(0, 0, cols.parse().unwrap(), rows.parse().unwrap());
     assert!((1..=1_000_000).contains(&(usize::from(area.width) * usize::from(area.height))));
+    if let Some(kind) = mode.strip_prefix("project-") {
+        projection::run(kind, area);
+        return;
+    }
     let mut buf = Buffer::empty(area);
     let kpis = [
         Bullet::new(78, 85, vec![50, 75, 100], "Revenue"),

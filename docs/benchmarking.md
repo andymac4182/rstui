@@ -1442,6 +1442,62 @@ hour filters. The 2,100 input and draw pairs took 93.91 µs on
 average (10,648 FPS) and 394.50 µs at p99. The counter recorded zero
 allocations and zero growth bytes from the first frame.
 
+### Interactive table queries
+
+```sh
+RSTUI_CHECK_FRAMES=1 cargo bench -p rstui --bench apps -- --projection
+python3 scripts/bench-cpu.py --tables --runs 5
+```
+
+The [application replay](../crates/rstui/benches/apps.rs) measures 500
+actions per case after eight warmups on 10,000 four-column records.
+The update clock runs from changing the query through availability of
+the borrowed rows. Total time includes the complete 400×120 memory
+terminal draw. It verifies row counts, first sort results and group
+headers. The group case toggles both direction and one collapsed key.
+The edit case replaces one cell and invalidates the cache. Every case
+must report zero allocations and bytes. The optional timing gate applies
+to each case's update and total times independently.
+
+These are medians across five M1 Pro trials. Both latency columns per
+stage use microseconds. Throughput includes drawing. The first view
+builds the optional search index for the filter case. The sort case
+changes the last sort direction on an already sorted table.
+
+| Action | Update p50 | Update p99 | Total p50 | Total p99 | Frames/s |
+|---|---:|---:|---:|---:|---:|
+| Indexed filter | 148.4 | 186.5 | 195.8 | 270.2 | 5,144 |
+| Reverse and collapse a group | 16.5 | 19.3 | 63.9 | 80.9 | 15,528 |
+| Reverse the second key | 140.3 | 191.6 | 197.5 | 287.0 | 5,025 |
+| Cache hit | 0.04 | 0.08 | 40.7 | 56.4 | 24,041 |
+| Edit one cell | 9.7 | 13.7 | 55.1 | 78.1 | 18,025 |
+
+The sort case varied most. Across the five trials its total p99 ranged
+from 209 µs to 1,778 µs. Every trial averaged less than 273 µs per query
+and draw. Rerun on a quiet host when checking the 1 ms budget.
+
+The [CPU replay](../crates/rstui-bench/examples/chart_cpu/projection.rs)
+counts retired instructions per query, buffer reset and redraw. Grouping
+reverses 64 queues. Sorting alternates the second direction. A cache hit
+reuses a filtered, grouped and sorted result. The baseline used owned
+results from `project` and `project_cached`. Rebuilding uses
+`DataProjection` and fresh reads. The cache can reuse group membership,
+reverse keys while preserving ties, and borrow results on a hit.
+For filters, its optional 24-byte index per row skips impossible matches.
+The table shows medians of three baseline and five current trials, each
+with 1,000 operations. The percentage compares the owned and cached paths.
+
+| Query | Owned result | Rebuild | Reuse cached data | Reduction |
+|---|---:|---:|---:|---:|
+| Filter | 25,461,167 | 5,223,967 | 2,512,744 | 90.1% |
+| Group | 8,323,583 | 3,788,289 | 644,354 | 92.3% |
+| Sort | 31,382,291 | 6,613,954 | 2,255,761 | 92.8% |
+| Cache hit | 548,109 | — | 432,849 | 21.0% |
+
+Call `clear` after changing the data, even when the row count and memory
+address stay the same. The [table guide](widgets/forms-and-data.md#reusing-a-table-projection)
+shows how to keep projections current.
+
 ### Virtual table instructions on a full screen
 
 ```sh
