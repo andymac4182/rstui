@@ -873,6 +873,30 @@ spanned 60–1,121 µs before and 142–6,472 µs after. Use multi-run
 traces on the target machine for tail latency. All four workloads
 showed a lower typical delay to the latest visible position.
 
+#### Encoding the changing half of a split screen
+
+On a synchronized truecolor backend with scroll regions enabled the
+ANSI encoder compares the exposed parts of a partial frame by row.
+It forms printable runs directly from matching slices, leaving the
+retained rectangle untouched. The same fixed run and text limits apply.
+A non-ASCII cell or control character ends the group. Unchanged gaps
+of up to four cells can be repainted only if every glyph is printable
+ASCII of the same style. The first and last runs stay in place to
+preserve the terminal cursor. Other backends can still iterate
+`PartialDiff::changes`.
+
+On the M1 Pro five alternating 400×120 PTY trials gave these medians
+in instructions per frame. The ordinary chat and Markdown workloads
+help catch changes to paths that rarely use partial diffs.
+
+| Workload | Cell iterator | Row encoder | Change |
+|---|---:|---:|---:|
+| Chat, split | 3,120,791 | 2,362,473 | −24.3% |
+| Chat, pin | 1,920,588 | 1,748,114 | −9.0% |
+| Chat, distributed | 536,935 | 502,473 | −6.4% |
+| Chat, hot | 1,074,930 | 1,078,312 | +0.3% |
+| Markdown | 1,353,807 | 1,353,591 | <0.1% |
+
 ### Exact ANSI diffs and adjacent text
 
 For streamed output, the diff iterator keeps scanning each marked span

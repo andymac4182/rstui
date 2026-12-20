@@ -4,10 +4,13 @@
 //! Keep both ends in place for cursor parity. No state survives a draw.
 
 use super::{Buffer, Cell, Color, Position, io};
+use rstui_core::Rect;
 
 const LIMIT: usize = 192;
 const TEXT: usize = 2048;
 const PALETTE: usize = 12;
+// A small run of identical, unchanged ASCII is cheaper than CHA or CUP.
+const MAX_GAP: usize = 4;
 
 #[derive(Clone, Copy)]
 struct Run<'a> {
@@ -16,6 +19,13 @@ struct Run<'a> {
     offset: u16,
     next: u16,
 }
+
+const EMPTY_RUN: Run<'static> = Run {
+    cell: &Cell::EMPTY,
+    pos: Position::new(0, 0),
+    offset: 0,
+    next: 0,
+};
 
 #[derive(Clone, Copy, Default)]
 struct Chain {
@@ -108,12 +118,7 @@ pub(super) fn clustered<'a>(
     emit: &mut Emit<'_>,
 ) -> io::Result<()> {
     // Five KiB of fixed scratch on a 64-bit target, independent of screen size.
-    let mut runs = [Run {
-        cell: &Cell::EMPTY,
-        pos: Position::new(0, 0),
-        offset: 0,
-        next: 0,
-    }; LIMIT];
+    let mut runs = [EMPTY_RUN; LIMIT];
     let mut text = [0; TEXT];
     let (mut n, mut bytes) = (0, 0);
     let mut sorted = true;
@@ -135,7 +140,7 @@ pub(super) fn clustered<'a>(
         if n != 0 && pos.y == last.y && pos.x > last.x && same_style(previous, cell) {
             let gap = usize::from(pos.x - last.x - 1);
             join = gap == 0;
-            if (1..=4).contains(&gap) && bytes + gap < TEXT {
+            if (1..=MAX_GAP).contains(&gap) && bytes + gap < TEXT {
                 if let Some(surface) = surface {
                     // A short unchanged ASCII gap is cheaper to repaint than
                     // to skip with CHA or CUP. Do not synthesize any cells
@@ -171,6 +176,85 @@ pub(super) fn clustered<'a>(
         bytes += 1;
     }
     flush(&mut runs[..n], &text[..bytes], sorted, emit)
+}
+
+/// Scan the exposed parts of each row as slices. Group adjacent printable
+/// ASCII changes without synthesizing and then unpacking a Position for
+/// each character. Only bridge short, unchanged gaps of the same style.
+pub(super) fn partial(
+    previous: &Buffer,
+    current: &Buffer,
+    covered: Rect,
+    emit: &mut Emit<'_>,
+) -> io::Result<()> {
+    let mut runs = [EMPTY_RUN; LIMIT];
+    let mut text = [0; TEXT];
+    let (mut n, mut bytes) = (0, 0);
+    let area = current.area();
+    debug_assert_eq!(previous.area(), area);
+    debug_assert_eq!(area.intersection(covered), covered);
+    for y in area.y..area.bottom() {
+        let (left, right) = if (covered.y..covered.bottom()).contains(&y) {
+            (covered.x, covered.right())
+        } else {
+            (area.right(), area.right())
+        };
+        for cols in [area.x..left, right..area.right()] {
+            let begin = cols.start;
+            let row = current.row_slice(y, cols.clone());
+            let prior = previous.row_slice(y, cols);
+            let mut x = 0;
+            while x < row.len() {
+                let Some(skip) = row[x..].iter().zip(&prior[x..]).position(|(a, b)| a != b) else {
+                    break;
+                };
+                x += skip;
+                let pos = Position::new(begin + x as u16, y);
+                let cell = &row[x];
+                if !matches!(cell.symbol, ' '..='~') {
+                    flush(&mut runs[..n], &text[..bytes], false, emit)?;
+                    emit(pos, cell, &[])?;
+                    (n, bytes) = (0, 0);
+                    x += 1;
+                    continue;
+                }
+                if n == LIMIT || bytes == TEXT {
+                    flush(&mut runs[..n], &text[..bytes], true, emit)?;
+                    (n, bytes) = (0, 0);
+                }
+                runs[n] = Run {
+                    cell,
+                    pos,
+                    offset: bytes as u16,
+                    next: 0,
+                };
+                n += 1;
+                text[bytes] = cell.symbol as u8;
+                // Look ahead by at most four unchanged cells. Commit through the
+                // last changed glyph only, keeping the cursor on that glyph.
+                let mut written = 1;
+                for (i, ((new, old), byte)) in row[x + 1..]
+                    .iter()
+                    .zip(&prior[x + 1..])
+                    .zip(&mut text[bytes + 1..])
+                    .enumerate()
+                {
+                    if !matches!(new.symbol, ' '..='~') || !same_style(new, cell) {
+                        break;
+                    }
+                    if new != old {
+                        written = i + 2;
+                    } else if i + 2 - written > MAX_GAP {
+                        break;
+                    }
+                    *byte = new.symbol as u8;
+                }
+                x += written;
+                bytes += written;
+            }
+        }
+    }
+    flush(&mut runs[..n], &text[..bytes], true, emit)
 }
 
 #[cfg(test)]
@@ -286,7 +370,6 @@ mod tests {
 
     #[test]
     fn gap_repaint_requires_proven_printable_cells_of_the_same_style() {
-        use rstui_core::Rect;
         let encode = |surface: Option<&Buffer>, distance: u16| {
             let from = Position::new(11, 7);
             let to = Position::new(11 + distance, 7);
@@ -316,6 +399,111 @@ mod tests {
             *buf.get_mut(Position::new(14, 7)).unwrap() = gap;
             assert_eq!(encode(Some(&buf), 5), expected);
         }
+    }
+
+    #[test]
+    fn partial_rows_bridge_only_short_uniform_gaps_outside_the_copy() {
+        let area = Rect::new(3, 9, 19, 1);
+        let last = Buffer::filled(area, Cell::new('.'));
+        let mut view = last.clone();
+        for x in [3, 8, 14, 17, 20] {
+            *view.get_mut(Position::new(x, 9)).unwrap() = Cell::new('x');
+        }
+        // There are four, five, two and two cells between changes. A
+        // retained rectangle and a different foreground both stop a run.
+        view.get_mut(Position::new(19, 9)).unwrap().fg = Color::Cyan;
+        let mut old = last.clone();
+        old.get_mut(Position::new(19, 9)).unwrap().fg = Color::Cyan;
+        let mut output = Vec::new();
+        partial(&old, &view, Rect::new(15, 9, 2, 1), &mut |p, _, text| {
+            output.push((p.x, text.to_vec()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            output,
+            vec![
+                (3, b"x....x".to_vec()),
+                (14, vec![b'x']),
+                (17, vec![b'x']),
+                (20, vec![b'x'])
+            ]
+        );
+    }
+
+    #[test]
+    fn partial_rows_restore_exact_cells_and_cursor_across_batches() {
+        let area = Rect::new(41, 47, 2 * TEXT as u16 + 23, 7);
+        let old = Buffer::filled(area, Cell::new('.'));
+        for covered in [
+            area,
+            Rect::new(55, 48, 16, 3),
+            Rect::new(41, 50, 1, 1),
+            Rect::new(43, 47, 10, 7),
+        ] {
+            let mut view = old.clone();
+            let mut last_change = None;
+            let mut special = Vec::new();
+            for y in area.y..area.bottom() {
+                for x in area.x..area.right() {
+                    let p = Position::new(x, y);
+                    if covered.contains(p) || (y > area.y && x % 17 == 0) {
+                        continue;
+                    }
+                    let cell = if y == area.y {
+                        Cell::new('z')
+                    } else if y % 3 == 0 && x % 421 == 0 {
+                        special.push(p);
+                        Cell::new(if x % 2 == 0 { '界' } else { '\x1b' })
+                    } else {
+                        Cell {
+                            symbol: char::from(b'A' + (x % 26) as u8),
+                            fg: Color::Rgb((x / 3 % 4) as u8, 12, 44),
+                            bg: Color::Rgb(10, 20, 30),
+                            modifier: if x % 2 == 0 {
+                                Modifier::BOLD
+                            } else {
+                                Modifier::EMPTY
+                            },
+                        }
+                    };
+                    *view.get_mut(p).unwrap() = cell;
+                    last_change = Some(p);
+                }
+            }
+            let mut patched = old.clone();
+            let mut cursor = None;
+            let mut emitted = Vec::new();
+            partial(&old, &view, covered, &mut |start, style, text| {
+                if text.is_empty() {
+                    emitted.push(start);
+                }
+                for i in 0..text.len().max(1) {
+                    let p = Position::new(start.x + i as u16, start.y);
+                    assert!(!covered.contains(p));
+                    let mut cell = *style;
+                    if let Some(&ch) = text.get(i) {
+                        assert!(matches!(ch, b' '..=b'~'));
+                        cell.symbol = char::from(ch);
+                    }
+                    assert_eq!(view.get(p), Some(&cell));
+                    *patched.get_mut(p).unwrap() = cell;
+                    cursor = Some(p);
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(view.cells(), patched.cells());
+            assert_eq!(last_change, cursor);
+            assert_eq!(special, emitted);
+        }
+        let mut view = old.clone();
+        *view.get_mut(Position::new(41, 47)).unwrap() = Cell::new('x');
+        let err = partial(&old, &view, Rect::new(43, 47, 2, 1), &mut |_, _, _| {
+            Err(io::Error::other("test write"))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
     }
 
     #[test]
