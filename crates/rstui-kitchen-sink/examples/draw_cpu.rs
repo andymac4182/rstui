@@ -26,6 +26,12 @@ enum Pattern {
     Framed,
     Dense,
     Drawer,
+    Popup,
+    Event,
+    Content,
+    Shimmer,
+    Loading,
+    Ring,
     Modal,
     Help,
     Keymap,
@@ -98,6 +104,18 @@ fn run<B: Backend>(backend: B, pattern: Pattern) {
         }
         app
     });
+    let appointment = rstui_widgets::CalendarEvent::new(42, "Design review")
+        .with_day(19)
+        .with_span(14 * 60, 15 * 60 + 30)
+        .with_color(Color::Magenta)
+        .with_location("Studio B")
+        .with_description("Review the onboarding flow and agree on a release date.");
+    let parts = [
+        rstui_widgets::Slice::new(48, Color::Cyan, "/"),
+        rstui_widgets::Slice::new(27, Color::Magenta, "/home"),
+        rstui_widgets::Slice::new(15, Color::Yellow, "/var"),
+        rstui_widgets::Slice::new(10, Color::Green, "swap"),
+    ];
     let mut draw = |i: u16| {
         let frame = terminal
             .draw(|frame| {
@@ -194,6 +212,60 @@ fn run<B: Backend>(backend: B, pattern: Pattern) {
                         frame
                             .buffer_mut()
                             .paint_region(area, '·', Style::new().fg(Color::Blue));
+                    }
+                    Pattern::Popup | Pattern::Event => {
+                        let dialog = Modal::new()
+                            .width(Constraint::Percentage(90))
+                            .height(Constraint::Percentage(90))
+                            .block(Block::bordered().title_str(" Event "));
+                        let inner = dialog.inner(area);
+                        frame.render_widget(dialog, area);
+                        if matches!(pattern, Pattern::Event) {
+                            let event = rstui_widgets::EventCard::new(&appointment)
+                                .day_label("Mon 19 May")
+                                .time_style(Style::new().fg(Color::Cyan));
+                            frame.render_widget(event, inner);
+                        }
+                    }
+                    Pattern::Shimmer => frame.render_widget(
+                        rstui_widgets::Skeleton::new()
+                            .tick(usize::from(i))
+                            .style(Style::new().fg(Color::DarkGray))
+                            .shimmer_style(Style::new().fg(Color::Cyan)),
+                        area,
+                    ),
+                    Pattern::Loading => {
+                        let top = Rect::new(0, 0, area.width, area.height / 2);
+                        let bottom =
+                            Rect::new(0, top.bottom(), area.width, area.height - top.height);
+                        let frame_top = Block::bordered().title_str(" Members ");
+                        let panel = frame_top.inner(top);
+                        frame.render_widget(frame_top, top);
+                        frame.render_widget(Block::bordered().title_str(" Channels "), bottom);
+                        frame.render_widget(
+                            rstui_widgets::ResourceView::new(
+                                rstui_widgets::ResourcePhase::Loading,
+                                "",
+                            )
+                            .detail("Checking team membership")
+                            .tick(usize::from(i)),
+                            panel,
+                        );
+                    }
+                    Pattern::Ring => frame.render_widget(
+                        rstui_widgets::PieChart::from_slice(&parts)
+                            .donut(Some(0.5))
+                            .block(Block::bordered().title_str(" Disk "))
+                            .style(Style::new().bg(Color::Indexed(235))),
+                        area,
+                    ),
+                    Pattern::Content => {
+                        frame.render_widget(Block::bordered().title_str(" Summary "), area);
+                        let body = Rect::new(2, 2, area.width - 4, area.height - 4);
+                        frame.render_widget(
+                            Paragraph::plain("Current build").style(Style::new().bg(Color::Blue)),
+                            body,
+                        );
                     }
                     Pattern::Drawer | Pattern::Modal => {
                         frame.render_widget(Block::bordered().title_str(" Workspace "), area);
@@ -296,6 +368,12 @@ fn main() {
         Some("field") | None => Pattern::Field,
         Some("frame") => Pattern::Framed,
         Some("dense") => Pattern::Dense,
+        Some("ring") => Pattern::Ring,
+        Some("shimmer") => Pattern::Shimmer,
+        Some("loading") => Pattern::Loading,
+        Some("popup") => Pattern::Popup,
+        Some("event") => Pattern::Event,
+        Some("content") => Pattern::Content,
         Some("drawer") => Pattern::Drawer,
         Some("modal") => Pattern::Modal,
         Some("keymap") => Pattern::Keymap,
@@ -311,7 +389,7 @@ fn main() {
         Some("a2ui") => Pattern::A2ui,
         Some("snapshot") => return snapshot(size),
         _ => panic!(
-            "expected field, frame, dense, drawer, modal, keymap, help, paragraph, labels, wrapped, log, editor, jump, syntax, code, a2ui or snapshot"
+            "expected field, frame, dense, drawer, modal, popup, event, content, shimmer, loading, ring, keymap, help, paragraph, labels, wrapped, log, editor, jump, syntax, code, a2ui or snapshot"
         ),
     };
     if args.any(|a| a == "--ansi") {

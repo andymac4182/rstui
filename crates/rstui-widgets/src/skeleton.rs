@@ -35,7 +35,7 @@
 //! large) wraps cleanly, and [`Lines(0)`](SkeletonShape::Lines) draws nothing.
 //! A caller-owned counter can never abort the TUI.
 
-use rstui_core::{Buffer, Position, Rect, Style, Widget};
+use rstui_core::{Buffer, Cell, Rect, Style, Widget};
 
 /// The dim placeholder glyph filling a [`Skeleton`].
 const PLACEHOLDER: char = '░';
@@ -164,32 +164,41 @@ impl Skeleton {
 
 impl Widget for Skeleton {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        // Nowhere to draw: a total no-op (never a modulo-by-zero panic) — the
-        // Gauge "a pure projection must be total" rule.
-        if area.is_empty() {
+        let clip = area.intersection(buf.area());
+        if clip.is_empty() {
             return;
         }
-        let shimmer_x = area.left() + (self.tick % area.width as usize) as u16;
-        let base = self.style;
+        let shimmer_x = area
+            .left()
+            .saturating_add(self.shimmer_column(area.width).unwrap());
         let shimmer = self.style.patch(self.shimmer_style);
-
-        for (row, y) in (area.top()..area.bottom()).enumerate() {
-            let is_bar = match self.shape {
-                SkeletonShape::Block => true,
-                // Bars on even rows (0, 2, 4, …), at most `n` of them, with a
-                // blank row between — clipped by the area height.
-                SkeletonShape::Lines(n) => row % 2 == 0 && (row as u16 / 2) < n,
-            };
-            if !is_bar {
-                continue;
+        match self.shape {
+            SkeletonShape::Block => {
+                buf.paint_region(clip, PLACEHOLDER, self.style);
+                if (clip.left()..clip.right()).contains(&shimmer_x) {
+                    buf.paint_region(
+                        Rect::new(shimmer_x, clip.top(), 1, clip.height),
+                        SHIMMER,
+                        shimmer,
+                    );
+                }
             }
-            for x in area.left()..area.right() {
-                let (glyph, style) = if x == shimmer_x {
-                    (SHIMMER, shimmer)
-                } else {
-                    (PLACEHOLDER, base)
-                };
-                buf.set_cell(Position::new(x, y), glyph, style);
+            SkeletonShape::Lines(n) => {
+                // Preserve line parity and the shimmer position when the
+                // caller supplies a window partly outside the buffer.
+                let first = clip.top() + ((clip.top() - area.top()) & 1);
+                let end = clip
+                    .bottom()
+                    .min(area.top().saturating_add(n.saturating_mul(2)));
+                for y in (first..end).step_by(2) {
+                    let row = buf.row_slice_mut(y, clip.left()..clip.right());
+                    Cell::paint_slice(row, PLACEHOLDER, self.style);
+                    if (clip.left()..clip.right()).contains(&shimmer_x) {
+                        let cell = &mut row[usize::from(shimmer_x - clip.left())];
+                        cell.symbol = SHIMMER;
+                        cell.apply_style(shimmer);
+                    }
+                }
             }
         }
     }
@@ -198,7 +207,7 @@ impl Widget for Skeleton {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstui_core::Color;
+    use rstui_core::{Color, Modifier, Position};
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row.
@@ -213,6 +222,60 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn clipped_lines_and_blocks_match_scalar_style_patches() {
+        for area in [
+            Rect::new(10, 13, 74, 21),
+            Rect::new(0, 2, 90, 31),
+            Rect::new(u16::MAX - 24, u16::MAX - 16, 128, 36),
+        ] {
+            let bounds = Rect::new(area.x + 6, area.y + 3, 16, 9);
+            let initial = Cell {
+                symbol: 'x',
+                fg: Color::Blue,
+                bg: Color::Yellow,
+                modifier: Modifier::BOLD,
+            };
+            for tick in [0, 7, 11, usize::MAX] {
+                for shape in [
+                    SkeletonShape::Block,
+                    SkeletonShape::Lines(0),
+                    SkeletonShape::Lines(3),
+                    SkeletonShape::Lines(u16::MAX),
+                ] {
+                    let view = Skeleton::new()
+                        .tick(tick)
+                        .shape(shape)
+                        .style(
+                            Style::new()
+                                .fg(Color::Green)
+                                .remove_modifier(Modifier::BOLD),
+                        )
+                        .shimmer_style(Style::new().bg(Color::Cyan).add_modifier(Modifier::BOLD));
+                    let mut expected = Buffer::filled(bounds, initial);
+                    let mut actual = expected.clone();
+                    for p in bounds.positions().filter(|&p| area.contains(p)) {
+                        let y = p.y - area.y;
+                        if let SkeletonShape::Lines(n) = shape {
+                            if y % 2 != 0 || y / 2 >= n {
+                                continue;
+                            }
+                        }
+                        let (glyph, style) =
+                            if Some(p.x - area.x) == view.shimmer_column(area.width) {
+                                (SHIMMER, view.style.patch(view.shimmer_style))
+                            } else {
+                                (PLACEHOLDER, view.style)
+                            };
+                        expected.set_cell(p, glyph, style);
+                    }
+                    view.render(area, &mut actual);
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
     }
 
     #[test]

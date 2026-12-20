@@ -88,6 +88,44 @@ impl Cell {
         }
     }
 
+    #[inline]
+    fn style_slice(cells: &mut [Self], style: Style) {
+        // Avoid reading unchanged colors and attributes on common
+        // full-row patches, including the foreground of a dim backdrop.
+        let plain = style.add_modifier.is_empty() && style.sub_modifier.is_empty();
+        match (style.fg, style.bg) {
+            (Some(fg), Some(bg)) if plain => {
+                for cell in cells {
+                    cell.fg = fg;
+                    cell.bg = bg;
+                }
+            }
+            (Some(fg), None) if plain => {
+                for cell in cells {
+                    cell.fg = fg;
+                }
+            }
+            (None, Some(bg)) if plain => {
+                for cell in cells {
+                    cell.bg = bg;
+                }
+            }
+            (None, None) => {
+                for cell in cells {
+                    cell.modifier = cell
+                        .modifier
+                        .difference(style.sub_modifier)
+                        .union(style.add_modifier);
+                }
+            }
+            _ => {
+                for cell in cells {
+                    cell.apply_style(style);
+                }
+            }
+        }
+    }
+
     /// A blank cell: a space with reset colors and no attributes.
     pub const EMPTY: Self = Self {
         symbol: ' ',
@@ -498,7 +536,11 @@ impl Buffer {
                 return;
             }
         }
-        self.invalidate(clip);
+        self.invalidate_origin(clip);
+        self.damage.patch(self.area, clip, Some(symbol), style);
+        if self.patch_flat(clip, Some(symbol), style) {
+            return;
+        }
         let stride = usize::from(self.area.width);
         let start = usize::from(clip.y - self.area.y) * stride;
         let x = usize::from(clip.x - self.area.x);
@@ -539,49 +581,20 @@ impl Buffer {
                 return;
             }
         }
-        self.invalidate(clipped);
+        self.invalidate_origin(clipped);
+        self.damage.patch(self.area, clipped, None, style);
+        if self.patch_flat(clipped, None, style) {
+            return;
+        }
         let stride = usize::from(self.area.width);
         let start = usize::from(clipped.y - self.area.y) * stride;
         let x = usize::from(clipped.x - self.area.x);
         let rows = self.cells[start..]
             .chunks_exact_mut(stride)
             .take(usize::from(clipped.height));
-        // Avoid reading unchanged colors and attributes on common
-        // full-row patches, including the foreground of a dim backdrop.
-        let plain = style.add_modifier.is_empty() && style.sub_modifier.is_empty();
         for row in rows {
             let cells = &mut row[x..x + usize::from(clipped.width)];
-            match (style.fg, style.bg) {
-                (Some(fg), Some(bg)) if plain => {
-                    for cell in cells {
-                        cell.fg = fg;
-                        cell.bg = bg;
-                    }
-                }
-                (Some(fg), None) if plain => {
-                    for cell in cells {
-                        cell.fg = fg;
-                    }
-                }
-                (None, Some(bg)) if plain => {
-                    for cell in cells {
-                        cell.bg = bg;
-                    }
-                }
-                (None, None) => {
-                    for cell in cells {
-                        cell.modifier = cell
-                            .modifier
-                            .difference(style.sub_modifier)
-                            .union(style.add_modifier);
-                    }
-                }
-                _ => {
-                    for cell in cells {
-                        cell.apply_style(style);
-                    }
-                }
-            }
+            Cell::style_slice(cells, style);
         }
     }
 
@@ -665,6 +678,9 @@ impl Buffer {
         if clip.is_empty() {
             return;
         }
+        if self.origin.is_none() && self.damage.matches_fill(clip, cell) {
+            return;
+        }
         if clip == self.area {
             self.origin = None;
             self.damage.filled(self.area, cell);
@@ -672,9 +688,7 @@ impl Buffer {
             return;
         }
         self.damage.fill(self.area, clip, cell);
-        if self.origin.is_some_and(|o| o.area.intersects(clip)) {
-            self.origin = None;
-        }
+        self.invalidate_origin(clip);
         let width = usize::from(clip.width);
         let stride = usize::from(self.area.width);
         let start = usize::from(clip.y - self.area.y) * stride;
@@ -1136,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn paint_slice_matches_individual_style_patches() {
+    fn paint_and_style_slices_match_individual_style_patches() {
         let mut colored = Cell::new('y');
         colored.fg = Color::Blue;
         colored.bg = Color::Red;
@@ -1145,15 +1159,25 @@ mod tests {
             Style::new(),
             Style::new().fg(Color::Yellow),
             Style::new().bg(Color::Green),
+            Style::new().fg(Color::Reset).bg(Color::Yellow),
+            Style::new()
+                .fg(Color::Green)
+                .remove_modifier(Modifier::BOLD),
+            Style::new().bg(Color::Blue).add_modifier(Modifier::ITALIC),
             Style::new()
                 .add_modifier(Modifier::ITALIC)
                 .remove_modifier(Modifier::BOLD),
         ] {
             let mut cells = [colored, Cell::EMPTY, Cell::new('z'), colored];
             let mut expected = cells;
+            let mut styled = cells;
+            for cell in &mut expected[1..] {
+                cell.apply_style(patch);
+            }
+            Cell::style_slice(&mut styled[1..], patch);
+            assert_eq!(styled, expected);
             for cell in &mut expected[1..] {
                 cell.symbol = '@';
-                cell.apply_style(patch);
             }
             Cell::paint_slice(&mut cells[1..], '@', patch);
             assert_eq!(cells, expected);

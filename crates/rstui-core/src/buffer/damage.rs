@@ -69,6 +69,22 @@ impl Damage {
     pub(super) fn uniform(&self) -> Option<Cell> {
         (self.enabled() && self.panel.is_none() && self.rows == [0; ROWS]).then_some(self.base)
     }
+    // A freshly cleared frame often starts with an opaque dialog. It
+    // may already have exactly the requested fill, including its style.
+    // Once any tiles are dirty, use the normal write path.
+    #[inline]
+    pub(super) fn matches_fill(&self, clip: Rect, cell: Cell) -> bool {
+        if !self.enabled() || self.rows != [0; ROWS] {
+            return false;
+        }
+        match self.panel {
+            Some((panel, inside)) if panel.intersects(clip) => {
+                inside == cell && panel.intersection(clip) == clip
+            }
+            _ => self.base == cell,
+        }
+    }
+
     pub(super) fn clear_spans(self, area: Rect) -> Option<Spans> {
         if self.base == Cell::EMPTY && self.panel.is_none() {
             self.ranges(&self, area, 5)
@@ -92,6 +108,44 @@ impl Damage {
         next.base.apply_style(style);
         next.panel = (next.base != inner).then_some((panel, inner));
         Some(next)
+    }
+
+    // Unmarked cells within a large rectangular patch all receive the
+    // same transformation. Preserve earlier marks for text and borders.
+    pub(super) fn patch(
+        &mut self,
+        area: Rect,
+        clip: Rect,
+        symbol: Option<char>,
+        style: crate::Style,
+    ) {
+        if !self.enabled() {
+            return;
+        }
+        if clip.area() < area.area() / 8 {
+            self.mark(area, clip);
+            return;
+        }
+        let change = |mut cell: Cell| {
+            if let Some(ch) = symbol {
+                cell.symbol = ch;
+            }
+            cell.apply_style(style);
+            cell
+        };
+        if clip == area {
+            self.base = change(self.base);
+            if let Some((rect, inside)) = self.panel {
+                let next = change(inside);
+                self.panel = (next != self.base).then_some((rect, next));
+            }
+        } else if self.panel.is_none_or(|(panel, _)| panel == clip) {
+            let inside = change(self.panel.map_or(self.base, |(_, cell)| cell));
+            self.panel = (inside != self.base).then_some((clip, inside));
+        } else {
+            // A different panel would require a second descriptor.
+            self.mark(area, clip);
+        }
     }
 
     // Keep large fills as a rectangle instead of marking many tiles.
@@ -193,6 +247,16 @@ pub(super) struct Spans {
     offset: usize,
 }
 
+// Consume the lowest contiguous run of set bits and return its
+// untrimmed column range. All shifts are in 0..32 for nonzero masks.
+#[inline]
+fn take_run(mask: &mut u32, shift: u8) -> Range<usize> {
+    let first = mask.trailing_zeros();
+    let count = (*mask >> first).trailing_ones();
+    *mask &= !(u32::MAX >> (32 - count) << first);
+    (first as usize) << shift..((first + count) as usize) << shift
+}
+
 impl Iterator for Spans {
     type Item = Range<usize>;
     #[inline]
@@ -210,17 +274,75 @@ impl Iterator for Spans {
             }
             self.row += 1;
         }
-        let first = self.mask.trailing_zeros();
-        let count = (self.mask >> first).trailing_ones();
-        // Remove just this run. The shift is in 0..32 for any nonzero mask.
-        self.mask &= !(u32::MAX >> (32 - count) << first);
-        let start = (first as usize) << self.tiles.x;
-        let end = (((first + count) as usize) << self.tiles.x).min(self.width);
+        let run = take_run(&mut self.mask, self.tiles.x);
+        let start = run.start;
+        let end = run.end.min(self.width);
         Some(self.offset + start..self.offset + end)
     }
 }
 
 impl Buffer {
+    // On large flat patches only the marked tiles need a per-cell
+    // read. Unmarked runs resolve to a single new Cell. Copy a short
+    // repeated seed there so the cost scales with the styled content.
+    pub(super) fn patch_flat(
+        &mut self,
+        clip: Rect,
+        symbol: Option<char>,
+        style: crate::Style,
+    ) -> bool {
+        let area = self.area;
+        if !self.damage.enabled() || clip.width < 64 || clip.area() < area.area() / 4 {
+            return false;
+        }
+        let fill = match self.damage.panel {
+            Some((panel, cell)) if panel == clip => cell,
+            None => self.damage.base,
+            _ => return false,
+        };
+        let stride = usize::from(area.width);
+        let first = usize::from(clip.y - area.y);
+        let last = first + usize::from(clip.height);
+        let left = usize::from(clip.x - area.x);
+        let right = left + usize::from(clip.width);
+        let x = self.damage.x;
+        let y = self.damage.y;
+        let inside = u32::MAX << (left >> x) & (u32::MAX >> (31 - ((right - 1) >> x)));
+        let masks = &self.damage.rows[first >> y..=((last - 1) >> y)];
+        let marked: u32 = masks.iter().map(|m| (m & inside).count_ones()).sum();
+        if marked * 3 >= inside.count_ones() * masks.len() as u32 {
+            return false;
+        }
+        let seed = [fill; 128];
+        let copy_fill = |cells: &mut [Cell]| {
+            for run in cells.chunks_mut(seed.len()) {
+                run.copy_from_slice(&seed[..run.len()]);
+            }
+        };
+        for (i, row) in self.cells[first * stride..last * stride]
+            .chunks_exact_mut(stride)
+            .enumerate()
+        {
+            let mut mask = self.damage.rows[(first + i) >> y] & inside;
+            let mut cursor = left;
+            while mask != 0 {
+                let run = take_run(&mut mask, x);
+                let start = run.start.max(left);
+                let end = run.end.min(right);
+                copy_fill(&mut row[cursor..start]);
+                let marked = &mut row[start..end];
+                if let Some(ch) = symbol {
+                    Cell::paint_slice(marked, ch, style);
+                } else {
+                    Cell::style_slice(marked, style);
+                }
+                cursor = end;
+            }
+            copy_fill(&mut row[cursor..right]);
+        }
+        true
+    }
+
     pub(crate) fn resize_frame(&mut self, area: Rect) {
         let overlap = self.area.intersection(area);
         self.resize(area);
@@ -360,6 +482,176 @@ mod tests {
             frame.set_str_clipped(pos, 6, "aδ😃zzz", Style::new().bg(Color::Blue));
         }
         verify_pair(&old, &frame);
+    }
+
+    #[test]
+    fn repeated_fills_only_skip_untouched_cells_with_matching_attributes() {
+        let area = Rect::new(8, 7, 400, 120);
+        let panel = Rect::new(32, 10, 320, 106);
+        let stamp = Cell {
+            fg: Color::Blue,
+            ..Cell::new('x')
+        };
+        let mut actual = Buffer::frame(area);
+        let mut plain = Buffer::empty(area);
+        for phase in 0..8 {
+            for b in [&mut actual, &mut plain] {
+                b.reset();
+                if phase & 1 == 0 {
+                    b.set_style_around(area, panel, Style::new().bg(Color::Red));
+                }
+                let fill = if phase & 2 == 0 { Cell::EMPTY } else { stamp };
+                b.fill_region(panel, fill);
+                b.fill_region(panel, fill);
+                b.fill_region(Rect::new(40, 12, 290, 92), fill);
+                b.set_cell(Position::new(42, 14), 'z', Style::new().bg(Color::Green));
+                b.fill_region(panel, fill);
+                if phase & 4 == 0 {
+                    b.fill_region(Rect::new(0, 0, 340, 124), fill);
+                }
+                b.fill_region(Rect::new(316, 0, 90, 90), Cell::EMPTY);
+                b.clear_region(panel);
+            }
+            assert_eq!(actual, plain);
+            verify_pair(&Buffer::frame(area), &actual);
+        }
+    }
+
+    #[test]
+    fn styled_panels_preserve_sparse_diff_and_match_untracked_cells() {
+        let area = Rect::new(5, 7, 400, 120);
+        let panel = Rect::new(17, 19, 360, 94);
+        let mut previous = Buffer::frame(area);
+        let mut frame = Buffer::frame(area);
+        for i in 0..40u16 {
+            let mut plain = Buffer::empty(area);
+            for b in [&mut frame, &mut plain] {
+                b.reset();
+                b.set_cell(
+                    Position::new(25 + i, 23),
+                    '字',
+                    Style::new().fg(Color::Blue),
+                );
+                b.set_cell(
+                    Position::new(11 + i, 12),
+                    'x',
+                    Style::new().bg(Color::Green),
+                );
+                b.set_style(panel, Style::new().bg(Color::Cyan));
+                b.set_style(panel, Style::new().add_modifier(Modifier::BOLD));
+                b.set_style(area, Style::new().fg(Color::Yellow));
+                if i >= 10 {
+                    b.paint_region(panel, '•', Style::new().fg(Color::Magenta));
+                }
+                if i >= 20 {
+                    b.paint_region(
+                        area,
+                        '~',
+                        Style::new().bg(Color::Blue).remove_modifier(Modifier::BOLD),
+                    );
+                }
+                if i >= 30 {
+                    b.set_style(Rect::new(21 + i, 15, 343, 92), Style::new().fg(Color::Red));
+                }
+            }
+            assert_eq!(frame, plain);
+            verify_pair(&previous, &frame);
+            if i % 10 > 0 && i < 30 {
+                assert!(frame.damage.ranges(&previous.damage, area, 2).is_some());
+            }
+            std::mem::swap(&mut previous, &mut frame);
+        }
+    }
+
+    #[test]
+    fn flat_patch_skips_only_known_equal_cells_across_clips_and_tile_edges() {
+        for area in [
+            Rect::new(3, 8, 64, 32),
+            Rect::new(9, 3, 129, 67),
+            Rect::new(5, 7, 400, 120),
+            Rect::new(u16::MAX - 512, u16::MAX - 64, 512, 64),
+        ] {
+            let mut previous = Buffer::frame(area);
+            let mut tracked = Buffer::frame(area);
+            let mut plain = Buffer::empty(area);
+            let mut seed = 55u64;
+            let mut roll = || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (seed >> 32) as u16
+            };
+            for step in 0..48 {
+                tracked.reset();
+                plain.reset();
+                let dx = roll() % (area.width / 5);
+                let dy = roll() % (area.height / 5);
+                let clip = match step % 4 {
+                    0 => area,
+                    1 => Rect::new(
+                        area.x + dx,
+                        area.y + dy,
+                        area.width - dx - 3,
+                        area.height - dy - 2,
+                    ),
+                    2 => Rect::new(0, 0, area.right() - dx, area.bottom() - dy),
+                    _ => Rect::new(area.x + dx, area.y + dy, area.width, area.height),
+                };
+                let style = match step % 5 {
+                    0 => Style::new().bg(Color::Blue),
+                    1 => Style::new().fg(Color::Red),
+                    2 => Style::new().add_modifier(Modifier::ITALIC),
+                    3 => Style::new().remove_modifier(Modifier::BOLD),
+                    _ => Style::new().fg(Color::Cyan).bg(Color::Black),
+                };
+                // Include the first and last bit of the mask, a complete
+                // marked band and scattered points inside and outside.
+                for b in [&mut tracked, &mut plain] {
+                    let p = area.position();
+                    b.set_cell(p, 'a', style);
+                    b.set_cell(
+                        Position::new(area.right() - 1, area.bottom() - 1),
+                        'b',
+                        Style::new(),
+                    );
+                    b.paint_region(
+                        Rect::new(area.x, area.y + 2, area.width, 1),
+                        '─',
+                        Style::new().fg(Color::Yellow),
+                    );
+                    if step % 3 == 0 {
+                        b.fill_region(clip, Cell::new('Ω'));
+                    }
+                }
+                for _ in 0..step % 11 {
+                    let p =
+                        Position::new(area.x + roll() % area.width, area.y + roll() % area.height);
+                    for b in [&mut tracked, &mut plain] {
+                        b.set_cell(
+                            p,
+                            'ß',
+                            Style::new().bg(Color::Green).add_modifier(Modifier::BOLD),
+                        );
+                    }
+                }
+                for b in [&mut tracked, &mut plain] {
+                    if step % 2 == 0 {
+                        b.paint_region(clip, '▓', style);
+                    } else {
+                        b.set_style(clip, style);
+                    }
+                    if step % 7 == 0 {
+                        b.set_style(
+                            area,
+                            Style::new()
+                                .remove_modifier(Modifier::BOLD)
+                                .bg(Color::Magenta),
+                        );
+                    }
+                }
+                assert_eq!(tracked, plain);
+                verify_pair(&previous, &tracked);
+                std::mem::swap(&mut previous, &mut tracked);
+            }
+        }
     }
 
     #[test]

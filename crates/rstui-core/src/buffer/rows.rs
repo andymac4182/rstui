@@ -32,6 +32,11 @@ impl Buffer {
     #[inline]
     pub(super) fn invalidate(&mut self, area: Rect) {
         self.damage.mark(self.area, area);
+        self.invalidate_origin(area);
+    }
+
+    #[inline]
+    pub(super) fn invalidate_origin(&mut self, area: Rect) {
         if self.origin.is_some_and(|o| o.area.intersects(area)) {
             self.origin = None;
         }

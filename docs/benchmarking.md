@@ -403,6 +403,32 @@ method above.
 | Keymap, ANSI sink | 1,384,132 | 852,959 | 38.4% |
 | Help, ANSI sink | 2,758,744 | 1,198,712 | 56.5% |
 
+### Repeated fills and moving highlights
+
+The `--draw` suite includes a full-screen shimmer, two bordered
+loading panels, a styled donut, a large popup with and without an event
+card, and a bordered paragraph with a background. These medians compare
+`ab14bf1` and the new fill paths on the same M1 Pro at 400×120. Five
+runs per version alternated the order, with 1,000 frames per run.
+The columns count instructions per frame.
+
+| Workload | Memory before | Memory after | ANSI before | ANSI after |
+|---|---:|---:|---:|---:|
+| Shimmer | 3,942,641 | 306,090 | 5,670,235 | 484,125 |
+| Loading | 1,193,520 | 338,717 | 2,846,498 | 1,991,894 |
+| Donut | 925,194 | 769,978 | 2,753,865 | 2,591,163 |
+| Popup | 223,160 | 103,725 | 558,142 | 438,480 |
+| Event card | 731,748 | 379,147 | 2,367,112 | 804,825 |
+| Paragraph | 679,877 | 412,719 | 2,315,872 | 760,997 |
+
+`Skeleton` paints bars and the moving highlight as runs. Large color
+patches preserve the coverage of earlier glyphs. Where the old fill is
+known, the renderer resolves the patch once and copies that cell into
+the unmarked runs. The renderer still applies the patch individually
+over any previous text or border. Gains depend on the surrounding
+content. For example, the existing centered modal case went from
+1,011,914 to 1,018,636 instructions with ANSI encoding (+0.7%).
+
 ### Replacing cached results
 
 ```sh

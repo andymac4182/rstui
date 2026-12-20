@@ -143,7 +143,7 @@ def main():
                          ("bullet", "vertical", "pie", "donut", "sankey")]
         if args.draw:
             workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
-                         for pattern in ("field", "frame", "dense", "drawer", "modal", "keymap", "help")]
+                         for pattern in ("field", "frame", "dense", "drawer", "modal", "popup", "event", "content", "shimmer", "loading", "ring", "keymap", "help")]
             workloads.append(("draw_cpu", ["snapshot"]))
         if args.text:
             workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
