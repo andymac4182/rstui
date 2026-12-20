@@ -11,7 +11,7 @@ throughput, output volume and instructions per frame.
 | Profile | Widgets at zero | Render samples | Draw samples | Mean calls per draw | Mean bytes per draw |
 |---|---:|---:|---:|---:|---:|
 | Previous profile at `522a628` | 118 / 132 | 18,140 | 3,260 | 37.12 | 11,750 |
-| Current without a shared render cache | 170 / 171 | 27,560 | 4,260 | 4.11 | 5,324 |
+| Current without a shared render cache | 170 / 171 | 27,520 | 4,260 | 4.10 | 867 |
 | Warmed render cache, demo sizes | 171 / 171 | 27,520 | 4,260 | 0 | 0 |
 | Warmed render cache, 400×120 | 171 / 171 | 65,620 | 4,260 | 0 | 0 |
 
@@ -480,6 +480,12 @@ clipping, the tiny-screen fallback and drawing a borrowed flowchart model.
 Larger sources can grow the temporary lists. The diagram surface uses
 inline storage for up to 48,000 cells and 32 palette entries.
 
+Inside Markdown fences, the [diagram renderer](../crates/rstui-widgets/src/markdown/ink.rs)
+retains the painted cells and reconstructs one line at a time, including
+blank lines between strokes. The first 1,024 marks and 400 cells of row
+storage fit inline. Larger diagrams can grow those buffers. This avoids
+allocating a 512-row terminal for every fence.
+
 The [pointer check](../crates/rstui-devtools/tests/prepared.rs) alternates
 a decision graph between two revisions. From the first frame, 1,000
 source lookups and full draws at 400×120 took 15.2 µs on average and
@@ -601,7 +607,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `Option` | 20 | 20 | 0 | 0 | 0 | 0 | 0.21 |
 | `Span` | 340 | 3,640 | 0 | 0 | 0 | 0 | 0.03 |
 | `String` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
-| `Terminal::draw` | 4,260 | 4,260 | 987 | 733 | 0 | 0 | 4.47 |
+| `Terminal::draw` | 4,260 | 4,260 | 987 | 731 | 0 | 0 | 4.47 |
 | `Text` | 20 | 20 | 0 | 0 | 0 | 0 | 0.10 |
 
 ### rstui-devtools
@@ -693,7 +699,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `LineChart` | 20 | 20 | 0 | 0 | 0 | 0 | 2.30 |
 | `List` | 140 | 140 | 0 | 0 | 0 | 0 | 0.28 |
 | `LogStream` | 20 | 20 | 0 | 0 | 0 | 0 | 2.41 |
-| `Markdown` | 500 | 500 | 986 | 733 | 0 | 0 | 0.51 |
+| `Markdown` | 500 | 500 | 986 | 731 | 0 | 0 | 0.51 |
 | `MaskedInput` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
 | `Menu` | 20 | 20 | 0 | 0 | 0 | 0 | 0.59 |
 | `Mermaid` | 1,040 | 140 | 99 | 0 | 0 | 0 | 1.00 |

@@ -84,16 +84,14 @@ mod compact;
 mod document;
 mod examples;
 mod extensions;
+mod ink;
 pub use examples::{ExampleHit, ExampleMode, ExampleTabs, MarkdownExamples};
 pub use extensions::{Callout, DocumentTask, Frontmatter};
 mod outline;
 use crate::block::Block;
 use crate::diagram_cache::DiagramCache;
-use crate::json_canvas::JsonCanvas;
 use crate::link::Link;
 use crate::markdown_cache::MarkdownCache;
-use crate::mermaid::Mermaid;
-use crate::structurizr::Structurizr;
 use document::Navigation;
 pub use document::{DocumentBlock, DocumentKind, DocumentView, Heading, MarkdownDocument};
 pub use outline::{DocumentCursor, DocumentOutline, DocumentPosition};
@@ -347,8 +345,8 @@ impl<'a> Markdown<'a> {
 
     /// Renders a fenced ```` ```mermaid ````, ```` ```structurizr ````, or
     /// ```` ```canvas ```` block as the diagram it describes — rasterised
-    /// inline into the document flow by the matching [`Mermaid`] /
-    /// [`Structurizr`] / [`JsonCanvas`] widget — instead of as a verbatim
+    /// inline into the document flow by the matching [`Mermaid`](crate::Mermaid) /
+    /// [`Structurizr`](crate::Structurizr) / [`JsonCanvas`](crate::JsonCanvas) widget — instead of as a verbatim
     /// code block.
     ///
     /// Off by default, so `Markdown::new(src)` stays byte-identical: this is
@@ -2453,11 +2451,8 @@ fn diagram_lang(info: &str) -> Option<DiagramKind> {
     }
 }
 
-/// Scratch-buffer height when rasterising an embedded diagram: a fixed,
-/// generous bound (trailing blank rows are trimmed after) so a hostile
-/// diagram cannot drive an unbounded allocation — totality over adversarial
-/// input, the same bound `rstui_ai::stream_markdown` uses for an inline
-/// Mermaid.
+/// Preserve the 512-row layout of embedded diagrams. Only rows
+/// between the first and last non-whitespace glyph become lines.
 const DIAGRAM_MAX_ROWS: u16 = 512;
 
 /// Appends one embedded diagram's display rows to `out`. With a
@@ -2488,44 +2483,14 @@ fn diagram_rows(
     }
 }
 
-/// Rasterises one embedded diagram into display rows: dispatch the fence
-/// language to the matching draw-only widget, render it into a scratch
-/// `w`×[`DIAGRAM_MAX_ROWS`] buffer, then read the cells back as styled
-/// (coalesced) [`Line`]s with the centred canvas's leading/trailing blank
-/// band trimmed. Deterministic and side-effect-free (a pure function of
-/// `(source, kind, w)` — which is exactly why a [`DiagramCache`] can
-/// memoise it) — the same scratch-buffer bridge [`Markdown::link_regions`]
-/// and `rstui_ai::stream_markdown` use — and total: an unparseable diagram
-/// is the underlying widget's own visible placeholder, never a panic, and
-/// an empty band yields one row so `lines()` stays stable.
+/// Keep public, owned document lines identical to a full diagram render.
 fn rasterise_diagram(source: &str, kind: DiagramKind, w: u16) -> Vec<Line<'static>> {
-    let mut scratch = Buffer::empty(Rect::new(0, 0, w, DIAGRAM_MAX_ROWS));
-    let area = scratch.area();
-    match kind {
-        DiagramKind::Mermaid => Mermaid::new(source).render(area, &mut scratch),
-        DiagramKind::Structurizr => Structurizr::new(source).render(area, &mut scratch),
-        DiagramKind::JsonCanvas => JsonCanvas::new(source).render(area, &mut scratch),
-    }
-    // Crop before allocating span strings. A small diagram typically
-    // occupies only a handful of the scratch grid's 512 rows.
-    let cells = scratch.cells();
-    let Some(first) = cells.iter().position(|c| !c.symbol.is_whitespace()) else {
-        return vec![Line::default()];
-    };
-    let last = cells
-        .iter()
-        .rposition(|c| !c.symbol.is_whitespace())
-        .unwrap_or(first);
-    let width = usize::from(w);
-    cells[first / width * width..(last / width + 1) * width]
-        .chunks_exact(width)
-        .map(Line::from_cells)
-        .collect()
+    let mut rows = Vec::new();
+    ink::rows(source, kind, w, |cells| rows.push(Line::from_cells(cells)));
+    rows
 }
 
-/// A common cross-language keyword core for the code-block highlight — a
-/// reading aid, not a parser, so a word that is a keyword in *some* mainstream
-/// language is accented. Sorted for `binary_search`.
+/// Tokens styled as keywords by the built-in code highlighter.
 const CODE_KEYWORDS: &[&str] = &[
     "abstract",
     "and",

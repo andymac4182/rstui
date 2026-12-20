@@ -925,7 +925,7 @@ impl Widget for Mermaid<'_> {
 }
 
 impl Mermaid<'_> {
-    fn paint(&self, inner: Rect, buf: &mut dyn crate::raster_cache::Target) {
+    pub(crate) fn paint(&self, inner: Rect, buf: &mut dyn crate::raster_cache::Target) {
         if let Some(graph) = self.graph {
             let graph = Flow::borrow(graph);
             Geometry::place(&graph).draw(&graph, inner, buf, self.style, &self.theme);

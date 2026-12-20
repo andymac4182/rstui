@@ -504,7 +504,7 @@ impl Widget for Structurizr<'_> {
 }
 
 impl Structurizr<'_> {
-    fn paint(&self, inner: Rect, buf: &mut dyn crate::raster_cache::Target) {
+    pub(crate) fn paint(&self, inner: Rect, buf: &mut dyn crate::raster_cache::Target) {
         // Parse-free fast path: a caller-held pre-parsed workspace lays out
         // directly (the R3-3 seam), byte-identical to the parse path's Ok
         // arm. Otherwise parse the DSL as before.

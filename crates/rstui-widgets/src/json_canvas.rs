@@ -418,6 +418,10 @@ impl Widget for JsonCanvas<'_> {
 }
 
 impl JsonCanvas<'_> {
+    pub(crate) fn paint_diagram(&self, inner: Rect, target: &mut dyn crate::raster_cache::Target) {
+        self.paint(inner, target, None)
+    }
+
     fn paint(
         &self,
         inner: Rect,
