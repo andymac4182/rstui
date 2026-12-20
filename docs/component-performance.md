@@ -11,7 +11,7 @@ throughput, output volume and instructions per frame.
 | Profile | Widgets at zero | Render samples | Draw samples | Mean calls per draw | Mean bytes per draw |
 |---|---:|---:|---:|---:|---:|
 | Previous profile at `522a628` | 118 / 132 | 18,140 | 3,260 | 37.12 | 11,750 |
-| Current without a shared render cache | 163 / 171 | 27,560 | 4,260 | 12.65 | 7,122 |
+| Current without a shared render cache | 166 / 171 | 27,560 | 4,260 | 9.67 | 6,583 |
 | Warmed render cache, demo sizes | 171 / 171 | 27,520 | 4,260 | 0 | 0 |
 | Warmed render cache, 400×120 | 171 / 171 | 65,620 | 4,260 | 0 | 0 |
 
@@ -407,22 +407,24 @@ checks that the app leaves the alternate screen.
 | `Mermaid`, `Structurizr`, `JsonCanvas`, `Diagram` | Reuse layout and raster work with matching source, style and geometry. |
 | `Conversation`, `Message`, `Tool` | Borrow message content and reuse prepared Markdown and structured text. Keep completed messages stable. |
 
-The four plots, `NodeView` and `Diff` also reached zero without the
-shared cache. Eight widgets still allocated in those fixtures. The `--cold` label means
+The four plots, `NodeView`, `Diff` and all three chat widgets also reached
+zero without the shared cache. Five widgets still allocated in those
+fixtures. The `--cold` label means
 the driver disables that shared cache. An individual fixture can still
 supply prepared state, so this profile does not measure application startup.
 
 ### Count the first draw after preparing data
 
 The [prepared document test](../crates/rstui-devtools/tests/prepared.rs)
-starts each case with a fresh 400×120 terminal. No shared cache is active.
+starts each case with a fresh 400×120 terminal. The prepared views run
+without a shared render cache.
 It counts the first draw and the next 999 frames in release mode. Each
 draw must paint visible content. The measured work includes building the
 borrowed view, moving its viewport, applying selection, diffing and writing
 to `TestBackend`. Source parsing, layout preparation and allocating the
 terminal buffers happen before counting.
 
-All nine cases passed with zero allocations across 9,000 complete
+All nine prepared cases passed with zero allocations across 9,000 complete
 draws on the M1 Pro. The slowest first draw was the split diff at
 196.3 µs. The slowest mean was the open tool result at 77.4 µs
 (12,917 FPS). Its p99 was 141.5 µs. These timings include a check
@@ -450,6 +452,21 @@ averaged 5,226 and 4,283 FPS on the M1 Pro. Their p99 times were 476 and
 261 µs. Both made zero allocations from the first draw through frame
 1,000. See [direct diff rendering](widgets/code.md#diffview) for the
 scratch limits and fallback paths.
+
+The [streaming checks](agent-ui.md#draw-an-answer-while-tokens-are-arriving)
+draw 1,000 changing inputs per case. Constructing input data and terminal
+buffers is outside the measurement. This counts body formatting, JSON
+pretty-printing in the open tool, Markdown layout and the complete
+`TestBackend` draw. All four reported zero allocations. The first row
+primes the shared scratch storage once. The remaining three run without
+a shared render cache.
+
+| Changing input at 400×120 | First draw (µs) | Mean (µs) | p99 (µs) |
+|---|---:|---:|---:|
+| Streaming message after scratch setup | 3.08 | 1.33 | 1.46 |
+| Single message | 2.38 | 1.40 | 1.63 |
+| Moving window of 20 messages | 50.67 | 46.44 | 66.58 |
+| Open tool, scrolling its JSON | 89.04 | 17.15 | 27.29 |
 
 Run both the first-draw and inspector checks with allocation and timing
 limits enabled. On a shared host, avoid overlapping these wall-clock
@@ -502,14 +519,14 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `Commit` | 40 | 40 | 0 | 0 | 0 | 0 | 1.68 |
 | `Confirmation` | 180 | 180 | 0 | 0 | 0 | 0 | 0.28 |
 | `ContextMeter` | 140 | 140 | 0 | 0 | 0 | 0 | 1.04 |
-| `Conversation` | 340 | 340 | 90 | 78 | 0 | 0 | 0.56 |
+| `Conversation` | 340 | 340 | 90 | 0 | 0 | 0 | 0.56 |
 | `Diagram` | 80 | 80 | 90 | 90 | 0 | 0 | 2.13 |
 | `EnvVars` | 20 | 20 | 0 | 0 | 0 | 0 | 0.94 |
 | `FileTree` | 20 | 20 | 0 | 0 | 0 | 0 | 0.60 |
 | `InlineCitation` | 20 | 20 | 0 | 0 | 0 | 0 | 0.30 |
 | `InlineCitationCard` | 20 | 20 | 0 | 0 | 0 | 0 | 25.01 |
 | `MediaCard` | 100 | 100 | — | 0 | 0 | 0 | 1.96 |
-| `Message` | 480 | 480 | 33 | 28 | 0 | 0 | 0.24 |
+| `Message` | 480 | 480 | 33 | 0 | 0 | 0 | 0.24 |
 | `MessageBranch` | 20 | 20 | 0 | 0 | 0 | 0 | 0.24 |
 | `ModelSelector` | 40 | 40 | 0 | 0 | 0 | 0 | 3.34 |
 | `PackageInfo` | 40 | 40 | 0 | 0 | 0 | 0 | 2.43 |
@@ -528,7 +545,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `Task` | 20 | 20 | 0 | 0 | 0 | 0 | 0.45 |
 | `TerminalView` | 20 | 20 | 0 | 0 | 0 | 0 | 0.35 |
 | `TestResults` | 40 | 40 | 0 | 0 | 0 | 0 | 2.87 |
-| `Tool` | 60 | 60 | 78 | 72 | 0 | 0 | 0.55 |
+| `Tool` | 60 | 60 | 78 | 0 | 0 | 0 | 0.55 |
 | `WebConsole` | 40 | 40 | 0 | 0 | 0 | 0 | 1.36 |
 
 ### rstui-code
@@ -550,7 +567,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `Option` | 20 | 20 | 0 | 0 | 0 | 0 | 0.21 |
 | `Span` | 340 | 3,640 | 0 | 0 | 0 | 0 | 0.03 |
 | `String` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
-| `Terminal::draw` | 4,260 | 4,260 | 987 | 950 | 0 | 0 | 4.47 |
+| `Terminal::draw` | 4,260 | 4,260 | 987 | 928 | 0 | 0 | 4.47 |
 | `Text` | 20 | 20 | 0 | 0 | 0 | 0 | 0.10 |
 
 ### rstui-devtools
@@ -642,7 +659,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `LineChart` | 20 | 20 | 0 | 0 | 0 | 0 | 2.30 |
 | `List` | 140 | 140 | 0 | 0 | 0 | 0 | 0.28 |
 | `LogStream` | 20 | 20 | 0 | 0 | 0 | 0 | 2.41 |
-| `Markdown` | 500 | 500 | 986 | 950 | 0 | 0 | 0.51 |
+| `Markdown` | 500 | 500 | 986 | 928 | 0 | 0 | 0.51 |
 | `MaskedInput` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
 | `Menu` | 20 | 20 | 0 | 0 | 0 | 0 | 0.59 |
 | `Mermaid` | 1,040 | 140 | 99 | 99 | 0 | 0 | 1.00 |

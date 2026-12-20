@@ -60,8 +60,8 @@ impl<'a> ToolDocument<'a> {
         self.body = if inner.is_empty() {
             None
         } else {
-            let mut bytes = Vec::new();
-            let text = body_text(&self.part, &mut bytes);
+            let mut scratch = super::CaptionedBody::default();
+            let text = body_text(&self.part, &mut scratch);
             (!text.is_empty()).then(|| Markdown::new(text).prepare(inner.width))
         };
     }

@@ -300,40 +300,37 @@ impl<'a> Tool<'a> {
 
 // Serialize directly into the captioned document. A string result is
 // already formatted text and should not acquire quotes or escapes.
-fn pretty_json(doc: &mut Vec<u8>, value: &serde_json::Value) {
+type CaptionedBody = rstui_core::InlineText<2048>;
+
+// serde_json's alternate Display writes pretty JSON to a formatter.
+// String outputs are already Markdown or source text and stay verbatim.
+fn pretty_json(doc: &mut CaptionedBody, value: &serde_json::Value) {
+    use std::fmt::Write;
     if let serde_json::Value::String(text) = value {
-        doc.extend_from_slice(text.as_bytes());
-        return;
-    }
-    let start = doc.len();
-    if serde_json::to_writer_pretty(&mut *doc, value).is_err() {
-        doc.truncate(start);
-        doc.extend_from_slice(value.to_string().as_bytes());
+        doc.write_str(text).unwrap();
+    } else {
+        write!(doc, "{value:#}").unwrap();
     }
 }
 
-fn body_text<'a>(part: &ToolUiPart, doc: &'a mut Vec<u8>) -> &'a str {
+fn body_text<'a>(part: &ToolUiPart, doc: &'a mut CaptionedBody) -> &'a str {
+    use std::fmt::Write;
     doc.clear();
     if let Some(input) = &part.input {
-        doc.extend_from_slice(b"PARAMETERS\n\n```json\n");
+        doc.write_str("PARAMETERS\n\n```json\n").unwrap();
         pretty_json(doc, input);
-        doc.extend_from_slice(b"\n```\n");
+        doc.write_str("\n```\n").unwrap();
     }
     match (&part.output, &part.error_text) {
-        (_, Some(err)) => {
-            doc.extend_from_slice(b"\nERROR\n\n");
-            doc.extend_from_slice(err.as_bytes());
-            doc.push(b'\n');
-        }
+        (_, Some(err)) => writeln!(doc, "\nERROR\n\n{err}").unwrap(),
         (Some(out), None) => {
-            doc.extend_from_slice(b"\nRESULT\n\n```json\n");
+            doc.write_str("\nRESULT\n\n```json\n").unwrap();
             pretty_json(doc, out);
-            doc.extend_from_slice(b"\n```\n");
+            doc.write_str("\n```\n").unwrap();
         }
         (None, None) => {}
     }
-
-    std::str::from_utf8(doc).expect("JSON and captions are UTF-8")
+    doc.as_str()
 }
 
 impl Widget for Tool<'_> {
@@ -376,16 +373,17 @@ impl Widget for Tool<'_> {
             }
             Body::Format => {}
         }
-        rstui_widgets::RenderCache::with_scratch(|doc: &mut Vec<u8>| {
+        rstui_widgets::RenderCache::with_scratch(|doc: &mut CaptionedBody| {
             let text = body_text(self.part, doc);
             if !text.is_empty() {
                 Markdown::new(text)
+                    .streaming(self.part.state == ToolState::InputStreaming)
                     .style(body_base)
                     .scroll_rows(self.scroll)
                     .render(body, buf);
             }
             if doc.capacity() > 1024 * 1024 {
-                *doc = Vec::new();
+                *doc = CaptionedBody::default();
             }
         });
     }
@@ -562,13 +560,13 @@ mod tests {
 
     #[test]
     fn a_string_output_is_verbatim_and_an_object_is_pretty_json() {
-        let mut doc = Vec::new();
+        let mut doc = CaptionedBody::default();
         pretty_json(&mut doc, &json!("plain"));
-        assert_eq!(doc, b"plain");
+        assert_eq!(doc.as_str(), "plain");
         doc.clear();
         let value = json!({ "a": 1 });
         pretty_json(&mut doc, &value);
-        let obj = std::str::from_utf8(&doc).unwrap();
+        let obj = doc.as_str();
         assert!(obj.contains("\"a\": 1"), "pretty object was {obj:?}");
     }
 

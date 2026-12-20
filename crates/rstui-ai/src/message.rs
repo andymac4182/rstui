@@ -129,25 +129,36 @@ pub fn message_body_markdown(message: &UiMessage) -> String {
     body
 }
 
-fn write_body(output: &mut String, message: &UiMessage) {
+fn write_body(output: &mut impl std::fmt::Write, message: &UiMessage) {
     for (index, part) in message.parts.iter().enumerate() {
         if index != 0 {
-            output.push_str("\n\n");
+            output.write_str("\n\n").expect("infallible message sink");
         }
         write_part(output, part);
     }
+}
+
+pub(crate) fn streaming(message: &UiMessage) -> bool {
+    use crate::model::{StreamState, ToolState};
+    message.parts.iter().any(|part| match part {
+        UiPart::Text { state, .. } | UiPart::Reasoning { state, .. } => {
+            *state == StreamState::Streaming
+        }
+        UiPart::Tool(tool) => tool.state == ToolState::InputStreaming,
+        _ => false,
+    })
 }
 
 pub(crate) fn with_body<R>(message: &UiMessage, draw: impl FnOnce(&str) -> R) -> R {
     match message.parts.as_slice() {
         [] => draw(""),
         [UiPart::Text { text, .. }] => draw(text),
-        _ => rstui_widgets::RenderCache::with_scratch(|body: &mut String| {
+        _ => rstui_widgets::RenderCache::with_scratch(|body: &mut rstui_core::InlineText<2048>| {
             body.clear();
             write_body(body, message);
             let result = draw(body);
             if body.capacity() > 1024 * 1024 {
-                *body = String::new();
+                *body = Default::default();
             }
             result
         }),
@@ -280,6 +291,7 @@ impl<'a> Message<'a> {
         } else {
             with_body(self.message, |body| {
                 Markdown::new(body)
+                    .streaming(streaming(self.message))
                     .style(self.style)
                     .scroll_rows(scroll)
                     .render(area, buf);

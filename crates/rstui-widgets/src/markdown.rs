@@ -80,6 +80,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+mod compact;
 mod document;
 mod examples;
 mod extensions;
@@ -233,6 +234,7 @@ pub struct Markdown<'a> {
     diagram_cache: Option<&'a DiagramCache>,
     cache: Option<&'a MarkdownCache>,
     opaque: bool,
+    streaming: bool,
 }
 
 /// Where a link's label landed on screen, returned by
@@ -263,6 +265,7 @@ impl<'a> Markdown<'a> {
             diagram_cache: None,
             cache: None,
             opaque: false,
+            streaming: false,
         }
     }
 
@@ -274,6 +277,19 @@ impl<'a> Markdown<'a> {
     #[must_use]
     pub fn opaque(mut self, opaque: bool) -> Self {
         self.opaque = opaque;
+        self
+    }
+
+    /// Prefer borrowed rendering of short, frequently changing bodies.
+    /// Suitable for an in-progress message or a live command preview. The
+    /// shared [`crate::RenderCache`] normally retains entire sources for
+    /// repeated draws. While streaming, supported paragraphs, headings and
+    /// fenced code up to 2,048 UTF-8 bytes bypass that cache. Longer inputs
+    /// and richer documents use the normal path. An explicit [`Self::cache`]
+    /// always takes precedence.
+    #[must_use]
+    pub fn streaming(mut self, enabled: bool) -> Self {
+        self.streaming = enabled;
         self
     }
 
@@ -409,7 +425,9 @@ impl<'a> Markdown<'a> {
         }
         match self.cached_lines(width) {
             Some(rows) => rows.len(),
-            None => self.layout_lines(width).len(),
+            None => {
+                compact::layout(self, width, None).unwrap_or_else(|| self.layout_lines(width).len())
+            }
         }
     }
 
@@ -444,6 +462,9 @@ impl<'a> Markdown<'a> {
         let cache = match self.cache {
             Some(cache) => cache,
             None => {
+                if self.streaming && compact::supported(self) {
+                    return None;
+                }
                 scoped = crate::RenderCache::resource::<MarkdownCache>()?;
                 &scoped
             }
@@ -655,6 +676,9 @@ impl Widget for Markdown<'_> {
         let rows = match cached.as_deref() {
             Some(rows) => rows,
             None => {
+                if compact::layout(&self, inner.width, Some((inner, buf))).is_some() {
+                    return;
+                }
                 fresh = self.layout_lines(inner.width);
                 &fresh
             }
@@ -1997,6 +2021,15 @@ fn trim_code_span(s: &str) -> String {
     }
 }
 
+fn emphasis_style(theme: &MarkdownTheme, base: Style, need: usize, delimiter: char) -> Style {
+    match need {
+        _ if delimiter == '~' => base.add_modifier(Modifier::CROSSED_OUT),
+        n if n >= 3 => base.patch(theme.strong).patch(theme.emphasis),
+        2 => base.patch(theme.strong),
+        _ => base.patch(theme.emphasis),
+    }
+}
+
 /// Recursively resolves emphasis over a token slice, appending styled spans.
 ///
 /// Finds the first balanced delimiter pair, emits the literal text before it,
@@ -2005,12 +2038,7 @@ fn trim_code_span(s: &str) -> String {
 fn render_toks(mut toks: &[InlineTok], base: Style, theme: &MarkdownTheme, out: &mut Inline) {
     while let Some((open, need, close, delimiter)) = find_emph_tok(toks) {
         emit_literal(&toks[..open], base, theme, out);
-        let style = match need {
-            _ if delimiter == '~' => base.add_modifier(Modifier::CROSSED_OUT),
-            n if n >= 3 => base.patch(theme.strong).patch(theme.emphasis),
-            2 => base.patch(theme.strong),
-            _ => base.patch(theme.emphasis),
-        };
+        let style = emphasis_style(theme, base, need, delimiter);
         render_toks(&toks[open + need..close], style, theme, out);
         toks = &toks[close + need..];
     }
@@ -2075,23 +2103,48 @@ fn emit_literal(toks: &[InlineTok], base: Style, theme: &MarkdownTheme, out: &mu
     }
 }
 
+// Both borrowed text and full documents use the same delimiter rules.
+trait EmphasisToken {
+    fn literal(&self) -> Option<char>;
+    fn delimiter(&self) -> Option<char>;
+}
+
+impl EmphasisToken for InlineTok {
+    fn literal(&self) -> Option<char> {
+        if let Self::Lit(c) = self {
+            Some(*c)
+        } else {
+            None
+        }
+    }
+    fn delimiter(&self) -> Option<char> {
+        if let Self::Delim(c) = self {
+            Some(*c)
+        } else {
+            None
+        }
+    }
+}
+
 /// Whether the token at `idx` is a `Lit` whose char satisfies `f` (a `Delim`
 /// or `Code` neighbour counts as neither whitespace nor alphanumeric).
-fn lit_is(toks: &[InlineTok], idx: usize, f: impl Fn(char) -> bool) -> bool {
-    matches!(toks.get(idx), Some(InlineTok::Lit(c)) if f(*c))
+fn lit_is(toks: &[impl EmphasisToken], idx: usize, f: impl Fn(char) -> bool) -> bool {
+    toks.get(idx)
+        .and_then(EmphasisToken::literal)
+        .is_some_and(f)
 }
 
 /// Finds the first balanced emphasis: `(open, need, close, char)` where `need`
 /// is 1 (em), 2 (strong) or 3 (both). A run opens only before a non-space and
 /// closes only after a non-space; `_` may not be intra-word.
-fn find_emph_tok(toks: &[InlineTok]) -> Option<(usize, usize, usize, char)> {
+fn find_emph_tok(toks: &[impl EmphasisToken]) -> Option<(usize, usize, usize, char)> {
     let n = toks.len();
     let mut i = 0;
     while i < n {
-        if let InlineTok::Delim(c) = toks[i] {
+        if let Some(c) = toks[i].delimiter() {
             let run = toks[i..]
                 .iter()
-                .take_while(|t| matches!(t, InlineTok::Delim(d) if *d == c))
+                .take_while(|t| t.delimiter() == Some(c))
                 .count();
             if c == '~' && run != 2 {
                 i += run;
@@ -2119,14 +2172,14 @@ fn find_emph_tok(toks: &[InlineTok]) -> Option<(usize, usize, usize, char)> {
 /// The index of a closing `c`-run of at least `need` at or after `from`, valid
 /// only when preceded by a non-space (and, for `_`, not followed by an
 /// alphanumeric so it stays out of words).
-fn find_close_tok(toks: &[InlineTok], from: usize, c: char, need: usize) -> Option<usize> {
+fn find_close_tok(toks: &[impl EmphasisToken], from: usize, c: char, need: usize) -> Option<usize> {
     let n = toks.len();
     let mut i = from;
     while i < n {
-        if matches!(toks[i], InlineTok::Delim(d) if d == c) {
+        if toks[i].delimiter() == Some(c) {
             let here = toks[i..]
                 .iter()
-                .take_while(|t| matches!(t, InlineTok::Delim(d) if *d == c))
+                .take_while(|t| t.delimiter() == Some(c))
                 .count();
             if here >= need
                 && (c != '~' || here == 2)
@@ -2387,11 +2440,16 @@ enum DiagramKind {
 /// ```` ```mermaid ````/```` ```structurizr ````/```` ```canvas ```` renders
 /// identically whether it is lifted out of a turn or left inside the prose.
 fn diagram_lang(info: &str) -> Option<DiagramKind> {
-    match info.trim().to_ascii_lowercase().as_str() {
-        "mermaid" | "mmd" => Some(DiagramKind::Mermaid),
-        "structurizr" | "c4" | "dsl" | "workspace" => Some(DiagramKind::Structurizr),
-        "canvas" | "jsoncanvas" => Some(DiagramKind::JsonCanvas),
-        _ => None,
+    let name = info.trim();
+    let named = |names: &[&str]| names.iter().any(|s| name.eq_ignore_ascii_case(s));
+    if named(&["mermaid", "mmd"]) {
+        Some(DiagramKind::Mermaid)
+    } else if named(&["structurizr", "c4", "dsl", "workspace"]) {
+        Some(DiagramKind::Structurizr)
+    } else if named(&["canvas", "jsoncanvas"]) {
+        Some(DiagramKind::JsonCanvas)
+    } else {
+        None
     }
 }
 
@@ -2562,123 +2620,97 @@ const CODE_KEYWORDS: &[&str] = &[
 /// leading-`#` line comments, block comments, and the [`CODE_KEYWORDS`] core
 /// are accented over [`MarkdownTheme::code`]; everything else stays base.
 fn highlight_block(lines: &[String], theme: &MarkdownTheme) -> Vec<Vec<Span<'static>>> {
-    let base = theme.code;
-    let kw = base.patch(theme.code_keyword);
-    let st = base.patch(theme.code_string);
-    let num = base.patch(theme.code_number);
-    let com = base.patch(theme.code_comment);
     let mut in_block = false;
-    let mut out = Vec::with_capacity(lines.len());
-    for line in lines {
-        let chars: Vec<char> = line.chars().collect();
-        let n = chars.len();
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        let mut buf = String::new();
-        let mut style = base;
-        let push = |s: &mut Vec<Span<'static>>, buf: &mut String, st: Style| {
-            if !buf.is_empty() {
-                s.push(Span::styled(std::mem::take(buf), st));
-            }
-        };
-        let mut i = 0;
-        while i < n {
-            if in_block {
-                let cstart = i;
-                while i < n && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
-                    i += 1;
-                }
-                let end = if i < n { i + 2 } else { i };
-                let seg: String = chars[cstart..end.min(n)].iter().collect();
-                spans.push(Span::styled(seg, com));
-                if i < n {
-                    in_block = false;
-                }
-                i = end;
-                continue;
-            }
-            let c = chars[i];
-            if c == '/' && chars.get(i + 1) == Some(&'/') {
-                push(&mut spans, &mut buf, style);
-                spans.push(Span::styled(chars[i..].iter().collect::<String>(), com));
-                break;
-            }
-            if c == '/' && chars.get(i + 1) == Some(&'*') {
-                push(&mut spans, &mut buf, style);
-                in_block = true;
+    lines
+        .iter()
+        .map(|line| {
+            let mut spans = Vec::new();
+            highlight_runs(line, theme, &mut in_block, |text, style| {
+                spans.push(Span::styled(text.to_owned(), style))
+            });
+            spans
+        })
+        .collect()
+}
+
+// ASCII delimiters can be found in UTF-8 without first collecting the
+// line into chars. Only split at a delimiter or at a complete ASCII token.
+fn highlight_runs(
+    line: &str,
+    theme: &MarkdownTheme,
+    in_block: &mut bool,
+    mut emit: impl FnMut(&str, Style),
+) {
+    let base = theme.code;
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut plain = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let tail = bytes.get(i + 1).copied();
+        let start = i;
+        let style = if *in_block || (b == b'/' && tail == Some(b'*')) {
+            if !*in_block {
                 i += 2;
-                let cstart = i;
-                while i < n && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
-                    i += 1;
-                }
-                let end = if i < n { i + 2 } else { i };
-                let mut seg = String::from("/*");
-                seg.extend(chars[cstart..end.min(n)].iter());
-                spans.push(Span::styled(seg, com));
-                if i < n {
-                    in_block = false;
-                }
-                i = end;
-                continue;
             }
-            if c == '#' && buf.trim().is_empty() && spans.is_empty() {
-                push(&mut spans, &mut buf, style);
-                spans.push(Span::styled(chars[i..].iter().collect::<String>(), com));
-                break;
+            if let Some(n) = line[i..].find("*/") {
+                i += n + 2;
+                *in_block = false;
+            } else {
+                i = bytes.len();
+                *in_block = true;
             }
-            if c == '"' || c == '\'' || c == '`' {
-                push(&mut spans, &mut buf, style);
-                let mut sbuf = String::from(c);
-                i += 1;
-                while i < n {
-                    sbuf.push(chars[i]);
-                    if chars[i] == '\\' && i + 1 < n {
-                        sbuf.push(chars[i + 1]);
-                        i += 2;
-                        continue;
-                    }
-                    if chars[i] == c {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                spans.push(Span::styled(sbuf, st));
-                continue;
-            }
-            if c.is_ascii_digit() {
-                // A bare digit reached here is a number start: an identifier
-                // like `a1` was already consumed whole by the word branch.
-                push(&mut spans, &mut buf, style);
-                let s0 = i;
-                while i < n
-                    && (chars[i].is_ascii_alphanumeric() || chars[i] == '.' || chars[i] == '_')
-                {
-                    i += 1;
-                }
-                spans.push(Span::styled(chars[s0..i].iter().collect::<String>(), num));
-                continue;
-            }
-            if c.is_ascii_alphabetic() || c == '_' {
-                let s0 = i;
-                while i < n && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
-                    i += 1;
-                }
-                let word: String = chars[s0..i].iter().collect();
-                let is_kw = CODE_KEYWORDS
-                    .binary_search(&word.to_ascii_lowercase().as_str())
-                    .is_ok();
-                push(&mut spans, &mut buf, style);
-                spans.push(Span::styled(word, if is_kw { kw } else { base }));
-                style = base;
-                continue;
-            }
-            buf.push(c);
+            base.patch(theme.code_comment)
+        } else if (b == b'/' && tail == Some(b'/')) || (b == b'#' && line[..i].trim().is_empty()) {
+            i = bytes.len();
+            base.patch(theme.code_comment)
+        } else if matches!(b, b'"' | b'\'' | b'`') {
             i += 1;
+            while i < bytes.len() {
+                let ch = bytes[i];
+                i += 1;
+                if ch == b'\\' && i < bytes.len() {
+                    i += 1;
+                } else if ch == b {
+                    break;
+                }
+            }
+            base.patch(theme.code_string)
+        } else if b.is_ascii_digit() {
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'_'))
+            {
+                i += 1;
+            }
+            base.patch(theme.code_number)
+        } else if b.is_ascii_alphabetic() || b == b'_' {
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &bytes[start..i];
+            if CODE_KEYWORDS
+                .binary_search_by(|kw| kw.bytes().cmp(word.iter().map(u8::to_ascii_lowercase)))
+                .is_ok()
+            {
+                base.patch(theme.code_keyword)
+            } else {
+                base
+            }
+        } else {
+            i += 1;
+            continue;
+        };
+        if plain < start {
+            emit(&line[plain..start], base);
         }
-        push(&mut spans, &mut buf, style);
-        out.push(spans);
+        emit(&line[start..i], style);
+        plain = i;
     }
-    out
+    if plain < line.len() {
+        emit(&line[plain..], base);
+    }
 }
 
 /// Truncates `spans` to at most `width` columns, dropping/clipping the span

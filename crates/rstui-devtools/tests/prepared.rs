@@ -31,8 +31,62 @@ fn frames(name: &str, mut paint: impl FnMut(&mut Frame<'_>, usize)) {
     });
 }
 
+fn direct_messages() {
+    use rstui_ai::{Conversation, Message, Tool};
+
+    let messages = (0..1024)
+        .map(|i| {
+            let tool = ToolUiPart {
+                tool_name: "build".into(),
+                tool_call_id: format!("job-{i}"),
+                state: ToolState::OutputAvailable,
+                input: Some(r#"{"check":true}"#.parse().unwrap()),
+                output: Some(
+                    format!(r#"{{"checked":{i},"warnings":[]}}"#)
+                        .parse()
+                        .unwrap(),
+                ),
+                error_text: None,
+            };
+            UiMessage {
+                id: i.to_string(),
+                role: Role::Assistant,
+                metadata: None,
+                parts: vec![
+                    UiPart::Text {
+                        text: format!("**Review** finished {i} tests."),
+                        state: StreamState::Streaming,
+                    },
+                    UiPart::Tool(tool),
+                ],
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut scope = rstui_widgets::RenderCache::new();
+    scope.scope(|| {
+        let mut warm = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+        warm.draw(|f| f.render_widget(Message::new(&messages[0]), f.area()))
+            .unwrap();
+        frames("Streaming updates", |f, i| {
+            f.render_widget(Message::new(&messages[i + 1]), f.area())
+        });
+    });
+    frames("Message direct", |f, i| {
+        f.render_widget(Message::new(&messages[i]), f.area())
+    });
+    let scroll = ScrollState::new();
+    frames("Chat direct", |f, i| {
+        f.render_widget(Conversation::new(&messages[i..i + 20], &scroll), f.area())
+    });
+    frames("Tool direct", |f, i| {
+        let tool = messages[i].tool_parts().next().unwrap();
+        f.render_widget(Tool::new(tool).open(true).scroll_rows(i % 7), f.area());
+    });
+}
+
 #[test]
 fn fresh_draw_and_scroll() {
+    direct_messages();
     // No prepared rows or RenderCache. Switch patches every frame and
     // include both row geometry and syntax in the measured interval.
     let make_patch = |v| {

@@ -12,15 +12,35 @@ pub struct InlineText<const N: usize = 128> {
     overflow: Option<String>,
 }
 
-impl<const N: usize> InlineText<N> {
-    /// Formats a label. The inline path needs no allocator.
-    #[must_use]
-    pub fn new(args: fmt::Arguments<'_>) -> Self {
-        let mut text = Self {
+impl<const N: usize> Default for InlineText<N> {
+    fn default() -> Self {
+        Self {
             bytes: [0; N],
             len: 0,
             overflow: None,
-        };
+        }
+    }
+}
+
+impl<const N: usize> InlineText<N> {
+    /// Discard the text and keep any spill capacity for the next write.
+    pub fn clear(&mut self) {
+        self.len = 0;
+        if let Some(s) = &mut self.overflow {
+            s.clear();
+        }
+    }
+
+    /// Number of UTF-8 bytes that fit without growing storage.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.overflow.as_ref().map_or(N, String::capacity)
+    }
+
+    /// Formats a label. The inline path needs no allocator.
+    #[must_use]
+    pub fn new(args: fmt::Arguments<'_>) -> Self {
+        let mut text = Self::default();
         text.write_fmt(args).expect("formatting a label failed");
         text
     }
@@ -127,6 +147,23 @@ mod tests {
         write!(text, " ready").unwrap();
         assert_eq!(text.as_str(), "🚀→ ready");
         assert_eq!(InlineText::<0>::from("a").as_str(), "a");
+    }
+
+    #[test]
+    fn clearing_reuses_inline_and_spilled_storage() {
+        let mut label = InlineText::<4>::default();
+        assert_eq!(label.capacity(), 4);
+        write!(label, "ab").unwrap();
+        label.clear();
+        write!(label, "βγ").unwrap();
+        assert_eq!(label.as_str(), "βγ");
+        write!(label, "d").unwrap();
+        let (base, n) = (label.as_ptr(), label.capacity());
+        label.clear();
+        assert!(label.is_empty());
+        write!(label, "again").unwrap();
+        assert_eq!((label.as_ptr(), label.capacity()), (base, n));
+        assert_eq!(label.as_str(), "again");
     }
 
     #[test]

@@ -109,7 +109,11 @@ pub(crate) fn measure_height(message: &UiMessage, width: u16) -> usize {
     if width == 0 {
         return 1;
     }
-    let body_rows = with_body(message, |body| Markdown::new(body).line_count(width));
+    let body_rows = with_body(message, |body| {
+        Markdown::new(body)
+            .streaming(crate::message::streaming(message))
+            .line_count(width)
+    });
     body_rows.saturating_add(1)
 }
 

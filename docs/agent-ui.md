@@ -492,6 +492,19 @@ uses link node IDs as labels and URLs as destinations. Overlapping nodes
 can leave several visible rectangles for one link. The application
 decides whether and how to follow any destination.
 
+## Draw an answer while tokens are arriving
+
+`Message` and `Conversation` recognize streaming text, reasoning and tool
+input. `Tool` also recognizes streaming input. For short bodies they
+format captions and JSON into reusable inline storage and ask
+[Markdown](widgets/rich-rendering.md#markdown) to draw the current text
+without retaining a separate rendered document for every partial answer.
+Set the part's state to `StreamState::Done` when the text is complete
+to allow reuse of its layout. Use a transcript for large stable histories.
+The inline limit of 2,048 bytes applies to the formatted body, including
+headings and code fences. Display of a larger answer still works. It can
+allocate during formatting and layout.
+
 ## Scroll a prepared conversation or tool result
 
 Keep a [Transcript](../crates/rstui-ai/src/transcript.rs) in the reducer.

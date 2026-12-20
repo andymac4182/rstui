@@ -36,6 +36,15 @@ rows are memoised by `(source, width)` — the first frame at a width
 misses and computes them (byte-identical), every later frame is an `O(1)`
 lookup (a Mermaid+Structurizr doc went 4.70 ms → 31 µs, restoring 60 fps).
 
+For frequently changing input such as a live answer or command preview,
+use `Markdown::new(text).streaming(true)`. Short paragraphs, headings,
+rules, emphasis, inline code and highlighted fences can draw directly from
+up to 2,048 UTF-8 bytes. The same path counts wrapped rows. This avoids
+retaining each partial answer as a separate entry in the shared render
+cache. It also works automatically when there is no cache. An explicit
+`.cache(&cache)` takes precedence. Longer bodies, links, tables, lists,
+quotes and embedded diagrams still use the full document renderer.
+
 For a scrolling document, keep a `MarkdownCache` in the model and attach
 it with `.cache(&cache)` on each draw. The key includes the exact source
 text, content width, focused link, diagram setting and theme. Changing
