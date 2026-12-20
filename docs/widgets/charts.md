@@ -123,7 +123,13 @@ A proportional disc (or donut) of coloured wedges with an optional legend.
 PieChart::new(impl IntoIterator<Item = Slice>)        // Slice::new(u64, Color, impl Into<Line>)
 .donut(Option<f64>) .legend(bool) .block(Block) .style(Style)
 PieChart::from_slice(&[Slice])
+.hit_test(area, position) -> Option<usize>
 ```
+
+Use the same area for rendering and hit testing. A wedge and its
+legend row return the same input index. Zero-weight slices can still
+be chosen in the legend when the total is positive. Clicks in the donut
+hole, corners, unused legend rows and borders return `None`.
 
 **Demo:** `cargo run -p rstui-widgets --example pie_chart_demo`
 

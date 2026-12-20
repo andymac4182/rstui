@@ -710,6 +710,28 @@ Sankey connectors use two bits per visible cell. Their horizontal runs
 follow the same rounding rules as the pixel renderer. Tests compare
 the optimized paths with cell-by-cell drawing, including partial clips.
 
+### Row intersections for pie and donut charts
+
+The four-slice chart now locates the two circle edges on each row
+geometrically. For up to 16 slices it intersects the wedge boundaries
+with the row in left-to-right order, then tests the nearest cell center
+using the original angle comparison. The horizontal axis and larger sets
+of slices keep the angle search. The [scalar reference tests](../crates/rstui-widgets/src/pie_chart.rs)
+include clipped rims, empty slices, nearly equal boundaries, extreme
+weights and rays passing through a cell center.
+
+Seven alternating runs of 1,000 frames each on the M1 Pro with Rust
+1.100.1 gave these medians at 400×120. Compare `--charts` with
+`--draw` to include a framed donut, its background and terminal
+diff. The ANSI test encodes to a sink.
+
+| Workload | Previous instructions | New instructions | Reduction | Previous cycles | New cycles |
+|---|---:|---:|---:|---:|---:|
+| Pie and buffer reset | 454,847 | 246,863 | 45.7% | 237,731 | 83,522 |
+| Donut and buffer reset | 383,497 | 227,027 | 40.8% | 207,876 | 71,697 |
+| Framed donut, memory | 768,452 | 615,123 | 20.0% | 340,973 | 210,933 |
+| Framed donut, ANSI | 1,570,687 | 1,415,509 | 9.9% | 432,462 | 290,424 |
+
 ### Bars, distributions and points
 
 ```sh

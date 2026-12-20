@@ -169,23 +169,61 @@ impl<'a> PieChart<'a> {
         self.style = style;
         self
     }
+    /// Return the input slice index for a wedge or its legend row,
+    /// including the label and percentage. The frame, donut hole, unused
+    /// legend rows and empty corners have no target. Pass the same area
+    /// used for rendering.
+    #[must_use]
+    pub fn hit_test(&self, area: Rect, point: Position) -> Option<usize> {
+        let inner = self.block.as_ref().map_or(area, |b| b.inner(area));
+        if !inner.contains(point) {
+            return None;
+        }
+        let total: u128 = self.slices.iter().map(|s| u128::from(s.value)).sum();
+        if total == 0 {
+            return None;
+        }
+        let (disc, _) = split(inner, &self.slices, self.legend);
+        if point.x >= disc.right() {
+            let row = usize::from(point.y - inner.y);
+            return (row < self.slices.len()).then_some(row);
+        }
+        let cx = f64::from(disc.width) * 0.5;
+        let cy = f64::from(disc.height) * 0.5;
+        let dx = f64::from(point.x - disc.x) + 0.5 - cx;
+        let dy = (f64::from(point.y - disc.y) + 0.5 - cy) * CELL_ASPECT;
+        let distance = (dx * dx + dy * dy).sqrt();
+        let radius = cx.min(cy * CELL_ASPECT);
+        if distance > radius || distance < self.donut.unwrap_or(0.).clamp(0., 1.) * radius {
+            return None;
+        }
+        let angle = turn(dx, dy);
+        let mut sum = 0u128;
+        self.slices.iter().position(|s| {
+            sum += u128::from(s.value);
+            angle < sum as f64 / total as f64
+        })
+    }
 }
 
-/// Stamps `line` left-to-right from `x0` on row `y`, clipped at `right`, with
-/// `base` beneath the line→span cascade.
-fn stamp_line(buf: &mut Buffer, line: &Line, base: Style, x0: u16, y: u16, right: u16) {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    'line: for span in &line.spans {
-        let style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                break 'line;
-            }
-            buf.set_cell(Position::new(x, y), ch, style);
-            x = x.saturating_add(1);
-        }
-    }
+// Reserve at most half the inner width for the bullet, label, spaces
+// and a right-aligned percentage up to six cells wide.
+fn split(mut area: Rect, slices: &[Slice<'_>], legend: bool) -> (Rect, u16) {
+    area.width = area.right() - area.x;
+    area.height = area.bottom() - area.y;
+    let width = if legend {
+        let cap = usize::from(area.width / 2);
+        slices
+            .iter()
+            .map(|s| s.label.width().saturating_add(9))
+            .max()
+            .unwrap_or_default()
+            .min(cap) as u16
+    } else {
+        0
+    };
+    area.width -= width;
+    (area, width)
 }
 
 // First coordinate in [lo, hi) for which a monotone predicate is false.
@@ -199,6 +237,79 @@ fn partition(mut lo: u16, mut hi: u16, mut before: impl FnMut(u16) -> bool) -> u
         }
     }
     lo
+}
+
+// A small pie has few rays per quadrant. Intersect them with the
+// scanline in screen order instead of measuring the angle repeatedly.
+// The center row and charts with many narrow slices use angle searches.
+struct Rays {
+    slopes: [f64; 16],
+    // Slice at the start and end of the quadrant, left to right.
+    sides: [(usize, usize); 4],
+}
+
+impl Rays {
+    fn new(bounds: &[f64]) -> Option<Self> {
+        let mut slopes = [0.0; 16];
+        if bounds.len() > slopes.len() {
+            return None;
+        }
+        for (&turn, slope) in bounds.iter().zip(&mut slopes) {
+            *slope = (turn * std::f64::consts::TAU).tan();
+        }
+        let before = |t| bounds.partition_point(|&b| b < t);
+        let through = |t| bounds.partition_point(|&b| b <= t);
+        // Both vertical axes belong to the right half. The horizontal
+        // axes are handled separately, so neither quadrant includes them.
+        let sides = [
+            (through(0.75), before(1.0)),
+            (through(0.0), before(0.25)),
+            (before(0.75), through(0.5)),
+            (through(0.5), through(0.25)),
+        ];
+        Some(Self { slopes, sides })
+    }
+
+    fn paint(
+        &self,
+        half: usize,
+        span: std::ops::Range<u16>,
+        center: f64,
+        dy: f64,
+        bounds: &[f64],
+        mut fill: impl FnMut(u16, u16, usize),
+    ) {
+        let down = dy > 0.0;
+        let (mut slice, last) = self.sides[2 * usize::from(down) + half];
+        let mut x = span.start;
+        while slice != last {
+            let cut = slice - usize::from(down);
+            let edge = (center - 0.5 - dy * self.slopes[cut]).round();
+            if edge >= f64::from(span.end) {
+                break;
+            }
+            if edge >= f64::from(x) {
+                // Check the nearest center with the same angle test as the
+                // general path. This keeps the exact tie rule for rays on
+                // a cell center, including several cuts in one column.
+                let angle = turn(edge + 0.5 - center, dy);
+                let next = edge as u16 + u16::from((angle < bounds[cut]) != down);
+                if x < next {
+                    fill(x, next, slice);
+                    x = next;
+                }
+            }
+            slice = if down { slice - 1 } else { slice + 1 };
+        }
+        if x < span.end {
+            fill(x, span.end, slice);
+        }
+    }
+}
+
+fn turn(dx: f64, dy: f64) -> f64 {
+    let t = dx.atan2(-dy) / std::f64::consts::TAU;
+    if t < 0.0 { t + 1.0 } else { t }
 }
 
 impl Widget for PieChart<'_> {
@@ -239,27 +350,7 @@ impl Widget for PieChart<'_> {
             return;
         }
 
-        // A legend, when shown, takes a right-hand column at most half the
-        // width, sized to the longest `● label … 100.0%` row (bullet + gap +
-        // label + gap + the widest percentage, `100.0%` = 6); the disc fills
-        // the rest. It is capped, not dropped — a tight column just clips.
-        let legend_w = if legend {
-            let widest = slices
-                .iter()
-                .map(|s| s.label.width() + 9)
-                .max()
-                .unwrap_or(0) as u16;
-            let cap = inner.width / 2;
-            widest.min(cap)
-        } else {
-            0
-        };
-        let disc = Rect::new(
-            inner.left(),
-            inner.top(),
-            inner.width.saturating_sub(legend_w),
-            inner.height,
-        );
+        let (disc, legend_w) = split(inner, &slices, legend);
 
         if !disc.is_empty() {
             // The disc centre, in fractional cell coordinates, and the largest
@@ -279,21 +370,32 @@ impl Widget for PieChart<'_> {
                     acc += u128::from(s.value);
                     bounds.push(acc as f64 / total as f64);
                 }
+                let rays = Rays::new(&bounds);
                 let clip = disc.intersection(buf.area());
                 if !clip.is_empty() {
                     for y in clip.top()..clip.bottom() {
                         let dy = (f64::from(y - disc.top()) + 0.5 - cy) * CELL_ASPECT;
-                        // Distance decreases monotonically up to the centre.
-                        // Mirror the two bounds to get both sides of the ring,
-                        // retaining the exact sqrt comparisons at the edges.
+                        // Find the left extent of each circle, then mirror it.
+                        // Only the nearest column can be on the wrong side
+                        // after rounding. Retest that center with the original
+                        // distance comparison, including the donut rim.
                         let half = disc.width.div_ceil(2);
-                        let distance = |x: u16| {
-                            let dx = f64::from(x) + 0.5 - cx;
-                            (dx * dx + dy * dy).sqrt()
+                        let edge = |radius: f64, inner: bool| {
+                            if dy.abs() > radius {
+                                return half;
+                            }
+                            let dx = (radius * radius - dy * dy).sqrt();
+                            let x = (cx - 0.5 - dx).round() as u16;
+                            if x >= half {
+                                return half;
+                            }
+                            let at = f64::from(x) + 0.5 - cx;
+                            let d = (at * at + dy * dy).sqrt();
+                            x + u16::from(d > radius || (inner && d == radius))
                         };
-                        let outer = partition(0, half, |x| distance(x) > r);
+                        let outer = edge(r, false);
                         let hole = if inner_r > 0.0 {
-                            partition(outer, half, |x| distance(x) >= inner_r)
+                            edge(inner_r, true)
                         } else {
                             half
                         };
@@ -303,19 +405,29 @@ impl Widget for PieChart<'_> {
                         ];
                         let owner = |x: u16| {
                             let dx = f64::from(x) + 0.5 - cx;
-                            let mut turn = dx.atan2(-dy) / std::f64::consts::TAU;
-                            if turn < 0.0 {
-                                turn += 1.0;
-                            }
-                            bounds.partition_point(|&b| b <= turn).min(slices.len() - 1)
+                            let angle = turn(dx, dy);
+                            bounds
+                                .partition_point(|&b| b <= angle)
+                                .min(slices.len() - 1)
                         };
                         // On either side of the vertical axis the angle is
                         // monotone. A row usually spans only one or two
                         // wedges. Resolve their boundaries, then fill runs.
-                        for (start, end) in spans {
+                        for (side, (start, end)) in spans.into_iter().enumerate() {
                             let mut x = start.max(clip.left() - disc.left());
                             let end = end.min(clip.right() - disc.left());
                             if x >= end {
+                                continue;
+                            }
+                            let mut fill = |a, b, index: usize| {
+                                let fg = slices[index].color;
+                                for cell in buf.row_slice_mut(y, disc.left() + a..disc.left() + b) {
+                                    cell.symbol = '█';
+                                    cell.fg = fg;
+                                }
+                            };
+                            if let Some(rays) = rays.as_ref().filter(|_| dy != 0.0) {
+                                rays.paint(side, x..end, cx, dy, &bounds, fill);
                                 continue;
                             }
                             let last = owner(end - 1);
@@ -328,13 +440,7 @@ impl Widget for PieChart<'_> {
                                 } else {
                                     partition(x + 2, end, |p| owner(p) == index)
                                 };
-                                let fg = slices[index].color;
-                                for cell in
-                                    buf.row_slice_mut(y, disc.left() + x..disc.left() + next)
-                                {
-                                    cell.symbol = '█';
-                                    cell.fg = fg;
-                                }
+                                fill(x, next, index);
                                 x = next;
                             }
                         }
@@ -371,7 +477,7 @@ impl Widget for PieChart<'_> {
                     right
                 };
                 buf.set_cell(Position::new(lx, y), '●', style.fg(s.color));
-                stamp_line(buf, &s.label, style, label_x, y, label_end);
+                crate::bar_fill::label(buf, &s.label, style, label_x, y, label_end);
                 if pct_fits {
                     buf.set_str(Position::new(pct_x, y), &pcts, style);
                 }
@@ -454,6 +560,125 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn extreme_weights_axes_and_clipped_discs_match_scalar_rays() {
+        fn check(weights: &[u64], area: Rect, clip: Rect, hole: f64) {
+            let slices = weights
+                .iter()
+                .enumerate()
+                .map(|(i, &w)| Slice::new(w, Color::Indexed(i as u8), ""))
+                .collect::<Vec<_>>();
+            let total = weights.iter().map(|&w| u128::from(w)).sum::<u128>();
+            let mut buf = Buffer::empty(clip);
+            let chart = PieChart::from_slice(&slices).donut(Some(hole));
+            chart.clone().render(area, &mut buf);
+            let cx = f64::from(area.width) * 0.5;
+            let cy = f64::from(area.height) * 0.5;
+            let radius = cx.min(cy * CELL_ASPECT);
+            for p in clip.positions() {
+                let x = f64::from(p.x - area.x) + 0.5 - cx;
+                let y = (f64::from(p.y - area.y) + 0.5 - cy) * CELL_ASPECT;
+                let dist = (x * x + y * y).sqrt();
+                let expected = if dist >= radius * hole && dist <= radius {
+                    let mut turn = x.atan2(-y) / std::f64::consts::TAU;
+                    if turn < 0.0 {
+                        turn += 1.0;
+                    }
+                    let mut sum = 0u128;
+                    let index = weights
+                        .iter()
+                        .position(|&w| {
+                            sum += u128::from(w);
+                            turn < (sum as f64 / total as f64)
+                        })
+                        .unwrap();
+                    ('█', Color::Indexed(index as u8))
+                } else {
+                    (' ', Color::Reset)
+                };
+                let cell = buf.get(p).unwrap();
+                let owner = chart.hit_test(area, p);
+                assert_eq!(
+                    owner.map(|i| slices[i].color).unwrap_or(Color::Reset),
+                    expected.1
+                );
+                assert_eq!(
+                    (cell.symbol, cell.fg),
+                    expected,
+                    "{area:?} {p:?} {weights:?} {hole}"
+                );
+            }
+        }
+
+        let max = u64::MAX;
+        for weights in [
+            &[1, 1, 1, 1][..],
+            &[0, 1, 0, 1, 0, 1, 0, 1, 0],
+            &[1, max, 1, max, 1, max, 1, max],
+            &[max / 2, 1, max / 2, 1, 1, max, 1],
+            &[1000000000, 2, 999999998, 0, 2000000000, 1],
+            &[1; 16],
+            &[1; 17],
+        ] {
+            for (w, h) in [
+                (1, 1),
+                (1, 43),
+                (51, 1),
+                (80, 23),
+                (83, 32),
+                (101, 47),
+                (400, 120),
+            ] {
+                let a = Rect::new(0, 0, w, h);
+                for ratio in [0., 0.5, 0.99999999999999] {
+                    check(weights, a, a, ratio);
+                }
+            }
+            let a = Rect::new(0, 0, u16::MAX, u16::MAX);
+            for (x, y) in [(0, 32760), (65450, 32760), (32725, 32760), (32725, 16380)] {
+                check(weights, a, Rect::new(x, y, 82, 15), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn legend_targets_include_zero_weights_and_skip_empty_rows_and_borders() {
+        let area = Rect::new(5, 2, 41, 11);
+        let slices = [
+            Slice::new(1, Color::Blue, "x".repeat(65_530)),
+            Slice::new(0, Color::Green, "hidden"),
+            Slice::new(1, Color::Yellow, "tip"),
+        ];
+        let chart = PieChart::from_slice(&slices)
+            .legend(true)
+            .block(Block::bordered());
+        let mut buf = Buffer::empty(area);
+        chart.clone().render(area, &mut buf);
+        let x = area.right() - 1 - 19;
+        for i in 0..3 {
+            let y = area.y + i + 1;
+            assert_eq!(buf.get(Position::new(x, y)).unwrap().symbol, '●');
+            for col in x..area.right() - 1 {
+                assert_eq!(
+                    chart.hit_test(area, Position::new(col, y)),
+                    Some(usize::from(i))
+                );
+            }
+        }
+        assert_eq!(chart.hit_test(area, Position::new(x, area.y + 4)), None);
+        assert_eq!(chart.hit_test(area, Position::new(x, area.y)), None);
+        assert_eq!(
+            chart.hit_test(area, Position::new(area.right() - 1, area.y + 1)),
+            None
+        );
+        assert_eq!(
+            PieChart::from_slice(&slices[1..2])
+                .legend(true)
+                .hit_test(area, Position::new(x, area.y)),
+            None
+        );
     }
 
     #[test]
