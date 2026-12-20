@@ -117,6 +117,36 @@ The refresh rate of the display limits visible frames. Pacing targets
 one redraw per millisecond to give the CPU time to sleep and to limit
 output. Ordinary apps can wait for input, data or timers when idle.
 
+### Key to matching screen update
+
+```sh
+python3 scripts/bench-input.py --count 500 --csv target/keys.csv
+python3 scripts/bench-input.py --column-scroll --count 500
+```
+
+This starts the actual [reader](../crates/rstui/examples/reader.rs) and
+[chat](../crates/rstui-kitchen-sink/examples/chat/main.rs) in a 400×120
+PTY. The reader scrolls a 10,000-task Markdown list and reverses every
+32 keys. Chat pins a room, searches 10,000 channels, edits a draft in the
+last channel while traffic continues, then checks that the submitted
+message appears in the transcript.
+
+After 20 warmup inputs the driver sends one key at a time. The clock
+starts just before writing the key. A read is timestamped before parsing.
+The driver decodes synchronized frames until the expected row changes
+and uses the timestamp of that read. The next input waits for the match.
+Each CSV row is one latency in nanoseconds. The command reports median,
+nearest-rank p99 and maximum.
+
+The result includes scheduling, input polling, application work, ANSI
+encoding, PTY writes and delivery to the reader process. It excludes
+painting by a graphical terminal and display refresh. Unlike a throughput
+run, this test makes no attempt to pipeline keys. On the M1 Pro a sample
+of 420 keys with default margins gave 0.215 ms median and 1.418 ms p99
+for Markdown, 0.244 ms median and 1.710 ms p99 for chat. Memory pressure
+can increase individual delays to tens of milliseconds. Check the
+distribution alongside [frame budgets](#frame-budgets).
+
 ### Scrolling inside one pane
 
 ```sh

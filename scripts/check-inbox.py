@@ -2,96 +2,24 @@
 """Drive the threaded data examples in a 400×120 PTY using a private store."""
 
 import argparse
-import errno
-import fcntl
 import json
-import os
 from pathlib import Path
-import pty
-import select
-import signal
-import struct
 import subprocess
 import tempfile
-import termios
-import time
 
-from pty_screen import Screen
+from pty_session import run_session
 
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 def play(binary, args, steps, minimum=2, server=None):
-    pid, fd = pty.fork()
-    if pid == 0:
-        try:
-            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 120, 400, 0, 0))
-            os.environ.pop("NO_COLOR", None)
-            os.environ.update(TERM="xterm-256color", COLORTERM="truecolor")
-            if server is not None:
-                os.environ.update(NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
-            os.execv(binary, [str(binary), *map(str, args)])
-        finally:
-            os._exit(127)
-
-    capture = bytearray()
-    deadline = time.monotonic() + 20
-
-    def read():
-        remaining = deadline - time.monotonic()
-        watch = [fd] if server is None else [fd, server]
-        ready = select.select(watch, [], [], max(0, remaining))[0]
-        if remaining <= 0 or not ready:
-            raise TimeoutError(f"{binary.name} timed out after {len(capture)} bytes")
-        if server in ready:
-            server.handle_request()
-            if fd not in ready:
-                return True
-        try:
-            data = os.read(fd, 65536)
-        except OSError as error:
-            if error.errno == errno.EIO:
-                return False
-            raise
-        capture.extend(data)
-        return bool(data)
-
-    screen = Screen(400, 120)
-
-    def wait_for(marker):
-        while True:
-            for _ in screen.frames(capture):
-                pass
-            if screen.contains(marker.decode()):
-                return
-            try:
-                if not read():
-                    raise RuntimeError(f"Exited before {marker!r}")
-            except TimeoutError as exc:
-                status = screen.line(-2).strip()
-                raise TimeoutError(f"{binary.name} did not display {marker!r}, status {status!r}") from exc
-
-    try:
+    def drive(screen, wait_for, send):
         for marker, keys in steps:
-            wait_for(marker)
-            if os.write(fd, keys) != len(keys):
-                raise RuntimeError(f"Partial input to {binary.name}")
-        while read():
-            pass
-    except BaseException:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        raise
-    finally:
-        os.close(fd)
-        _, status = os.waitpid(pid, 0)
-    frames = capture.count(b"\x1b[?2026h")
-    if status or frames < minimum or capture.count(b"\x1b[?2026l") != frames or b"\x1b[?1049l" not in capture:
-        raise RuntimeError(f"Broken terminal session ({status=}, {frames=})")
-    return frames
+            wait_for(marker.decode())
+            send(keys)
+
+    return run_session(binary, args, drive, minimum=minimum, server=server)
 
 
 def check_refresh(binary, root):
