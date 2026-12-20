@@ -77,6 +77,7 @@ impl Post {
 struct Channel {
     name: String,
     unread: u32,
+    shown: std::cell::Cell<u16>,
     posts: VecDeque<Post>,
 }
 
@@ -93,6 +94,7 @@ impl Channel {
         Self {
             name,
             unread: 0,
+            shown: std::cell::Cell::new(0),
             posts: VecDeque::with_capacity(HISTORY),
         }
     }
@@ -151,6 +153,7 @@ struct Chat {
     credit: u128,
     scratch: RefCell<String>,
     // Geometry changes also invalidate reuse in the terminal.
+    controls: std::cell::Cell<Option<(view::Controls, u64)>>,
     pane: std::cell::Cell<Option<[Option<PaneKey>; 2]>>,
 }
 
@@ -175,6 +178,7 @@ impl Chat {
             last: None,
             credit: 0,
             scratch: RefCell::new(String::with_capacity(256)),
+            controls: std::cell::Cell::new(None),
             pane: std::cell::Cell::new(None),
         };
         for i in 0..HISTORY {

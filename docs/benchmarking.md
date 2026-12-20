@@ -967,6 +967,39 @@ help catch changes to paths that rarely use partial diffs.
 | Chat, hot | 1,074,930 | 1,078,312 | +0.3% |
 | Markdown | 1,353,807 | 1,353,591 | <0.1% |
 
+#### Updating live channels while dragging
+
+Campfire can keep the entire browsing surface for a drag and only
+restore the label's old cells, paint the new label and update visible
+counts. If new posts scroll the transcript it can still retain the
+channel list independently. A badge tracks the last count displayed,
+including saturation at 9,999. Changes to the active channel, pin,
+capture, geometry, mode or pause state repaint the controls.
+
+In five alternating PTY pairs at 400×120 against `6639958`, median
+instructions per frame changed as follows.
+
+| Traffic | Before | With retained controls | Reduction |
+|---|---:|---:|---:|
+| Distributed | 496,855 | 75,906 | 84.7% |
+| Active channel | 1,081,572 | 958,735 | 11.4% |
+| Split | 2,361,262 | 2,238,419 | 5.2% |
+| Pinning | 1,733,925 | 1,551,196 | 10.5% |
+
+Five pairs of continuous channel drags measured the newest position
+at the PTY at 1 kHz (median 186 → 70 µs, p99 2,583 → 2,173 µs)
+and 8 kHz (median 86 → 50 µs, p99 671 → 279 µs). The fraction of
+distinct positions painted increased from 96.0% to 97.3% and from
+86.0% to 92.7% respectively. Update p99 over **all** reports was
+1,699 → 1,767 µs at 1 kHz and 1,343 → 885 µs at 8 kHz. Queueing and
+scheduling delays can exceed a millisecond under load.
+
+In the separate 500-sample test with one verified response per
+action, p99 through the last handler was 45 µs for pin motion,
+47 µs for release and 68 µs for opening a room. The run covered
+22,911 input reports across all four scenarios including warmup
+with no heap activity in traced batches.
+
 ### Exact ANSI diffs and adjacent text
 
 For streamed output, the diff iterator keeps scanning each marked span

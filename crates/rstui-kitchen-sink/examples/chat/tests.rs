@@ -355,3 +355,52 @@ fn moving_the_label_across_both_transcripts_matches_fresh_paints() {
         }
     }
 }
+
+#[test]
+fn motion_reuses_controls_while_only_unread_counts_change() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    use rstui_core::{Terminal, TestBackend};
+
+    let mut fast = Chat::new(10_000);
+    let mut full = Chat::new(10_000);
+    let mut fast_screen = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    let mut oracle = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    for step in 0..175u16 {
+        for app in [&mut fast, &mut full] {
+            let event = match step {
+                0 => None,
+                1 => Some(mouse(Down(Left), 5, 6)),
+                64 | 132 => Some(mouse(Up(Left), 350, 60)),
+                65 => Some(mouse(Down(Left), 5, 33)),
+                133 => Some(Event::from(KeyEvent::char('/'))),
+                134 => Some(Event::from(KeyEvent::char('a'))),
+                135 => Some(Event::from(KeyEvent::from_code(KeyCode::Esc))),
+                100 | 150 | 152 => Some(Event::from(KeyEvent::char(' '))),
+                _ => Some(mouse(Drag(Left), (step * 19) % 400, (step * 17) % 120)),
+            };
+            if let Some(msg) = event.and_then(|e| app.on_event(e)) {
+                let _ = app.update(msg);
+            }
+            // Change only the badge, including the room being dragged.
+            if step % 3 == 0 {
+                app.receive(2, 1, "badge");
+            }
+            if step % 7 == 0 {
+                app.receive(500, 1, "hidden");
+            }
+            if step % 17 == 0 {
+                app.receive(29, 1, "visible");
+            }
+        }
+        fast_screen.draw(|f| fast.view(f)).unwrap();
+        full.pane.set(None);
+        full.controls.set(None);
+        oracle.draw(|f| full.view(f)).unwrap();
+        let a = fast_screen.backend().buffer().cells();
+        let b = oracle.backend().buffer().cells();
+        if let Some(i) = a.iter().zip(b).position(|(a, b)| a != b) {
+            assert_eq!(a[i], b[i], "step {step} cell {i}");
+        }
+    }
+}

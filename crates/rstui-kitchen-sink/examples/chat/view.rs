@@ -33,6 +33,19 @@ pub(super) struct Underlay {
     cells: [Cell; LABEL_WIDTH],
 }
 
+// In browse mode, the channel names, order, prompt and controls are
+// stable under these inputs. Live counts are handled separately. Search
+// results and the compose cursor always take the general paint path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Controls {
+    area: Rect,
+    active: usize,
+    count: usize,
+    drag: Option<usize>,
+    pinned: Option<usize>,
+    paused: bool,
+}
+
 struct Canvas<'a> {
     buf: &'a mut Buffer,
     scratch: &'a mut String,
@@ -71,6 +84,7 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
     let covered = app.label.take();
     let (w, h) = (area.width, area.height);
     if area.is_empty() {
+        app.controls.set(None);
         app.pane.set(None);
         return;
     }
@@ -81,6 +95,7 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
             scratch: &mut scratch,
             area,
         };
+        app.controls.set(None);
         app.pane.set(None);
         c.fill(0, 0, w, h, BACK);
         c.put(
@@ -134,7 +149,27 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
     });
     let overlay = app.drag.filter(|d| d.is_dragging() && !target.is_empty());
     let mut previous = app.pane.replace(Some(keys)).unwrap_or([None; 2]);
-    let restored = preview.is_some() && previous == keys && frame.reuse_region(whole);
+    let controls = (app.mode == Mode::Browse && app.draft.is_empty()).then(|| Controls {
+        area,
+        active: app.active,
+        count: window.count,
+        drag: app.drag.map(|d| *d.payload()),
+        pinned: app.pinned,
+        paused: app.paused,
+    });
+    let old = app
+        .controls
+        .replace(controls.map(|key| (key, app.received)));
+    let same = preview.is_some() && previous == keys;
+    let same_controls = previous[0].is_some() && old.is_some_and(|(key, _)| Some(key) == controls);
+    let keep_controls = same && same_controls && frame.reuse_region(area);
+    let restored = keep_controls || (same && frame.reuse_region(whole));
+    // A new post may scroll one or both transcripts. Reuse the channel
+    // list independently so a hot room does not force 115 label layouts.
+    let keep_rail = keep_controls
+        || (same_controls
+            && rail != 0
+            && frame.reuse_region(Rect::new(area.x, area.y + 1, rail, h - 2)));
     if restored {
         if let Some(Underlay { rect, cells }) = covered {
             frame
@@ -149,111 +184,120 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
         scratch: &mut scratch,
         area,
     };
-    let count = window.count;
-    let state = if app.paused { "PAUSED" } else { "LIVE" };
-    let color = if app.paused { PEACH } else { MINT };
+    if !keep_controls {
+        c.fill(0, 0, w, 1, RAIL);
+        c.put(1, 0, 20, emph(MINT), format_args!("✦  Campfire"));
+        if w >= 72 {
+            c.put(
+                rail + 2,
+                0,
+                w - rail - 22,
+                fg(MUTED),
+                format_args!("Local simulation  ·  {RATE} msg/s"),
+            );
+        }
+        let count = window.count;
+        if rail != 0 && !keep_rail {
+            c.fill(0, 1, rail, h - 2, RAIL);
+            c.put(
+                1,
+                2,
+                rail - 2,
+                emph(MUTED),
+                format_args!(
+                    "{}  {count}",
+                    if searching { "RESULTS" } else { "CHANNELS" }
+                ),
+            );
+        }
 
-    c.fill(0, 0, w, 1, RAIL);
-    c.put(1, 0, 20, emph(MINT), format_args!("✦  Campfire"));
-    if w >= 72 {
+        c.fill(0, h - 1, w, 1, BACK);
+        c.fill(rail, h - 2, w - rail, 1, SELECTED);
+        let prompt = match app.mode {
+            Mode::Browse => "Enter to write a message",
+            Mode::Search => "Find",
+            Mode::Compose => "You",
+        };
+        let cursor = if app.mode == Mode::Browse { "" } else { "▏" };
+        let available = usize::from(width).saturating_sub(prompt.len() + 5);
+        let start = app
+            .draft
+            .char_indices()
+            .rev()
+            .nth(available)
+            .map_or(0, |(i, ch)| i + ch.len_utf8());
         c.put(
-            rail + 2,
-            0,
-            w - rail - 22,
-            fg(MUTED),
-            format_args!("Local simulation  ·  {RATE} msg/s"),
+            x,
+            h - 2,
+            width,
+            emph(MINT),
+            format_args!("› {prompt}  {}{cursor}", &app.draft[start..]),
         );
+        let hint = match app.mode {
+            _ if app.drag.is_some() && !target.is_empty() => {
+                "Drag to the right half to pin    Release over the same row to open    Esc cancel"
+            }
+            Mode::Browse if w >= PIN_WIDTH && app.pinned.is_some() => {
+                "/ find    ↑↓ channels    p unpin    Tab unread    PgUp/Dn history    End latest    Space pause/play    q quit    Drag a room right to pin"
+            }
+            Mode::Browse if w >= PIN_WIDTH => {
+                "/ find    ↑↓ channels    p pin channel    Tab unread    PgUp/Dn history    End latest    Space pause/play    q quit    Drag a room right to pin"
+            }
+            Mode::Browse if w < 90 => "/ find  ↑↓ rooms  PgUp/Dn history  Space pause  q quit",
+            Mode::Browse => {
+                "/ find    ↑↓ channels    Tab unread    PgUp/Dn history    End latest    Space pause/play    q quit"
+            }
+            Mode::Search => "↑↓ preview    Enter open channel    Esc cancel",
+            Mode::Compose => "Enter send locally    Esc cancel    110 bytes maximum",
+        };
+        c.put(1, h - 1, w - 1, fg(MUTED), format_args!("{hint}"));
     }
-    c.put(
-        w - 21,
-        0,
-        20,
-        emph(color),
-        format_args!("{:>11}  {state}", app.received),
-    );
+    if !keep_controls || old.is_none_or(|(_, previous)| previous != app.received) {
+        if keep_controls {
+            c.fill(w - 21, 0, 20, 1, RAIL);
+        }
+        let state = if app.paused { "PAUSED" } else { "LIVE" };
+        let color = if app.paused { PEACH } else { MINT };
 
-    if rail != 0 {
-        c.fill(0, 1, rail, h - 2, RAIL);
         c.put(
-            1,
-            2,
-            rail - 2,
-            emph(MUTED),
-            format_args!(
-                "{}  {count}",
-                if searching { "RESULTS" } else { "CHANNELS" }
-            ),
+            w - 21,
+            0,
+            20,
+            emph(color),
+            format_args!("{:>11}  {state}", app.received),
         );
-        for row in 0..window.rows.height {
-            let i = window.first + usize::from(row);
-            let id = app.room_at(i);
-            let room = &app.channels[id];
-            let y = window.rows.y + row - area.y;
-            let tone = if app.drag.is_some_and(|d| *d.payload() == id) {
-                c.fill(0, y, rail, 1, SELECTED);
-                emph(MINT)
-            } else if i == window.selected {
-                c.fill(0, y, rail, 1, SELECTED);
-                emph(INK)
-            } else if room.unread > 0 {
-                fg(INK)
-            } else {
-                fg(MUTED)
-            };
-            c.put(1, y, rail - 6, tone, format_args!("# {}", room.name));
-            if room.unread > 0 {
-                c.put(
-                    rail - 5,
-                    y,
-                    4,
-                    emph(MINT),
-                    format_args!("{:>4}", room.unread.min(9999)),
-                );
+
+        if rail != 0 {
+            for row in 0..window.rows.height {
+                let i = window.first + usize::from(row);
+                let id = app.room_at(i);
+                let room = &app.channels[id];
+                let unread = room.unread.min(9999) as u16;
+                if room.shown.replace(unread) == unread && keep_rail {
+                    continue;
+                }
+                let y = window.rows.y + row - area.y;
+                if keep_rail {
+                    c.fill(0, y, rail, 1, RAIL);
+                }
+                let tone = if app.drag.is_some_and(|d| *d.payload() == id) {
+                    c.fill(0, y, rail, 1, SELECTED);
+                    emph(MINT)
+                } else if i == window.selected {
+                    c.fill(0, y, rail, 1, SELECTED);
+                    emph(INK)
+                } else if room.unread > 0 {
+                    fg(INK)
+                } else {
+                    fg(MUTED)
+                };
+                c.put(1, y, rail - 6, tone, format_args!("# {}", room.name));
+                if room.unread > 0 {
+                    c.put(rail - 5, y, 4, emph(MINT), format_args!("{unread:>4}"));
+                }
             }
         }
     }
-
-    c.fill(0, h - 1, w, 1, BACK);
-    c.fill(rail, h - 2, w - rail, 1, SELECTED);
-    let prompt = match app.mode {
-        Mode::Browse => "Enter to write a message",
-        Mode::Search => "Find",
-        Mode::Compose => "You",
-    };
-    let cursor = if app.mode == Mode::Browse { "" } else { "▏" };
-    let available = usize::from(width).saturating_sub(prompt.len() + 5);
-    let start = app
-        .draft
-        .char_indices()
-        .rev()
-        .nth(available)
-        .map_or(0, |(i, ch)| i + ch.len_utf8());
-    c.put(
-        x,
-        h - 2,
-        width,
-        emph(MINT),
-        format_args!("› {prompt}  {}{cursor}", &app.draft[start..]),
-    );
-    let hint = match app.mode {
-        _ if app.drag.is_some() && !target.is_empty() => {
-            "Drag to the right half to pin    Release over the same row to open    Esc cancel"
-        }
-        Mode::Browse if w >= PIN_WIDTH && app.pinned.is_some() => {
-            "/ find    ↑↓ channels    p unpin    Tab unread    PgUp/Dn history    End latest    Space pause/play    q quit    Drag a room right to pin"
-        }
-        Mode::Browse if w >= PIN_WIDTH => {
-            "/ find    ↑↓ channels    p pin channel    Tab unread    PgUp/Dn history    End latest    Space pause/play    q quit    Drag a room right to pin"
-        }
-        Mode::Browse if w < 90 => "/ find  ↑↓ rooms  PgUp/Dn history  Space pause  q quit",
-        Mode::Browse => {
-            "/ find    ↑↓ channels    Tab unread    PgUp/Dn history    End latest    Space pause/play    q quit"
-        }
-        Mode::Search => "↑↓ preview    Enter open channel    Esc cancel",
-        Mode::Compose => "Enter send locally    Esc cancel    110 bytes maximum",
-    };
-    c.put(1, h - 1, w - 1, fg(MUTED), format_args!("{hint}"));
-
     // On a split update, paint the unchanged side last. The backend
     // can then skip it while scrolling the other pane independently.
     if !restored {
