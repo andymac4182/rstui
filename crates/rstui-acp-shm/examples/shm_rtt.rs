@@ -1,66 +1,98 @@
-//! Cross-process smoke + RTT for the *production* `ShmChannel` (not the
-//! ADR 0016 throwaway). Self-execs: parent `create`s the segment and
-//! spawns this binary as the child, which `open`s it and echoes; the
-//! parent times the round-trip.
-//!
-//! ```text
-//! cargo run --release --example shm_rtt -p rstui-acp-shm
-//! ```
-
+//! Cross-process echo, timing and allocations with real mapped buffers.
+//! Run with `cargo run --release -p rstui-acp-shm --example shm_rtt`.
+//! Add `-- --owned` for the version returning a new vector per reply.
 use rstui_acp_shm::ShmChannel;
+use rstui_devtools::alloc::{AllocSnapshot, CountingAllocator, snapshot};
 use std::time::Instant;
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator::system();
 
 const WARM: usize = 5_000;
 const ITERS: usize = 200_000;
+const PAYLOAD: [u8; 128] = [0xab; 128];
+
+fn receive(chan: &mut ShmChannel, out: &mut Vec<u8>, owned: bool) {
+    if owned {
+        *out = chan.recv().expect("recv").expect("early close");
+    } else {
+        assert!(chan.recv_into(out).expect("recv"), "early close");
+    }
+}
+
+fn check(side: &str, owned: bool, before: AllocSnapshot) {
+    let cost = snapshot().delta(&before);
+    println!(
+        "{side} {} allocations, {} bytes over {ITERS} messages",
+        cost.allocs, cost.bytes
+    );
+    if !owned {
+        assert_eq!((cost.allocs, cost.bytes), (0, 0));
+    }
+}
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("child") {
+    let mut bytes = Vec::with_capacity(PAYLOAD.len());
+    let mode = args.next();
+    if mode.as_deref() == Some("child") {
         let path = args.next().expect("path arg");
-        let mut c = ShmChannel::open(&path).expect("open");
-        while let Ok(Some(m)) = c.recv() {
-            if c.send(&m).is_err() {
-                break;
-            }
+        let owned = args.next().as_deref() == Some("--owned");
+        let mut chan = ShmChannel::open(&path).expect("open");
+        let mut echo = || {
+            receive(&mut chan, &mut bytes, owned);
+            chan.send(&bytes).expect("send");
+        };
+        for _ in 0..WARM {
+            echo();
         }
+        let before = snapshot();
+        for _ in 0..ITERS {
+            echo();
+        }
+        check("plugin", owned, before);
         return;
     }
 
+    let owned = mode.as_deref() == Some("--owned");
+    assert!(owned || mode.is_none(), "expected --owned or no arguments");
     let path = format!("/tmp/rstui-shm-rtt-{}.bin", std::process::id());
     let mut host = ShmChannel::create(&path).expect("create");
-    let exe = std::env::current_exe().expect("exe");
-    let mut child = std::process::Command::new(exe)
-        .arg("child")
-        .arg(&path)
-        .spawn()
-        .expect("spawn child");
+    let mut command = std::process::Command::new(std::env::current_exe().expect("exe"));
+    command.arg("child").arg(&path);
+    if owned {
+        command.arg("--owned");
+    }
+    let mut child = command.spawn().expect("spawn child");
 
-    let payload = vec![0xABu8; 128];
+    let mut samples = Vec::with_capacity(ITERS);
     for _ in 0..WARM {
-        host.send(&payload).expect("send");
-        host.recv().expect("recv").expect("not eof");
+        host.send(&PAYLOAD).expect("send");
+        receive(&mut host, &mut bytes, owned);
     }
+    let before = snapshot();
+    for i in 0..ITERS {
+        let mut payload = PAYLOAD;
+        payload[..8].copy_from_slice(&(i as u64).to_le_bytes());
+        let start = Instant::now();
+        host.send(&payload).expect("send");
+        receive(&mut host, &mut bytes, owned);
+        samples.push(start.elapsed().as_nanos() as u64);
+        assert_eq!(bytes, payload);
+    }
+    check("host", owned, before);
+    drop(host);
+    assert!(child.wait().expect("wait for plugin").success());
 
-    let mut lat = Vec::with_capacity(ITERS);
-    for _ in 0..ITERS {
-        let t0 = Instant::now();
-        host.send(&payload).expect("send");
-        let back = host.recv().expect("recv").expect("not eof");
-        lat.push(t0.elapsed().as_nanos() as u64);
-        assert_eq!(back.len(), payload.len());
-    }
-    lat.sort_unstable();
-    let pct = |p: usize| -> f64 { lat[(lat.len() * p / 100).min(lat.len() - 1)] as f64 / 1000.0 };
-    println!("production ShmChannel — Rust↔Rust RTT (128-byte payload)");
+    samples.sort_unstable();
+    let pct = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1] as f64 / 1000.;
+    println!("ShmChannel 128-byte RTT over {ITERS} exchanges");
     println!(
-        "  min {:.3}  p50 {:.3}  p90 {:.3}  p99 {:.3}  max {:.3}  (µs, {ITERS} iters)",
-        lat[0] as f64 / 1000.0,
+        "  min {:.3}  p50 {:.3}  p90 {:.3}  p99 {:.3}  max {:.3} µs",
+        samples[0] as f64 / 1000.,
         pct(50),
         pct(90),
         pct(99),
-        *lat.last().expect("non-empty") as f64 / 1000.0,
+        pct(100)
     );
-
-    drop(host); // closes the segment → child recv returns None → exits
-    let _ = child.wait();
 }

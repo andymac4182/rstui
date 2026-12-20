@@ -51,6 +51,20 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
                 return result;
             }
         }
+        // Both processes count allocations independently after reserving
+        // their receive buffers. This checks payloads and order as well.
+        let echo = execute(Command::new(&cargo).current_dir(root).args([
+            "run",
+            "--release",
+            "--package",
+            "rstui-acp-shm",
+            "--example",
+            "shm_rtt",
+        ]));
+        if echo != ExitCode::SUCCESS {
+            return echo;
+        }
+
         // Isolated test processes count complete terminal draws. The
         // prepared path includes the first draw with no shared cache.
         let test = execute(Command::new(&cargo).current_dir(root).args([

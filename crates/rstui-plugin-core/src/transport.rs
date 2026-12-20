@@ -185,6 +185,9 @@ impl Transport for StdioTransport {
 /// this wrapper is `unsafe`-free.
 pub struct ShmTransport {
     chan: rstui_acp_shm::ShmChannel,
+    // Calls alternate. Decoded messages own their contents and send
+    // copies to the ring, so both operations can share this buffer.
+    frame: Vec<u8>,
 }
 
 impl ShmTransport {
@@ -195,23 +198,27 @@ impl ShmTransport {
     /// [`ShmChannel::create`]: rstui_acp_shm::ShmChannel::create
     #[must_use]
     pub fn new(chan: rstui_acp_shm::ShmChannel) -> Self {
-        Self { chan }
+        Self {
+            chan,
+            frame: Vec::new(),
+        }
     }
 }
 
 impl Transport for ShmTransport {
     fn recv(&mut self) -> io::Result<Option<Message>> {
-        match self.chan.recv()? {
-            None => Ok(None),
-            Some(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        if !self.chan.recv_into(&mut self.frame)? {
+            return Ok(None);
         }
+        serde_json::from_slice(&self.frame)
+            .map(Some)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
     fn send(&mut self, msg: &Message) -> io::Result<()> {
-        let body =
-            serde_json::to_vec(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        self.chan.send(&body)
+        self.frame.clear();
+        serde_json::to_writer(&mut self.frame, msg)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        self.chan.send(&self.frame)
     }
 }

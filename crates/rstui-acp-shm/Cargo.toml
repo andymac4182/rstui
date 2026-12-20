@@ -37,3 +37,7 @@ needless_pass_by_value = "warn"
 # otherwise. No sem_timedwait/prctl/kqueue is used, so the same code runs
 # on Linux (CI) and macOS (dev).
 libc = "0.2"
+
+[dev-dependencies]
+# Exercise allocation counts on both sides of the cross-process echo.
+rstui-devtools = { path = "../rstui-devtools" }

@@ -342,11 +342,11 @@ impl ShmChannel {
         }
     }
 
-    /// Copy `len` bytes out of ring `data` at running offset `tail`.
-    fn ring_take(&self, data_off: usize, tail: u64, len: usize) -> Vec<u8> {
+    /// Fill `out` from ring `data` at running offset `tail`.
+    fn ring_take(&self, data_off: usize, tail: u64, out: &mut [u8]) {
+        let len = out.len();
         let pos = (tail & MASK) as usize;
         let first = len.min(CAP - pos);
-        let mut out = vec![0u8; len];
         // SAFETY: same bounds reasoning as `ring_put`; we are the sole
         // reader and `len` bytes are known-published (head − tail ≥ len),
         // so these source bytes are valid and stable.
@@ -357,7 +357,6 @@ impl ShmChannel {
                 std::ptr::copy_nonoverlapping(d, out.as_mut_ptr().add(first), len - first);
             }
         }
-        out
     }
 
     /// Send one message (`[u32 LE len][bytes]`) on the TX ring.
@@ -368,65 +367,82 @@ impl ShmChannel {
     /// # Errors
     /// Message larger than the ring, or the peer has closed.
     pub fn send(&mut self, msg: &[u8]) -> io::Result<()> {
-        let need = 4 + msg.len();
-        if need > CAP {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "message exceeds shm ring capacity",
-            ));
+        if self.try_send(msg)? {
+            return Ok(());
         }
-        let head = self.at(self.tx.head).load(Ordering::Relaxed);
         let spin = Instant::now();
-        loop {
-            let tail = self.at(self.tx.tail).load(Ordering::Acquire);
-            if (CAP as u64) - (head - tail) >= need as u64 {
-                break;
-            }
-            if self.closed() {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "peer closed"));
-            }
+        while !self.try_send(msg)? {
             if spin.elapsed() < STAY_HOT {
                 std::hint::spin_loop();
             } else {
                 std::thread::sleep(Duration::from_micros(50));
             }
         }
+        Ok(())
+    }
+
+    /// Publish a whole message without waiting for ring space. Returns
+    /// `Ok(false)` if it did not fit. No part of the message was sent.
+    /// A duplex driver can read pending replies before retrying so two
+    /// writers cannot block each other with full rings.
+    ///
+    /// # Errors
+    /// Message larger than the ring, or the peer has closed.
+    pub fn try_send(&mut self, msg: &[u8]) -> io::Result<bool> {
+        if msg.len() > CAP - 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "message exceeds shm ring capacity",
+            ));
+        }
+        if self.closed() {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "peer closed"));
+        }
+        let need = 4 + msg.len();
+        let head = self.at(self.tx.head).load(Ordering::Relaxed);
+        let tail = self.at(self.tx.tail).load(Ordering::Acquire);
+        if head.wrapping_sub(tail) > (CAP - need) as u64 {
+            return Ok(false);
+        }
         let len = u32::try_from(msg.len()).expect("checked ≤ CAP");
         self.ring_put(self.tx.data, head, &len.to_le_bytes());
-        self.ring_put(self.tx.data, head + 4, msg);
+        self.ring_put(self.tx.data, head.wrapping_add(4), msg);
         // Publish, then check the reader's intent to sleep. These two
         // operations and the reader's arm/recheck form one SeqCst order.
         // With just Release/Acquire on *different* words, both sides
         // could read the old value, leaving a complete message asleep.
         self.at(self.tx.head)
-            .store(head + need as u64, Ordering::SeqCst);
+            .store(head.wrapping_add(need as u64), Ordering::SeqCst);
         if self.at(self.tx.park).load(Ordering::SeqCst) == 1 {
             // SAFETY: `sem_tx` is a valid open semaphore handle.
             unsafe {
                 libc::sem_post(self.sem_tx);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Extract one complete frame from the RX ring if a whole message is
     /// already buffered; pure, non-blocking (no spin, no park). The sole
     /// reader, so caching `tail` between calls is unnecessary.
-    fn poll_frame(&self) -> Option<Vec<u8>> {
+    fn poll_frame(&self, out: &mut Vec<u8>) -> bool {
         let tail = self.at(self.rx.tail).load(Ordering::Relaxed);
         let head = self.at(self.rx.head).load(Ordering::Acquire);
-        if head.wrapping_sub(tail) < 4 {
-            return None;
+        let available = head.wrapping_sub(tail);
+        if available < 4 {
+            return false;
         }
-        let lb = self.ring_take(self.rx.data, tail, 4);
-        let mlen = u64::from(u32::from_le_bytes([lb[0], lb[1], lb[2], lb[3]]));
-        if head.wrapping_sub(tail) < 4 + mlen {
-            return None; // length arrived, body not yet
+        let mut prefix = [0; 4];
+        self.ring_take(self.rx.data, tail, &mut prefix);
+        let len = u32::from_le_bytes(prefix) as usize;
+        if len > CAP - 4 || available < 4 + len as u64 {
+            return false;
         }
-        let body = self.ring_take(self.rx.data, tail + 4, mlen as usize);
+        out.resize(len, 0);
+        self.ring_take(self.rx.data, tail.wrapping_add(4), out);
         self.at(self.rx.tail)
-            .store(tail + 4 + mlen, Ordering::Release);
-        Some(body)
+            .store(tail.wrapping_add(4 + len as u64), Ordering::Release);
+        true
     }
 
     /// `true` once either peer has closed (clean `Drop`) or the watchdog
@@ -445,7 +461,16 @@ impl ShmChannel {
     /// # Errors
     /// Never returns `Err`; the signature mirrors [`recv`](Self::recv).
     pub fn try_recv(&mut self) -> io::Result<Option<Vec<u8>>> {
-        Ok(self.poll_frame())
+        let mut bytes = Vec::new();
+        Ok(self.poll_frame(&mut bytes).then_some(bytes))
+    }
+
+    /// Replace `out` with the next complete message if one is ready.
+    /// Returns false and leaves `out` unchanged if there is no message.
+    /// An empty message returns true. Retains the capacity across reads.
+    /// Use [`Self::is_closed`] to distinguish an idle peer from a closed one.
+    pub fn try_recv_into(&mut self, out: &mut Vec<u8>) -> bool {
+        self.poll_frame(out)
     }
 
     /// Receive one message, or `Ok(None)` at clean end-of-stream
@@ -456,20 +481,32 @@ impl ShmChannel {
     /// when idle).
     ///
     /// # Errors
-    /// Never returns `Err` for normal close — that is `Ok(None)`.
+    /// Returns errors from the semaphore wait. Normal close is `Ok(None)`.
     pub fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
-        self.recv_with_spin(STAY_HOT)
+        let mut bytes = Vec::new();
+        Ok(self.recv_into(&mut bytes)?.then_some(bytes))
     }
 
-    fn recv_with_spin(&mut self, stay_hot: Duration) -> io::Result<Option<Vec<u8>>> {
+    /// Wait for the next complete message and replace `out` with its bytes.
+    /// Returns true even for an empty message. Returns false on end of
+    /// stream, leaving `out` unchanged. Reserve the largest expected
+    /// message once to avoid allocating in the receive loop.
+    ///
+    /// # Errors
+    /// An error waiting for the next message, other than an interrupted wait.
+    pub fn recv_into(&mut self, out: &mut Vec<u8>) -> io::Result<bool> {
+        self.recv_with_spin(out, STAY_HOT)
+    }
+
+    fn recv_with_spin(&mut self, out: &mut Vec<u8>, stay_hot: Duration) -> io::Result<bool> {
         loop {
-            if let Some(body) = self.poll_frame() {
-                return Ok(Some(body));
+            if self.poll_frame(out) {
+                return Ok(true);
             }
             if self.closed() {
                 // The peer may have published a final message between
                 // the empty read and our acquire of its close flag.
-                return Ok(self.poll_frame());
+                return Ok(self.poll_frame(out));
             }
             let tail = self.at(self.rx.tail).load(Ordering::Relaxed);
             // Scoped hot-spin window.
@@ -507,10 +544,15 @@ impl ShmChannel {
             // SAFETY: `sem_rx` is a valid open semaphore handle; a peer
             // `sem_post` (on send) or the watchdog (on close/orphan)
             // wakes us. EINTR just re-loops.
-            unsafe {
-                libc::sem_wait(self.sem_rx);
-            }
+            let result = unsafe { libc::sem_wait(self.sem_rx) };
             self.at(self.rx.park).store(0, Ordering::Release);
+            if result != 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
             // SAFETY: drain any coalesced posts so a stale token cannot
             // mask a future empty-wait.
             unsafe { while libc::sem_trywait(self.sem_rx) == 0 {} }
@@ -594,8 +636,9 @@ mod tests {
         const N: u32 = 4096;
         let reader = std::thread::spawn(move || {
             let mut peer = ShmChannel::open(&path).unwrap();
+            let mut msg = Vec::with_capacity(4);
             for i in 0..N {
-                let msg = peer.recv_with_spin(Duration::ZERO).unwrap().unwrap();
+                assert!(peer.recv_with_spin(&mut msg, Duration::ZERO).unwrap());
                 assert_eq!(msg, i.to_le_bytes());
                 peer.send(&msg).unwrap();
             }
@@ -625,6 +668,74 @@ mod tests {
         }
         reader.join().unwrap();
         assert!(host.recv().unwrap().is_none());
+    }
+
+    #[test]
+    fn full_rings_allow_draining_both_directions_before_retrying() {
+        let path = format!("/tmp/rstui-shm-pressure-{}.bin", std::process::id());
+        let mut host = ShmChannel::create(&path).unwrap();
+        let mut peer = ShmChannel::open(&path).unwrap();
+        let mut frame = vec![7; CAP - 3];
+        assert_eq!(
+            host.try_send(&frame).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        frame.pop();
+        assert!(host.try_send(&frame).unwrap());
+        frame[0] = 8;
+        assert!(peer.try_send(&frame).unwrap());
+        assert!(!host.try_send(b"retry").unwrap());
+        assert!(!peer.try_send(&[]).unwrap());
+        let mut bytes = Vec::new();
+        assert!(host.try_recv_into(&mut bytes));
+        assert_eq!(bytes, frame);
+        assert!(peer.try_send(&[]).unwrap());
+        assert!(!host.try_send(&[]).unwrap());
+        frame[0] = 7;
+        assert!(peer.try_recv_into(&mut bytes));
+        assert_eq!(bytes, frame);
+        assert!(host.try_send(b"retry").unwrap());
+        assert!(host.try_recv_into(&mut bytes));
+        assert!(bytes.is_empty());
+        assert!(peer.try_recv_into(&mut bytes));
+        assert_eq!(bytes, b"retry");
+        assert!(!peer.try_recv_into(&mut bytes));
+        drop(peer);
+        assert_eq!(
+            host.try_send(&[]).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
+
+    #[test]
+    fn reserved_reads_preserve_empty_frames_wrap_and_buffered_bytes_after_close() {
+        let path = format!("/tmp/rstui-shm-buffers-{}.bin", std::process::id());
+        let mut host = ShmChannel::create(&path).unwrap();
+        let mut peer = ShmChannel::open(&path).unwrap();
+        let mut bytes = Vec::with_capacity(512);
+        bytes.extend_from_slice(b"unchanged");
+        let storage = bytes.as_ptr();
+        assert!(!peer.try_recv_into(&mut bytes));
+        assert_eq!(bytes, b"unchanged");
+        // Position the publication counter on either side of a split
+        // header and body, including the u64 counter wrap.
+        for position in [CAP as u64 - 2, CAP as u64 - 6, u64::MAX - 1] {
+            host.at(host.tx.head).store(position, Ordering::SeqCst);
+            host.at(host.tx.tail).store(position, Ordering::Release);
+            host.send(b"across").unwrap();
+            assert!(peer.try_recv_into(&mut bytes));
+            assert_eq!(bytes, b"across");
+            assert_eq!(bytes.as_ptr(), storage);
+        }
+        host.send(&[]).unwrap();
+        host.send(&[5; 512]).unwrap();
+        drop(host);
+        assert!(peer.recv_into(&mut bytes).unwrap());
+        assert!(bytes.is_empty());
+        assert!(peer.recv_into(&mut bytes).unwrap());
+        assert!(!peer.recv_into(&mut bytes).unwrap());
+        assert_eq!(bytes, [5; 512]);
+        assert_eq!(bytes.as_ptr(), storage);
     }
 
     #[test]

@@ -1559,6 +1559,7 @@ name = "rstui-acp-shm"
 version = "0.0.1"
 dependencies = [
  "libc",
+ "rstui-devtools",
 ]
 
 [[package]]

@@ -322,6 +322,32 @@ every report in order, at most one intervening background batch and
 zero allocations. The optional timing gate checks the entire interval
 from enqueue through draw.
 
+### Shared-memory plugin messages
+
+```sh
+cargo run --release -p rstui-acp-shm --example shm_rtt
+cargo run --release -p rstui-acp-shm --example shm_rtt -- --owned
+```
+
+The two processes exchange 5,000 warmup messages and 200,000 measured
+128-byte messages with a unique counter in each. Both count allocations.
+On the M1 Pro, `recv_into` had a 0.25 µs median and 1.13 µs p99 in one
+active run. Neither process allocated during the measured exchanges.
+Returning owned vectors took 0.33 µs at the median and 1.38 µs at p99.
+It allocated 200,000 times for 25.6 MB **per process**.
+
+Reserve the largest expected reply in a `Vec<u8>` and reuse it with
+[`recv_into` or `try_recv_into`](../crates/rstui-acp-shm/src/lib.rs).
+A successful read can be empty. A failed nonblocking read keeps the
+previous buffer contents. A duplex driver can call `try_send`, service
+replies if the ring was full, then retry the complete message.
+
+The [shared-memory transport](adr/0016-shared-memory-plugin-transport.md)
+is opt-in. The echo measures the rings during an active exchange. Startup,
+idle wakeups, JSON messages with owned fields and app updates have
+separate costs. Use the new reader and writer together for the paired
+publication and wakeup checks.
+
 ### Scrolling inside one pane
 
 ```sh
