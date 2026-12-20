@@ -277,15 +277,16 @@ RSTUI_OUTPUT_THREAD=1 RSTUI_OUTPUT_COALESCE=1 cargo run --release \
   -p rstui-kitchen-sink --example chat
 ```
 
-When a press, drag, release, mouse move or scroll requires a paint
+When keyboard or mouse input requires a paint
 and no slot is free, the runtime continues handling input. It paints
 the latest state once the writer can accept it. This keeps the next
 [grab](benchmarking.md#picking-up-another-room-immediately-after-a-drop)
-responsive while a drop is pending. Keyboard reports use normal
-batching. All input reaches the app in order. The
+responsive while a drop is pending, even if you [switch channels
+between drags](benchmarking.md#switching-channels-between-drags).
+All input reaches the app in order. The
 synchronous loop waits in interruptible 100 µs input polls. Tokio waits
 on the input source and the writer's wakeup together. The 1,024-event
-limit still applies. After 50 ms the next motion ends the extended
+limit still applies. After 50 ms the next report ends the extended
 batch, so a stalled device can still block the next flush. The normal
 500 µs budget applies when output is ready. As with any coalesced
 paint, app logic should tolerate several updates between calls to

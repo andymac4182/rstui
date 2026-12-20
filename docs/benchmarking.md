@@ -1082,6 +1082,44 @@ the Tokio timer's median event p99 changed from 105 to 86 µs and the
 inbox result from 71 to 69 µs. The reader still imposed about 11.6 ms
 of latency on the visible response.
 
+#### Switching channels between drags
+
+```sh
+python3 scripts/bench-input.py --inbox --output-thread --coalesce-output \
+  --hold-output-ms 18 --hold-moves 8 --hold-drop --hold-regrab \
+  --hold-key --count 100 --check-allocations --summary
+```
+
+This variant of the [two-gesture replay](#picking-up-another-room-immediately-after-a-drop)
+sends Down between the release and the next press. It checks that
+announcements is active, design is pinned and the drag label for
+random is in the right place. Each run has 100 sequences of 13 events
+scheduled one millisecond apart. Receipt of the matching terminal
+output is timed from the last move.
+
+With one coalescing slot, Down used to force a flush before the next
+press, despite the previous output still blocking the writer. The
+runtime now keeps handling key and mouse reports in arrival order
+while the writer is busy. The existing 1,024-report and 50 ms limits
+still apply. Switching a channel does not have to wait for the frame
+showing the previous selection.
+
+The following figures compare four alternating pairs per source on
+the same M1 Pro, in µs. Each column shows median p99 across the four
+trials. The second press is the first event after Down.
+
+| Source | All events before | All events after | Second press before | Second press after | Final move to PTY after |
+|---|---:|---:|---:|---:|---:|
+| Sync timer | 10,408.1 | 48.6 | 10,645.8 | 47.9 | 9,963.5 |
+| Tokio timer | 10,413.8 | 76.5 | 10,547.5 | 55.8 | 10,131.0 |
+| Inbox producer | 10,385.3 | 51.2 | 10,596.3 | 39.3 | 10,116.5 |
+
+Across 15,600 timed events per build, the number taking longer than
+1 ms fell from 2,401 to two. All 24 trials completed without heap
+operations in the measured path. The median observed pause was about
+21 ms in both versions. The reader still had to resume before it
+could display the new state.
+
 #### Resizing during a drag
 
 A timer can draw at the new size before the resize signal reaches the

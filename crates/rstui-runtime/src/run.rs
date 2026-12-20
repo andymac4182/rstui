@@ -159,9 +159,9 @@ const COALESCE_LIMIT: usize = 1024;
 const COALESCE_TIME_BUDGET: Duration = Duration::from_micros(500_000 / TARGET_FPS);
 
 // A full output queue would stop the next flush. While it has no
-// room we can process motion, with the same hard event limit. Once
+// room we can process pointer and key events under the same limit. Once
 // a slot opens the ordinary half-frame time limit applies again.
-const BLOCKED_MOTION_LIMIT: Duration = Duration::from_millis(50);
+const BLOCKED_INPUT_LIMIT: Duration = Duration::from_millis(50);
 const OUTPUT_RECHECK: Duration = Duration::from_micros(100);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,7 +171,7 @@ enum InputPoll {
     UntilWritable,
 }
 
-fn poll_motion<S: EventSource, B: Backend>(
+fn poll_next_input<S: EventSource, B: Backend>(
     mode: InputPoll,
     source: &mut S,
     backend: &mut B,
@@ -185,8 +185,8 @@ fn poll_motion<S: EventSource, B: Backend>(
         return Ok(ready);
     }
     // A synchronous event source cannot select on an output waker.
-    // Sleep in the input poll so arriving motion wakes us immediately.
-    while backend.poll_frame_ready(None).is_pending() && started.elapsed() < BLOCKED_MOTION_LIMIT {
+    // Sleep in the input poll so arriving input wakes us immediately.
+    while backend.poll_frame_ready(None).is_pending() && started.elapsed() < BLOCKED_INPUT_LIMIT {
         if let Some(event) = source.poll_event(Some(OUTPUT_RECHECK))? {
             return Ok(Some(event));
         }
@@ -585,7 +585,7 @@ pub struct FrameMetrics {
     pub frame: u64,
     /// Time through the end of batch processing, immediately before the
     /// terminal draw. Includes `on_event`, `update`, settling and coalescing,
-    /// including motion handled while a full output queue drains.
+    /// including input handled while a full output queue drains.
     pub logic: Duration,
     /// `App::view` projection into the back buffer.
     pub view: Duration,
@@ -784,7 +784,7 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
         }
     }
 
-    // Resize always invalidates the view. Pointer motion can be folded
+    // Resize always invalidates the view. Key and mouse events can be folded
     // into a paint that is waiting for an output slot.
     #[inline]
     fn begin_input(&mut self, event: &rstui_core::Event, start: Instant, report: usize) -> bool {
@@ -820,13 +820,14 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
             && changed
             && matches!(
                 self.kind,
-                InputKind::Press
+                InputKind::Key
+                    | InputKind::Press
                     | InputKind::Drag
                     | InputKind::Release
                     | InputKind::Move
                     | InputKind::Scroll
             )
-            && self.handled < BLOCKED_MOTION_LIMIT
+            && self.handled < BLOCKED_INPUT_LIMIT
             && backend.poll_frame_ready(None).is_pending()
         {
             InputPoll::UntilWritable
@@ -1706,7 +1707,7 @@ where
                 let mut changed = frames.begin_input(&event, batch_start, 1);
                 let (mut outcome, produced) = handle_input(&mut app, event, exec);
                 changed |= produced;
-                // Drain immediately available reports. During motion a
+                // Drain immediately available reports. For keys and pointer events a
                 // full output queue would block the flush anyway. Use
                 // that interval to handle more input before painting.
                 let mut coalesced = 0usize;
@@ -1718,8 +1719,9 @@ where
                         changed,
                         terminal.backend_mut(),
                     );
-                    let Some(next) = poll_motion(mode, events, terminal.backend_mut(), batch_start)
-                        .map_err(RunError::Input)?
+                    let Some(next) =
+                        poll_next_input(mode, events, terminal.backend_mut(), batch_start)
+                            .map_err(RunError::Input)?
                     else {
                         break;
                     };

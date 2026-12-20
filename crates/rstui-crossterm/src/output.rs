@@ -396,13 +396,13 @@ mod tests {
     #[test]
     fn drag_handlers_run_before_the_writer_is_released() {
         use rstui_core::{
-            Event, EventSource, Frame, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, Size,
-            Style,
+            Event, EventSource, Frame, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
+            MouseEventKind, Size, Style,
         };
         use rstui_runtime::{App, Cmd};
 
         // The first wait expires for a tick. The output slot is still
-        // full. Each subsequent timed poll delivers one pointer report.
+        // full. Each subsequent timed poll delivers one input report.
         struct Pointer {
             tick_due: bool,
             x: u16,
@@ -420,11 +420,12 @@ mod tests {
                 }
                 self.x += 1;
                 let kind = match self.x {
-                    // Finish one drag and grab again. The writer cannot
-                    // accept a paint at the first release.
+                    // Finish one drag, change channels and grab again
+                    // before the writer can accept another paint.
                     1 | 6 => MouseEventKind::Down(MouseButton::Left),
-                    2..=4 | 7..=9 => MouseEventKind::Drag(MouseButton::Left),
-                    5 | 10 => MouseEventKind::Up(MouseButton::Left),
+                    2..=3 | 7..=9 => MouseEventKind::Drag(MouseButton::Left),
+                    4 | 10 => MouseEventKind::Up(MouseButton::Left),
+                    5 => return Ok(Some(KeyEvent::from_code(KeyCode::Down).into())),
                     _ => return Ok(None),
                 };
                 Ok(Some(
@@ -452,6 +453,7 @@ mod tests {
             fn on_event(&self, event: Event) -> Option<u16> {
                 match event {
                     Event::Mouse(mouse) => Some(mouse.position.x),
+                    Event::Key(key) if key.code == KeyCode::Down => Some(5),
                     _ => None,
                 }
             }

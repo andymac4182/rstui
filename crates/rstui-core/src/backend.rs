@@ -97,7 +97,7 @@ pub trait Backend {
     /// submission. In that case, arrange to wake the latest supplied
     /// waker when room becomes available or the writer stops. Passing
     /// `None` just checks readiness. The default covers direct writers.
-    /// This hint lets a runtime keep processing motion while a paint
+    /// This hint lets a runtime keep processing input while a paint
     /// would block. Callers may still draw and flush without polling.
     fn poll_frame_ready(&mut self, _waker: Option<&std::task::Waker>) -> std::task::Poll<()> {
         std::task::Poll::Ready(())

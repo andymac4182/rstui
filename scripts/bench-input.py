@@ -365,6 +365,9 @@ def main():
     parser.add_argument("--hold-regrab", action="store_true",
                         help="after --hold-drop, grab another room and move it while the reader is paused")
 
+    parser.add_argument("--hold-key", action="store_true",
+                        help="press Down between dropping a channel and grabbing the next in --hold-regrab")
+
     parser.add_argument("--coalesce-output", action="store_true",
                         help="keep processing pointer reports when all --output-thread slots are busy")
     parser.add_argument("--cpu", action="store_true",
@@ -392,6 +395,8 @@ def main():
         parser.error("--hold-drop needs --hold-moves and at least one more ms of --hold-output-ms")
     if args.hold_regrab and (not args.hold_drop or args.hold_output_ms < args.hold_moves + 3):
         parser.error("--hold-regrab needs --hold-drop and three ms beyond --hold-moves")
+    if args.hold_key and (not args.hold_regrab or args.hold_output_ms < args.hold_moves + 4):
+        parser.error("--hold-key needs --hold-regrab and four ms beyond --hold-moves")
     if args.hold_live and args.hold_output_ms is None:
         parser.error("--hold-live requires --hold-output-ms")
     if args.hold_output_ms is not None:
@@ -445,6 +450,8 @@ def main():
     if args.hold_output_ms is not None:
         # Reserve the extra resume and pause keys in the live replay.
         reports = 8 if args.inbox or args.hold_live else 6
+        if args.hold_key:
+            reports += 2  # Down during the stall and Up to reset.
         if args.hold_regrab:
             reports += 3  # Another press, drag and cleanup release.
         limit = min(limit, 12_280 // (reports + args.hold_moves))
@@ -537,7 +544,7 @@ def main():
                 results.update(press_during_drop(
                     exe, stages, args.count, args.hold_output_ms, session_options(stages),
                     moves=args.hold_moves, drop=args.hold_drop, live=args.hold_live,
-                    regrab=args.hold_regrab,
+                    regrab=args.hold_regrab, key=args.hold_key,
                 ))
             elif name == "pin":
                 results.update(pin(exe, args.count, args.column_scroll, stages, split=args.split_mouse))

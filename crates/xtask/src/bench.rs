@@ -247,17 +247,20 @@ impl InputWriter {
     // drop. The coalescing suite uses exactly one slot throughout.
     fn flags(self, file: &str) -> Option<&'static [&'static str]> {
         match (self, file) {
-            (Self::Coalescing, "backpressure-live.csv" | "backpressure-regrab.csv") => {
-                Some(&["--output-thread", "--coalesce-output", "--hold-live"])
-            }
-            (Self::Coalescing, "inbox-backpressure.csv" | "inbox-regrab.csv") => {
+            (
+                Self::Coalescing,
+                "backpressure-live.csv" | "backpressure-regrab.csv" | "backpressure-key.csv",
+            ) => Some(&["--output-thread", "--coalesce-output", "--hold-live"]),
+            (Self::Coalescing, "inbox-backpressure.csv" | "inbox-regrab.csv" | "inbox-key.csv") => {
                 Some(&["--output-thread", "--coalesce-output", "--inbox"])
             }
             (
                 _,
                 "backpressure-live.csv"
                 | "inbox-backpressure.csv"
+                | "backpressure-key.csv"
                 | "backpressure-regrab.csv"
+                | "inbox-key.csv"
                 | "inbox-regrab.csv",
             ) => None,
             (Self::Direct, _) if file.starts_with("backpressure") => None,
@@ -357,6 +360,8 @@ fn check_input(root: &Path, writer: InputWriter) -> ExitCode {
             ("inbox-backpressure.csv", DROP_DURING_PAUSE),
             ("backpressure-regrab.csv", REGRAB_DURING_PAUSE),
             ("inbox-regrab.csv", REGRAB_DURING_PAUSE),
+            ("backpressure-key.csv", REGRAB_DURING_PAUSE),
+            ("inbox-key.csv", REGRAB_DURING_PAUSE),
             ("motion.csv", &["--count", "2000", "--drag-hz", "1000"][..]),
             (
                 "table.csv",
@@ -420,6 +425,7 @@ fn check_input(root: &Path, writer: InputWriter) -> ExitCode {
                 .args(flags)
                 .args(driver)
                 .args(options)
+                .args(file.ends_with("-key.csv").then_some("--hold-key"))
                 .status();
             match outcome {
                 Ok(code) if code.success() => {}
@@ -502,7 +508,9 @@ mod tests {
             ("backpressure-live.csv", "--hold-live"),
             ("inbox-backpressure.csv", "--inbox"),
             ("backpressure-regrab.csv", "--hold-live"),
+            ("backpressure-key.csv", "--hold-live"),
             ("inbox-regrab.csv", "--inbox"),
+            ("inbox-key.csv", "--inbox"),
         ] {
             assert_eq!(InputWriter::Direct.flags(file), None);
             assert_eq!(InputWriter::Thread.flags(file), None);
