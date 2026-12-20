@@ -128,6 +128,12 @@ impl Frame<'_> {
     ) {
         if let (Some(retired), Some(previous)) = (retired, self.previous.as_deref_mut()) {
             previous.advance_layer(retired, surface);
+            // The back buffer may still be on the retired version as
+            // well. Record the changed tiles before the first layer
+            // restores them. Scattered edits need no full screen copy.
+            if *self.pending_reset {
+                self.buffer.advance_layer(retired, surface);
+            }
         }
         if surface.area() != clip {
             self.buffer_mut().copy_region(surface, clip);

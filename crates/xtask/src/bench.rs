@@ -103,6 +103,8 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
             "--test",
             "inbox_cost",
             "--test",
+            "panel_cost",
+            "--test",
             "pointer_cost",
             "--",
             "--nocapture",

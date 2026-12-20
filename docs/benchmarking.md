@@ -1160,6 +1160,41 @@ The largest increase was 0.3%. These are three-run instructions per draw.
 | Border, ANSI | 475,312 | 215,596 |
 | Popup, ANSI | 360,369 | 200,886 |
 
+#### Incremental panel updates
+
+```sh
+RSTUI_CHECK_FRAMES=1 cargo test --release -p rstui --features async --test panel_cost -- --nocapture
+python3 scripts/bench-cpu.py --pointer --runs 5
+```
+
+The [panel replay](../crates/rstui/tests/panel_cost.rs) changes one row
+in a 400×120 dashboard, a second row every eighth update and a moving
+preview on every frame. After warming the buffers, it checks the
+allocation counters around each terminal draw and compares every
+displayed cell against a fresh full redraw outside the timer.
+
+| M1 Pro, 1,600 updates per path | Mean (µs) | p99 (µs) | Heap calls |
+|---|---:|---:|---:|
+| Full panel redraw | 104.24 | 129.46 | 0 |
+| Update changed rows | 4.98 | 7.79 | 0 |
+
+The [board](../crates/rstui-kitchen-sink/src/screens/board.rs) now
+updates only changed columns in the panel. A separate layer draws
+the selection and preview. The terminal can repair changed tiles in
+both buffers after a key change. The reference and new versions
+matched over 262 screens, including cell styles outside the live
+header. The following figures are median instructions per completed
+board transfer across five runs at 400×120.
+
+| Backend | Before | After | Reduction |
+|---|---:|---:|---:|
+| Memory | 644,043 | 484,901 | 24.7% |
+| ANSI | 2,507,680 | 1,910,877 | 23.8% |
+| Xterm | 2,545,683 | 1,949,807 | 23.4% |
+
+See [redrawing changed rows](composition.md#redrawing-changed-rows)
+for how to include several pending edits in one update.
+
 #### Restoring a retained view after motion
 
 The frame driver can defer clearing a buffer that holds an opaque

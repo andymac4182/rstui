@@ -159,6 +159,12 @@ pub(crate) struct ShellGeom {
     pub(crate) content: Rect,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct BodyKey {
+    panel: (u64, Screen, usize, Pane, Theme, bool),
+    cards: Option<screens::board::CardLayout>,
+}
+
 /// The whole application: the active screen, navigation + focus state, the
 /// animation clock, the live toast queue, and every screen's interactive
 /// model. All of it is plain caller-owned data — widgets only ever read it.
@@ -176,7 +182,7 @@ pub struct KitchenSink {
     // Keep one opaque layer for the active panel and navigation rail.
     // The clock, selections and floating overlays live outside it.
     content_revision: u64,
-    content_cache: rstui_core::WidgetCache<(u64, Screen, usize, Pane, Theme, bool)>,
+    content_cache: rstui_core::WidgetCache<BodyKey>,
     /// The sidebar cursor (may differ from [`screen`](Self::screen) until
     /// `Enter`).
     nav: usize,
@@ -1209,14 +1215,14 @@ impl App for KitchenSink {
         };
         let shade = Style::new().fg(self.theme.dim);
         if cache {
-            // The ordinary board paints its mutable cards over a cached
-            // frame. A shaded snapshot includes the cards as well.
+            // Board columns have individual revision keys. Shaded panels
+            // also contain the selection and any current preview.
             let revision = if !shaded && matches!(self.screen, Screen::Welcome | Screen::Board) {
                 0
             } else {
                 self.content_revision
             };
-            let key = (
+            let panel = (
                 revision,
                 self.screen,
                 self.nav,
@@ -1224,14 +1230,40 @@ impl App for KitchenSink {
                 self.theme,
                 shaded,
             );
-            self.content_cache.render_frame(key, body, frame, |layer| {
+            let draw = |layer: &mut Frame<'_>| {
                 chrome::view_content(self, layer, content);
                 chrome::view_sidebar(self, layer, sidebar);
                 if shaded {
                     foreground(layer);
                     layer.buffer_mut().set_style(body, shade);
                 }
-            });
+            };
+            if self.screen == Screen::Board && !shaded {
+                let board = &self.screens.board;
+                let key = BodyKey {
+                    panel,
+                    cards: Some(board.card_layout()),
+                };
+                self.content_cache
+                    .render_incremental(key, body, frame, |old, layer| {
+                        if let Some(old) = old {
+                            if let Some(cards) = old.cards.as_ref().filter(|_| old.panel == panel) {
+                                board.draw_cards(
+                                    &self.theme,
+                                    layer,
+                                    screens::block_inner(content),
+                                    Some(cards),
+                                );
+                                return;
+                            }
+                            layer.buffer_mut().reset();
+                        }
+                        draw(layer);
+                    });
+            } else {
+                self.content_cache
+                    .render_frame(BodyKey { panel, cards: None }, body, frame, draw);
+            }
         } else {
             chrome::view_sidebar(self, frame, sidebar);
             chrome::view_content(self, frame, content);
@@ -1377,6 +1409,50 @@ impl KitchenSink {
 mod panel_tests {
     use super::*;
     use rstui_core::{Backend, Terminal, TestBackend};
+
+    #[test]
+    fn moving_cards_in_batches_matches_a_fresh_board() {
+        for (width, height) in [(71, 18), (140, 48), (400, 120)] {
+            let mut app = KitchenSink::new(Size::new(width, height));
+            app.nav = Screen::Board.index();
+            app.open_selected();
+            let mut actual = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut reference = Terminal::new(TestBackend::new(width, height)).unwrap();
+            for i in 0..40 {
+                let batch: &[KeyCode] = match i % 6 {
+                    // Crossing and returning changes row order without
+                    // changing the count of either column.
+                    1 => &[KeyCode::Right, KeyCode::Up, KeyCode::Left],
+                    2 => &[KeyCode::Right, KeyCode::Right, KeyCode::Right],
+                    3 => &[KeyCode::Left, KeyCode::Left],
+                    4 => &[KeyCode::Down, KeyCode::Left],
+                    5 => &[KeyCode::Up, KeyCode::Up],
+                    _ => &[],
+                };
+                for &key in batch {
+                    let _ = app.screens.board.on_key(key);
+                }
+                app.overlay = if i % 17 == 15 {
+                    Overlay::Drawer
+                } else {
+                    Overlay::None
+                };
+                actual.draw(|f| app.view(f)).unwrap();
+                let saved = std::mem::take(&mut app.content_cache);
+                reference.draw(|f| app.view(f)).unwrap();
+                app.content_cache = saved;
+                // The live frame counter is allowed to change in the header.
+                let body = KitchenSink::shell_rows(Rect::new(0, 0, width, height))[1];
+                for y in body.y..body.bottom() {
+                    assert_eq!(
+                        actual.backend().buffer().row_slice(y, 0..width),
+                        reference.backend().buffer().row_slice(y, 0..width),
+                        "width {width}, update {i}, row {y}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn drawer_matches_a_fresh_backdrop_as_it_uncovers_each_panel() {

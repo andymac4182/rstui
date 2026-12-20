@@ -67,6 +67,7 @@ impl<K: Eq> WidgetCache<K> {
             key,
             area,
             buf.area(),
+            false,
             |surface, clip, _| {
                 if surface.area() == clip {
                     buf.copy_layer(surface);
@@ -74,7 +75,7 @@ impl<K: Eq> WidgetCache<K> {
                     buf.copy_region(surface, clip);
                 }
             },
-            |surface| {
+            |surface, _| {
                 build().render(area, surface);
                 None
             },
@@ -113,8 +114,64 @@ impl<K: Eq> WidgetCache<K> {
             key,
             area,
             frame.layer_bounds(),
+            false,
             |surface, clip, retired| frame.copy_layer(surface, clip, retired),
-            |surface| Frame::paint_layer(surface, render),
+            |surface, _| Frame::paint_layer(surface, render),
+        );
+        if let Some(position) = cursor {
+            frame.set_cursor_position(position);
+        }
+    }
+
+    /// Reuse the previous panel's pixels on a key change. As with
+    /// [`Self::render_frame`], an exact hit skips the closure.
+    ///
+    /// The closure receives `None` and an empty panel on first use, after
+    /// a clear, or when the requested rectangle or its clip changes.
+    /// Otherwise it receives the old key and a frame containing **all**
+    /// old cells. Replace every affected cell, including any trailing
+    /// blanks and old styling. A panel cursor must be set again on each
+    /// update. Floating overlays and the terminal cursor are separate
+    /// from the stored cells.
+    ///
+    /// For unrelated keys, such as a theme change, call
+    /// `panel.buffer_mut().reset()` and redraw everything. A single
+    /// change can include several edits between frames. Account for
+    /// the complete difference from the supplied key.
+    ///
+    /// ```
+    /// use rstui_core::{Cell, Position, Rect, Style, Terminal, TestBackend, WidgetCache};
+    /// let cache = WidgetCache::new();
+    /// let mut screen = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    /// for rows in [["first", "second"], ["first", "new"]] {
+    ///     screen.draw(|frame| {
+    ///         let area = frame.area();
+    ///         cache.render_incremental(rows, area, frame, |old, panel| {
+    ///             for (i, text) in rows.iter().enumerate() {
+    ///                 if old.is_some_and(|last| last[i] == *text) { continue; }
+    ///                 let y = i as u16;
+    ///                 let buf = panel.buffer_mut();
+    ///                 buf.fill_region(Rect::new(0, y, area.width, 1), Cell::EMPTY);
+    ///                 buf.set_str_clipped(Position::new(0, y), area.width, text, Style::new());
+    ///             }
+    ///         });
+    ///     }).unwrap();
+    /// }
+    /// ```
+    pub fn render_incremental(
+        &self,
+        key: K,
+        area: Rect,
+        frame: &mut Frame<'_>,
+        update: impl FnOnce(Option<&K>, &mut Frame<'_>),
+    ) {
+        let cursor = self.paint(
+            key,
+            area,
+            frame.layer_bounds(),
+            true,
+            |surface, clip, retired| frame.copy_layer(surface, clip, retired),
+            |surface, old| Frame::paint_layer(surface, |panel| update(old, panel)),
         );
         if let Some(position) = cursor {
             frame.set_cursor_position(position);
@@ -126,8 +183,9 @@ impl<K: Eq> WidgetCache<K> {
         key: K,
         area: Rect,
         bounds: Rect,
+        incremental: bool,
         paste: impl FnOnce(&Buffer, Rect, Option<&crate::buffer::LayerSnapshot>),
-        draw: impl FnOnce(&mut Buffer) -> Option<Position>,
+        draw: impl FnOnce(&mut Buffer, Option<&K>) -> Option<Position>,
     ) -> Option<Position> {
         let clip = area.intersection(bounds);
         if clip.is_empty() {
@@ -142,10 +200,17 @@ impl<K: Eq> WidgetCache<K> {
         // No RefCell borrow across rendering. Keep storage on a key change
         // or resize whenever the backing capacity is sufficient.
         let mut retired = None;
+        let mut previous = None;
         let mut surface = if let Some(mut old) = self.entry.take() {
             if old.surface.area() == clip {
-                retired = old.surface.layer_snapshot();
-                old.surface.reset();
+                if incremental && old.area == area {
+                    old.surface.begin_layer_update();
+                    retired = old.surface.layer_snapshot();
+                    previous = Some(old.key);
+                } else {
+                    retired = old.surface.layer_snapshot();
+                    old.surface.reset();
+                }
             } else {
                 old.surface.reset_area(clip);
             }
@@ -153,7 +218,7 @@ impl<K: Eq> WidgetCache<K> {
         } else {
             Buffer::frame(clip)
         };
-        let cursor = draw(&mut surface);
+        let cursor = draw(&mut surface, previous.as_ref());
         if surface.area() != clip {
             // A custom widget can replace its buffer. Never copy outside
             // the promised area or tag an incomplete layer as reusable.
@@ -176,6 +241,137 @@ impl<K: Eq> WidgetCache<K> {
 mod tests {
     use super::*;
     use crate::{Cell, Position};
+
+    #[test]
+    fn incremental_frames_match_full_paints_and_never_reuse_prior_overlays() {
+        use crate::{Color, Modifier, Style, Terminal, TestBackend};
+        let area = Rect::new(0, 0, 400, 120);
+        let cache = WidgetCache::new();
+        let mut terminals =
+            [0, 1].map(|_| Terminal::new(TestBackend::new(area.width, area.height)).unwrap());
+        let band = |bounds: Rect, index: u16| {
+            Rect::new(bounds.x + 2, bounds.y + 3 + 4 * index, bounds.width - 4, 3)
+        };
+        let paint = |buf: &mut Buffer, slot: Rect, value: u16| {
+            let style = Style::new()
+                .fg(Color::Indexed((value % 16) as u8))
+                .bg(Color::Rgb(55, 84, 210));
+            buf.clear_region(slot);
+            buf.paint_region(slot, ' ', style);
+            let text = if value % 3 == 0 {
+                "long label here"
+            } else {
+                "ok"
+            };
+            buf.set_str(slot.position(), text, style.add_modifier(Modifier::BOLD));
+        };
+        let mut states = [0u16; 16];
+        let mut previous = None;
+        for i in 0..160u16 {
+            let term = &mut terminals[usize::from(i % 9 < 2)];
+            let panel = if i % 61 < 46 {
+                Rect::new(3, 1, 392, 113)
+            } else {
+                Rect::new(33, 4, 401, 96)
+            };
+            let clip = panel.intersection(area);
+            if i % 31 == 0 {
+                cache.clear();
+                previous = None;
+            }
+            if i % 5 != 0 {
+                states[usize::from(i * 7 % 16)] = i;
+            }
+            let overlays = |buf: &mut Buffer| {
+                let r = Rect::new((i * 19) % 361, i % 62, 38, 39);
+                let style = Style::new().fg(Color::Red);
+                if i % 7 == 1 {
+                    buf.set_style_around(area, r, style);
+                }
+                if i % 3 != 1 {
+                    buf.fill_region(r, Cell::new('+'));
+                }
+                buf.set_str(Position::new(5, 0), "header", style);
+            };
+            let mut expected = Buffer::empty(area);
+            expected.paint_region(clip, '.', Style::new());
+            for j in 0..16 {
+                paint(&mut expected, band(clip, j), states[usize::from(j)]);
+            }
+            overlays(&mut expected);
+            let prior = previous.filter(|(r, _)| *r == panel).map(|(_, key)| key);
+            let mut calls = 0;
+            let frame = term
+                .draw(|frame| {
+                    cache.render_incremental(states, panel, frame, |old, layer| {
+                        calls += 1;
+                        assert_eq!(old, prior.as_ref());
+                        let buf = layer.buffer_mut();
+                        if old.is_none() || i % 23 == 1 {
+                            buf.reset();
+                            buf.paint_region(clip, '.', Style::new());
+                        }
+                        for j in 0..16 {
+                            let index = usize::from(j);
+                            if i % 23 == 1 || old.is_none_or(|key| key[index] != states[index]) {
+                                paint(buf, band(clip, j), states[index]);
+                            }
+                        }
+                    });
+                    overlays(frame.buffer_mut());
+                })
+                .unwrap();
+            assert_eq!(calls, usize::from(prior != Some(states)));
+            assert_eq!(frame.buffer, &expected, "backing cells {i}");
+            assert_eq!(term.backend().buffer(), &expected, "terminal cells {i}");
+            previous = Some((panel, states));
+        }
+    }
+
+    #[test]
+    fn incremental_update_observes_clip_cursor_and_prior_key() {
+        use crate::{Backend, Terminal, TestBackend};
+        let cache = WidgetCache::new();
+        let mut term = Terminal::new(TestBackend::new(20, 5)).unwrap();
+        let area = Rect::new(2, 2, 21, 4);
+        let start = Position::new(3, 2);
+        term.draw(|f| {
+            cache.render_frame(1, area, f, |layer| {
+                layer.render_widget("abc", area);
+                layer.set_cursor_position(start);
+            })
+        })
+        .unwrap();
+        assert!(term.backend().cursor_visible());
+        term.draw(|f| {
+            cache.render_incremental(2, area, f, |old, layer| {
+                assert_eq!(old, Some(&1));
+                layer.render_widget("z", Rect::new(4, 2, 1, 1));
+            })
+        })
+        .unwrap();
+        assert!(!term.backend().cursor_visible());
+        let mut expected = Buffer::empty(Rect::new(0, 0, 20, 5));
+        "abz".render(area, &mut expected);
+        assert_eq!(term.backend().buffer(), &expected);
+        term.draw(|f| cache.render_incremental(2, area, f, |_, _| panic!("exact hit")))
+            .unwrap();
+        term.draw(|f| {
+            cache.render_incremental(2, Rect { width: 20, ..area }, f, |old, layer| {
+                assert_eq!(old, None);
+                assert!(layer.buffer_mut().cells().iter().all(|c| *c == Cell::EMPTY));
+                layer.set_cursor_position(start);
+            })
+        })
+        .unwrap();
+        assert_eq!(term.backend_mut().cursor_position().unwrap(), start);
+        term.draw(|f| {
+            cache.render_frame(3, area, f, |layer| {
+                assert!(layer.buffer_mut().cells().iter().all(|c| *c == Cell::EMPTY));
+            })
+        })
+        .unwrap();
+    }
 
     #[test]
     fn frame_cache_replays_cursor_and_invalidates_overlapping_writes() {

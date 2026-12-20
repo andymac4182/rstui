@@ -154,6 +154,45 @@ For a re-sort/scroll that re-derives the projection with unchanged
 inputs, read it through a `ProjectionCache` (`project_cached`, the same
 caller-owned-cache seam as below — DT-OPT-1).
 
+### Redrawing changed rows
+
+Use `WidgetCache::render_incremental` for an opaque dashboard where
+only a few rows change between draws. Give the cache a cheap key for
+the entire panel. On a hit the closure is skipped. A changed key with
+the same bounds gives the closure the last painted key and all its
+cells. After a clear or a geometry change, the panel starts empty.
+
+```rust
+use rstui_core::{Frame, Rect, WidgetCache};
+
+fn draw(frame: &mut Frame<'_>, cache: &WidgetCache<[u64; 2]>,
+        revisions: [u64; 2], labels: [&str; 2]) {
+    let area = frame.area();
+    cache.render_incremental(revisions, area, frame, |previous, panel| {
+        for i in 0..2.min(usize::from(area.height)) {
+            if previous.is_some_and(|key| key[i] == revisions[i]) {
+                continue;
+            }
+            let row = Rect::new(area.x, area.y + i as u16, area.width, 1);
+            panel.buffer_mut().clear_region(row);
+            panel.render_widget(labels[i], row);
+        }
+    });
+}
+```
+
+Change the revision for every edit that affects a row, including style
+changes. Erase obsolete tails, set the panel cursor again if needed and
+paint selection or a drag preview on the outer frame afterward. Compare
+with the last **painted** key because several edits can share a draw.
+If a theme change affects every cell, reset the panel buffer and redraw
+all rows. Keep using `render_frame` for a full redraw on every cache miss.
+
+The [board](../crates/rstui-kitchen-sink/src/screens/board.rs) changes
+the revisions of the two columns touched by a drop. Its cursor, preview
+and drop target are separate from the stored cells. See the
+[full-screen measurements](benchmarking.md#incremental-panel-updates).
+
 ### Caller-owned caches: the answer to a per-frame *parse*
 
 Windowing handles "too many rows". The dual problem is a widget whose

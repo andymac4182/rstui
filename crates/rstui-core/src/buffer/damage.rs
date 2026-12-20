@@ -708,6 +708,16 @@ impl Buffer {
         self.damage.mark(area, overlap);
     }
 
+    // Treat the old pixels as a closed layer before applying incremental
+    // updates. Its old identity defines equality only on untouched tiles.
+    // finish_layer always assigns a new identity before publishing.
+    pub(crate) fn begin_layer_update(&mut self) {
+        if let Some(origin) = self.origin {
+            self.damage
+                .copied_layer(self.area, self.area, origin.identity);
+        }
+    }
+
     pub(crate) fn layer_snapshot(&self) -> Option<LayerSnapshot> {
         Some(LayerSnapshot {
             id: self.origin?.identity,

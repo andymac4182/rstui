@@ -34,11 +34,20 @@ struct Card {
     from_row: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Column {
+    revision: u64,
+    count: usize,
+}
+
+pub(crate) type CardLayout = [Column; COLUMNS.len()];
+
 /// The board's caller-owned state: a card list per column, the cursor, and
 /// the optional in-flight drag (all plain model state the pure `view` reads).
 #[derive(Debug)]
 pub(crate) struct State {
     cards: [Vec<&'static str>; COLUMNS.len()],
+    revisions: [u64; COLUMNS.len()],
     col: usize,
     row: usize,
     drag: Option<Drag<Card>>,
@@ -66,10 +75,29 @@ impl State {
         });
         Self {
             cards,
+            revisions: [0; COLUMNS.len()],
             col: 0,
             row: 0,
             drag: None,
         }
+    }
+
+    pub(crate) fn card_layout(&self) -> CardLayout {
+        std::array::from_fn(|ci| Column {
+            revision: self.revisions[ci],
+            count: self.cards[ci].len(),
+        })
+    }
+
+    fn move_card(&mut self, from: usize, index: usize, dst: usize) -> ScreenOutcome {
+        let card = self.cards[from].remove(index);
+        self.cards[dst].push(card);
+        for ci in [from, dst] {
+            self.revisions[ci] = self.revisions[ci].wrapping_add(1);
+        }
+        self.col = dst;
+        self.row = self.cards[dst].len() - 1;
+        ScreenOutcome::with_toast(crate::screens::ToastLevel::Info, MOVED[dst])
     }
 
     fn clamp(&mut self) {
@@ -127,11 +155,7 @@ impl State {
                     (self.col + 1).min(COLUMNS.len() - 1)
                 };
                 if dst != self.col && !self.cards[self.col].is_empty() {
-                    let card = self.cards[self.col].remove(self.row);
-                    self.cards[dst].push(card);
-                    self.col = dst;
-                    self.row = self.cards[dst].len() - 1;
-                    return ScreenOutcome::with_toast(crate::screens::ToastLevel::Info, MOVED[dst]);
+                    return self.move_card(self.col, self.row, dst);
                 }
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
@@ -207,11 +231,7 @@ impl State {
         let d = drag.payload();
         if let Some(dst) = self.col_at(pos, content) {
             if dst != d.from_col && d.from_row < self.cards[d.from_col].len() {
-                let card = self.cards[d.from_col].remove(d.from_row);
-                self.cards[dst].push(card);
-                self.col = dst;
-                self.row = self.cards[dst].len() - 1;
-                return ScreenOutcome::with_toast(crate::screens::ToastLevel::Info, MOVED[dst]);
+                return self.move_card(d.from_col, d.from_row, dst);
             }
         }
         self.clamp();
@@ -230,11 +250,99 @@ impl State {
                 rect,
             );
         }
+        self.draw_cards(theme, frame, area, None);
     }
 
-    /// Project cards, highlights and the ghost over the stable board.
-    /// A drop changes two short lists, so avoid invalidating an entire
-    /// full-height panel whenever the user picks up or releases a card.
+    /// Repaint changed columns once, even across a batch of moves.
+    pub(crate) fn draw_cards(
+        &self,
+        theme: &Theme,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        old: Option<&CardLayout>,
+    ) {
+        let levels = [
+            BadgeLevel::Neutral,
+            BadgeLevel::Info,
+            BadgeLevel::Warning,
+            BadgeLevel::Success,
+        ];
+        for (ci, rect) in Self::columns(area).into_iter().enumerate() {
+            let inner = rect.inner(Margin::new(1, 1));
+            if inner.is_empty() {
+                continue;
+            }
+            if let Some(columns) = old {
+                let previous = columns[ci];
+                if previous.revision == self.revisions[ci] {
+                    continue;
+                }
+                // A shortened column must also erase its old tail. Do
+                // not touch the enclosing column border or lower rows.
+                let rows = self.cards[ci].len().max(previous.count);
+                let mut blank = rstui_core::Cell::EMPTY;
+                blank.apply_style(theme.body());
+                let height = inner.height.min(2 + rows as u16 * 3);
+                frame
+                    .buffer_mut()
+                    .fill_region(Rect { height, ..inner }, blank);
+            }
+            frame.render_widget(
+                Badge::plain(&rstui_core::format_inline!(
+                    "{} cards",
+                    self.cards[ci].len()
+                ))
+                .level(levels[ci]),
+                Rect::new(inner.x, inner.y, inner.width, 1),
+            );
+
+            for (ri, card) in self.cards[ci].iter().enumerate() {
+                // A card has a title row and two border rows. Keep the
+                // stride and visibility test in sync with `card_at`.
+                let offset = 2 + ri as u16 * 3;
+                if offset + 3 > inner.height {
+                    break;
+                }
+                let y = inner.y + offset;
+                let rect = Rect::new(inner.x, y, inner.width, 3);
+                Self::draw_card(theme, frame, rect, card, false, false);
+            }
+        }
+    }
+
+    fn draw_card(
+        theme: &Theme,
+        frame: &mut Frame<'_>,
+        crect: Rect,
+        card: &str,
+        here: bool,
+        lifted: bool,
+    ) {
+        let cblock = Block::bordered()
+            .border_type(if here {
+                BorderType::Thick
+            } else {
+                BorderType::Plain
+            })
+            .border_style(if here {
+                theme.border_focused()
+            } else {
+                theme.border()
+            });
+        let ci_in = cblock.inner(crect);
+        frame.render_widget(cblock, crect);
+        let style = if lifted {
+            theme.body().fg(theme.dim)
+        } else if here {
+            theme.accent_text()
+        } else {
+            theme.body()
+        };
+        let buf = frame.buffer_mut();
+        Paragraph::render_plain(card, style, Some(Wrap { trim: true }), ci_in, buf);
+    }
+
+    /// Selection, drop target and ghost stay above the cached cards.
     pub(crate) fn view_cards(
         &self,
         theme: &Theme,
@@ -243,12 +351,6 @@ impl State {
         preview: bool,
     ) {
         let drag = self.drag.filter(|_| preview);
-        let levels = [
-            BadgeLevel::Neutral,
-            BadgeLevel::Info,
-            BadgeLevel::Warning,
-            BadgeLevel::Success,
-        ];
         for (ci, rect) in Self::columns(area).into_iter().enumerate() {
             let target =
                 drag.is_some_and(|d| ci != d.payload().from_col && rect.contains(d.position()));
@@ -269,56 +371,18 @@ impl State {
                     Rect { height: 1, ..rect },
                 );
             }
-            let inner = rect.inner(Margin::new(1, 1));
-            if inner.is_empty() {
-                continue;
-            }
-            frame.render_widget(
-                Badge::plain(&rstui_core::format_inline!(
-                    "{} cards",
-                    self.cards[ci].len()
-                ))
-                .level(levels[ci]),
-                Rect::new(inner.x, inner.y, inner.width, 1),
-            );
-
-            for (ri, card) in self.cards[ci].iter().enumerate() {
-                // A card has a title row and two border rows. Keep the
-                // stride and visibility test in sync with `card_at`.
-                let offset = 2 + ri as u16 * 3;
-                if offset + 3 > inner.height {
-                    break;
+            if ci == self.col {
+                let inner = rect.inner(Margin::new(1, 1));
+                let offset = 2 + self.row as u16 * 3;
+                if inner.width != 0 && offset + 3 <= inner.height {
+                    if let Some(card) = self.cards[ci].get(self.row) {
+                        let slot = Rect::new(inner.x, inner.y + offset, inner.width, 3);
+                        let mut blank = rstui_core::Cell::EMPTY;
+                        blank.apply_style(theme.body());
+                        frame.buffer_mut().fill_region(slot, blank);
+                        Self::draw_card(theme, frame, slot, card, true, drag.is_some());
+                    }
                 }
-                let y = inner.y + offset;
-                let here = ci == self.col && ri == self.row;
-                // The card being carried is dimmed in place (its ghost is
-                // drawn under the pointer instead).
-                let lifted = drag
-                    .as_ref()
-                    .is_some_and(|d| d.payload().from_col == ci && d.payload().from_row == ri);
-                let crect = Rect::new(inner.x, y, inner.width, 3);
-                let cblock = Block::bordered()
-                    .border_type(if here {
-                        BorderType::Thick
-                    } else {
-                        BorderType::Plain
-                    })
-                    .border_style(if here {
-                        theme.border_focused()
-                    } else {
-                        theme.border()
-                    });
-                let ci_in = cblock.inner(crect);
-                frame.render_widget(cblock, crect);
-                let style = if lifted {
-                    theme.body().fg(theme.dim)
-                } else if here {
-                    theme.accent_text()
-                } else {
-                    theme.body()
-                };
-                let buf = frame.buffer_mut();
-                Paragraph::render_plain(card, style, Some(Wrap { trim: true }), ci_in, buf);
             }
         }
 

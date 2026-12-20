@@ -121,3 +121,7 @@ required-features = ["async"]
 name = "tick_cost"
 harness = false
 required-features = ["async"]
+
+[[test]]
+name = "panel_cost"
+harness = false
