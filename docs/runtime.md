@@ -197,6 +197,40 @@ where
   See the [delivery and shutdown tests](../crates/rstui-runtime/tests/inbox.rs)
   and the [simultaneous input test](../crates/rstui-runtime/src/run/observation.rs).
 
+Use `MessageSender::try_send_batch` when a read yields several messages
+at once. It reserves one slot per element, appends the entire array in
+order and wakes the receiver once if the queue was empty. The reducer
+still receives each message individually. A full or disconnected queue
+returns the whole array. A group larger than the queue's capacity will
+never fit. Split it into smaller groups or use `send` for each element.
+This example falls back to waiting for individual slots.
+
+```rust
+use rstui_runtime::MessageSender;
+use std::sync::mpsc::TrySendError;
+
+async fn deliver(tx: &MessageSender<u64>, ready: [u64; 16]) -> bool {
+    match tx.try_send_batch(ready) {
+        Ok(()) => true,
+        Err(TrySendError::Disconnected(_)) => false,
+        Err(TrySendError::Full(items)) => {
+            for item in items {
+                if tx.send(item).await.is_err() {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+}
+```
+
+A fallback can interleave with other producers. Use the returned
+array to retry the whole group if contiguous delivery is required.
+[Campfire](kitchen-sink.md#chat) groups only posts already due.
+It sends the remaining posts immediately, even if there are fewer
+than 16.
+
 ### Overlap input with terminal output
 
 By default the application thread writes each update to the terminal.

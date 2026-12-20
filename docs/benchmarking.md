@@ -736,6 +736,52 @@ chat and eight drag gestures put the largest instruction increase at
 Use [the live drag test](#dragging-while-a-worker-delivers-chat-messages)
 to include incoming posts and scheduler delays.
 
+#### Grouping live message sends
+
+```sh
+cargo test --release -p rstui --features async --test inbox_cost -- --nocapture
+python3 scripts/bench-cpu.py --delivery --runs 9 --csv target/delivery.csv
+```
+
+This check fills a 512-slot inbox and drains it in order 1,000 times
+on one thread. The two runs send the same IDs individually or in groups
+of 16. They use the same receiver, check every ID and assert that all
+heap counters stayed at zero. The CPU driver uses macOS process
+counters and excludes channel setup. It reports one fill and drain
+as one batch.
+
+In the [chat example](../crates/rstui-kitchen-sink/examples/chat/inbox.rs),
+a producer wakes roughly once per millisecond. It groups up to 16
+posts already due, never waits for a group to fill, and retries from the
+first post the inbox could not accept. The UI sees one event per post.
+See [delivery guarantees](runtime.md#wake-an-idle-app-with-new-messages).
+
+Nine delivery trials (single sends first) on an M1 Pro reduced the median time
+for 512,000 messages from 13.63 to 9.24 ms. In nine separate CPU trials,
+the median cost per fill and drain fell from 240,741 to 164,459 instructions
+and from 42,220 to 28,919 cycles.
+
+For the end-to-end comparison we dragged a channel with
+`--inbox --cpu --check-allocations`. Each row compares single sends with grouped sends
+over six pairs, alternating which binary ran first. The 1 kHz trials used
+2,200 moves each and the 8 kHz trials used 10,000. Coalescing used
+`--output-thread --coalesce-output` with one slot. CPU includes the worker
+and the release. Event p99 includes every move, even if several share a
+frame. Each entry is a median across trials.
+
+| Chat drag | Instructions/report | Cycles/report | Painted moves | Event p99 (µs) | PTY p99 (µs) |
+|---|---:|---:|---:|---:|---:|
+| Direct 1 kHz | 313,975 → 307,136 | 186,676 → 175,187 | 2,200 → 2,199 | 88.4 → 84.2 | 137.0 → 140.0 |
+| Coalescing 1 kHz | 350,356 → 344,594 | 165,162 → 170,635 | 2,200 → 2,200 | 51.4 → 58.5 | 103.5 → 112.0 |
+| Coalescing 8 kHz | 162,428 → 161,600 | 97,167 → 87,732 | 9,976 → 9,978 | 65.3 → 53.8 | 116.0 → 98.0 |
+
+All 36 runs delivered between 49,519 and 49,993 posts/s, with zero
+measured heap calls. The app drained 1,068 posts after the last paint
+across the 36 runs and checked all 3,558,182 accepted IDs. Grouping
+reduces CPU work most clearly in the isolated queue. The 1 kHz
+coalescing case used fewer instructions but more cycles and had
+higher tail latency. The 8 kHz case improved on both latency measures.
+
 #### Input while the terminal is blocked
 
 ```sh

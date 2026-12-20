@@ -18,6 +18,85 @@ use std::{
 };
 
 #[tokio::test]
+async fn a_batch_preserves_ownership_capacity_and_order_across_wraparound() {
+    let (tx, mut inbox) = MessageInbox::channel(NonZeroUsize::new(4).unwrap());
+    tx.try_send_batch([]).unwrap();
+    assert!(inbox.is_empty());
+    tx.try_send_batch(["a", "b", "c"].map(str::to_owned))
+        .unwrap();
+    assert_eq!(inbox.try_recv().as_deref(), Ok("a"));
+    assert_eq!(inbox.try_recv().as_deref(), Ok("b"));
+    let words = ["d", "e", "f", "g"].map(str::to_owned);
+    let first = words[0].as_ptr();
+    let Err(TrySendError::Full(words)) = tx.try_send_batch(words) else {
+        panic!("the whole group must fit")
+    };
+    assert_eq!(words[0].as_ptr(), first);
+    assert_eq!(inbox.len(), 1);
+    let [d, e, f, g] = words;
+    tx.try_send_batch([d, e, f]).unwrap();
+    assert_eq!(inbox.len(), 4);
+    assert_eq!(tx.try_send(g), Err(TrySendError::Full("g".into())));
+    let mut waiting = std::pin::pin!(tx.send("h".to_owned()));
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("still full"),
+        () = future::ready(()) => {}
+    }
+    assert_eq!(inbox.recv().await.as_deref(), Some("c"));
+    waiting.await.unwrap();
+    inbox.close();
+    assert_eq!(tx.try_send_batch([]), Err(TrySendError::Disconnected([])));
+    assert_eq!(
+        tx.try_send_batch(["i".into()]),
+        Err(TrySendError::Disconnected(["i".into()]))
+    );
+    for expected in ["d", "e", "f", "h"] {
+        assert_eq!(inbox.recv().await.as_deref(), Some(expected));
+    }
+    assert_eq!(inbox.recv().await, None);
+}
+
+#[test]
+fn an_oversize_group_cannot_consume_a_permit() {
+    let (tx, mut inbox) = MessageInbox::channel(NonZeroUsize::MIN);
+    assert_eq!(tx.try_send_batch([1, 2]), Err(TrySendError::Full([1, 2])));
+    tx.try_send_batch([3]).unwrap();
+    assert_eq!(inbox.try_recv(), Ok(3));
+    drop(inbox);
+    assert_eq!(
+        tx.try_send_batch([1, 2]),
+        Err(TrySendError::Disconnected([1, 2]))
+    );
+}
+
+#[test]
+fn concurrent_pushes_do_not_interleave_inside_a_group() {
+    let (tx, mut inbox) = MessageInbox::channel(NonZeroUsize::new(512).unwrap());
+    std::thread::scope(|scope| {
+        for producer in 0..2 {
+            let sender = tx.clone();
+            scope.spawn(move || {
+                for seq in 0..64 {
+                    sender
+                        .try_send_batch([0, 1, 2, 3].map(|n| (producer, seq, n)))
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let mut next = [0; 2];
+    while let Ok((id, seq, offset)) = inbox.try_recv() {
+        assert_eq!((seq, offset), (next[id], 0));
+        for n in 1..4 {
+            assert_eq!(inbox.try_recv(), Ok((id, seq, n)));
+        }
+        next[id] += 1;
+    }
+    assert_eq!(next, [64, 64]);
+}
+
+#[tokio::test]
 async fn cancellation_preserves_capacity_and_pending_messages() {
     let (tx, mut rx) = MessageInbox::channel(NonZeroUsize::MIN);
     assert_eq!(rx.capacity(), 1);

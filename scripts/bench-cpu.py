@@ -27,7 +27,7 @@ def trial(binary, mode, grid):
             process.stdin.write(b"\n")
             process.stdin.flush()
         output, _ = process.communicate(timeout=30)
-        batched = binary.name.startswith("input_cpu") or mode[0].startswith(("--query-", "--window-"))
+        batched = binary.name.startswith("input_cpu") or mode[0].startswith(("--query-", "--window-", "--send-"))
         expected = b"1000 batches in " if batched else b"1000 frames in "
         if binary.name.startswith("pointer"):
             expected = b"1000 transfers in "
@@ -46,6 +46,7 @@ def main():
     add_size_option(parser)
     parser.add_argument("--basic", action="store_true", help="skip --hot, --split, --pin and --pin-hot for older comparison builds")
     suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--delivery", action="store_true", help="compare sending 512 messages individually and in groups of 16")
     suite.add_argument("--input", action="store_true", help="count keyboard dispatch, form edits and request completion without drawing")
     suite.add_argument("--windows", action="store_true", help="compare ordered table windows with full scans")
     suite.add_argument("--queries", action="store_true", help="measure cache reads, evictions and live graph updates")
@@ -72,7 +73,7 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
-    batched = args.input or args.queries or args.windows
+    batched = args.input or args.queries or args.windows or args.delivery
     transfer = args.pointer or args.gestures is not None
     specialized = any((batched, transfer, args.documents, args.source, args.strips, args.text, args.telemetry, args.network,
                        args.plots, args.tables, args.calendar, args.draw, args.charts, args.shapes, args.pixels))
@@ -96,8 +97,10 @@ def main():
         grids = ["n/a"]
     if args.input:
         targets = ["-p", "rstui-devtools", "--features", "keymap,ai", "--example", "input_cpu"]
+    if args.delivery:
+        targets = ["-p", "rstui", "--features", "async", "--test", "inbox_cost"]
     if args.bin_dir:
-        binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate", "chart_cpu", "draw_cpu", "apps", "input_cpu", "pointer")}
+        binaries = {name: args.bin_dir / name for name in ("chat", "frame_rate", "chart_cpu", "draw_cpu", "apps", "input_cpu", "pointer", "inbox_cost")}
     else:
         build = subprocess.check_output(
             ["cargo", "build", "--release", *targets, "--message-format=json-render-diagnostics"],
@@ -118,6 +121,8 @@ def main():
         heading = "Input batches" if args.input else "Query batches"
         if args.windows:
             heading = "Date filters"
+        if args.delivery:
+            heading = "Bounded delivery, 512 messages per batch"
         print(heading if batched else f"Grid {grid}", flush=True)
         workloads = [("chat", ["--bench"]), ("frame_rate", ["--headless"])]
         if not args.basic:
@@ -179,6 +184,8 @@ def main():
             workloads = [("apps", ["--query-" + stage]) for stage in stages]
         if args.windows:
             workloads = [("apps", ["--window-" + stage]) for stage in ("scan", "ordered", "billion")]
+        if args.delivery:
+            workloads = [("inbox_cost", ["--send-single"]), ("inbox_cost", ["--send-grouped"])]
         unit = "transfer" if transfer else "batch" if batched else "frame"
         for name, flags in workloads:
             label = " ".join(flags if specialized else [name, *flags[1:]])
@@ -186,7 +193,7 @@ def main():
                 label = flags[2] + "-" + flags[0].removeprefix("--")
             if args.pointer:
                 label = flags[0].removeprefix("--")
-            if args.telemetry or args.network or args.queries or args.windows:
+            if args.telemetry or args.network or args.queries or args.windows or args.delivery:
                 label = flags[0].split("-", 3)[-1]
             results = [measure(binaries[name], flags, grid) for _ in range(args.runs)]
             for index, result in enumerate(results, 1):

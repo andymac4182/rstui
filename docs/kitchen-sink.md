@@ -24,7 +24,9 @@ The default simulates traffic on UI ticks. To receive individual posts
 while the UI is busy, run
 `cargo run --release -p rstui-kitchen-sink --features async --example chat -- --inbox`.
 A [producer thread](../crates/rstui-kitchen-sink/examples/chat/inbox.rs)
-feeds the async event loop. Space pauses the producer while the UI
+feeds the async event loop. When several posts are due together, the worker
+uses [one send for 16 posts](runtime.md#wake-an-idle-app-with-new-messages)
+and sends any remainder immediately. Space pauses the producer while the UI
 finishes any queued work. On exit, the example prints the accepted
 and processed counts, the backlog and how often it retried a full queue.
 

@@ -66,6 +66,41 @@ impl<M> MessageSender<M> {
         }
     }
 
+    /// Submit a fixed-size group in one queue operation. Each element
+    /// still counts as one message and is delivered individually, in
+    /// order, without another sender interleaving inside the group.
+    ///
+    /// Returns the entire array on failure. A group that cannot fit,
+    /// including a group larger than the queue capacity or the
+    /// semaphore limit of `u32::MAX` per reservation, returns
+    /// [`TrySendError::Full`]. Retry with fewer messages when appropriate.
+    /// An empty array is a no-op on an open queue.
+    pub fn try_send_batch<const N: usize>(
+        &self,
+        messages: [M; N],
+    ) -> Result<(), TrySendError<[M; N]>> {
+        let queue = &self.0.queue;
+        let Some(count) = u32::try_from(N)
+            .ok()
+            .filter(|_| N > 0 && N <= queue.capacity)
+        else {
+            return if self.is_closed() {
+                Err(TrySendError::Disconnected(messages))
+            } else if N == 0 {
+                Ok(())
+            } else {
+                Err(TrySendError::Full(messages))
+            };
+        };
+        match queue.slots.try_acquire_many(count) {
+            Ok(permit) => queue
+                .publish(permit, messages, |entries, batch| entries.extend(batch))
+                .map_err(TrySendError::from),
+            Err(TryAcquireError::Closed) => Err(TrySendError::Disconnected(messages)),
+            Err(TryAcquireError::NoPermits) => Err(TrySendError::Full(messages)),
+        }
+    }
+
     /// Whether the receiver has closed or been dropped.
     #[must_use]
     pub fn is_closed(&self) -> bool {
@@ -76,14 +111,25 @@ impl<M> MessageSender<M> {
 impl<M> Queue<M> {
     // Never wake another task or drop a user value under the mutex.
     fn push(&self, permit: SemaphorePermit<'_>, message: M) -> Result<(), SendError<M>> {
+        self.publish(permit, message, VecDeque::push_back)
+    }
+
+    fn publish<T>(
+        &self,
+        permit: SemaphorePermit<'_>,
+        value: T,
+        append: impl FnOnce(&mut VecDeque<M>, T),
+    ) -> Result<(), SendError<T>> {
         let signal = {
             let mut entries = self.entries.lock().unwrap();
             // The receiver may have closed while the producer held its permit.
             if self.slots.is_closed() {
-                return Err(SendError(message));
+                return Err(SendError(value));
             }
             let empty = entries.is_empty();
-            entries.push_back(message);
+            // Only internal insertion of owned elements under this lock.
+            // The permits guarantee enough space without growing the deque.
+            append(&mut entries, value);
             // Each enqueued message holds a slot until the receiver pops it.
             permit.forget();
             empty

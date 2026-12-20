@@ -27,15 +27,33 @@ struct Source {
 impl Source {
     fn advance(&mut self, elapsed: Duration, rooms: usize, sender: &MessageSender<Msg>) {
         self.credit += elapsed.as_nanos() * u128::from(RATE);
-        for _ in 0..(self.credit / SECOND).min(CAPACITY as u128) {
-            let sequence = self.sequence;
+        const GROUP: usize = 16;
+        let message = |sequence| {
             let (room, author, text) = sample(sequence, rooms);
-            match sender.try_send(Msg::Incoming {
+            Msg::Incoming {
                 sequence,
                 room,
                 author,
                 text,
-            }) {
+            }
+        };
+        let mut count = (self.credit / SECOND).min(CAPACITY as u128) as usize;
+        // Group only posts that are already due. If the whole group
+        // cannot fit, use individual sends to fill the remaining space.
+        while count >= GROUP {
+            let posts = std::array::from_fn::<_, GROUP, _>(|i| message(self.sequence + i as u64));
+            match sender.try_send_batch(posts) {
+                Ok(()) => {
+                    self.sequence += GROUP as u64;
+                    self.credit -= GROUP as u128 * SECOND;
+                    count -= GROUP;
+                }
+                Err(TrySendError::Full(_)) => break,
+                Err(TrySendError::Disconnected(_)) => return,
+            }
+        }
+        for _ in 0..count {
+            match sender.try_send(message(self.sequence)) {
                 Ok(()) => {
                     self.sequence += 1;
                     self.credit -= SECOND;
@@ -163,6 +181,34 @@ pub(super) fn run(
 mod tests {
     use super::*;
     use rstui_core::KeyCode;
+
+    #[test]
+    fn grouped_delivery_fills_a_partial_window_and_retries_only_the_remainder() {
+        let (tx, mut inbox) = MessageInbox::channel(NonZeroUsize::new(19).unwrap());
+        let mut source = Source::default();
+        source.advance(Duration::from_millis(1), 10, &tx);
+        assert_eq!((source.sequence, source.full, inbox.len()), (19, 1, 19));
+        for expected in 0..50 {
+            let Ok(Msg::Incoming {
+                sequence,
+                room,
+                author,
+                text,
+            }) = inbox.try_recv()
+            else {
+                panic!("missing post {expected}")
+            };
+            assert_eq!(sequence, expected);
+            assert_eq!(sample(expected, 10), (room, author, text));
+            if inbox.is_empty() {
+                source.advance(Duration::ZERO, 10, &tx);
+            }
+        }
+        assert_eq!((source.sequence, source.credit, inbox.len()), (50, 0, 0));
+        inbox.close();
+        source.advance(Duration::from_millis(1), 10, &tx);
+        assert_eq!(source.sequence, 50);
+    }
 
     #[test]
     fn a_full_queue_keeps_order_credit_and_pause_state() {

@@ -98,6 +98,51 @@ impl FrameObserver for Meter {
     }
 }
 
+fn checkpoint(label: &str) {
+    use std::io::Write;
+
+    println!("cpu {label}");
+    std::io::stdout().flush().unwrap();
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+}
+
+// The CPU driver measures exactly 1,000 fill/drain cycles, starting
+// after channel setup. Both paths deliver and check the same 512 IDs.
+fn queue_cost(
+    tx: &rstui::runtime::MessageSender<usize>,
+    inbox: &mut MessageInbox<usize>,
+    grouped: bool,
+    counters: bool,
+) -> Duration {
+    if counters {
+        checkpoint("start");
+    }
+    let before = HeapCounters::read();
+    let started = Instant::now();
+    for _ in 0..1000 {
+        if grouped {
+            for start in (0..512).step_by(16) {
+                tx.try_send_batch(std::array::from_fn::<_, 16, _>(|i| start + i))
+                    .unwrap();
+            }
+        } else {
+            for n in 0..512 {
+                tx.try_send(n).unwrap();
+            }
+        }
+        for n in 0..512 {
+            assert_eq!(inbox.try_recv().unwrap(), n);
+        }
+    }
+    let elapsed = started.elapsed();
+    let heap = HeapCounters::read().delta(&before);
+    if counters {
+        checkpoint("finish");
+    }
+    assert_eq!(heap, HeapCounters::default());
+    elapsed
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let (tx, mut inbox) = MessageInbox::channel(NonZeroUsize::new(512).unwrap());
@@ -109,16 +154,31 @@ async fn main() {
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(receive.as_mut().poll(&mut cx).is_pending());
     }
-    for _ in 0..1000 {
-        for n in 0..512 {
-            tx.try_send(n).unwrap();
-        }
-        for n in 0..512 {
-            assert_eq!(inbox.try_recv().unwrap(), n);
-        }
+    assert_eq!(HeapCounters::read().delta(&before), HeapCounters::default());
+    let mode = std::env::args().nth(1);
+    if matches!(mode.as_deref(), Some("--send-single" | "--send-grouped")) {
+        let elapsed = queue_cost(
+            &tx,
+            &mut inbox,
+            mode.as_deref() == Some("--send-grouped"),
+            std::env::var_os("RSTUI_BENCH_CPU").is_some(),
+        );
+        println!("1000 batches in {elapsed:?}, 512 messages per batch, zero heap calls");
+        return;
+    }
+    let one = queue_cost(&tx, &mut inbox, false, false);
+    let grouped = queue_cost(&tx, &mut inbox, true, false);
+    let before = HeapCounters::read();
+    tx.try_send_batch([1; 512]).unwrap();
+    assert!(tx.try_send_batch([2, 3]).is_err());
+    for _ in 0..512 {
+        assert_eq!(inbox.try_recv(), Ok(1));
     }
     let ring = HeapCounters::read().delta(&before);
     assert_eq!(ring, HeapCounters::default());
+    eprintln!(
+        "512,000 ordered messages per run, single sends {one:?}, groups of 16 {grouped:?}, zero heap calls"
+    );
 
     let screen = TestBackend::new(400, 120);
     let app = CachedApp::new(Stream {
