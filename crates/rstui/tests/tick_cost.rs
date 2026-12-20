@@ -1,6 +1,5 @@
 //! Switching between idle and animation must not reallocate a Tokio
 //! timer. Keep this process isolated for the global allocator snapshot.
-#![cfg(feature = "async")]
 
 use rstui::{
     core::{Event, Frame, TestBackend},
@@ -90,8 +89,8 @@ impl FrameObserver for Counter {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn changing_tick_rate_keeps_the_timer_inline() {
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
     prepare_async_driver().await;
     let warm = HeapCounters::read();
     // Sustained input can exhaust an entire coalescing budget and

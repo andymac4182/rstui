@@ -4,8 +4,7 @@ mod budget;
 
 use rstui_core::{Cell, Color, Position, Rect, Style, Terminal, TestBackend};
 
-#[test]
-fn drag_within_an_existing_viewport_capacity() {
+fn main() {
     let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
     let sizes = [(240, 80), (400, 120), (200, 140), (0, 0), (400, 120)];
     budget::measure("live resize", |i| {

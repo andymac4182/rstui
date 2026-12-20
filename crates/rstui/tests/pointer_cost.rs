@@ -1,6 +1,5 @@
 //! A ready pointer contends with a permanently backlogged inbox and ticks.
 //! The clock starts at enqueue, before the event loop chooses its next source.
-#![cfg(feature = "async")]
 
 use rstui::{
     CachedApp,
@@ -189,8 +188,8 @@ impl FrameObserver for Meter<'_> {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn queued_pointer_under_backpressure() {
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
     let trace = Mutex::new(Trace {
         ready: true,
         queued: Instant::now(),

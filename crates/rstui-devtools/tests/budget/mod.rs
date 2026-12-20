@@ -1,4 +1,6 @@
-//! Count whole draws in a dedicated single-test process. Set
+//! Count whole draws in a standalone test executable. Cargo's
+//! `harness = false` keeps unrelated process activity out of the sample.
+//! All threads in the workload still contribute to the counters. Set
 //! RSTUI_CHECK_FRAMES=1 to opt into strict release timing as well.
 use rstui_devtools::alloc::{CountingAllocator, HeapCounters};
 use std::time::{Duration, Instant};

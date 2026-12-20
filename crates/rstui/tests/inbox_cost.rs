@@ -1,5 +1,4 @@
 //! Isolated allocation and timing check for ordered delivery and live Markdown.
-#![cfg(feature = "async")]
 
 use rstui::{
     CachedApp,
@@ -99,8 +98,8 @@ impl FrameObserver for Meter {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn bounded_delivery_and_cached_view_reuse_storage() {
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
     let (tx, mut inbox) = MessageInbox::channel(NonZeroUsize::new(512).unwrap());
     let before = HeapCounters::read();
     for _ in 0..1000 {

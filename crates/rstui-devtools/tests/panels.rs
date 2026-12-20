@@ -29,8 +29,7 @@ fn measure(name: &str, mut draw: impl FnMut(usize)) {
     budget::measure(name, draw);
 }
 
-#[test]
-fn active_panel_draws_without_allocations() {
+fn main() {
     let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
     let mut form = FormState::new();
     for id in 0..10_000 {

@@ -5,8 +5,7 @@ use std::hint::black_box;
 #[global_allocator]
 static HEAP: CountingAllocator = CountingAllocator::system();
 
-#[test]
-fn shrinking_is_visible_even_without_growth_bytes() {
+fn main() {
     let mut bytes = Vec::with_capacity(96);
     bytes.extend_from_slice(&[42u8; 17]);
     let first = HeapCounters::read();

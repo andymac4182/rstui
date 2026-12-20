@@ -102,3 +102,22 @@ required-features = ["async"]
 # Read the driver's monotonic clock in opt-in PTY input traces.
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1.1.6", default-features = false, features = ["time"] }
+
+# These whole-process heap counters include every thread. Keep libtest's
+# reporting and worker threads out of the measured process. Cargo still
+# runs each target under cargo test and propagates assertion failures.
+
+[[test]]
+name = "inbox_cost"
+harness = false
+required-features = ["async"]
+
+[[test]]
+name = "pointer_cost"
+harness = false
+required-features = ["async"]
+
+[[test]]
+name = "tick_cost"
+harness = false
+required-features = ["async"]

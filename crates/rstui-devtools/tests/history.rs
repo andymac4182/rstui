@@ -27,8 +27,7 @@ fn sample(i: u64) -> FrameMetrics {
     }
 }
 
-#[test]
-fn rolling_history_draws_every_tab_without_heap_traffic() {
+fn main() {
     let check = std::env::var_os("RSTUI_CHECK_FRAMES").is_some();
     let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
     // A session can grow these labels past 128 bytes even when no

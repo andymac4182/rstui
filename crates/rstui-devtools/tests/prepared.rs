@@ -1,6 +1,5 @@
 //! Every document with a parsing cost has a prepared path. Count the first
 //! complete draw on a fresh terminal, then scroll without a shared RenderCache.
-#![cfg(feature = "ai")]
 
 mod budget;
 
@@ -84,8 +83,7 @@ fn direct_messages() {
     });
 }
 
-#[test]
-fn fresh_draw_and_scroll() {
+fn main() {
     direct_messages();
     // Exercise changing, linked Markdown with the diagram inside the
     // viewport. The pointer position is in screen coordinates after scroll.

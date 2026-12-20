@@ -60,3 +60,28 @@ tempfile = "3.27"
 [[example]]
 name = "input_cpu"
 required-features = ["keymap", "ai"]
+
+# These whole-process heap counters include every thread. Keep libtest's
+# reporting and worker threads out of the measured process. Cargo still
+# runs each target under cargo test and propagates assertion failures.
+
+[[test]]
+name = "heap"
+harness = false
+
+[[test]]
+name = "history"
+harness = false
+
+[[test]]
+name = "panels"
+harness = false
+
+[[test]]
+name = "prepared"
+harness = false
+required-features = ["ai"]
+
+[[test]]
+name = "viewport"
+harness = false
