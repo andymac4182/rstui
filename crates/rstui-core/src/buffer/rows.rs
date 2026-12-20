@@ -70,6 +70,21 @@ impl Buffer {
         }
     }
 
+    // Both sides start from identical cells inside this rectangle, even
+    // if the rest of the frame was drawn first. Mark the margins and
+    // subsequent writes on either side. The fresh identity must stay
+    // distinct from cached layers and earlier copies in cloned buffers.
+    pub(crate) fn reuse_region(&mut self, previous: &mut Self, area: Rect) {
+        self.copy_region(previous, area);
+        if area.area() > self.area.area() / 2 && self.damage.tracked() && previous.damage.tracked()
+        {
+            if let Some(identity) = next_identity() {
+                previous.damage.copied_layer(previous.area, area, identity);
+                self.damage.copied_layer(self.area, area, identity);
+            }
+        }
+    }
+
     // A copy identifies one exact overlap without retaining either
     // buffer. Ignore clipped or horizontally translated rectangles. Mark vertical
     // moves so an ANSI row scroll can use the same proof as a cached page.

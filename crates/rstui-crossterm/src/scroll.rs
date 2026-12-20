@@ -102,6 +102,11 @@ impl Scroll {
         if let Some(scroll) = Self::from_reuse(previous, current, width) {
             return Some(scroll);
         }
+        // The sparse diff already skips the immutable background. Motion
+        // detection would scan those same rows again on every pointer move.
+        if current.has_sparse_overlay(previous) {
+            return None;
+        }
         let mut up = Band::default();
         let mut down = Band::default();
         // A changed sample matching a neighbour is one potential saving.

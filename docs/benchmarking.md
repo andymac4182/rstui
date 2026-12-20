@@ -763,6 +763,32 @@ over any previous text or border. Gains depend on the surrounding
 content. For example, the existing centered modal case went from
 1,011,914 to 1,018,636 instructions with ANSI encoding (+0.7%).
 
+#### Dragging over a retained view
+
+At 400×120 each bit in the frame's change map covers eight columns
+and four rows. The 64×32 map adds 192 inline bytes per buffer compared
+with the previous 32×16 map. A change marks the tiles it touches. Both
+frames contribute to the diff so moving an overlay erases its old position.
+When `Frame::reuse_region` copies more than half the frame the two buffers
+share a fresh layer identity. If the overlay is small, the ANSI backend
+can skip the scroll search. It still checks the changed cells exactly.
+
+On the M1 Pro, in six paired runs of Campfire `--pin` over a PTY, the
+layer identity and scroll shortcut reduced the median instructions per
+frame from 2,755,942 to 2,062,390 (25.2%). In a separate comparison
+the finer tiles reduced this from 2,083,895 to 2,001,401. On the board
+(`--pointer`, xterm) the finer tiles reduced the cost of a complete card
+transfer from 4,575,505 to 3,868,838 instructions (15.4%).
+
+Across 33 `--draw` cases the median reduction from finer tiles was 5.7%.
+The largest increase was 0.3%. These are three-run instructions per draw.
+
+| 400×120 case | 32×16 map | 64×32 map |
+|---|---:|---:|
+| Border, memory | 208,515 | 78,103 |
+| Border, ANSI | 475,312 | 215,596 |
+| Popup, ANSI | 360,369 | 200,886 |
+
 ### Exact ANSI diffs and adjacent text
 
 For streamed output, the diff iterator keeps scanning each marked span

@@ -143,10 +143,11 @@ impl Frame<'_> {
     ///
     /// The caller decides when the visible content (including styling and
     /// overlays) is unchanged. Calling this last also skips diffing the
-    /// rectangle. Later writes remain safe and restore the full comparison.
+    /// rectangle. Later writes remain safe. For large regions the terminal
+    /// can still skip untouched tiles when a small overlay is drawn on top.
     #[must_use]
     pub fn reuse_region(&mut self, area: Rect) -> bool {
-        let Some(previous) = self.previous.as_deref() else {
+        let Some(previous) = self.previous.as_deref_mut() else {
             return false;
         };
         if area.is_empty()
@@ -155,7 +156,7 @@ impl Frame<'_> {
         {
             return false;
         }
-        self.buffer.copy_region(previous, area);
+        self.buffer.reuse_region(previous, area);
         *self.reused = Some(area);
         true
     }

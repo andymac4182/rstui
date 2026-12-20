@@ -13,15 +13,15 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 
 // Inline and independent of terminal dimensions. At 400×120 each bit
-// covers 16 columns and 8 rows. Overestimation only costs comparisons.
-const ROWS: usize = 16;
+// covers 8 columns and 4 rows. Overestimation only costs comparisons.
+const ROWS: usize = 32;
 const DISABLED: u8 = u8::MAX;
 // After a large write, skip coverage bookkeeping until the next clear.
 const DENSE: u8 = DISABLED - 1;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Damage {
-    rows: [u32; ROWS],
+    rows: [u64; ROWS],
     base: Cell,
     panel: Option<(Rect, Cell)>,
     layer: Option<NonZeroUsize>,
@@ -50,8 +50,8 @@ impl Damage {
             base: Cell::EMPTY,
             panel: None,
             layer: None,
-            x: x.saturating_sub(5) as u8,
-            y: y.saturating_sub(4) as u8,
+            x: x.saturating_sub(6) as u8,
+            y: y.saturating_sub(5) as u8,
         }
     }
 
@@ -231,7 +231,7 @@ impl Damage {
         }
         let first = (visible.x - area.x) >> self.x;
         let last = (visible.right() - 1 - area.x) >> self.x;
-        let mask = (u32::MAX << first) & (u32::MAX >> (31 - last));
+        let mask = (u64::MAX << first) & (u64::MAX >> (63 - last));
         let start = usize::from((visible.y - area.y) >> self.y);
         let end = usize::from((visible.bottom() - 1 - area.y) >> self.y);
         for row in &mut self.rows[start..=end] {
@@ -244,7 +244,7 @@ impl Damage {
         // Callers already clipped the nonempty span with row_indices.
         let first = (start.max(area.x) - area.x) >> self.x;
         let last = (end.min(area.right()) - 1 - area.x) >> self.x;
-        let mask = (u32::MAX << first) & (u32::MAX >> (31 - last));
+        let mask = (u64::MAX << first) & (u64::MAX >> (63 - last));
         self.rows[usize::from((y - area.y) >> self.y)] |= mask;
     }
 
@@ -287,17 +287,17 @@ pub(super) struct Spans {
     width: usize,
     height: usize,
     row: usize,
-    mask: u32,
+    mask: u64,
     offset: usize,
 }
 
 // Consume the lowest contiguous run of set bits and return its
-// untrimmed column range. All shifts are in 0..32 for nonzero masks.
+// untrimmed column range. All shifts are in 0..64 for nonzero masks.
 #[inline]
-fn take_run(mask: &mut u32, shift: u8) -> Range<usize> {
+fn take_run(mask: &mut u64, shift: u8) -> Range<usize> {
     let first = mask.trailing_zeros();
     let count = (*mask >> first).trailing_ones();
-    *mask &= !(u32::MAX >> (32 - count) << first);
+    *mask &= !(u64::MAX >> (64 - count) << first);
     (first as usize) << shift..((first + count) as usize) << shift
 }
 
@@ -326,6 +326,17 @@ impl Iterator for Spans {
 }
 
 impl Buffer {
+    /// Whether less than half the frame needs comparison after painting
+    /// over a shared layer. Useful for choosing a sparse diff instead of
+    /// scanning the screen for scroll operations. Always use an exact diff
+    /// for drawing. A false result makes no claim about the changed cells.
+    #[must_use]
+    pub fn has_sparse_overlay(&self, previous: &Self) -> bool {
+        self.area == previous.area
+            && self.damage.layer.is_some()
+            && self.damage.ranges(&previous.damage, self.area, 2).is_some()
+    }
+
     // On large flat patches only the marked tiles need a per-cell
     // read. Unmarked runs resolve to a single new Cell. Copy a short
     // repeated seed there so the cost scales with the styled content.
@@ -355,7 +366,7 @@ impl Buffer {
         let right = left + usize::from(clip.width);
         let x = self.damage.x;
         let y = self.damage.y;
-        let inside = u32::MAX << (left >> x) & (u32::MAX >> (31 - ((right - 1) >> x)));
+        let inside = u64::MAX << (left >> x) & (u64::MAX >> (63 - ((right - 1) >> x)));
         let masks = &self.damage.rows[first >> y..=((last - 1) >> y)];
         let marked: u32 = masks.iter().map(|m| (m & inside).count_ones()).sum();
         if marked * 3 >= inside.count_ones() * masks.len() as u32 {
@@ -481,6 +492,73 @@ mod tests {
             verify_pair(&a, &b);
             verify_pair(&b, &Buffer::empty(area));
         }
+    }
+
+    #[test]
+    fn an_unchanged_copy_tracks_every_later_write_and_keeps_clones_distinct() {
+        let area = Rect::new(15, 29, 400, 120);
+        let central = Rect::new(39, 30, 376, 117);
+        let mut last = Buffer::frame(area);
+        last.paint_region(area, 'a', Style::new().bg(Color::Green));
+        let mut held = last.clone();
+        for step in 0..24u16 {
+            let mut next = Buffer::frame(area);
+            next.paint_region(area, '0', Style::new().fg(Color::Blue));
+            let original = last.clone();
+            next.reuse_region(&mut last, central);
+            assert!(next.has_sparse_overlay(&last));
+            assert!(!next.has_sparse_overlay(&original));
+            assert_eq!(last, original);
+            // Mark cells before, inside and after a moved preview. Changing
+            // either side of a clone must never invalidate the other's proof.
+            let x = central.x + (step * 149) % (central.width - 31);
+            let y = central.y + (step * 17) % (central.height - 3);
+            next.row_slice_mut(y, x..x + 24).fill(Cell::new('y'));
+            next.set_style(Rect::new(x + 3, y + 1, 7, 1), Style::new().bg(Color::Red));
+            next.get_mut(Position::new(x + 16, y + 2)).unwrap().symbol = '→';
+            next.set_str(Position::new(area.x, area.y), "margin", Style::new());
+            assert!(next.has_sparse_overlay(&last));
+            verify_pair(&last, &next);
+            verify_pair(&held, &next);
+            verify_pair(&original, &next);
+            let mut altered = last.clone();
+            altered.clear_region(Rect::new(x, y + 2, 21, 1));
+            verify_pair(&altered, &next);
+            altered.paint_region(area, 'b', Style::new());
+            assert!(!next.has_sparse_overlay(&altered));
+            verify_pair(&altered, &next);
+            if step % 9 == 0 {
+                held = next.clone();
+            }
+            last = next;
+        }
+    }
+
+    #[test]
+    fn empty_narrow_shifted_and_untracked_copies_have_no_sparse_overlay_hint() {
+        let area = Rect::new(0, 0, 400, 120);
+        let mut current = Buffer::frame(area);
+        let mut old = Buffer::frame(area);
+        old.set_str(Position::new(41, 3), "abc", Style::new());
+        for rect in [Rect::ZERO, Rect::new(1, 1, 200, 112)] {
+            current.reuse_region(&mut old, rect);
+            assert!(!current.has_sparse_overlay(&old));
+            verify_pair(&old, &current);
+        }
+        current.copy_and_mark(
+            &mut old,
+            Rect::new(0, 1, 400, 119),
+            Rect::new(0, 0, 400, 119),
+        );
+        assert!(!current.has_sparse_overlay(&old));
+        verify_pair(&old, &current);
+        let mut plain = Buffer::empty(area);
+        current.reuse_region(&mut plain, area);
+        assert!(!current.has_sparse_overlay(&plain));
+        current.reuse_region(&mut old, area);
+        assert!(current.has_sparse_overlay(&old));
+        old.resize_frame(Rect::new(0, 0, 401, 120));
+        assert!(!current.has_sparse_overlay(&old));
     }
 
     #[test]
