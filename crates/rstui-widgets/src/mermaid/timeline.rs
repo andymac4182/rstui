@@ -31,6 +31,7 @@
 //! [`super::diagram_placeholder`]. All drawing clips silently in the
 //! [`Surface`], so a tiny area degrades rather than panicking.
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -39,26 +40,26 @@ use super::draw::{BoxStyle, Surface};
 
 /// One time period: its label, the section it belongs to, and its events in
 /// declaration order (continuation lines append here).
-#[derive(Debug, Clone)]
-struct Period {
+#[derive(Debug, Clone, Default)]
+struct Period<'a> {
     /// The 0-based section index this period falls under.
     section: usize,
     /// The period label (e.g. `2002`, `Q1`, `Day 1`).
-    label: String,
+    label: &'a str,
     /// The events listed for this period, in order.
-    events: Vec<String>,
+    events: InlineVec<&'a str, 8>,
 }
 
 /// The parsed model of a `timeline` source: a title, the ordered section
 /// names, and the ordered periods (each carrying its section index).
 #[derive(Debug, Default)]
-struct Timeline {
+struct Timeline<'a> {
     /// The `title` text, if any.
-    title: Option<String>,
+    title: Option<&'a str>,
     /// Section names in declaration order; index is [`Period::section`].
-    sections: Vec<String>,
+    sections: InlineVec<&'a str, 16>,
     /// Periods in declaration order.
-    periods: Vec<Period>,
+    periods: InlineVec<Period<'a>, 24>,
 }
 
 /// Parses a whole `timeline` source into a [`Timeline`] model, leniently.
@@ -69,7 +70,7 @@ struct Timeline {
 /// `section …` opens a new group; a `period : a : b` line adds a period with
 /// events; a leading-colon line (`: more`) appends events to the last period.
 /// Anything else is skipped.
-fn parse(src: &str) -> Timeline {
+fn parse(src: &str) -> Timeline<'_> {
     let mut t = Timeline::default();
     let mut in_front = false;
     let mut seen_header = false;
@@ -106,15 +107,15 @@ fn parse(src: &str) -> Timeline {
         }
 
         if let Some(rest) = line.strip_prefix("title ") {
-            t.title = Some(rest.trim().to_owned());
+            t.title = Some(rest.trim());
             continue;
         }
         if line == "title" {
-            t.title = Some(String::new());
+            t.title = Some("");
             continue;
         }
         if let Some(rest) = line.strip_prefix("section ") {
-            t.sections.push(rest.trim().to_owned());
+            t.sections.push(rest.trim());
             cur_section = Some(t.sections.len() - 1);
             continue;
         }
@@ -126,7 +127,7 @@ fn parse(src: &str) -> Timeline {
                 for ev in rest.split(':') {
                     let ev = ev.trim();
                     if !ev.is_empty() {
-                        p.events.push(ev.to_owned());
+                        p.events.push(ev);
                     }
                 }
             }
@@ -144,8 +145,8 @@ fn parse(src: &str) -> Timeline {
             let section = ensure_section(&mut t, &mut cur_section);
             t.periods.push(Period {
                 section,
-                label: label.to_owned(),
-                events: Vec::new(),
+                label,
+                events: InlineVec::default(),
             });
             continue;
         };
@@ -154,15 +155,14 @@ fn parse(src: &str) -> Timeline {
             continue;
         }
         let section = ensure_section(&mut t, &mut cur_section);
-        let events: Vec<String> = evs
+        let events = evs
             .split(':')
             .map(str::trim)
             .filter(|e| !e.is_empty())
-            .map(str::to_owned)
             .collect();
         t.periods.push(Period {
             section,
-            label: label.to_owned(),
+            label,
             events,
         });
     }
@@ -177,7 +177,7 @@ fn ensure_section(t: &mut Timeline, cur: &mut Option<usize>) -> usize {
         Some(s) => s,
         None => {
             if t.sections.is_empty() {
-                t.sections.push(String::new());
+                t.sections.push("");
             }
             let s = t.sections.len() - 1;
             *cur = Some(s);
@@ -271,7 +271,7 @@ pub(crate) fn render(
         for (i, p) in t.periods.iter().enumerate() {
             let cx = center(i as i32);
             s.set(cx, rule_y, '┬', rule_st);
-            s.text_centered(cx - slot / 2, rule_y + 1, slot, &p.label, period_st);
+            s.text_centered(cx - slot / 2, rule_y + 1, slot, p.label, period_st);
         }
 
         // Event boxes stack downward beneath each period, starting two rows under
@@ -358,10 +358,10 @@ timeline
     2004 : Facebook
     2005 : YouTube";
         let t = parse(src);
-        assert_eq!(t.title.as_deref(), Some("History of Social Media"));
+        assert_eq!(t.title, Some("History of Social Media"));
         assert_eq!(t.periods.len(), 3);
         assert_eq!(t.periods[0].label, "2002");
-        assert_eq!(t.periods[0].events, vec!["LinkedIn"]);
+        assert_eq!(*t.periods[0].events, ["LinkedIn"]);
         assert_eq!(t.periods[2].label, "2005");
     }
 
@@ -370,7 +370,7 @@ timeline
         let src = "timeline\n2004 : Facebook : Google";
         let t = parse(src);
         assert_eq!(t.periods.len(), 1);
-        assert_eq!(t.periods[0].events, vec!["Facebook", "Google"]);
+        assert_eq!(*t.periods[0].events, ["Facebook", "Google"]);
     }
 
     #[test]
@@ -382,10 +382,7 @@ timeline
          : MySpace";
         let t = parse(src);
         assert_eq!(t.periods.len(), 1);
-        assert_eq!(
-            t.periods[0].events,
-            vec!["LinkedIn", "Friendster", "MySpace"]
-        );
+        assert_eq!(*t.periods[0].events, ["LinkedIn", "Friendster", "MySpace"]);
     }
 
     #[test]
@@ -404,7 +401,7 @@ timeline
     section 2010s
     2010 : Pinterest";
         let t = parse(src);
-        assert_eq!(t.sections, vec!["2000s", "2010s"]);
+        assert_eq!(*t.sections, ["2000s", "2010s"]);
         assert_eq!(t.periods[0].section, 0);
         assert_eq!(t.periods[1].section, 0);
         assert_eq!(t.periods[2].section, 1);
@@ -430,7 +427,7 @@ timeline
     title Real
     2002 : A";
         let t = parse(src);
-        assert_eq!(t.title.as_deref(), Some("Real"));
+        assert_eq!(t.title, Some("Real"));
         assert_eq!(t.periods.len(), 1);
     }
 

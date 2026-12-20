@@ -21,6 +21,7 @@
 //! lenient (an unknown or malformed command line is skipped); a script with
 //! no commits renders the shared honest [`super::diagram_placeholder`].
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -28,9 +29,10 @@ use super::MermaidTheme;
 use super::draw::Surface;
 
 /// A commit's render style, from its optional `type:` option.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum CommitType {
     /// `type:NORMAL` (the default) — a filled dot `●`.
+    #[default]
     Normal,
     /// `type:REVERSE` — a hollow dot `◌` (a revert).
     Reverse,
@@ -50,25 +52,28 @@ impl CommitType {
 
     /// Parses a `type:` value (case-insensitive); unknown ⇒ `Normal`.
     fn parse(v: &str) -> Self {
-        match v.trim().to_ascii_uppercase().as_str() {
-            "REVERSE" => Self::Reverse,
-            "HIGHLIGHT" => Self::Highlight,
-            _ => Self::Normal,
+        let value = v.trim();
+        if value.eq_ignore_ascii_case("REVERSE") {
+            Self::Reverse
+        } else if value.eq_ignore_ascii_case("HIGHLIGHT") {
+            Self::Highlight
+        } else {
+            Self::Normal
         }
     }
 }
 
 /// One placed commit node on a lane.
-#[derive(Debug, Clone)]
-struct Commit {
+#[derive(Debug, Clone, Default)]
+struct Commit<'a> {
     /// The lane (branch) this commit sits on.
     lane: usize,
     /// The global commit order index (also the render column rank).
     order: usize,
     /// The commit's display id (`id:"..."`, else an auto `c{n}`).
-    id: String,
+    id: rstui_core::InlineText,
     /// An optional `tag:"..."`.
-    tag: Option<String>,
+    tag: Option<&'a str>,
     /// The commit glyph kind.
     kind: CommitType,
     /// `true` when this node is a merge commit (drawn with the merge join).
@@ -79,10 +84,10 @@ struct Commit {
 
 /// A branch lane: its display name, lane index (0 = `main`), the order index
 /// of the commit it forked from, and the lane it forked off.
-#[derive(Debug, Clone)]
-struct Lane {
+#[derive(Debug, Clone, Default)]
+struct Lane<'a> {
     /// The branch name as written.
-    name: String,
+    name: &'a str,
     /// Global commit order at the moment the branch was created.
     start_order: usize,
     /// The lane this branch forked from (none for `main`).
@@ -92,11 +97,11 @@ struct Lane {
 /// The whole parsed git graph: lanes in creation order and commits/merges in
 /// global order.
 #[derive(Debug, Default)]
-struct GitGraph {
+struct GitGraph<'a> {
     /// Branch lanes, lane 0 first (`main`).
-    lanes: Vec<Lane>,
+    lanes: InlineVec<Lane<'a>, 16>,
     /// Every commit/merge node, in global order.
-    commits: Vec<Commit>,
+    commits: InlineVec<Commit<'a>, 32>,
 }
 
 /// Strips `\r`, a trailing `%%` comment, and trims a raw line.
@@ -111,7 +116,7 @@ fn clean(raw: &str) -> &str {
 
 /// Reads a `key:value` option token, honouring `"`-quoted values that may
 /// contain spaces. Returns the value with quotes removed.
-fn opt_value(tokens: &str, key: &str) -> Option<String> {
+fn opt_value<'a>(tokens: &'a str, key: &str) -> Option<&'a str> {
     // Scan for `key:` then take a quoted run or a bare word.
     let mut search = tokens;
     loop {
@@ -121,13 +126,9 @@ fn opt_value(tokens: &str, key: &str) -> Option<String> {
             let rest = rest.trim_start();
             if let Some(q) = rest.strip_prefix('"') {
                 let end = q.find('"').unwrap_or(q.len());
-                return Some(q[..end].to_owned());
+                return Some(&q[..end]);
             }
-            let word: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
-            if word.is_empty() {
-                return None;
-            }
-            return Some(word);
+            return rest.split_whitespace().next();
         }
         // `key` matched mid-word; continue past it.
         search = &search[i + key.len()..];
@@ -140,10 +141,10 @@ fn opt_value(tokens: &str, key: &str) -> Option<String> {
 /// `gitGraph LR:` / `gitGraph TB:` / `gitGraph:`); it is consumed. `main`
 /// is pre-created as lane 0 and is the initial current branch. Unknown or
 /// malformed command lines are skipped.
-fn parse(src: &str) -> GitGraph {
+fn parse(src: &str) -> GitGraph<'_> {
     let mut g = GitGraph::default();
     g.lanes.push(Lane {
-        name: "main".to_owned(),
+        name: "main",
         start_order: 0,
         parent_lane: None,
     });
@@ -180,12 +181,14 @@ fn parse(src: &str) -> GitGraph {
         match cmd {
             "commit" => {
                 let kind = opt_value(rest, "type")
-                    .map(|v| CommitType::parse(&v))
+                    .map(CommitType::parse)
                     .unwrap_or(CommitType::Normal);
-                let id = opt_value(rest, "id").unwrap_or_else(|| {
-                    auto += 1;
-                    format!("c{auto}")
-                });
+                let id = opt_value(rest, "id")
+                    .map(rstui_core::InlineText::from)
+                    .unwrap_or_else(|| {
+                        auto += 1;
+                        rstui_core::format_inline!("c{auto}")
+                    });
                 let tag = opt_value(rest, "tag");
                 g.commits.push(Commit {
                     lane: current,
@@ -205,7 +208,7 @@ fn parse(src: &str) -> GitGraph {
                 }
                 if lane_of(&g, name).is_none() {
                     g.lanes.push(Lane {
-                        name: name.to_owned(),
+                        name,
                         start_order: order,
                         parent_lane: Some(current),
                     });
@@ -227,13 +230,13 @@ fn parse(src: &str) -> GitGraph {
                 };
                 let tag = opt_value(rest, "tag");
                 let kind = opt_value(rest, "type")
-                    .map(|v| CommitType::parse(&v))
+                    .map(CommitType::parse)
                     .unwrap_or(CommitType::Normal);
                 auto += 1;
                 g.commits.push(Commit {
                     lane: current,
                     order,
-                    id: format!("m{auto}"),
+                    id: rstui_core::format_inline!("m{auto}"),
                     tag,
                     kind,
                     is_merge: true,
@@ -242,10 +245,12 @@ fn parse(src: &str) -> GitGraph {
                 order += 1;
             }
             "cherry-pick" => {
-                let id = opt_value(rest, "id").unwrap_or_else(|| {
-                    auto += 1;
-                    format!("p{auto}")
-                });
+                let id = opt_value(rest, "id")
+                    .map(rstui_core::InlineText::from)
+                    .unwrap_or_else(|| {
+                        auto += 1;
+                        rstui_core::format_inline!("p{auto}")
+                    });
                 g.commits.push(Commit {
                     lane: current,
                     order,
@@ -316,7 +321,7 @@ pub(crate) fn render(
         let col_x = |order: usize| gutter + order as i32 * col_w + 1;
 
         // The rightmost order this lane reaches (so its rule does not overrun).
-        let mut lane_max_x = vec![gutter; g.lanes.len()];
+        let mut lane_max_x: InlineVec<_, 16> = g.lanes.iter().map(|_| gutter).collect();
         for c in &g.commits {
             let x = col_x(c.order);
             if x > lane_max_x[c.lane] {
@@ -348,7 +353,7 @@ pub(crate) fn render(
         // 1) Lane rules + labels.
         for (li, (lane, &end_x)) in g.lanes.iter().zip(&lane_max_x).enumerate() {
             let y = lane_y(li);
-            s.text(0, y, &lane.name, label_st);
+            s.text(0, y, lane.name, label_st);
             let start_x = lane_start_x(li);
             if end_x >= start_x {
                 s.hline(start_x, y, end_x - start_x + 1, '─', edge);
@@ -393,7 +398,7 @@ pub(crate) fn render(
             }
             s.set(x, y, c.kind.glyph(), node_st);
             // id above the node; tag (if any) above the id.
-            let label = c.tag.as_deref().unwrap_or(&c.id);
+            let label = c.tag.unwrap_or(&c.id);
             let lx = x - (label.chars().count() as i32 / 2);
             s.text(lx.max(0), y - 1, label, tag_st);
         }
@@ -451,7 +456,7 @@ mod tests {
              commit type:REVERSE",
         );
         assert_eq!(g.commits[0].id, "init");
-        assert_eq!(g.commits[1].tag.as_deref(), Some("v1.0"));
+        assert_eq!(g.commits[1].tag, Some("v1.0"));
         assert_eq!(g.commits[2].kind, CommitType::Highlight);
         assert_eq!(g.commits[3].kind, CommitType::Reverse);
     }
@@ -502,7 +507,7 @@ mod tests {
         assert!(m.is_merge);
         assert_eq!(m.lane, 0); // merged into main
         assert_eq!(m.merge_from, Some(1)); // from dev
-        assert_eq!(m.tag.as_deref(), Some("rel"));
+        assert_eq!(m.tag, Some("rel"));
     }
 
     #[test]
@@ -516,7 +521,8 @@ mod tests {
     #[test]
     fn header_variants_are_all_consumed() {
         for hdr in ["gitGraph", "gitGraph:", "gitGraph LR:", "gitGraph TB:"] {
-            let g = parse(&format!("{hdr}\ncommit"));
+            let src = format!("{hdr}\ncommit");
+            let g = parse(&src);
             assert_eq!(g.commits.len(), 1, "header {hdr:?}");
         }
     }

@@ -29,6 +29,7 @@
 //! [`Surface`] that silently clips out-of-bounds writes, so a tiny area
 //! degrades to a clipped image and nothing ever panics.
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -52,14 +53,14 @@ struct Flags {
 
 /// One parsed task: its section, label, inclusive start/end day numbers, and
 /// status [`Flags`]. `end` is `start` for a milestone (a point in time).
-#[derive(Debug, Clone)]
-struct Task {
+#[derive(Debug, Clone, Default)]
+struct Task<'a> {
     /// The 0-based index of the section this task belongs to.
     section: usize,
     /// The optional task id (used to resolve a later `after <id>`).
-    id: String,
+    id: &'a str,
     /// The human label shown in the left gutter.
-    label: String,
+    label: &'a str,
     /// The absolute start day number (see [`days_from_civil`]).
     start: i64,
     /// The absolute end day number, inclusive (`== start` for a milestone).
@@ -71,13 +72,13 @@ struct Task {
 /// The parsed model of a `gantt` source: a title, the ordered section names,
 /// and the ordered tasks (each carrying its section index).
 #[derive(Debug, Default)]
-struct Gantt {
+struct Gantt<'a> {
     /// The `title` text, if any.
-    title: Option<String>,
+    title: Option<&'a str>,
     /// Section names in declaration order; index is [`Task::section`].
-    sections: Vec<String>,
+    sections: InlineVec<&'a str, 16>,
     /// Tasks in declaration order.
-    tasks: Vec<Task>,
+    tasks: InlineVec<Task<'a>, 32>,
 }
 
 /// Days since an arbitrary fixed epoch for a proleptic-Gregorian `y-m-d`.
@@ -142,7 +143,7 @@ fn parse_duration(s: &str) -> Option<i64> {
 
 /// Splits the leading status flags off a comma-separated field list, returning
 /// the [`Flags`] and the remaining fields (id?, start, duration).
-fn take_flags<'a>(fields: &'a [&'a str]) -> (Flags, &'a [&'a str]) {
+fn take_flags<'a, 'b>(fields: &'a [&'b str]) -> (Flags, &'a [&'b str]) {
     let mut flags = Flags::default();
     let mut i = 0;
     while i < fields.len() {
@@ -166,7 +167,7 @@ fn take_flags<'a>(fields: &'a [&'a str]) -> (Flags, &'a [&'a str]) {
 /// `dateFormat`/`axisFormat`/`excludes`/`todayMarker` (recognised then
 /// ignored), a `section`, or a task. Unrecognised or malformed lines are
 /// skipped. A task with no resolvable start/duration is dropped.
-fn parse(src: &str) -> Gantt {
+fn parse(src: &str) -> Gantt<'_> {
     let mut g = Gantt::default();
     let mut in_front = false;
     let mut seen_header = false;
@@ -203,11 +204,11 @@ fn parse(src: &str) -> Gantt {
         }
 
         if let Some(rest) = line.strip_prefix("title ") {
-            g.title = Some(rest.trim().to_owned());
+            g.title = Some(rest.trim());
             continue;
         }
         if line == "title" {
-            g.title = Some(String::new());
+            g.title = Some("");
             continue;
         }
         // Directives we recognise but intentionally ignore (the chart is
@@ -219,14 +220,16 @@ fn parse(src: &str) -> Gantt {
             "todayMarker",
             "tickInterval",
         ];
-        if IGNORED
-            .iter()
-            .any(|k| line == *k || line.starts_with(&format!("{k} ")))
-        {
+        if IGNORED.iter().any(|k| {
+            line == *k
+                || line
+                    .strip_prefix(*k)
+                    .is_some_and(|rest| rest.starts_with(' '))
+        }) {
             continue;
         }
         if let Some(rest) = line.strip_prefix("section ") {
-            let name = rest.trim().to_owned();
+            let name = rest.trim();
             g.sections.push(name);
             cur_section = Some(g.sections.len() - 1);
             continue;
@@ -240,7 +243,7 @@ fn parse(src: &str) -> Gantt {
         if label.is_empty() {
             continue;
         }
-        let fields: Vec<&str> = spec.split(',').map(str::trim).collect();
+        let fields: InlineVec<&str, 12> = spec.split(',').map(str::trim).collect();
         let (mut flags, rest) = take_flags(&fields);
         // Resolve a start token (`after <id>` or an explicit date).
         let resolve_start = |g: &Gantt, tok: &str| -> Option<i64> {
@@ -291,11 +294,11 @@ fn parse(src: &str) -> Gantt {
 
 /// Records a task under the current section (or a synthesised default one),
 /// keeping declaration order.
-fn push_task(
-    g: &mut Gantt,
+fn push_task<'a>(
+    g: &mut Gantt<'a>,
     cur_section: Option<usize>,
-    label: &str,
-    id: &str,
+    label: &'a str,
+    id: &'a str,
     start: i64,
     end: i64,
     flags: Flags,
@@ -304,15 +307,15 @@ fn push_task(
         Some(s) => s,
         None => {
             if g.sections.is_empty() {
-                g.sections.push(String::new());
+                g.sections.push("");
             }
             g.sections.len() - 1
         }
     };
     g.tasks.push(Task {
         section,
-        id: id.to_owned(),
-        label: label.to_owned(),
+        id,
+        label,
         start,
         end: end.max(start),
         flags,
@@ -418,8 +421,8 @@ pub(crate) fn render(
         // dropped and only the rule remains, so tasks still get space.
         let (sy, sm, sd) = civil_from_days(min_day);
         let (ey, em, ed) = civil_from_days(max_day);
-        let start_lbl = format!("{sy:04}-{sm:02}-{sd:02}");
-        let end_lbl = format!("{ey:04}-{em:02}-{ed:02}");
+        let start_lbl = rstui_core::format_inline!("{sy:04}-{sm:02}-{sd:02}");
+        let end_lbl = rstui_core::format_inline!("{ey:04}-{em:02}-{ed:02}");
         if h - y >= 4 {
             s.text_clipped(chart_x, y, &start_lbl, chart_w, date_st);
             if chart_w as usize > end_lbl.chars().count() + start_lbl.chars().count() + 1 {
@@ -446,7 +449,13 @@ pub(crate) fn render(
             if last_section != Some(t.section) {
                 let name = &g.sections[t.section];
                 if !name.is_empty() {
-                    s.text_clipped(0, y, &format!("▸ {name}"), gutter, section_st);
+                    s.text_clipped(
+                        0,
+                        y,
+                        &rstui_core::format_inline!("▸ {name}"),
+                        gutter,
+                        section_st,
+                    );
                     y += 1;
                     if y >= rows {
                         break;
@@ -456,7 +465,7 @@ pub(crate) fn render(
             }
 
             // Gutter label (indented one cell so it nests under the section).
-            s.text_clipped(1, y, &t.label, gutter - 1, label_st);
+            s.text_clipped(1, y, t.label, gutter - 1, label_st);
 
             let bar_st = if t.flags.crit { crit_st } else { border };
             if t.flags.milestone {
@@ -603,8 +612,8 @@ gantt
     section Phase 2
     Ship     :milestone, m1, 2024-01-15, 0d";
         let g = parse(src);
-        assert_eq!(g.title.as_deref(), Some("My Plan"));
-        assert_eq!(g.sections, vec!["Phase 1", "Phase 2"]);
+        assert_eq!(g.title, Some("My Plan"));
+        assert_eq!(*g.sections, ["Phase 1", "Phase 2"]);
         assert_eq!(g.tasks.len(), 3);
         let a1 = &g.tasks[0];
         assert_eq!(a1.label, "Design");
@@ -660,7 +669,7 @@ gantt
     section S
     T :a, 2024-01-01, 1d";
         let g = parse(src);
-        assert_eq!(g.title.as_deref(), Some("Real"));
+        assert_eq!(g.title, Some("Real"));
         assert_eq!(g.tasks.len(), 1);
     }
 

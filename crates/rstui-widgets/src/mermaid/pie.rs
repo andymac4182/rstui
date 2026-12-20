@@ -25,6 +25,7 @@
 //! shared honest placeholder. Percentages are computed in fixed-point tenths
 //! and rounded half-up so a snapshot is deterministic.
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -33,70 +34,29 @@ use super::draw::{BoxStyle, Surface};
 
 /// One parsed pie slice: its label and its non-negative value scaled to
 /// tenths (so `42.5` is stored as `425`) for exact integer percentage math.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Slice {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Slice<'a> {
     /// The quoted label text.
-    label: String,
+    label: &'a str,
     /// The value × 10, rounded half-up from the source number.
     value_tenths: u64,
 }
 
 /// A parsed `pie` chart: optional title and the slices in source order.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Pie {
+struct Pie<'a> {
     /// The `title …` text, if any.
-    title: Option<String>,
+    title: Option<&'a str>,
     /// The slices as written; sorting happens at render time.
-    slices: Vec<Slice>,
-}
-
-/// Strips Mermaid preamble noise from a raw source: drops a leading
-/// `--- … ---` frontmatter block, `%%{…}%%` directives / `%%` comments, blank
-/// lines, and the `pie` header (with any trailing `showData`/`title`).
-fn clean_lines(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_front = false;
-    let mut seen_header = false;
-    for raw in src.split('\n') {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let line = match line.find("%%") {
-            Some(i) => &line[..i],
-            None => line,
-        };
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if !seen_header && line == "---" {
-            in_front = !in_front;
-            continue;
-        }
-        if in_front {
-            continue;
-        }
-        if !seen_header {
-            // The first significant line is the `pie` header; everything
-            // after the keyword on it (`showData`, `title …`) is consumed
-            // here so a one-line `pie title T` still works.
-            seen_header = true;
-            let rest = line.strip_prefix("pie").unwrap_or("").trim();
-            let rest = rest.strip_prefix("showData").unwrap_or(rest).trim();
-            if let Some(t) = rest.strip_prefix("title") {
-                out.push(format!("title {}", t.trim()));
-            }
-            continue;
-        }
-        out.push(line.to_string());
-    }
-    out
+    slices: InlineVec<Slice<'a>, 32>,
 }
 
 /// Parses a `"Label" : number` pair (value int or float). Returns `None` for
 /// any line that is not a well-formed slice.
-fn parse_slice(line: &str) -> Option<Slice> {
+fn parse_slice(line: &str) -> Option<Slice<'_>> {
     let rest = line.strip_prefix('"')?;
     let end = rest.find('"')?;
-    let label = rest[..end].to_string();
+    let label = &rest[..end];
     let after = rest[end + 1..].trim_start();
     let after = after.strip_prefix(':')?.trim();
     let value_tenths = parse_tenths(after)?;
@@ -141,14 +101,21 @@ fn parse_tenths(s: &str) -> Option<u64> {
 }
 
 /// Parses a whole `pie` source into a [`Pie`], skipping unparseable lines.
-fn parse(src: &str) -> Pie {
+fn parse(src: &str) -> Pie<'_> {
     let mut pie = Pie::default();
-    for line in clean_lines(src) {
+    let mut lines = super::source::chart(src);
+    // The header may include `showData` and/or the chart title.
+    if let Some(rest) = lines.next().and_then(|s| s.strip_prefix("pie")) {
+        let rest = rest.trim();
+        let rest = rest.strip_prefix("showData").unwrap_or(rest).trim();
+        pie.title = rest.strip_prefix("title").map(str::trim);
+    }
+    for line in lines {
         if let Some(t) = line.strip_prefix("title ") {
-            pie.title = Some(t.trim().to_string());
+            pie.title = Some(t.trim());
             continue;
         }
-        if let Some(s) = parse_slice(&line) {
+        if let Some(s) = parse_slice(line) {
             pie.slices.push(s);
         }
     }
@@ -161,11 +128,11 @@ const RAMP: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█']
 
 /// Formats a tenths value back to its shortest decimal string: an integer
 /// when the fraction is zero, else `n.d`.
-fn fmt_tenths(t: u64) -> String {
+fn fmt_tenths(t: u64) -> rstui_core::InlineText {
     if t % 10 == 0 {
-        format!("{}", t / 10)
+        rstui_core::format_inline!("{}", t / 10)
     } else {
-        format!("{}.{}", t / 10, t % 10)
+        rstui_core::format_inline!("{}.{}", t / 10, t % 10)
     }
 }
 
@@ -266,7 +233,7 @@ pub(crate) fn render(
             let rem = (filled_eighths % 8) as usize;
 
             let mut x = inner_left;
-            s.text_clipped(x, y, &slice.label, label_w, label_st);
+            s.text_clipped(x, y, slice.label, label_w, label_st);
             x += label_w + 1;
 
             // The proportional block bar (the wedge "area").
@@ -287,14 +254,14 @@ pub(crate) fn render(
             s.text(x + pad.max(0), y, &vs, value_st);
             x += value_w + 1;
 
-            let pct = format!("({}.{:01}%)", pct_tenths / 10, pct_tenths % 10);
+            let pct = rstui_core::format_inline!("({}.{:01}%)", pct_tenths / 10, pct_tenths % 10);
             s.text(x, y, &pct, value_st);
 
             y += 1;
         }
 
         if y < h - 1 {
-            let line = format!("total {}", fmt_tenths(total));
+            let line = rstui_core::format_inline!("total {}", fmt_tenths(total));
             s.text(inner_left, y, &line, label_st);
         }
 
@@ -328,7 +295,7 @@ mod tests {
     #[test]
     fn parses_title_and_slices_int_and_float() {
         let p = parse("pie title Pets\n\"Dogs\" : 30\n\"Cats\" : 12.5\n");
-        assert_eq!(p.title.as_deref(), Some("Pets"));
+        assert_eq!(p.title, Some("Pets"));
         assert_eq!(p.slices.len(), 2);
         assert_eq!(p.slices[0].label, "Dogs");
         assert_eq!(p.slices[0].value_tenths, 300);
@@ -338,7 +305,7 @@ mod tests {
     #[test]
     fn show_data_and_inline_title_on_header() {
         let p = parse("pie showData title Sales\n\"A\":1\n");
-        assert_eq!(p.title.as_deref(), Some("Sales"));
+        assert_eq!(p.title, Some("Sales"));
         assert_eq!(p.slices.len(), 1);
     }
 

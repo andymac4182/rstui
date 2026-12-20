@@ -23,14 +23,16 @@
 //! skipped; an empty/garbage body renders the shared honest
 //! [`super::diagram_placeholder`].
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
+use rstui_core::InlineText;
 use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::Surface;
 
 /// One directed weighted link `from -> to` of `value`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Link {
     /// Source node index.
     from: usize,
@@ -44,18 +46,18 @@ struct Link {
 #[derive(Debug, Default)]
 struct Sankey {
     /// Node display names, in first-seen order; the index is the node id.
-    names: Vec<String>,
+    names: InlineVec<InlineText, 32>,
     /// The weighted links, in source order.
-    links: Vec<Link>,
+    links: InlineVec<Link, 48>,
 }
 
 impl Sankey {
     /// The index of `name`, registering it (in first-seen order) if new.
     fn intern(&mut self, name: &str) -> usize {
-        if let Some(i) = self.names.iter().position(|n| n == name) {
+        if let Some(i) = self.names.iter().position(|n| n.as_str() == name) {
             i
         } else {
-            self.names.push(name.to_owned());
+            self.names.push(name.into());
             self.names.len() - 1
         }
     }
@@ -74,9 +76,12 @@ fn clean(raw: &str) -> &str {
 /// Splits one RFC-4180-ish CSV record into its fields. A field may be
 /// `"`-quoted; inside a quoted field a doubled `""` is one literal quote and
 /// a comma is literal. Unquoted fields are split on `,` and trimmed.
-fn split_csv(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut field = String::new();
+fn split_csv(line: &str) -> Option<[InlineText; 3]> {
+    use std::fmt::Write;
+    let mut fields = std::array::from_fn(|_| InlineText::default());
+    let mut next = fields.iter_mut();
+    let mut field = next.next()?;
+
     let mut chars = line.chars().peekable();
     let mut in_quotes = false;
     while let Some(c) = chars.next() {
@@ -84,24 +89,27 @@ fn split_csv(line: &str) -> Vec<String> {
             if c == '"' {
                 if chars.peek() == Some(&'"') {
                     chars.next();
-                    field.push('"');
+                    field.write_char('"').unwrap();
                 } else {
                     in_quotes = false;
                 }
             } else {
-                field.push(c);
+                field.write_char(c).unwrap();
             }
         } else if c == '"' {
             in_quotes = true;
         } else if c == ',' {
-            out.push(field.trim().to_owned());
-            field = String::new();
+            // Extra CSV columns never participate in a link.
+            let Some(new) = next.next() else { break };
+            field = new;
         } else {
-            field.push(c);
+            field.write_char(c).unwrap();
         }
     }
-    out.push(field.trim().to_owned());
-    out
+    if next.len() != 0 {
+        return None;
+    }
+    Some(fields)
 }
 
 /// Parses a `sankey-beta` source into a [`Sankey`].
@@ -122,15 +130,17 @@ fn parse(src: &str) -> Sankey {
             // The header is the first significant line. Consume it if it is
             // the keyword; otherwise be lenient and try to parse it as data.
             seen_header = true;
-            let lower = line.to_ascii_lowercase();
-            if lower.starts_with("sankey-beta") || lower == "sankey" {
+            if line
+                .get(.."sankey-beta".len())
+                .is_some_and(|s| s.eq_ignore_ascii_case("sankey-beta"))
+                || line.eq_ignore_ascii_case("sankey")
+            {
                 continue;
             }
         }
-        let fields = split_csv(line);
-        if fields.len() < 3 {
+        let Some(fields) = split_csv(line) else {
             continue;
-        }
+        };
         let (src_n, tgt_n) = (fields[0].trim(), fields[1].trim());
         if src_n.is_empty() || tgt_n.is_empty() {
             continue;
@@ -158,13 +168,13 @@ fn parse(src: &str) -> Sankey {
 /// first-seen node (index 0) is pinned at layer 0 and never relaxed, so the
 /// cycle stabilises instead of growing without bound; iteration is also
 /// bounded by the node count as a belt-and-braces stop.
-fn layer_of(g: &Sankey) -> Vec<usize> {
+fn layer_of(g: &Sankey) -> InlineVec<usize, 32> {
     let n = g.names.len();
-    let mut layer = vec![0usize; n];
+    let mut layer = InlineVec::<_, 32>::filled(0usize, n);
     if n == 0 {
         return layer;
     }
-    let mut has_incoming = vec![false; n];
+    let mut has_incoming = InlineVec::<_, 32>::filled(false, n);
     for l in &g.links {
         if l.from != l.to {
             has_incoming[l.to] = true;
@@ -214,13 +224,13 @@ pub(crate) fn render(
     let n_layers = layer.iter().copied().max().unwrap_or(0) + 1;
 
     // Per-node throughput = max(total in, total out).
-    let mut tin = vec![0.0f64; n];
-    let mut tout = vec![0.0f64; n];
+    let mut tin = InlineVec::<_, 32>::filled(0.0f64, n);
+    let mut tout = InlineVec::<_, 32>::filled(0.0f64, n);
     for l in &g.links {
         tout[l.from] += l.value;
         tin[l.to] += l.value;
     }
-    let through: Vec<f64> = (0..n).map(|i| tin[i].max(tout[i])).collect();
+    let through: InlineVec<f64, 32> = (0..n).map(|i| tin[i].max(tout[i])).collect();
 
     // Surface geometry. A node renders as a 1-wide bar with its label on the
     // row directly *above* the bar (never beside it) so a horizontal flow
@@ -254,8 +264,8 @@ pub(crate) fn render(
     // only; nothing is painted yet so the draw order can be band → bar →
     // label (bars and labels always win over a band).
     let col_x = |l: usize| l as i32 * col_w;
-    let mut node_y = vec![0i32; n];
-    let mut node_h = vec![0i32; n];
+    let mut node_y = InlineVec::<_, 32>::filled(0i32, n);
+    let mut node_h = InlineVec::<_, 32>::filled(0i32, n);
     let mut col_bottom = 0i32;
     for lyr in 0..n_layers {
         let mut y = 1; // row 0 reserved for the first label.
@@ -289,9 +299,9 @@ pub(crate) fn render(
         //    relative to the source's throughput. Rows are consumed top-down on
         //    each side so multiple links off one node do not overlap. Bands are
         //    painted before bars/labels so those always read on top.
-        let mut out_used = vec![0i32; n];
-        let mut in_used = vec![0i32; n];
-        let mut value_marks: Vec<(i32, i32, String)> = Vec::new();
+        let mut out_used = InlineVec::<_, 32>::filled(0i32, n);
+        let mut in_used = InlineVec::<_, 32>::filled(0i32, n);
+        let mut value_marks: InlineVec<(i32, i32, f64), 48> = InlineVec::default();
         for l in &g.links {
             let sh = node_h[l.from].max(1);
             let st = through[l.from].max(1e-9);
@@ -321,7 +331,7 @@ pub(crate) fn render(
                 }
             }
             if rows > 0 && tx > sx + 1 {
-                value_marks.push(((sx + tx) / 2, sy0, fmt_num(l.value)));
+                value_marks.push(((sx + tx) / 2, sy0, l.value));
             }
             out_used[l.from] += rows;
             in_used[l.to] += rows;
@@ -335,8 +345,8 @@ pub(crate) fn render(
         // 3) Value labels, then node labels — painted last so text always reads
         //    on top of any band shading behind it. The node label sits on the
         //    row directly above its bar's top.
-        for (x, y, txt) in &value_marks {
-            s.text(*x, *y, txt, val_st);
+        for &(x, y, value) in &value_marks {
+            s.text(x, y, &fmt_num(value), val_st);
         }
         for ni in 0..n {
             let bx = col_x(layer[ni]);
@@ -349,12 +359,12 @@ pub(crate) fn render(
 
 /// Formats a flow value compactly: an integer prints without a decimal point,
 /// anything else with up to two trailing digits (trailing zeros trimmed).
-fn fmt_num(v: f64) -> String {
+fn fmt_num(v: f64) -> InlineText {
     if (v.fract()).abs() < 1e-9 {
-        format!("{}", v.round() as i64)
+        rstui_core::format_inline!("{}", v.round() as i64)
     } else {
-        let s = format!("{v:.2}");
-        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        let s = rstui_core::format_inline!("{v:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').into()
     }
 }
 
@@ -389,7 +399,7 @@ mod tests {
     #[test]
     fn nodes_are_interned_in_first_seen_order() {
         let g = parse("sankey-beta\nA,B,5\nB,C,3\nA,C,2");
-        assert_eq!(g.names, vec!["A", "B", "C"]);
+        assert_eq!(*g.names, ["A", "B", "C"]);
         assert_eq!(g.links.len(), 3);
         assert_eq!((g.links[0].from, g.links[0].to), (0, 1));
         assert_eq!(g.links[0].value, 5.0);
@@ -398,7 +408,7 @@ mod tests {
     #[test]
     fn header_is_consumed_and_case_insensitive() {
         let g = parse("sankey-beta\nX,Y,1");
-        assert_eq!(g.names, vec!["X", "Y"]);
+        assert_eq!(*g.names, ["X", "Y"]);
         // Plain `sankey` header also accepted.
         let g2 = parse("sankey\nX,Y,1");
         assert_eq!(g2.links.len(), 1);
@@ -425,7 +435,7 @@ mod tests {
         );
         assert_eq!(g.links.len(), 1);
         assert_eq!((g.links[0].from, g.links[0].to), (0, 1)); // A,C
-        assert_eq!(g.names, vec!["A", "C"]);
+        assert_eq!(*g.names, ["A", "C"]);
     }
 
     #[test]

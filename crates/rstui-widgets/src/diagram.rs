@@ -269,8 +269,8 @@ impl<'a> Surface<'a> {
 
     /// Fills the `w`×`h` rectangle at `(x, y)` with `ch`.
     pub(crate) fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, ch: char, style: Style) {
-        for cy in y..y + h {
-            for cx in x..x + w {
+        for cy in y.max(0)..y.saturating_add(h).min(self.h) {
+            for cx in x.max(0)..x.saturating_add(w).min(self.w) {
                 self.set(cx, cy, ch, style);
             }
         }
@@ -283,12 +283,12 @@ impl<'a> Surface<'a> {
             return;
         }
         let (tl, tr, bl, br, hz, vt) = kind.glyphs();
-        let (x1, y1) = (x + w - 1, y + h - 1);
-        for cx in x..=x1 {
+        let (x1, y1) = (x.saturating_add(w - 1), y.saturating_add(h - 1));
+        for cx in x.max(0)..=x1.min(self.w - 1) {
             self.set(cx, y, hz, style);
             self.set(cx, y1, hz, style);
         }
-        for cy in y..=y1 {
+        for cy in y.max(0)..=y1.min(self.h - 1) {
             self.set(x, cy, vt, style);
             self.set(x1, cy, vt, style);
         }

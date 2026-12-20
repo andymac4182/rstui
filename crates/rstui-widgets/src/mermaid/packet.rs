@@ -27,6 +27,7 @@
 //! width is split across rows; everything is integer arithmetic so the image
 //! is a stable snapshot.
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -34,84 +35,50 @@ use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
 
 /// One parsed packet field: an inclusive bit range and its label.
-#[derive(Debug, Clone)]
-struct Field {
+#[derive(Debug, Clone, Default)]
+struct Field<'a> {
     /// First bit (inclusive).
     start: i32,
     /// Last bit (inclusive).
     end: i32,
     /// The field label.
-    label: String,
+    label: &'a str,
 }
 
 /// The parsed packet: its fields and the bits drawn per row.
 #[derive(Debug)]
-struct Packet {
+struct Packet<'a> {
     /// Fields in source order.
-    fields: Vec<Field>,
+    fields: InlineVec<Field<'a>, 32>,
     /// Bits per rendered row (Mermaid default `32`).
     bits_per_row: i32,
 }
 
-/// Strips a Mermaid preamble from `src`, yielding the significant body lines
-/// (trimmed, `\r` removed, no frontmatter / `%%` comments / header).
-fn body_lines(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_front = false;
-    let mut seen_header = false;
-    for raw in src.split('\n') {
-        let line = raw.trim_end_matches('\r').trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line == "---" {
-            in_front = !in_front;
-            continue;
-        }
-        if in_front {
-            continue;
-        }
-        if line.starts_with("%%") {
-            continue;
-        }
-        if !seen_header {
-            seen_header = true;
-            let word: String = line.chars().take_while(|c| !c.is_whitespace()).collect();
-            if word == "packet-beta" || word == "packet" {
-                continue;
-            }
-        }
-        out.push(line.to_string());
-    }
-    out
-}
-
 /// Removes one layer of surrounding single/double quotes (and trims).
-fn unquote(s: &str) -> String {
+fn unquote(s: &str) -> &str {
     let t = s.trim();
     let t = t
         .strip_prefix('"')
         .and_then(|x| x.strip_suffix('"'))
         .or_else(|| t.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
         .unwrap_or(t);
-    t.trim().to_string()
+    t.trim()
 }
 
 /// Parses `packet-beta` body lines into a [`Packet`], tracking a running bit
 /// cursor for the `+N` relative syntax.
-fn parse(src: &str) -> Packet {
+fn parse(src: &str) -> Packet<'_> {
     let mut p = Packet {
-        fields: Vec::new(),
+        fields: InlineVec::default(),
         bits_per_row: 32,
     };
     let mut cursor = 0i32;
-    for line in body_lines(src) {
+    for line in super::source::body(src, &["packet-beta", "packet"]).map(str::trim) {
         // `bits N` / `packetBits N` directive.
-        let lower = line.to_ascii_lowercase();
-        if let Some(rest) = lower
-            .strip_prefix("bits")
-            .or_else(|| lower.strip_prefix("packetbits"))
-        {
+        if let Some(rest) = ["bits", "packetbits"].iter().find_map(|key| {
+            let (prefix, rest) = line.split_at_checked(key.len())?;
+            prefix.eq_ignore_ascii_case(key).then_some(rest)
+        }) {
             if let Ok(n) = rest.trim().parse::<i32>() {
                 if n >= 1 {
                     p.bits_per_row = n;
@@ -136,8 +103,8 @@ fn parse(src: &str) -> Packet {
                 continue;
             }
             let start = cursor;
-            let end = cursor + n - 1;
-            cursor = end + 1;
+            let end = cursor.saturating_add(n - 1);
+            cursor = end.saturating_add(1);
             p.fields.push(Field { start, end, label });
         } else if let Some((a, b)) = spec.split_once('-') {
             // Absolute range `A-B`.
@@ -145,11 +112,11 @@ fn parse(src: &str) -> Packet {
                 continue;
             };
             let (start, end) = if a <= b { (a, b) } else { (b, a) };
-            cursor = end + 1;
+            cursor = end.saturating_add(1);
             p.fields.push(Field { start, end, label });
         } else if let Ok(bit) = spec.parse::<i32>() {
             // Single absolute bit `N`.
-            cursor = bit + 1;
+            cursor = bit.saturating_add(1);
             p.fields.push(Field {
                 start: bit,
                 end: bit,
@@ -185,44 +152,25 @@ pub(crate) fn render(
     }
     let bpr = p.bits_per_row.max(1);
 
-    // Split every field at row boundaries so a field that crosses the row
-    // width becomes one box per row it touches.
-    struct Seg {
-        row: i32,
-        c0: i32,
-        c1: i32,
-        label: String,
-        first: bool,
-    }
-    let mut segs: Vec<Seg> = Vec::new();
-    let mut max_row = 0i32;
-    for f in &p.fields {
-        let mut bit = f.start.max(0);
-        let last = f.end.max(bit);
-        let mut first = true;
-        while bit <= last {
-            let row = bit / bpr;
-            let row_end = (row + 1) * bpr - 1;
-            let c1 = last.min(row_end);
-            segs.push(Seg {
-                row,
-                c0: bit % bpr,
-                c1: c1 % bpr,
-                label: f.label.clone(),
-                first,
-            });
-            max_row = max_row.max(row);
-            first = false;
-            bit = c1 + 1;
-        }
-    }
-
-    let grid_w = bpr * BIT_W + 1;
-    // One ruler row at the top, then ROW_H per packet row (sharing borders is
-    // avoided for legibility: each row is a full box band).
+    // Only visit visible rows. A field at bit 1,000,000,000 must not
+    // generate millions of temporary segments or a screen-sized grid
+    // for every intervening row. Use logical extents for centring.
     let ruler_h = 2;
-    let w = (grid_w + 6).max(2);
-    let h = (ruler_h + (max_row + 1) * ROW_H).max(2);
+    let max_row = p
+        .fields
+        .iter()
+        .map(|f| f.end.max(0) / bpr)
+        .max()
+        .unwrap_or(0)
+        .min(i32::from(area.height) / ROW_H);
+    let w = bpr
+        .saturating_mul(BIT_W)
+        .saturating_add(7)
+        .min(i32::from(area.width));
+    let h = (ruler_h + (max_row + 1) * ROW_H).min(i32::from(area.height));
+    if w == 0 || h == 0 {
+        return;
+    }
     Surface::with(w, h, |mut s| {
         let border = base.patch(theme.node_border);
         let label = base.patch(theme.node_label);
@@ -234,16 +182,16 @@ pub(crate) fn render(
 
         // Bit-index ruler: the baseline first, then a tick every 8 bits (plus the
         // row-width endpoint) painted *over* it so the ticks survive.
-        s.hline(ox, 1, grid_w, '─', edge);
-        for b in (0..=bpr).step_by(8) {
+        s.hline(ox, 1, w - ox, '─', edge);
+        for b in (0..=bpr.min(w / BIT_W + 10)).step_by(8) {
             let x = ox + b * BIT_W;
-            let txt = b.to_string();
+            let txt = rstui_core::format_inline!("{b}");
             s.text(x - (txt.chars().count() as i32 - 1).max(0), 0, &txt, edge);
             s.set(x, 1, '┬', edge);
         }
-        if bpr % 8 != 0 {
+        if bpr % 8 != 0 && bpr <= w / BIT_W + 10 {
             let x = ox + bpr * BIT_W;
-            let txt = bpr.to_string();
+            let txt = rstui_core::format_inline!("{bpr}");
             s.text(x - (txt.chars().count() as i32 - 1), 0, &txt, edge);
             s.set(x, 1, '┬', edge);
         }
@@ -254,24 +202,38 @@ pub(crate) fn render(
             let bit0 = row * bpr;
             // Byte/bit offset of the row start.
             let lbl = if bit0 % 8 == 0 {
-                format!("B{}", bit0 / 8)
+                rstui_core::format_inline!("B{}", bit0 / 8)
             } else {
-                format!("b{bit0}")
+                rstui_core::format_inline!("b{bit0}")
             };
             s.text(0, y + 1, &lbl, off);
 
-            for seg in segs.iter().filter(|s| s.row == row) {
-                let x = ox + seg.c0 * BIT_W;
-                let bw = (seg.c1 - seg.c0 + 1) * BIT_W + 1;
-                let kind = if seg.first {
+            let last = bit0.saturating_add(bpr - 1);
+            for field in &p.fields {
+                let first = field.start.max(0);
+                let end = field.end.max(first);
+                if end < bit0 || first > last {
+                    continue;
+                }
+                let bit = first.max(bit0);
+                let c0 = bit - bit0;
+                if c0 > w / BIT_W {
+                    continue;
+                }
+                let x = ox + c0 * BIT_W;
+                let bw = (end.min(last) - bit + 1)
+                    .saturating_mul(BIT_W)
+                    .min(i32::MAX - x - 1)
+                    + 1;
+                let kind = if bit == first {
                     BoxStyle::Square
                 } else {
                     // A continuation of a wrapped field: a softer border.
                     BoxStyle::Round
                 };
-                s.labeled_box(x, y, bw, ROW_H, kind, &seg.label, border, label);
+                s.labeled_box(x, y, bw, ROW_H, kind, field.label, border, label);
                 // The field's leading bit index on the box's top edge.
-                let idx = (seg.c0 + bit0).to_string();
+                let idx = rstui_core::format_inline!("{bit}");
                 s.text_clipped(x + 1, y, &idx, (bw - 2).max(0), edge);
             }
         }
@@ -302,6 +264,17 @@ mod tests {
     }
 
     // --- Parser -----------------------------------------------------------
+
+    #[test]
+    fn huge_ranges_only_visit_visible_cells() {
+        let packet = Mermaid::new("packet-beta\nbits 2147483647\n0-2147483647: Huge\n");
+        let wide = lines(packet, 80, 12);
+        assert!(wide.contains("B0"));
+        let packet = Mermaid::new("packet-beta\nbits 1\n0-2147483647: Tall\n");
+        let tall = lines(packet, 80, 12);
+        assert!(tall.contains("b1"));
+        assert!(tall.contains("b2"));
+    }
 
     #[test]
     fn parses_absolute_ranges() {

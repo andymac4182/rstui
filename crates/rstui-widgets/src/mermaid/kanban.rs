@@ -22,6 +22,7 @@
 //! back to [`super::diagram_placeholder`]. Column widths are an integer split
 //! of `area` so the rendered image is a stable snapshot.
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -30,106 +31,84 @@ use super::draw::{BoxStyle, Surface};
 
 /// One card in a lane: its text and an optional compact meta line.
 #[derive(Debug, Clone, Default)]
-struct Card {
+struct Card<'a> {
     /// The card's display text.
-    text: String,
+    text: &'a str,
     /// `priority` metadata, if any.
-    priority: Option<String>,
+    priority: Option<&'a str>,
     /// `assigned` / `assignee` metadata, if any.
-    assignee: Option<String>,
+    assignee: Option<&'a str>,
     /// `ticket` metadata, if any.
-    ticket: Option<String>,
+    ticket: Option<&'a str>,
 }
 
-impl Card {
+impl Card<'_> {
     /// A one-line compact meta string (`!High @alice #T-1`) or empty.
-    fn meta_line(&self) -> String {
-        let mut parts = Vec::new();
-        if let Some(p) = &self.priority {
-            parts.push(format!("!{p}"));
+    fn meta_line(&self) -> rstui_core::InlineText {
+        use std::fmt::Write;
+        let mut line = rstui_core::InlineText::default();
+        for (prefix, value) in [
+            ('!', self.priority),
+            ('@', self.assignee),
+            ('#', self.ticket),
+        ] {
+            if let Some(text) = value {
+                if !line.is_empty() {
+                    line.write_char(' ').unwrap();
+                }
+                line.write_char(prefix).unwrap();
+                line.write_str(text).unwrap();
+            }
         }
-        if let Some(a) = &self.assignee {
-            parts.push(format!("@{a}"));
-        }
-        if let Some(t) = &self.ticket {
-            parts.push(format!("#{t}"));
-        }
-        parts.join(" ")
+        line
     }
 }
 
 /// One board lane: a title and its stacked cards.
 #[derive(Debug, Clone, Default)]
-struct Column {
+struct Column<'a> {
     /// The lane title.
-    title: String,
+    title: &'a str,
     /// Cards top-to-bottom in source order.
-    cards: Vec<Card>,
+    cards: InlineVec<Card<'a>, 12>,
 }
 
 /// Strips a Mermaid preamble from `src`, returning `(indent, text)` for each
 /// significant line. **Indentation is preserved** (leading-space count) since
 /// kanban nesting is meaningful; a tab counts as one space-equivalent of 4.
-fn body_lines(src: &str) -> Vec<(i32, String)> {
-    let mut out = Vec::new();
-    let mut in_front = false;
-    let mut seen_header = false;
-    for raw in src.split('\n') {
-        let line = raw.trim_end_matches('\r');
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed == "---" {
-            in_front = !in_front;
-            continue;
-        }
-        if in_front {
-            continue;
-        }
-        if trimmed.starts_with("%%") {
-            continue;
-        }
-        if !seen_header {
-            seen_header = true;
-            let word: String = trimmed.chars().take_while(|c| !c.is_whitespace()).collect();
-            if word == "kanban" {
-                continue;
-            }
-        }
-        // Leading-whitespace count (tab == 4) defines the nesting level.
-        let mut indent = 0i32;
-        for c in line.chars() {
+fn body_lines(src: &str) -> impl Iterator<Item = (i32, &str)> {
+    super::source::body(src, &["kanban"]).map(|line| {
+        let mut indent = 0;
+        for c in line.bytes() {
             match c {
-                ' ' => indent += 1,
-                '\t' => indent += 4,
+                b' ' => indent += 1,
+                b'\t' => indent += 4,
                 _ => break,
             }
         }
-        out.push((indent, trimmed.to_string()));
-    }
-    out
+        (indent, line.trim())
+    })
 }
 
 /// Extracts `id[Label]` → `(id, label)`, or treats the whole token as a bare
 /// label (id == label). A trailing `@{ ... }` is *not* consumed here.
-fn split_id_label(s: &str) -> (String, String) {
+fn split_id_label(s: &str) -> (&str, &str) {
     let s = s.trim();
     if let Some(open) = s.find('[') {
         if let Some(close) = s.rfind(']') {
             if close > open {
-                let id = s[..open].trim().to_string();
-                let label = s[open + 1..close].trim().to_string();
-                let id = if id.is_empty() { label.clone() } else { id };
+                let id = s[..open].trim();
+                let label = s[open + 1..close].trim();
+                let id = if id.is_empty() { label } else { id };
                 return (id, label);
             }
         }
     }
-    (s.to_string(), s.to_string())
+    (s, s)
 }
 
 /// Parses a `@{ key: 'val', ... }` metadata blob into a [`Card`]'s fields.
-fn apply_meta(card: &mut Card, blob: &str) {
+fn apply_meta<'a>(card: &mut Card<'a>, blob: &'a str) {
     let inner = blob
         .trim()
         .trim_start_matches("@{")
@@ -139,16 +118,17 @@ fn apply_meta(card: &mut Card, blob: &str) {
         let Some((k, v)) = pair.split_once(':') else {
             continue;
         };
-        let key = k.trim().to_ascii_lowercase();
-        let val = v.trim().trim_matches(['\'', '"']).trim().to_string();
+        let key = k.trim();
+        let val = v.trim().trim_matches(['\'', '"']).trim();
         if val.is_empty() {
             continue;
         }
-        match key.as_str() {
-            "priority" => card.priority = Some(val),
-            "assigned" | "assignee" => card.assignee = Some(val),
-            "ticket" => card.ticket = Some(val),
-            _ => {}
+        if key.eq_ignore_ascii_case("priority") {
+            card.priority = Some(val);
+        } else if key.eq_ignore_ascii_case("assigned") || key.eq_ignore_ascii_case("assignee") {
+            card.assignee = Some(val);
+        } else if key.eq_ignore_ascii_case("ticket") {
+            card.ticket = Some(val);
         }
     }
 }
@@ -162,9 +142,9 @@ fn split_inline_meta(line: &str) -> (&str, Option<&str>) {
 }
 
 /// Parses `kanban` body lines into ordered [`Column`]s.
-fn parse(src: &str) -> Vec<Column> {
+fn parse(src: &str) -> InlineVec<Column<'_>, 8> {
     let lines = body_lines(src);
-    let mut cols: Vec<Column> = Vec::new();
+    let mut cols: InlineVec<Column<'_>, 8> = InlineVec::default();
     // The indent of column declarations: set from the first column line, since
     // a board may indent its columns uniformly (e.g. all at 2). A line at this
     // indent is a new lane; anything deeper is a card; a `@{...}` is metadata.
@@ -173,7 +153,7 @@ fn parse(src: &str) -> Vec<Column> {
         if text.starts_with("@{") {
             // A standalone metadata line for the most recent card.
             if let Some(card) = cols.last_mut().and_then(|c| c.cards.last_mut()) {
-                apply_meta(card, &text);
+                apply_meta(card, text);
             }
             continue;
         }
@@ -183,10 +163,10 @@ fn parse(src: &str) -> Vec<Column> {
         };
         if is_column {
             column_indent.get_or_insert(indent);
-            let (_, title) = split_id_label(&text);
+            let (_, title) = split_id_label(text);
             cols.push(Column {
                 title,
-                cards: Vec::new(),
+                cards: InlineVec::default(),
             });
             continue;
         }
@@ -194,7 +174,7 @@ fn parse(src: &str) -> Vec<Column> {
         let Some(col) = cols.last_mut() else {
             continue;
         };
-        let (decl, inline) = split_inline_meta(&text);
+        let (decl, inline) = split_inline_meta(text);
         let (_, label) = split_id_label(decl);
         let mut card = Card {
             text: label,
@@ -253,7 +233,7 @@ pub(crate) fn render(
             let x = i as i32 * col_w;
             // The lane frame, titled along the top border.
             s.rect(x, 0, col_w, lane_h, BoxStyle::Round, cluster);
-            let title = format!(" {} ", col.title);
+            let title = rstui_core::format_inline!(" {} ", col.title);
             s.text_centered(x + 1, 0, col_w - 2, &title, cluster);
 
             let inner_x = x + 2;
@@ -261,7 +241,7 @@ pub(crate) fn render(
             for (k, card) in col.cards.iter().enumerate() {
                 let cy = 2 + k as i32 * (CARD_H + CARD_GAP);
                 s.rect(inner_x, cy, inner_w, CARD_H, BoxStyle::Square, border);
-                s.text_clipped(inner_x + 1, cy + 1, &card.text, inner_w - 2, label);
+                s.text_clipped(inner_x + 1, cy + 1, card.text, inner_w - 2, label);
                 let meta = card.meta_line();
                 if !meta.is_empty() {
                     s.text_clipped(inner_x + 1, cy + 2, &meta, inner_w - 2, meta_st);
@@ -332,9 +312,9 @@ mod tests {
         let cols = parse(src);
         let card = &cols[0].cards[0];
         assert_eq!(card.text, "Fix bug");
-        assert_eq!(card.priority.as_deref(), Some("High"));
-        assert_eq!(card.assignee.as_deref(), Some("Ann"));
-        assert_eq!(card.ticket.as_deref(), Some("T-9"));
+        assert_eq!(card.priority, Some("High"));
+        assert_eq!(card.assignee, Some("Ann"));
+        assert_eq!(card.ticket, Some("T-9"));
         assert_eq!(card.meta_line(), "!High @Ann #T-9");
     }
 
@@ -343,15 +323,15 @@ mod tests {
         let src = "kanban\n  todo[Todo]\n    t1[Card]\n      @{ assigned: 'Bob', priority: 'Low' }";
         let cols = parse(src);
         let card = &cols[0].cards[0];
-        assert_eq!(card.assignee.as_deref(), Some("Bob"));
-        assert_eq!(card.priority.as_deref(), Some("Low"));
+        assert_eq!(card.assignee, Some("Bob"));
+        assert_eq!(card.priority, Some("Low"));
     }
 
     #[test]
     fn assignee_alias_is_accepted() {
         let src = "kanban\n  c[C]\n    t[T]@{ assignee: 'Zed' }";
         let cols = parse(src);
-        assert_eq!(cols[0].cards[0].assignee.as_deref(), Some("Zed"));
+        assert_eq!(cols[0].cards[0].assignee, Some("Zed"));
     }
 
     #[test]

@@ -9,6 +9,14 @@ pub(crate) struct InlineVec<T, const N: usize> {
     overflow: Vec<T>,
 }
 
+impl<T: PartialEq, const N: usize> PartialEq for InlineVec<T, N> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<T: Eq, const N: usize> Eq for InlineVec<T, N> {}
+
 impl<T: Default, const N: usize> Default for InlineVec<T, N> {
     fn default() -> Self {
         Self {
@@ -20,6 +28,25 @@ impl<T: Default, const N: usize> Default for InlineVec<T, N> {
 }
 
 impl<T: Default, const N: usize> InlineVec<T, N> {
+    pub(crate) fn filled(value: T, len: usize) -> Self
+    where
+        T: Copy,
+    {
+        if len <= N {
+            Self {
+                items: [value; N],
+                len,
+                overflow: Vec::new(),
+            }
+        } else {
+            Self {
+                items: [value; N],
+                len,
+                overflow: vec![value; len],
+            }
+        }
+    }
+
     pub(crate) fn push(&mut self, item: T) {
         if self.len < N {
             self.items[self.len] = item;

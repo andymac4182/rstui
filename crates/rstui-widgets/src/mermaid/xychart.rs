@@ -28,6 +28,7 @@
 //! Every axis number and bar height is integer fixed-point so a snapshot is
 //! deterministic.
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -35,58 +36,27 @@ use super::MermaidTheme;
 use super::draw::Surface;
 
 /// One named numeric data series and whether it draws as bars or as a line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Series {
     /// `true` for a `bar [...]`, `false` for a `line [...]`.
     is_bar: bool,
     /// The values × 100 (fixed-point) so fractional inputs stay exact.
-    values: Vec<i64>,
+    values: InlineVec<i64, 32>,
 }
 
 /// A parsed `xychart-beta`: title, category labels, optional explicit y-range
 /// (×100), and the series in source order.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Chart {
+struct Chart<'a> {
     /// The `title "…"` text, if any.
-    title: Option<String>,
-    /// The x-axis category labels (synthesised for a numeric range).
-    categories: Vec<String>,
+    title: Option<&'a str>,
+    /// Literal x-axis categories or a range whose labels are formatted on demand.
+    categories: InlineVec<&'a str, 32>,
+    numeric: Option<(i64, i64)>,
     /// An explicit `y-axis lo --> hi` as `(lo×100, hi×100)`, if given.
     y_range: Option<(i64, i64)>,
     /// The bar/line series.
-    series: Vec<Series>,
-}
-
-/// Drops Mermaid preamble noise and the `xychart-beta[ horizontal]` header,
-/// returning the significant body lines trimmed.
-fn clean_lines(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_front = false;
-    let mut seen_header = false;
-    for raw in src.split('\n') {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let line = match line.find("%%") {
-            Some(i) => &line[..i],
-            None => line,
-        };
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if !seen_header && line == "---" {
-            in_front = !in_front;
-            continue;
-        }
-        if in_front {
-            continue;
-        }
-        if !seen_header {
-            seen_header = true;
-            continue;
-        }
-        out.push(line.to_string());
-    }
-    out
+    series: InlineVec<Series, 8>,
 }
 
 /// Parses a number into fixed-point ×100, rounding half-up. Rejects garbage.
@@ -120,7 +90,7 @@ fn parse_fp(s: &str) -> Option<i64> {
 }
 
 /// Splits a `[a, b, c]` bracketed list into its trimmed, unquoted items.
-fn parse_list(s: &str) -> Vec<String> {
+fn parse_list(s: &str) -> impl Iterator<Item = &str> {
     let s = s.trim();
     let inner = s
         .strip_prefix('[')
@@ -128,30 +98,29 @@ fn parse_list(s: &str) -> Vec<String> {
         .unwrap_or(s);
     inner
         .split(',')
-        .map(|t| t.trim().trim_matches('"').trim().to_string())
+        .map(|t| t.trim().trim_matches('"').trim())
         .filter(|t| !t.is_empty())
-        .collect()
 }
 
 /// Strips a leading optional `"quoted label"` off an axis line, returning
 /// `(label, rest)` where `rest` is what follows the label.
-fn split_quoted(s: &str) -> (Option<String>, &str) {
+fn split_quoted(s: &str) -> (Option<&str>, &str) {
     let s = s.trim();
     if let Some(rest) = s.strip_prefix('"') {
         if let Some(end) = rest.find('"') {
-            return (Some(rest[..end].to_string()), rest[end + 1..].trim());
+            return (Some(&rest[..end]), rest[end + 1..].trim());
         }
     }
     (None, s)
 }
 
 /// Parses a whole `xychart-beta` source into a [`Chart`], skipping bad lines.
-fn parse(src: &str) -> Chart {
+fn parse(src: &str) -> Chart<'_> {
     let mut chart = Chart::default();
-    for line in clean_lines(src) {
+    for line in super::source::chart(src).skip(1) {
         if let Some(rest) = line.strip_prefix("title") {
             let (q, plain) = split_quoted(rest);
-            chart.title = Some(q.unwrap_or_else(|| plain.trim().to_string()));
+            chart.title = Some(q.unwrap_or_else(|| plain.trim()));
             continue;
         }
         if let Some(rest) = line.strip_prefix("x-axis") {
@@ -161,12 +130,13 @@ fn parse(src: &str) -> Chart {
                 if let (Some(lo), Some(hi)) = (parse_fp(a), parse_fp(b)) {
                     let (lo, hi) = (lo / 100, hi / 100);
                     if hi >= lo && hi - lo < 64 {
-                        chart.categories = (lo..=hi).map(|v| v.to_string()).collect();
+                        chart.numeric = Some((lo, hi));
                     }
                     continue;
                 }
             }
-            chart.categories = parse_list(body);
+            chart.numeric = None;
+            chart.categories = parse_list(body).collect();
             continue;
         }
         if let Some(rest) = line.strip_prefix("y-axis") {
@@ -182,10 +152,7 @@ fn parse(src: &str) -> Chart {
         let is_line = line.starts_with("line");
         if is_bar || is_line {
             let body = if is_bar { &line[3..] } else { &line[4..] };
-            let values: Vec<i64> = parse_list(body)
-                .iter()
-                .filter_map(|t| parse_fp(t))
-                .collect();
+            let values: InlineVec<i64, 32> = parse_list(body).filter_map(parse_fp).collect();
             if !values.is_empty() {
                 chart.series.push(Series { is_bar, values });
             }
@@ -200,15 +167,15 @@ const VBARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'
 
 /// Formats a fixed-point ×100 value compactly for an axis tick (drops a zero
 /// fraction; one decimal otherwise).
-fn fmt_fp(v: i64) -> String {
+fn fmt_fp(v: i64) -> rstui_core::InlineText {
     let whole = v / 100;
     let frac = (v % 100).abs();
     if frac == 0 {
-        format!("{whole}")
+        rstui_core::format_inline!("{whole}")
     } else if frac % 10 == 0 {
-        format!("{whole}.{}", frac / 10)
+        rstui_core::format_inline!("{whole}.{}", frac / 10)
     } else {
-        format!("{whole}.{frac:02}")
+        rstui_core::format_inline!("{whole}.{frac:02}")
     }
 }
 
@@ -373,7 +340,20 @@ pub(crate) fn render(
 
         // X category labels centred under each slot (clipped to the slot width).
         for i in 0..n {
-            let label = chart.categories.get(i).map(String::as_str).unwrap_or("");
+            let number;
+            let label = if let Some((low, high)) = chart.numeric {
+                let n = low + i as i64;
+                if n > high {
+                    break;
+                }
+                number = rstui_core::format_inline!("{n}");
+                number.as_str()
+            } else {
+                let Some(&label) = chart.categories.get(i) else {
+                    break;
+                };
+                label
+            };
             if label.is_empty() {
                 continue;
             }
@@ -386,7 +366,7 @@ pub(crate) fn render(
             let mut lx = plot_l;
             for (k, ser) in chart.series.iter().enumerate() {
                 let glyph = if ser.is_bar { '█' } else { '●' };
-                let tag = format!("{} S{}", glyph, k + 1);
+                let tag = rstui_core::format_inline!("{} S{}", glyph, k + 1);
                 s.text(lx, h - 1, &tag, legend_st);
                 lx += tag.chars().count() as i32 + 2;
             }
@@ -424,27 +404,27 @@ mod tests {
         let c = parse(
             "xychart-beta\ntitle \"Rev\"\nx-axis \"M\" [jan, feb]\ny-axis \"$\" 0 --> 100\nbar [10, 20]\nline [5, 15]\n",
         );
-        assert_eq!(c.title.as_deref(), Some("Rev"));
-        assert_eq!(c.categories, vec!["jan", "feb"]);
+        assert_eq!(c.title, Some("Rev"));
+        assert_eq!(*c.categories, ["jan", "feb"]);
         assert_eq!(c.y_range, Some((0, 10000)));
         assert_eq!(c.series.len(), 2);
         assert!(c.series[0].is_bar);
         assert!(!c.series[1].is_bar);
-        assert_eq!(c.series[0].values, vec![1000, 2000]);
+        assert_eq!(*c.series[0].values, [1000, 2000]);
     }
 
     #[test]
     fn x_axis_numeric_range_synthesises_labels() {
         let c = parse("xychart-beta\nx-axis 1 --> 4\nbar [1,2,3,4]\n");
-        assert_eq!(c.categories, vec!["1", "2", "3", "4"]);
+        assert_eq!(c.numeric, Some((1, 4)));
     }
 
     #[test]
     fn bare_list_x_axis_and_no_y_range() {
         let c = parse("xychart-beta\nx-axis [a, b, c]\nline [1.5, 2.25, 3]\n");
-        assert_eq!(c.categories, vec!["a", "b", "c"]);
+        assert_eq!(*c.categories, ["a", "b", "c"]);
         assert_eq!(c.y_range, None);
-        assert_eq!(c.series[0].values, vec![150, 225, 300]);
+        assert_eq!(*c.series[0].values, [150, 225, 300]);
     }
 
     #[test]
@@ -458,7 +438,7 @@ mod tests {
         let c = parse("xychart-beta\ngarbage\nbar [x, y]\nbar [1, 2]\n");
         // `bar [x, y]` filters to empty and is dropped; only the valid one.
         assert_eq!(c.series.len(), 1);
-        assert_eq!(c.series[0].values, vec![100, 200]);
+        assert_eq!(*c.series[0].values, [100, 200]);
     }
 
     // --- render snapshots --------------------------------------------------

@@ -23,6 +23,31 @@ fn prepared() {
             check_allocations(start, stringify!($widget));
         }};
     }
+    // Each short chart must be able to change while the viewport is
+    // resizing. Include the first parse and all tiny-screen placeholders,
+    // outside the scope that owns the shared cache.
+    let mut checked = 0;
+    for &(kind, source) in mermaid_demo::DIAGRAMS {
+        if !matches!(
+            kind,
+            "journey" | "gantt" | "pie" | "quadrantChart" | "timeline" | "packet-beta"
+                | "kanban" | "gitGraph" | "sankey-beta" | "xychart-beta" | "radar-beta"
+        ) {
+            continue;
+        }
+        for (w, h) in [(1, 2), (6, 4), (25, 7), (48, 11), (60, 16), (85, 32), (137, 55), (400, 120)] {
+            let rect = Rect::new(0, 0, w, h);
+            let mut direct = Buffer::empty(rect);
+            let start = snapshot();
+            Mermaid::new(source).render(rect, &mut direct);
+            check_allocations(start, kind);
+            if w == 400 {
+                assert!(direct.cells().iter().any(|c| c.symbol != ' '), "{kind}");
+            }
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 11);
     replay!(Mermaid::new(mermaid_demo::DIAGRAMS[0].1));
     replay!(Structurizr::new(structurizr_demo::WORKSPACE));
     replay!(JsonCanvas::new(json_canvas_demo::CANVAS));

@@ -31,6 +31,7 @@
 //! `graticule` are optional. Unparseable lines are skipped; a radar with no
 //! axes or no curve degrades to the shared honest placeholder.
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -39,33 +40,33 @@ use super::draw::Surface;
 
 /// One radar axis: a stable `id` used by keyed curve bodies and a display
 /// `label` drawn at the rim (falls back to the id).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Axis {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Axis<'a> {
     /// The identifier referenced by keyed `curve` bodies.
-    id: String,
+    id: &'a str,
     /// The text drawn at the spoke's outer end.
-    label: String,
+    label: &'a str,
 }
 
 /// One radar curve: a display `name` and one value per axis, already aligned
 /// to the axis declaration order (a missing keyed entry is `0`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Curve {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Curve<'a> {
     /// The legend / series name.
-    name: String,
+    name: &'a str,
     /// One integer value per axis, in axis-declaration order.
-    values: Vec<i64>,
+    values: InlineVec<i64, 16>,
 }
 
 /// A parsed `radar-beta`: title, axes, curves and the value bounds/tick count.
 #[derive(Debug, PartialEq, Eq)]
-struct Radar {
+struct Radar<'a> {
     /// The `title "…"` text, if any.
-    title: Option<String>,
+    title: Option<&'a str>,
     /// The axes in declaration order.
-    axes: Vec<Axis>,
+    axes: InlineVec<Axis<'a>, 16>,
     /// The curves in declaration order.
-    curves: Vec<Curve>,
+    curves: InlineVec<Curve<'a>, 8>,
     /// The value mapped to the outer rim (`max N`, default `100`).
     max: i64,
     /// The value mapped to the centre (`min N`, default `0`).
@@ -74,12 +75,12 @@ struct Radar {
     ticks: i64,
 }
 
-impl Default for Radar {
+impl Default for Radar<'_> {
     fn default() -> Self {
         Self {
             title: None,
-            axes: Vec::new(),
-            curves: Vec::new(),
+            axes: InlineVec::default(),
+            curves: InlineVec::default(),
             max: 100,
             min: 0,
             ticks: 4,
@@ -123,41 +124,9 @@ fn cos1000(deg: i32) -> i32 {
     sin1000(deg + 90)
 }
 
-/// Drops Mermaid preamble noise and the `radar-beta` header, returning the
-/// significant body lines trimmed.
-fn clean_lines(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_front = false;
-    let mut seen_header = false;
-    for raw in src.split('\n') {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let line = match line.find("%%") {
-            Some(i) => &line[..i],
-            None => line,
-        };
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if !seen_header && line == "---" {
-            in_front = !in_front;
-            continue;
-        }
-        if in_front {
-            continue;
-        }
-        if !seen_header {
-            seen_header = true;
-            continue;
-        }
-        out.push(line.to_string());
-    }
-    out
-}
-
 /// Parses one `axis` declaration body (possibly several comma-joined items
 /// like `a["A"], b["B"]`) into [`Axis`]es, appending to `axes`.
-fn parse_axes(body: &str, axes: &mut Vec<Axis>) {
+fn parse_axes<'b>(body: &'b str, axes: &mut InlineVec<Axis<'b>, 16>) {
     for item in split_top_level(body) {
         let item = item.trim();
         if item.is_empty() {
@@ -165,19 +134,15 @@ fn parse_axes(body: &str, axes: &mut Vec<Axis>) {
         }
         let (id, label) = match item.split_once('[') {
             Some((id, rest)) => {
-                let lab = rest
-                    .trim_end_matches(']')
-                    .trim()
-                    .trim_matches('"')
-                    .to_string();
-                (id.trim().to_string(), lab)
+                let lab = rest.trim_end_matches(']').trim().trim_matches('"');
+                (id.trim(), lab)
             }
-            None => (item.to_string(), item.to_string()),
+            None => (item, item),
         };
         if id.is_empty() {
             continue;
         }
-        let label = if label.is_empty() { id.clone() } else { label };
+        let label = if label.is_empty() { id } else { label };
         axes.push(Axis { id, label });
     }
 }
@@ -185,29 +150,25 @@ fn parse_axes(body: &str, axes: &mut Vec<Axis>) {
 /// Parses one `curve` declaration into a [`Curve`] aligned to `axes`. The
 /// head is `id` or `id["Name"]`; the `{ … }` body is positional (`{1,2,3}`)
 /// or keyed (`{ a: 1, b: 2 }`). Returns `None` if there is no body.
-fn parse_curve(body: &str, axes: &[Axis]) -> Option<Curve> {
+fn parse_curve<'b>(body: &'b str, axes: &[Axis<'_>]) -> Option<Curve<'b>> {
     let brace = body.find('{')?;
     let head = body[..brace].trim();
     let inner = body[brace + 1..].trim_end().trim_end_matches('}').trim();
 
     let (id, disp) = match head.split_once('[') {
         Some((id, rest)) => {
-            let n = rest
-                .trim_end_matches(']')
-                .trim()
-                .trim_matches('"')
-                .to_string();
-            (id.trim().to_string(), n)
+            let n = rest.trim_end_matches(']').trim().trim_matches('"');
+            (id.trim(), n)
         }
-        None => (head.to_string(), head.to_string()),
+        None => (head, head),
     };
     let name = if disp.is_empty() { id } else { disp };
 
-    let mut values = vec![0i64; axes.len()];
-    let parts = split_top_level(inner);
+    let mut values: InlineVec<i64, 16> = axes.iter().map(|_| 0).collect();
+    let parts: InlineVec<_, 16> = split_top_level(inner).collect();
     let keyed = parts.iter().any(|p| p.contains(':'));
     if keyed {
-        for p in parts {
+        for p in &parts {
             if let Some((k, v)) = p.split_once(':') {
                 let k = k.trim();
                 if let (Some(idx), Some(val)) =
@@ -232,30 +193,24 @@ fn parse_curve(body: &str, axes: &[Axis]) -> Option<Curve> {
 
 /// Splits on top-level commas, ignoring commas nested inside `[]` or `{}` so
 /// `a["x,y"], b` and `{1, 2}, {3, 4}` split correctly.
-fn split_top_level(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    let mut cur = String::new();
-    for ch in s.chars() {
-        match ch {
-            '[' | '{' | '(' => {
-                depth += 1;
-                cur.push(ch);
+fn split_top_level(mut s: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let mut depth = 0i32;
+        for (i, ch) in s.char_indices() {
+            match ch {
+                '[' | '{' | '(' => depth += 1,
+                ']' | '}' | ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    let head = &s[..i];
+                    s = &s[i + 1..];
+                    return Some(head);
+                }
+                _ => {}
             }
-            ']' | '}' | ')' => {
-                depth -= 1;
-                cur.push(ch);
-            }
-            ',' if depth == 0 => {
-                out.push(std::mem::take(&mut cur));
-            }
-            _ => cur.push(ch),
         }
-    }
-    if !cur.trim().is_empty() {
-        out.push(cur);
-    }
-    out
+        let tail = std::mem::take(&mut s);
+        (!tail.trim().is_empty()).then_some(tail)
+    })
 }
 
 /// Parses a (possibly fractional) number, truncating toward zero to an int —
@@ -270,19 +225,19 @@ fn parse_int(s: &str) -> Option<i64> {
 }
 
 /// Parses a whole `radar-beta` source into a [`Radar`], skipping bad lines.
-fn parse(src: &str) -> Radar {
+fn parse(src: &str) -> Radar<'_> {
     let mut r = Radar::default();
     // Curves are buffered until every axis is known so positional/keyed
     // bodies align even when `curve` precedes a later `axis`.
-    let mut raw_curves: Vec<String> = Vec::new();
-    for line in clean_lines(src) {
+    let mut raw_curves: InlineVec<&str, 8> = InlineVec::default();
+    for line in super::source::chart(src).skip(1) {
         if let Some(rest) = line.strip_prefix("title") {
             let t = rest.trim().trim_matches('"').trim();
-            r.title = Some(t.to_string());
+            r.title = Some(t);
         } else if let Some(rest) = line.strip_prefix("axis ") {
             parse_axes(rest, &mut r.axes);
         } else if let Some(rest) = line.strip_prefix("curve ") {
-            raw_curves.push(rest.to_string());
+            raw_curves.push(rest);
         } else if let Some(rest) = line.strip_prefix("max ") {
             if let Some(v) = parse_int(rest) {
                 r.max = v;
@@ -300,8 +255,8 @@ fn parse(src: &str) -> Radar {
             // polygonal graticule (a stepped "circle" reads the same).
         }
     }
-    for rc in raw_curves {
-        if let Some(c) = parse_curve(&rc, &r.axes) {
+    for &rc in &raw_curves {
+        if let Some(c) = parse_curve(rc, &r.axes) {
             r.curves.push(c);
         }
     }
@@ -384,7 +339,7 @@ pub(crate) fn render(
         // Graticule first (faintest layer): concentric polygons at each tick.
         for t in 1..=r.ticks {
             let perm = 1000 * t / r.ticks.max(1);
-            let pts: Vec<(i32, i32)> = (0..n).map(|i| project(i, perm)).collect();
+            let pts: InlineVec<(i32, i32), 16> = (0..n).map(|i| project(i, perm)).collect();
             for k in 0..n as usize {
                 draw_seg(
                     &mut s,
@@ -402,7 +357,7 @@ pub(crate) fn render(
         for i in 0..n {
             let (ex, ey) = project(i, 1000);
             draw_seg(&mut s, (cx, cy), (ex, ey), '·', grid_st, false);
-            let label = &r.axes[i as usize].label;
+            let label = r.axes[i as usize].label;
             let lw = label.chars().count() as i32;
             // Place the label outside the rim point: left of it on the chart's
             // left half, right of it on the right half, centred when vertical.
@@ -429,7 +384,7 @@ pub(crate) fn render(
         let span = (r.max - r.min).max(1);
         for (ci, curve) in r.curves.iter().enumerate() {
             let glyph = MARKERS[ci % MARKERS.len()];
-            let pts: Vec<(i32, i32)> = (0..n)
+            let pts: InlineVec<(i32, i32), 16> = (0..n)
                 .map(|i| {
                     let v = *curve.values.get(i as usize).unwrap_or(&0);
                     let clamped = v.clamp(r.min, r.max);
@@ -460,7 +415,7 @@ pub(crate) fn render(
         let mut lx = 0;
         for (ci, curve) in r.curves.iter().enumerate() {
             let glyph = MARKERS[ci % MARKERS.len()];
-            let tag = format!("{glyph} {}", curve.name);
+            let tag = rstui_core::format_inline!("{glyph} {}", curve.name);
             s.text(lx, h - 1, &tag, legend_st);
             lx += tag.chars().count() as i32 + 2;
             if lx >= w {
@@ -556,13 +511,13 @@ mod tests {
         let r = parse(
             "radar-beta\ntitle \"S\"\naxis a[\"Speed\"], b[\"Power\"]\ncurve h[\"Hero\"]{80, 50}\nmax 100\nmin 0\nticks 5\n",
         );
-        assert_eq!(r.title.as_deref(), Some("S"));
+        assert_eq!(r.title, Some("S"));
         assert_eq!(r.axes.len(), 2);
         assert_eq!(r.axes[0].id, "a");
         assert_eq!(r.axes[0].label, "Speed");
         assert_eq!(r.curves.len(), 1);
         assert_eq!(r.curves[0].name, "Hero");
-        assert_eq!(r.curves[0].values, vec![80, 50]);
+        assert_eq!(*r.curves[0].values, [80, 50]);
         assert_eq!(r.max, 100);
         assert_eq!(r.ticks, 5);
     }
@@ -572,13 +527,13 @@ mod tests {
         let r = parse("radar-beta\naxis a, b, c\ncurve x{ c: 9, a: 3 }\n");
         assert_eq!(r.axes.len(), 3);
         // a=3, b=missing→0, c=9, in axis order.
-        assert_eq!(r.curves[0].values, vec![3, 0, 9]);
+        assert_eq!(*r.curves[0].values, [3, 0, 9]);
     }
 
     #[test]
     fn curve_before_axis_still_aligns() {
         let r = parse("radar-beta\ncurve y{1, 2, 3}\naxis a, b, c\n");
-        assert_eq!(r.curves[0].values, vec![1, 2, 3]);
+        assert_eq!(*r.curves[0].values, [1, 2, 3]);
     }
 
     #[test]

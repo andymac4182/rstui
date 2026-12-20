@@ -30,6 +30,7 @@
 //! quadrant titles degrades to the shared honest placeholder. Point placement
 //! is integer-scaled so a snapshot is deterministic.
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -38,10 +39,10 @@ use super::draw::{BoxStyle, Surface};
 
 /// One plotted point: its display name and `(x, y)` in fixed-point per-mille
 /// (`0..=1000`, i.e. the `0.0..=1.0` source value × 1000).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Point {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Point<'a> {
     /// The label drawn next to the marker.
-    name: String,
+    name: &'a str,
     /// X position × 1000 (0 = left edge, 1000 = right edge).
     x: i64,
     /// Y position × 1000 (0 = bottom edge, 1000 = top edge).
@@ -51,49 +52,17 @@ struct Point {
 /// A parsed `quadrantChart`: title, the four optional quadrant names, the
 /// optional axis end labels, and the points in source order.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Quadrant {
+struct Quadrant<'a> {
     /// The `title …` text, if any.
-    title: Option<String>,
+    title: Option<&'a str>,
     /// `quadrant-1..4` names indexed `0..4` (q1, q2, q3, q4).
-    quads: [Option<String>; 4],
+    quads: [Option<&'a str>; 4],
     /// `x-axis` `(low, high)` end labels (either may be absent).
-    x_axis: (Option<String>, Option<String>),
+    x_axis: (Option<&'a str>, Option<&'a str>),
     /// `y-axis` `(low, high)` end labels (either may be absent).
-    y_axis: (Option<String>, Option<String>),
+    y_axis: (Option<&'a str>, Option<&'a str>),
     /// The plotted points.
-    points: Vec<Point>,
-}
-
-/// Drops Mermaid preamble noise and the `quadrantChart` header, returning the
-/// significant body lines trimmed.
-fn clean_lines(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_front = false;
-    let mut seen_header = false;
-    for raw in src.split('\n') {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let line = match line.find("%%") {
-            Some(i) => &line[..i],
-            None => line,
-        };
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if !seen_header && line == "---" {
-            in_front = !in_front;
-            continue;
-        }
-        if in_front {
-            continue;
-        }
-        if !seen_header {
-            seen_header = true;
-            continue;
-        }
-        out.push(line.to_string());
-    }
-    out
+    points: InlineVec<Point<'a>, 32>,
 }
 
 /// Parses a `0.0..=1.0` decimal into per-mille (`0..=1000`), clamped. Rejects
@@ -125,15 +94,11 @@ fn parse_unit(s: &str) -> Option<i64> {
 
 /// Splits an `lo --> hi` axis spec into its two trimmed ends, either of which
 /// may be empty (→ `None`).
-fn parse_axis(rest: &str) -> (Option<String>, Option<String>) {
-    let some = |s: &str| {
+fn parse_axis(rest: &str) -> (Option<&str>, Option<&str>) {
+    fn some(s: &str) -> Option<&str> {
         let t = s.trim().trim_matches('"').trim();
-        if t.is_empty() {
-            None
-        } else {
-            Some(t.to_string())
-        }
-    };
+        if t.is_empty() { None } else { Some(t) }
+    }
     match rest.split_once("-->") {
         Some((a, b)) => (some(a), some(b)),
         None => (some(rest), None),
@@ -142,7 +107,7 @@ fn parse_axis(rest: &str) -> (Option<String>, Option<String>) {
 
 /// Parses a `Name: [x, y]` (or `Name:::class: [x, y]`) point line into a
 /// [`Point`], or `None` if it is not a well-formed point.
-fn parse_point(line: &str) -> Option<Point> {
+fn parse_point(line: &str) -> Option<Point<'_>> {
     let lb = line.find('[')?;
     let rb = line.find(']')?;
     if rb <= lb {
@@ -152,7 +117,7 @@ fn parse_point(line: &str) -> Option<Point> {
     // The name is everything up to the first `:`; a `:::class` style tag and
     // the trailing `:` before the bracket are stripped.
     let name_end = head.find(':')?;
-    let name = head[..name_end].trim().to_string();
+    let name = head[..name_end].trim();
     if name.is_empty() {
         return None;
     }
@@ -165,11 +130,11 @@ fn parse_point(line: &str) -> Option<Point> {
 
 /// Parses a whole `quadrantChart` source into a [`Quadrant`], skipping bad
 /// lines.
-fn parse(src: &str) -> Quadrant {
+fn parse(src: &str) -> Quadrant<'_> {
     let mut q = Quadrant::default();
-    for line in clean_lines(src) {
+    for line in super::source::chart(src).skip(1) {
         if let Some(rest) = line.strip_prefix("title") {
-            q.title = Some(rest.trim().to_string());
+            q.title = Some(rest.trim());
         } else if let Some(rest) = line.strip_prefix("x-axis") {
             q.x_axis = parse_axis(rest);
         } else if let Some(rest) = line.strip_prefix("y-axis") {
@@ -178,11 +143,11 @@ fn parse(src: &str) -> Quadrant {
             if let Some((num, name)) = rest.split_once(' ') {
                 if let Ok(idx) = num.trim().parse::<usize>() {
                     if (1..=4).contains(&idx) {
-                        q.quads[idx - 1] = Some(name.trim().to_string());
+                        q.quads[idx - 1] = Some(name.trim());
                     }
                 }
             }
-        } else if let Some(p) = parse_point(&line) {
+        } else if let Some(p) = parse_point(line) {
             q.points.push(p);
         }
     }
@@ -293,10 +258,10 @@ pub(crate) fn render(
             // when it would overflow the frame so it stays inside.
             let nlen = p.name.chars().count() as i32;
             if px + 2 + nlen <= ix0 + iw {
-                s.text(px + 2, py, &p.name, pt_st);
+                s.text(px + 2, py, p.name, pt_st);
             } else {
                 let lx = (px - 1 - nlen).max(ix0);
-                s.text_clipped(lx, py, &p.name, px - 1 - lx, pt_st);
+                s.text_clipped(lx, py, p.name, px - 1 - lx, pt_st);
             }
         }
 
@@ -368,11 +333,11 @@ mod tests {
         let q = parse(
             "quadrantChart\ntitle Reach\nx-axis Low --> High\ny-axis Bot --> Top\nquadrant-1 Expand\nquadrant-3 Drop\nA: [0.3, 0.6]\n",
         );
-        assert_eq!(q.title.as_deref(), Some("Reach"));
-        assert_eq!(q.x_axis, (Some("Low".into()), Some("High".into())));
-        assert_eq!(q.y_axis, (Some("Bot".into()), Some("Top".into())));
-        assert_eq!(q.quads[0].as_deref(), Some("Expand"));
-        assert_eq!(q.quads[2].as_deref(), Some("Drop"));
+        assert_eq!(q.title, Some("Reach"));
+        assert_eq!(q.x_axis, (Some("Low"), Some("High")));
+        assert_eq!(q.y_axis, (Some("Bot"), Some("Top")));
+        assert_eq!(q.quads[0], Some("Expand"));
+        assert_eq!(q.quads[2], Some("Drop"));
         assert_eq!(q.quads[1], None);
         assert_eq!(q.points.len(), 1);
         assert_eq!(q.points[0].name, "A");
@@ -392,7 +357,7 @@ mod tests {
     #[test]
     fn one_ended_axis_and_clamped_coords() {
         let q = parse("quadrantChart\nx-axis OnlyLow\nP: [1.5, 0.0]\n");
-        assert_eq!(q.x_axis, (Some("OnlyLow".into()), None));
+        assert_eq!(q.x_axis, (Some("OnlyLow"), None));
         // 1.5 is out of the 0..1 unit range and clamps to the right edge.
         assert_eq!(q.points.len(), 1);
         assert_eq!(q.points[0].x, 1000);

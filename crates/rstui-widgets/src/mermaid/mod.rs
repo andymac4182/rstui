@@ -111,6 +111,7 @@ use rstui_core::{Buffer, Color, Position, Rect, Style, Widget};
 // [`draw::Surface`]; the [`Mermaid`] widget dispatches on the header keyword
 // (see [`DiagramKind`]) so one widget renders any Mermaid source.
 mod draw;
+mod source;
 
 mod architecture;
 mod block_diagram;
@@ -686,7 +687,7 @@ impl<'a> Mermaid<'a> {
         }
         if !matches!(
             diagram_kind(&self.source),
-            DiagramKind::Flowchart | DiagramKind::Unknown(_)
+            DiagramKind::Flowchart | DiagramKind::Unknown
         ) {
             return None;
         }
@@ -957,7 +958,7 @@ impl Mermaid<'_> {
             // else yields the long-standing `missing graph header`
             // placeholder. The legacy behaviour and its exact messages are
             // preserved unchanged for backward compatibility.
-            DiagramKind::Flowchart | DiagramKind::Unknown(_) => match parse_graph(src) {
+            DiagramKind::Flowchart | DiagramKind::Unknown => match parse_graph(src) {
                 Ok(graph) => {
                     let layout = lay_out(&graph);
                     layout.blit_into(inner, buf, self.style, &self.theme);
@@ -993,7 +994,7 @@ pub(crate) fn diagram_placeholder(
     base: Style,
     theme: &MermaidTheme,
 ) {
-    let msg = format!("mermaid · {kind}: {note}");
+    let msg = rstui_core::format_inline!("mermaid · {kind}: {note}");
     let w = (msg.chars().count() as i32 + 4)
         .min(area.width as i32)
         .max(2);
@@ -1071,7 +1072,7 @@ enum DiagramKind {
     ZenUml,
     /// A header we do not recognise — routed through the legacy flowchart
     /// path so the existing `missing graph header` placeholder is preserved.
-    Unknown(String),
+    Unknown,
 }
 
 /// Detects the [`DiagramKind`] of `src`: skip blanks, `%%` comment/directive
@@ -1086,7 +1087,7 @@ fn diagram_kind(src: &str) -> DiagramKind {
         .filter(|l| !l.is_empty());
 
     let Some(mut first) = lines.next() else {
-        return DiagramKind::Unknown(String::new());
+        return DiagramKind::Unknown;
     };
     // An optional YAML frontmatter block (`---` … `---`) precedes the header.
     if first == "---" {
@@ -1096,16 +1097,16 @@ fn diagram_kind(src: &str) -> DiagramKind {
             }
         }
         let Some(next) = lines.next() else {
-            return DiagramKind::Unknown(String::new());
+            return DiagramKind::Unknown;
         };
         first = next;
     }
 
-    let word: String = first
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != ':' && *c != '{')
-        .collect();
-    match word.as_str() {
+    let word = first
+        .split(|c: char| c.is_whitespace() || matches!(c, ':' | '{'))
+        .next()
+        .unwrap_or("");
+    match word {
         "graph" | "flowchart" => DiagramKind::Flowchart,
         "sequenceDiagram" => DiagramKind::Sequence,
         w if w.starts_with("classDiagram") => DiagramKind::Class,
@@ -1128,7 +1129,7 @@ fn diagram_kind(src: &str) -> DiagramKind {
         "radar-beta" | "radar" => DiagramKind::Radar,
         w if w.starts_with("C4") => DiagramKind::C4,
         "zenuml" => DiagramKind::ZenUml,
-        other => DiagramKind::Unknown(other.to_owned()),
+        _ => DiagramKind::Unknown,
     }
 }
 

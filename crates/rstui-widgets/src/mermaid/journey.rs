@@ -28,6 +28,7 @@
 //! falls back to the shared [`super::diagram_placeholder`]. All drawing clips
 //! silently in the [`Surface`], so a tiny area degrades rather than panicking.
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -36,28 +37,28 @@ use super::draw::Surface;
 
 /// One journey step: its name, its `0..=5` satisfaction score, and the actors
 /// involved (kept as parsed for the initials chip).
-#[derive(Debug, Clone)]
-struct Task {
+#[derive(Debug, Clone, Default)]
+struct Task<'a> {
     /// The 0-based section index this task falls under.
     section: usize,
     /// The step name shown in its column.
-    name: String,
+    name: &'a str,
     /// The satisfaction score, clamped to `0..=5`.
     score: u8,
     /// The actors named after the score (may be empty).
-    actors: Vec<String>,
+    actors: InlineVec<&'a str, 8>,
 }
 
 /// The parsed model of a `journey` source: a title, the ordered section
 /// names, and the ordered tasks (each carrying its section index).
 #[derive(Debug, Default)]
-struct Journey {
+struct Journey<'a> {
     /// The `title` text, if any.
-    title: Option<String>,
+    title: Option<&'a str>,
     /// Section names in declaration order; index is [`Task::section`].
-    sections: Vec<String>,
+    sections: InlineVec<&'a str, 16>,
     /// Tasks in declaration order.
-    tasks: Vec<Task>,
+    tasks: InlineVec<Task<'a>, 24>,
 }
 
 /// Parses a whole `journey` source into a [`Journey`] model, leniently.
@@ -67,7 +68,7 @@ struct Journey {
 /// skip the `journey` header, then trim. A `title …` sets the title; a
 /// `section …` opens a new group; any other line is a task
 /// `name : score [: actor, …]`. A line whose score does not parse is skipped.
-fn parse(src: &str) -> Journey {
+fn parse(src: &str) -> Journey<'_> {
     let mut j = Journey::default();
     let mut in_front = false;
     let mut seen_header = false;
@@ -99,15 +100,15 @@ fn parse(src: &str) -> Journey {
         }
 
         if let Some(rest) = line.strip_prefix("title ") {
-            j.title = Some(rest.trim().to_owned());
+            j.title = Some(rest.trim());
             continue;
         }
         if line == "title" {
-            j.title = Some(String::new());
+            j.title = Some("");
             continue;
         }
         if let Some(rest) = line.strip_prefix("section ") {
-            j.sections.push(rest.trim().to_owned());
+            j.sections.push(rest.trim());
             cur_section = Some(j.sections.len() - 1);
             continue;
         }
@@ -127,13 +128,12 @@ fn parse(src: &str) -> Journey {
             continue;
         }
         let score = raw_score.clamp(0, 5) as u8;
-        let actors: Vec<String> = parts
+        let actors = parts
             .next()
             .map(|a| {
                 a.split(',')
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
                     .collect()
             })
             .unwrap_or_default();
@@ -142,7 +142,7 @@ fn parse(src: &str) -> Journey {
             Some(s) => s,
             None => {
                 if j.sections.is_empty() {
-                    j.sections.push(String::new());
+                    j.sections.push("");
                 }
                 let s = j.sections.len() - 1;
                 cur_section = Some(s);
@@ -151,7 +151,7 @@ fn parse(src: &str) -> Journey {
         };
         j.tasks.push(Task {
             section,
-            name: name.to_owned(),
+            name,
             score,
             actors,
         });
@@ -162,23 +162,19 @@ fn parse(src: &str) -> Journey {
 
 /// The fixed five-cell score meter for `score` (`●` filled, `○` empty),
 /// e.g. `3` → `●●●○○`. The score is already clamped to `0..=5`.
-fn meter(score: u8) -> String {
-    let filled = score.min(5) as usize;
-    let mut m = String::with_capacity(5);
-    for i in 0..5 {
-        m.push(if i < filled { '●' } else { '○' });
-    }
-    m
+fn meter(score: u8) -> &'static str {
+    ["○○○○○", "●○○○○", "●●○○○", "●●●○○", "●●●●○", "●●●●●"][usize::from(score.min(5))]
 }
 
 /// The actors' initials joined into a short chip, e.g. `["Alice","Bob"]` →
 /// `"AB"`. Empty when there are no actors.
-fn initials(actors: &[String]) -> String {
-    actors
-        .iter()
-        .filter_map(|a| a.chars().next())
-        .map(|c| c.to_ascii_uppercase())
-        .collect()
+fn initials(actors: &[&str]) -> rstui_core::InlineText {
+    use std::fmt::Write;
+    let mut text = rstui_core::InlineText::default();
+    for c in actors.iter().filter_map(|a| a.chars().next()) {
+        text.write_char(c.to_ascii_uppercase()).unwrap();
+    }
+    text
 }
 
 /// Renders a `journey` Mermaid diagram from `src` into `area`.
@@ -222,43 +218,42 @@ pub(crate) fn render(
         // Sections lay out as equal-width columns left→right. Only sections that
         // actually contain a task get a column (an empty trailing `section` does
         // not waste space).
-        let used: Vec<usize> = {
-            let mut v: Vec<usize> = j.tasks.iter().map(|t| t.section).collect();
-            v.sort_unstable();
-            v.dedup();
-            v
-        };
-        let cols = used.len() as i32;
+        // Tasks remain in declaration order, so each section is a single contiguous run.
+        let groups = j.tasks.chunk_by(|a, b| a.section == b.section);
+        let cols = j.tasks.chunk_by(|a, b| a.section == b.section).count() as i32;
         let col_w = (w / cols).max(1);
 
         // A horizontal rule under the title separates the header from the columns.
         s.hline(0, top, w, '─', axis_st);
         let body_top = top + 1;
 
-        for (ci, &sec) in used.iter().enumerate() {
+        for (ci, tasks) in groups.enumerate() {
+            let sec = tasks[0].section;
             let cx = ci as i32 * col_w;
             let inner_w = col_w - 1; // leave a one-cell gutter between columns
 
             // Section header (column title), centred over the column.
-            let name = &j.sections[sec];
+            let name = j.sections[sec];
+            let fallback;
             let header = if name.is_empty() {
-                format!("· {}", sec + 1)
+                fallback = rstui_core::format_inline!("· {}", sec + 1);
+                fallback.as_str()
             } else {
-                name.clone()
+                name
             };
-            s.text_centered(cx, body_top, inner_w, &header, section_st);
+            s.text_centered(cx, body_top, inner_w, header, section_st);
 
             // Tasks of this section, stacked: name row then meter+chip row.
             let mut y = body_top + 1;
             let mut sum = 0u32;
             let mut count = 0u32;
-            for t in j.tasks.iter().filter(|t| t.section == sec) {
+            for t in tasks {
                 if y + 1 >= h {
                     break;
                 }
-                s.text_clipped(cx, y, &t.name, inner_w, name_st);
+                s.text_clipped(cx, y, t.name, inner_w, name_st);
                 let m = meter(t.score);
-                s.text(cx, y + 1, &m, meter_st);
+                s.text(cx, y + 1, m, meter_st);
                 let chip = initials(&t.actors);
                 if !chip.is_empty() {
                     let cxx = cx + 6;
@@ -274,7 +269,7 @@ pub(crate) fn render(
                 // Round-half-up average × 10 so we can show one decimal without
                 // floats: avg10 = (sum*10 + count/2) / count.
                 let avg10 = (sum * 10 + count / 2) / count;
-                let footer = format!("avg {}.{}", avg10 / 10, avg10 % 10);
+                let footer = rstui_core::format_inline!("avg {}.{}", avg10 / 10, avg10 % 10);
                 s.text_clipped(cx, h - 1, &footer, inner_w, axis_st);
             }
         }
@@ -335,7 +330,7 @@ mod tests {
 
     #[test]
     fn initials_takes_first_letter_uppercased() {
-        let a = vec!["alice".to_owned(), "Bob".to_owned()];
+        let a = ["alice", "Bob"];
         assert_eq!(initials(&a), "AB");
         assert_eq!(initials(&[]), "");
     }
@@ -353,13 +348,13 @@ journey
     section Be at work
       Do work: 1: Me, Boss";
         let j = parse(src);
-        assert_eq!(j.title.as_deref(), Some("My working day"));
-        assert_eq!(j.sections, vec!["Go to work", "Be at work"]);
+        assert_eq!(j.title, Some("My working day"));
+        assert_eq!(*j.sections, ["Go to work", "Be at work"]);
         assert_eq!(j.tasks.len(), 3);
         assert_eq!(j.tasks[0].name, "Make tea");
         assert_eq!(j.tasks[0].score, 5);
-        assert_eq!(j.tasks[0].actors, vec!["Me"]);
-        assert_eq!(j.tasks[1].actors, vec!["Me", "Cat"]);
+        assert_eq!(*j.tasks[0].actors, ["Me"]);
+        assert_eq!(*j.tasks[1].actors, ["Me", "Cat"]);
         assert_eq!(j.tasks[2].section, 1);
     }
 
@@ -413,14 +408,14 @@ journey
     section S
     T: 3: A";
         let j = parse(src);
-        assert_eq!(j.title.as_deref(), Some("Real"));
+        assert_eq!(j.title, Some("Real"));
         assert_eq!(j.tasks.len(), 1);
     }
 
     #[test]
     fn multiple_actors_split_on_comma() {
         let j = parse("journey\nsection S\nMeet: 4: Alice, Bob, Carol");
-        assert_eq!(j.tasks[0].actors, vec!["Alice", "Bob", "Carol"]);
+        assert_eq!(*j.tasks[0].actors, ["Alice", "Bob", "Carol"]);
     }
 
     // --- render snapshots --------------------------------------------------

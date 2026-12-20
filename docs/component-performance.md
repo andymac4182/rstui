@@ -11,7 +11,7 @@ throughput, output volume and instructions per frame.
 | Profile | Widgets at zero | Render samples | Draw samples | Mean calls per draw | Mean bytes per draw |
 |---|---:|---:|---:|---:|---:|
 | Previous profile at `522a628` | 118 / 132 | 18,140 | 3,260 | 37.12 | 11,750 |
-| Current without a shared render cache | 168 / 171 | 27,560 | 4,260 | 5.91 | 5,586 |
+| Current without a shared render cache | 168 / 171 | 27,560 | 4,260 | 5.73 | 5,581 |
 | Warmed render cache, demo sizes | 171 / 171 | 27,520 | 4,260 | 0 | 0 |
 | Warmed render cache, 400×120 | 171 / 171 | 65,620 | 4,260 | 0 | 0 |
 
@@ -467,6 +467,14 @@ The p99s were 56.5 and 59.4 µs. The first frames took 3.39 ms and
 67.3 µs, so the percentile limit does not guarantee every draw finishes
 in under a millisecond.
 
+Short journey, Gantt, pie, quadrant, timeline, packet, Kanban, Git,
+Sankey, XY and radar charts borrow their labels while drawing. The
+[allocation check](../scripts/components/prepared.rs) draws each example
+at eight sizes, from 1×2 through 400×120. These direct draws count parsing,
+layout, clipping and the tiny-screen fallback. Larger sources can grow
+the temporary lists. The diagram surface uses inline storage for up to
+48,000 cells and 32 palette entries.
+
 The [streaming checks](agent-ui.md#draw-an-answer-while-tokens-are-arriving)
 draw 1,000 changing inputs per case. Constructing input data and terminal
 buffers is outside the measurement. This counts body formatting, JSON
@@ -534,7 +542,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `Confirmation` | 180 | 180 | 0 | 0 | 0 | 0 | 0.28 |
 | `ContextMeter` | 140 | 140 | 0 | 0 | 0 | 0 | 1.04 |
 | `Conversation` | 340 | 340 | 90 | 0 | 0 | 0 | 0.56 |
-| `Diagram` | 80 | 80 | 90 | 53 | 0 | 0 | 2.13 |
+| `Diagram` | 80 | 80 | 90 | 52 | 0 | 0 | 2.13 |
 | `EnvVars` | 20 | 20 | 0 | 0 | 0 | 0 | 0.94 |
 | `FileTree` | 20 | 20 | 0 | 0 | 0 | 0 | 0.60 |
 | `InlineCitation` | 20 | 20 | 0 | 0 | 0 | 0 | 0.30 |
@@ -581,7 +589,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `Option` | 20 | 20 | 0 | 0 | 0 | 0 | 0.21 |
 | `Span` | 340 | 3,640 | 0 | 0 | 0 | 0 | 0.03 |
 | `String` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
-| `Terminal::draw` | 4,260 | 4,260 | 987 | 832 | 0 | 0 | 4.47 |
+| `Terminal::draw` | 4,260 | 4,260 | 987 | 831 | 0 | 0 | 4.47 |
 | `Text` | 20 | 20 | 0 | 0 | 0 | 0 | 0.10 |
 
 ### rstui-devtools
@@ -673,10 +681,10 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `LineChart` | 20 | 20 | 0 | 0 | 0 | 0 | 2.30 |
 | `List` | 140 | 140 | 0 | 0 | 0 | 0 | 0.28 |
 | `LogStream` | 20 | 20 | 0 | 0 | 0 | 0 | 2.41 |
-| `Markdown` | 500 | 500 | 986 | 832 | 0 | 0 | 0.51 |
+| `Markdown` | 500 | 500 | 986 | 831 | 0 | 0 | 0.51 |
 | `MaskedInput` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
 | `Menu` | 20 | 20 | 0 | 0 | 0 | 0 | 0.59 |
-| `Mermaid` | 1,040 | 140 | 99 | 99 | 0 | 0 | 1.00 |
+| `Mermaid` | 1,040 | 140 | 99 | 98 | 0 | 0 | 1.00 |
 | `MessageFeed` | 20 | 20 | — | 0 | 0 | 0 | 1.51 |
 | `Modal` | 140 | 140 | 0 | 0 | 0 | 0 | 0.38 |
 | `MonthView` | 60 | 60 | 0 | 0 | 0 | 0 | 4.48 |
