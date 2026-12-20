@@ -261,14 +261,46 @@ reducer owns the drag/selection.
 | **Resizable / drag-to-set (drag seam)** | `SplitPane` | `contains_divider` + `resize_to` (above) |
 | | `Scrollbar` / `ScrollView` | draggable thumb: `thumb_rect` + `position_at` (`*_scrollbar_rect` on `ScrollView`) |
 | | `Slider` | drag-to-set: `track_rect` + `value_at` (pure, clamped to `min..=max`, both axes) |
-| **Pure layout** (resize = change its input `Constraint`s, plain model state) | `Layout` (core), `Grid`, `Align`, `Flow`, `Card`, `Block` | `split` / `cell` / `inner` `Rect` accessors |
+| | `Table`, `DataTable`, `VirtualTable` | `column_resize_at` on the header, then `ResizeDrag` for the motion and release |
+| | `Grid`, `Drawer` | `row_resize_at` / `column_resize_at` on a grid divider or `resize_at` on the moving edge of a drawer |
+| **Pure layout** (resize = change its input `Constraint`s, plain model state) | `Layout` (core), `Align`, `Flow`, `Card`, `Block` | `split` / `cell` / `inner` `Rect` accessors |
 | **Click/drag hit seam** | `List` / `Tree` | `row_at(area,pos) -> Option<usize>` (border + scroll-offset aware) — click to select, press+drag to reorder |
 | | `Tabs` | `tab_at(area,pos) -> Option<usize>` (variable-width, divider-aware — an even split mis-hits) |
 | | `Table` | `column_rects(area)` + `header_cell_at(area,pos) -> Option<usize>` — press a header, release over another ⇒ the caller moves the column in its own `widths`+cells (pure projection: the order is yours) |
 | | `DataTable` | `hit(area,pos) -> Header(col)` + `cell_rect`. Cells are **positional**, so a reorder must move the column slice **and** every row via `DataRow::move_cell(from,to)` **and** `DataTableState::reorder_column(from,to)` (it remaps the sort/group keys *and* an in-flight edit) — all the same `remove`+`insert`; cancel any open edit first. (Moving only the columns showed data under the wrong header — fixed.) |
 | **Pointer-navigable** (app hit-tests a `Rect` accessor; click/drag, not resize) | `Accordion`, `Sidebar`, `Menu`, `Select`, `Pagination`, `Stepper`, `Calendar`/`DatePicker`, `Link`/`Markdown` (link regions), `Modal`/`Popover`/`Drawer` (`area`/`panel` focus accessors) | the screen maps a click to an index/region against the widget's geometry; full drag-and-drop uses the pointer-gesture recipe above |
-| **Decorative** (no pointer surface by design) | `Paragraph`, `Gauge`, `Badge`, `Spinner`, `Skeleton`, `Divider`, charts, `StatusBar`, `Toast`, `Kbd`, `Avatar` | — |
-| **Remaining backlog** (audited; no seam yet — each would add a `Rect` accessor + pointer→state converter, mirroring `SplitPane`/`Slider`) | **P1** `Table` column-*resize* drag — now small: `column_rects` already gives the boundaries, so it just needs a boundary-drag → per-column-width converter (column *reorder* shipped above); **P2** `Drawer` drag-the-edge resize; `Calendar`/`DatePicker` `day_at` (click a day / drag a date range); **P3** `Grid` resizable rows/columns (an N-way `SplitPane`); `Editor`/`TextArea` logical `DocSelection` drag-select (roadmap E1e — a *content* selection over the document, distinct from the screen-cell `Selection`) | tracked here so "what mouse work is left" is one answer, prioritised |
+| **Decorative** (no pointer surface by design) | `Paragraph`, `Gauge`, `Badge`, `Spinner`, `Skeleton`, `Divider`, `StatusBar`, `Toast`, `Kbd`, `Avatar` | — |
+| **Content selection** | `Editor` | `cell_to_doc` maps a press or drag to a logical caret. Update a `DocSelection` with `start` and `extend`, then render with `selection`. |
+| **Dates and events** | `Calendar`, `DatePicker`, `DateRangePicker` | Use `day_at` on the first two. See [date range selection](widgets/forms-and-data.md#daterangepicker) for selecting a span. |
+| **Plot interaction** | [Charts](widgets/charts.md) | Map a cell back to the plot, then show the selected sample or a crosshair. |
+
+### Resize a panel or column
+
+Capture a [`ResizeDrag`](../crates/rstui-widgets/src/resize.rs) once
+on left-button down, before deciding whether the press selects a cell
+or starts a reorder. Keep that original capture for the whole gesture.
+Its size calculation uses the distance from the press, so receiving
+just the release produces the same size as receiving every move.
+
+- For a [grid](widgets/overlays-and-control.md#grid) or an ordinary table,
+  `sizes_at(position)` returns the two adjacent sizes. Their sum stays
+  fixed. Save both with `Constraint::Length`. With zero spacing, grab the
+  last cell of the first track. With spacing, grab the gap.
+- For a [virtual table](widgets/forms-and-data.md#virtualtable), call
+  `columns.resize(id, drag.size_at(position))`. The column keeps its ID
+  and its own width limits. The table can scroll horizontally.
+- For a [drawer](widgets/overlays-and-control.md#drawer), apply
+  `size_at(position)` as the new length. Right and bottom edges grow
+  toward the origin. Set `limits(min, max)` on the capture to keep room
+  for the drawer contents or the surrounding screen.
+
+Apply the final position on release. On Escape, terminal resize or focus
+loss, discard the capture and restore any live preview. The
+[gallery data grid](../crates/rstui-kitchen-sink/src/screens/data_grid.rs)
+draws a guide during the drag and changes widths only on release. The
+settings drawer shows its new size on each motion. The
+[gesture benchmark](benchmarking.md#dragging-appointments-and-table-columns)
+checks both approaches.
 
 ## Totality
 

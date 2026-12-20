@@ -142,6 +142,85 @@ fn selection_tracks_ids_across_sort_reorder_visibility_and_pins() {
 }
 
 #[test]
+fn grips_match_resize_targets_even_for_clipped_and_right_pinned_columns() {
+    let src = Source::new(16);
+    let mut model = TableModel::new(&src, (0..10).map(|id| Column::new(id, "x", 4))).unwrap();
+    for id in [8, 9] {
+        model.columns.pin(id, Pin::End);
+    }
+    let area = Rect::new(7, 4, 22, 2);
+    let start = Position::new(area.right() - 5, area.y);
+    let end = Position::new(start.x - 2, area.y);
+    let (id, drag) = VirtualTable::new(&src, &model)
+        .column_resize_at(area, start)
+        .unwrap();
+    assert_eq!(id, 9);
+    assert_eq!(drag.size_at(end), 6);
+    assert!(model.columns.resize(id, drag.size_at(end)));
+    let table = VirtualTable::new(&src, &model).resize_handles(Style::new().fg(Color::Blue));
+    assert_eq!(table.hit(area, end), Some(TableHit::Resize(id)));
+    for width in [8, 22, 64] {
+        let area = Rect::new(7, 4, width, 2);
+        for offset in [0, 1, 4, 11, 500] {
+            let table = table.offsets(0, offset);
+            for x in area.x..area.right() {
+                let pos = Position::new(x, area.y);
+                let mut buf = Buffer::empty(Rect::new(x, area.y, 1, 1));
+                table.render(area, &mut buf);
+                let cell = buf.get(pos).unwrap();
+                assert_eq!(
+                    cell.symbol == '│',
+                    table.column_resize_at(area, pos).is_some(),
+                    "{width} {offset} {x}"
+                );
+            }
+        }
+    }
+    // With space to spare, a pinned column keeps its natural position.
+    let wide = Rect::new(7, 4, 64, 2);
+    let (id, drag) = table
+        .column_resize_at(wide, Position::new(wide.x + 44, wide.y))
+        .unwrap();
+    assert_eq!(id, 8);
+    assert_eq!(drag.size_at(Position::new(wide.x + 46, wide.y)), 6);
+}
+
+#[test]
+fn resizing_a_scrolled_column_tracks_its_id_and_schema_limits() {
+    let src = Source::new(16);
+    let mut model = TableModel::new(
+        &src,
+        (0..10_000).map(|id| Column::new(id, "x", 4).limits(2, 20)),
+    )
+    .unwrap();
+    model.columns.pin(0, Pin::Start);
+    model.columns.show(1, false);
+    let area = Rect::new(11, 23, 24, 7);
+    let table = VirtualTable::new(&src, &model).offsets(0, 15000);
+    assert!(
+        table
+            .column_resize_at(area, Position::new(16, 23))
+            .is_none()
+    );
+    let (id, drag) = table.column_resize_at(area, Position::new(20, 23)).unwrap();
+    assert_eq!(id, 3002);
+    assert_eq!(drag.size_at(Position::new(0, 23)), 2);
+    assert_eq!(drag.size_at(Position::new(u16::MAX, 23)), 20);
+    assert!(
+        model
+            .columns
+            .resize(id, drag.size_at(Position::new(23, 23)))
+    );
+    assert_eq!(model.columns.at(3001).unwrap().width(), 7);
+    let table = VirtualTable::new(&src, &model).offsets(0, 15000);
+    assert_eq!(
+        table.hit(area, Position::new(23, 23)),
+        Some(TableHit::Resize(id))
+    );
+    assert_eq!(src.calls.get(), 0);
+}
+
+#[test]
 fn only_visible_cells_of_wide_million_row_table_are_borrowed() {
     let src = Source::new(1_000_000);
     let mut model = TableModel::new(&src, (0..10_000).map(|id| Column::new(id, "x", 4))).unwrap();

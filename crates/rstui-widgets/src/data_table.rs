@@ -299,6 +299,12 @@ impl<'a> DataColumn<'a> {
         self
     }
 
+    /// Change a live column's width without replacing its styled title
+    /// or field configuration. See [`DataTable::column_resize_at`].
+    pub fn set_width(&mut self, width: Constraint) {
+        self.width = width;
+    }
+
     /// Marks this column's cells editable (default `false`). Editing still
     /// only happens when the reducer points [`DataTableState::editing`] at a
     /// cell here and supplies the [`TextEdit`](DataTable::edit) — the widget
@@ -1667,6 +1673,26 @@ impl<'a> DataTable<'a> {
                 })
             }
         }
+    }
+
+    /// Capture a header divider for a two-column resize. Returns the
+    /// left index and geometry for [`crate::ResizeDrag::sizes_at`].
+    /// Hit the gap between titles or, if spacing is zero, the last
+    /// cell of the left title. Test this before starting a reorder.
+    #[must_use]
+    pub fn column_resize_at(
+        &self,
+        area: Rect,
+        pos: Position,
+    ) -> Option<(usize, crate::ResizeDrag)> {
+        if self.config {
+            return None;
+        }
+        let (_, header, _, columns) = self.geometry(area);
+        if !header.contains(pos) {
+            return None;
+        }
+        crate::ResizeDrag::between(rstui_core::Direction::Horizontal, &columns, pos)
     }
 
     /// Visible bounds of one column title, including the sort indicator.

@@ -278,6 +278,10 @@ pass `.cell_select(&dropdown)` to the table. The list borrows the visible
 options. Preparing the option list and updating the projection happen in
 the reducer.
 
+Check `column_resize_at` before handling a header press. Use
+`sizes_at` on release and apply both sizes with `DataColumn::set_width`.
+See [the divider recipe](../composition.md#resize-a-panel-or-column).
+
 - **Companion types:** `DataColumn`, `DataRow`, `DataTableState`,
   `CellField` (`Text`/`Checkbox`/`Switch`/`Select`), `CellSelectState`,
   `cell_truthy`, `VisualRow` (`Group`/`Data`), `DataTableHit`
@@ -313,6 +317,7 @@ DataTable::new(&[DataColumn], &[DataRow], &[VisualRow], &DataTableState)
 .column_spacing(u16) .show_header(bool) .style(Style) .header_style(Style)
 .group_style(Style) .highlight_style(Style) .cursor_style(Style)
 .hit(area: Rect, pos: Position) -> Option<DataTableHit>
+.column_resize_at(area: Rect, pos: Position) -> Option<(usize, ResizeDrag)>
 .header_rect(area: Rect, column: usize) -> Option<Rect>
 .cell_rect(area: Rect, source: usize, column: usize) -> Option<Rect>
 // reducer-side: the pipeline + the caller-owned group/sort state
@@ -525,6 +530,15 @@ ResourceStatus::new(ResourcePhase)
 
 Paint the visible cells of a borrowed source with pinned columns, pinned rows and range selection.
 
+Show draggable gaps with `resize_handles(style)`. A gap between two
+columns fixed to the right edge resizes the one on the right. When all
+columns fit, each gap resizes the column on its left.
+
+For a live width preview, capture the stable column ID and drag with
+`column_resize_at` on press. Call `Columns::resize` with that ID and
+`drag.size_at(pos)` on move and release. The [divider recipe](../composition.md#resize-a-panel-or-column)
+also covers cancellation.
+
 - **Companion types** `CellSource`, `CellValue`, `TableModel`, `Columns`, `TableQuery`, `SortKey`, `Facets`, `TableGroups`, `GroupView`, `GroupHeader`, `Aggregate`, `PageState`, `CellKey`, `CellRange`, `TableStyle`, `TableHit` (`Header`, `Resize`, `Cell`)
 - **State model** Implement `CellSource` with stable row IDs, typed cells and a revision. The model owns column order, row projection and selection by ID. Call `project` when queries or data change. The default ordering needs no row index vector. Keep `top` and `left` in the reducer and call `reveal` after keyboard movement.
 
@@ -540,6 +554,8 @@ VirtualTable::new(&dyn CellSource, &TableModel)
 .offsets(top: usize, left: usize) .pinned_rows(top: usize, bottom: usize)
 .page(PageState) .sort_indicators(&[SortKey]) .style(TableStyle)
 .hit(area: Rect, pos: Position) -> Option<TableHit>
+.resize_handles(Style)
+.column_resize_at(area: Rect, pos: Position) -> Option<(u64, ResizeDrag)>
 .reveal(area: Rect) -> Option<(usize, usize)>
 ```
 

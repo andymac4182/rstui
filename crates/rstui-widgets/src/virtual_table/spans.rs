@@ -281,7 +281,18 @@ impl<'a> VirtualTable<'a> {
             let leaf = if let Some(i) = cols.hit(x) {
                 TableHit::Header(ids[i])
             } else {
-                TableHit::Resize(ids[cols.hit(x.checked_sub(1)?)?])
+                // A gap within the trailing pinned band moves the column
+                // to its right. When everything fits, all columns have
+                // natural left-to-right positions regardless of pins.
+                let columns = &self.model.columns;
+                let right = columns.right != 0 && columns.axis.total() > usize::from(inner.width);
+                let pinned = if right {
+                    cols.hit(x + 1).filter(|&i| i >= ids.len() - columns.right)
+                } else {
+                    None
+                };
+                let i = pinned.or_else(|| cols.hit(x.checked_sub(1)?))?;
+                TableHit::Resize(ids[i])
             };
             return Some(TableTarget::Data(leaf));
         }

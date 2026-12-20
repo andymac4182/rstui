@@ -54,10 +54,17 @@ const DATA: [[&str; 4]; 18] = [
 ];
 
 #[derive(Debug, Clone, Copy)]
-struct ColumnDrag {
-    from: usize,
-    over: Option<usize>,
-    moved: bool,
+enum ColumnDrag {
+    Move {
+        from: usize,
+        over: Option<usize>,
+        moved: bool,
+    },
+    Resize {
+        left: usize,
+        drag: rstui_widgets::ResizeDrag,
+        at: Position,
+    },
 }
 
 /// Everything the grid screen owns. The widget reads it; only `on_*`
@@ -455,7 +462,15 @@ impl State {
     /// instead of starting a text selection). A press anywhere else is
     /// ignored so the normal click/edit/selection path is unchanged.
     pub(crate) fn on_press(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
-        self.col_drag = self.header_at(content, pos).map(|from| ColumnDrag {
+        if let Some((left, drag)) = self.table().column_resize_at(Self::layout(content)[0], pos) {
+            self.col_drag = Some(ColumnDrag::Resize {
+                left,
+                drag,
+                at: pos,
+            });
+            return ScreenOutcome::consumed();
+        }
+        self.col_drag = self.header_at(content, pos).map(|from| ColumnDrag::Move {
             from,
             over: Some(from),
             moved: false,
@@ -468,12 +483,24 @@ impl State {
     }
 
     pub(crate) fn on_pointer_drag(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
-        let Some(mut drag) = self.col_drag else {
-            return ScreenOutcome::ignored();
-        };
-        drag.over = self.header_at(content, pos);
-        drag.moved |= drag.over != Some(drag.from);
-        self.col_drag = Some(drag);
+        match self.col_drag {
+            None => return ScreenOutcome::ignored(),
+            Some(ColumnDrag::Resize { left, drag, .. }) => {
+                self.col_drag = Some(ColumnDrag::Resize {
+                    left,
+                    drag,
+                    at: pos,
+                });
+            }
+            Some(ColumnDrag::Move { from, moved, .. }) => {
+                let over = self.header_at(content, pos);
+                self.col_drag = Some(ColumnDrag::Move {
+                    from,
+                    over,
+                    moved: moved || over != Some(from),
+                });
+            }
+        }
         ScreenOutcome::consumed()
     }
 
@@ -485,19 +512,39 @@ impl State {
         let grid = Self::layout(content)[0];
         let table = self.table();
         let buf = frame.buffer_mut();
-        if let Some(source) = table.header_rect(grid, drag.from) {
-            buf.set_style(source, theme.accent_text());
-        }
-        if let Some(target) = drag.over.and_then(|to| table.header_rect(grid, to)) {
-            buf.set_style(target, theme.selection());
+        match drag {
+            ColumnDrag::Resize { left, drag, at } => {
+                if let Some(source) = table.header_rect(grid, left) {
+                    let x = source.x.saturating_add(drag.size_at(at));
+                    let guide = Rect::new(x, source.y, 1, grid.height.saturating_sub(2));
+                    buf.paint_region(guide, '│', theme.selection());
+                }
+            }
+            ColumnDrag::Move { from, over, .. } => {
+                if let Some(source) = table.header_rect(grid, from) {
+                    buf.set_style(source, theme.accent_text());
+                }
+                if let Some(target) = over.and_then(|to| table.header_rect(grid, to)) {
+                    buf.set_style(target, theme.selection());
+                }
+            }
         }
     }
 
     /// Releasing on empty space or dragging back to the origin cancels
     /// the operation. A click that stayed in the header toggles sorting.
     pub(crate) fn on_release(&mut self, pos: Position, content: Rect) -> ScreenOutcome {
-        let Some(ColumnDrag { from, moved, .. }) = self.col_drag.take() else {
-            return ScreenOutcome::ignored();
+        let (from, moved) = match self.col_drag.take() {
+            None => return ScreenOutcome::ignored(),
+            Some(ColumnDrag::Resize { left, drag, .. }) => {
+                let (a, b) = drag.sizes_at(pos);
+                if a != drag.initial() {
+                    self.columns[left].set_width(Constraint::Length(a));
+                    self.columns[left + 1].set_width(Constraint::Length(b));
+                }
+                return ScreenOutcome::consumed();
+            }
+            Some(ColumnDrag::Move { from, moved, .. }) => (from, moved),
         };
         let Some(to) = self.header_at(content, pos) else {
             return ScreenOutcome::consumed();
@@ -658,7 +705,7 @@ impl State {
             "filter — type to match · Backspace · Enter done".into()
         } else {
             InlineText::new(format_args!(
-                "↑↓ select · ←→ cols · [ ] col=({active}) · drag header to move · s sort · o group · c collapse · / filter · G panel · Space/e field"
+                "↑↓ select · ←→ cols · [ ] col=({active}) · drag header to move · gap to resize · s sort · o group · c collapse · / filter · G panel · Space/e field"
             ))
         };
         let buf = frame.buffer_mut();
@@ -732,7 +779,7 @@ mod tests {
             let label = s.label(from).to_owned();
             assert!(s.on_press(press, area()).handled);
             assert!(s.on_pointer_drag(release, area()).handled);
-            assert_eq!(s.col_drag.unwrap().over, Some(to));
+            assert!(matches!(s.col_drag, Some(ColumnDrag::Move{over:Some(t),..}) if t == to));
             assert!(s.on_release(release, area()).toast.is_some());
             assert_eq!(s.label(to), label);
             assert_eq!(s.label(s.grid.grouped_by().unwrap()), "team");
@@ -746,6 +793,28 @@ mod tests {
         assert!(s.grid.grouped_by().is_none());
         s.on_key(KeyCode::Char('o'));
         assert_eq!(s.label(s.grid.grouped_by().unwrap()), "team");
+    }
+
+    #[test]
+    fn dragging_a_header_gap_shares_width_without_sorting_or_moving_cells() {
+        let mut s = State::new();
+        let left = header(&s, 0);
+        let right = header(&s, 1);
+        let third = header(&s, 2);
+        let grab = Position::new(right.x - 1, right.y);
+        let target = Position::new(right.x + 3, right.y + 1);
+        assert!(s.on_press(grab, area()).handled);
+        s.on_pointer_drag(target, area());
+        s.cancel_drag();
+        assert_eq!(header(&s, 1), right);
+        assert!(s.on_press(grab, area()).handled);
+        s.on_release(target, area());
+        assert_eq!(header(&s, 0), left);
+        assert_eq!(header(&s, 1), Position::new(right.x + 4, right.y));
+        assert_eq!(header(&s, 2), third);
+        assert!(s.grid.sort().is_none());
+        assert_eq!(s.label(0), "name");
+        assert_eq!(s.label(1), "role");
     }
 
     #[test]

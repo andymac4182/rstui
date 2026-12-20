@@ -98,6 +98,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         build_stream_check();
         return Ok(());
     }
+    if std::env::args().any(|a| a == "--resize") {
+        resize_checks(tempfile::tempdir()?.path())?;
+        return Ok(());
+    }
     if std::env::args().any(|a| a == "--activity") {
         activity_check();
         return Ok(());
@@ -279,6 +283,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let dir = tempfile::tempdir()?;
     sync_checks(dir.path())?;
+    resize_checks(dir.path())?;
     traffic_checks(dir.path())?;
     let json = Document::json(JsonFile::new(dir.path().join("prefs.json"), 1));
     let check = |name: &str, storage| {
@@ -322,6 +327,83 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     relation_checks();
     live_checks();
     data_flow::run(|run| measure("One million updates with 1,954 live sorts", run))
+}
+
+fn resize_checks(dir: &std::path::Path) -> Result<(), DataError> {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    use rstui::core::{Terminal, TestBackend};
+    use rstui::widgets::Grid;
+    use std::time::Instant;
+
+    let area = Rect::new(0, 0, 400, 120);
+    let tracks = [Constraint::Length(60), Constraint::Fill(1)];
+    let grid = Grid::from_slices(&tracks, &tracks)
+        .row_spacing(1)
+        .column_spacing(1);
+    let press = Position::new(60, 60);
+    let sample = |pos| {
+        let (x, horizontal) = grid.column_resize_at(area, press).unwrap();
+        let (y, vertical) = grid.row_resize_at(area, press).unwrap();
+        let (a, b) = horizontal.sizes_at(pos);
+        let (c, d) = vertical.sizes_at(pos);
+        assert_eq!((x, y, a + b, c + d), (0, 0, 399, 119));
+        std::hint::black_box((a, c));
+    };
+    sample(press);
+    measure("10,000 grid divider captures in both axes", &mut || {
+        for i in 0..10_000 {
+            sample(Position::new(i % 400, i % 120));
+        }
+    });
+
+    let mut app = traffic::Traffic::open(JsonFile::new(dir.join("resize.json"), 1))?;
+    let mut term = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    term.draw(|frame| app.view(frame)).unwrap();
+    let mut preview = |i: usize| {
+        let (x, end) = if i % 2 == 0 { (21, 29) } else { (29, 21) };
+        let mut result = [(0, 0); 3];
+        for (index, (kind, pos)) in [(Down(Left), x), (Drag(Left), 25), (Up(Left), end)]
+            .into_iter()
+            .enumerate()
+        {
+            let point = Position::new(pos, 1);
+            let event = Event::Mouse(MouseEvent::new(kind, point, KeyModifiers::NONE));
+            let start = Instant::now();
+            let msg = app.on_event(event).unwrap();
+            let _ = app.update(msg);
+            let update = start.elapsed();
+            term.draw(|frame| app.view(frame)).unwrap();
+            result[index] = (update.as_nanos() as u64, start.elapsed().as_nanos() as u64);
+            assert_eq!(term.backend().buffer().get(point).unwrap().symbol, '│');
+        }
+        result
+    };
+    for i in 0..8 {
+        preview(i);
+    }
+    const N: usize = 500;
+    let mut times = vec![[(0, 0); 3]; N];
+    measure(
+        "500 live resizes of the grouped traffic table at 400×120",
+        &mut || {
+            for (i, values) in times.iter_mut().enumerate() {
+                *values = preview(i);
+            }
+        },
+    );
+    let mut samples = [0; N];
+    for (index, action) in ["press", "motion", "release"].into_iter().enumerate() {
+        for (duration, values) in samples.iter_mut().zip(&times) {
+            *duration = values[index].0;
+        }
+        report_frames(&format!("Resize {action} to update"), &mut samples);
+        for (duration, values) in samples.iter_mut().zip(&times) {
+            *duration = values[index].1;
+        }
+        report_frames(&format!("Resize {action} through draw"), &mut samples);
+    }
+    Ok(())
 }
 
 fn traffic_checks(dir: &std::path::Path) -> Result<(), DataError> {

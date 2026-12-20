@@ -260,16 +260,24 @@ RSTUI_CHECK_FRAMES=1 cargo bench -p rstui-kitchen-sink --bench gallery
 ```
 
 The [gesture replay](../crates/rstui-kitchen-sink/benches/gallery/drag.rs)
-drives the data grid and the day, week, month and agenda views at
-400×120. Each case
+drives data grid reordering, column resizing, settings drawer resizing
+and the day, week, month and agenda views at 400×120. Each case
 warms up eight transfers, then alternates destinations for 500 more.
 Every press, motion and release goes through `on_event`, `update` and
 a complete draw to the memory backend. **Update** ends at the reducer
 return. **Total** includes the draw. Finding the next appointment or header on
 the screen happens outside the timer and inside the allocation check.
 The replay fails if the appointment or column stays put, a column
-leaves its data behind, or a transfer allocates.
+leaves its data behind, a width fails to change or a transfer allocates.
 The optional timing check applies separately to every action.
+
+Run `RSTUI_CHECK_FRAMES=1 cargo bench -p rstui --bench apps -- --resize`
+for the [Traffic example](../crates/rstui/examples/traffic/main.rs).
+It checks 10,000 divider captures on both grid axes, followed by 500
+live width changes in a grouped 10,000-channel table. It checks the
+actual handle location after each event, outside the timer. Only
+release updates the layout preferences. Filesystem writes happen on
+save, outside this replay.
 
 ### Queued input under load
 

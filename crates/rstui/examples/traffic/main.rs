@@ -7,7 +7,7 @@ mod view;
 
 use rstui::{
     prelude::*,
-    widgets::{Pin, SortDirection, SortKey, TableGroups, TableQuery},
+    widgets::{Pin, ResizeDrag, SortDirection, SortKey, TableGroups, TableQuery},
 };
 use serde::{Deserialize, Serialize};
 use source::{Activity, REGION, TEAM};
@@ -26,10 +26,16 @@ pub(crate) struct Traffic {
     sort: Vec<SortKey>,
     saved: Persisted<Preferences>,
     failed: bool,
+    // Last painted table area and offset, including any horizontal reveal.
+    viewport: std::cell::Cell<(Rect, usize)>,
+    resize: Option<(u64, ResizeDrag)>,
 }
 
 pub(crate) enum Msg {
     Key(KeyCode),
+    Press(Position),
+    Resize(Position, bool),
+    Cancel,
     Saved(SaveReply),
 }
 
@@ -57,6 +63,8 @@ impl Traffic {
             sort,
             saved,
             failed: false,
+            viewport: std::cell::Cell::default(),
+            resize: None,
         })
     }
 
@@ -144,6 +152,28 @@ impl Traffic {
         true
     }
 
+    fn cancel_resize(&mut self) {
+        if let Some((id, drag)) = self.resize.take() {
+            self.display.columns.resize(id, drag.initial());
+        }
+    }
+
+    fn resize_to(&mut self, pos: Position, release: bool) {
+        let Some((id, drag)) = self.resize else {
+            return;
+        };
+        let width = drag.size_at(pos);
+        self.display.columns.resize(id, width);
+        if release {
+            self.resize = None;
+            if width != drag.initial() {
+                self.saved.update(|prefs| {
+                    prefs.columns.update(&self.display.columns, &self.sort);
+                });
+            }
+        }
+    }
+
     fn key(&mut self, key: KeyCode) -> Cmd<Msg> {
         use KeyCode::*;
         if self.saved.saving() {
@@ -189,6 +219,20 @@ impl Traffic {
 impl App for Traffic {
     type Message = Msg;
     fn on_event(&self, event: Event) -> Option<Msg> {
+        use MouseButton::Left;
+        use MouseEventKind::{Down, Drag, Up};
+        match event {
+            Event::Mouse(mouse) if !self.saved.saving() => {
+                return match mouse.kind {
+                    Down(Left) => Some(Msg::Press(mouse.position)),
+                    Drag(Left) if self.resize.is_some() => Some(Msg::Resize(mouse.position, false)),
+                    Up(Left) if self.resize.is_some() => Some(Msg::Resize(mouse.position, true)),
+                    _ => None,
+                };
+            }
+            Event::FocusLost | Event::Resize(_) => return Some(Msg::Cancel),
+            _ => {}
+        }
         let key = event.as_key_press()?;
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Some(Msg::Key(KeyCode::Char('q')));
@@ -197,7 +241,33 @@ impl App for Traffic {
     }
     fn update(&mut self, message: Msg) -> Cmd<Msg> {
         match message {
-            Msg::Key(key) => self.key(key),
+            Msg::Key(key) => {
+                if self.resize.is_some() {
+                    self.cancel_resize();
+                    if key == KeyCode::Esc {
+                        return Cmd::none();
+                    }
+                }
+                self.key(key)
+            }
+            Msg::Press(pos) => {
+                self.cancel_resize();
+                let (area, left) = self.viewport.get();
+                let rows = self.groups.view(&self.source);
+                self.resize = VirtualTable::new(&rows, &self.display)
+                    .offsets(0, left)
+                    .column_resize_at(area, pos);
+                Cmd::none()
+            }
+            Msg::Resize(pos, release) => {
+                self.resize_to(pos, release);
+                Cmd::none()
+            }
+            Msg::Cancel => {
+                self.cancel_resize();
+                Cmd::none()
+            }
+
             Msg::Saved(reply) => match self.saved.apply(reply) {
                 Ok(SaveStatus::Clean) => Cmd::quit(),
                 Ok(_) => Cmd::none(),

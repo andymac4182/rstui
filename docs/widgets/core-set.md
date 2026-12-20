@@ -219,6 +219,10 @@ A column-aligned grid with an optional fixed header and single-row selection —
 the 2-D generalization of `List`, reusing the `Constraint` divider for column
 widths.
 
+Press a header divider to [resize two adjacent columns](../composition.md#resize-a-panel-or-column).
+`column_resize_at(area, pos)` returns the first column index and a `ResizeDrag`.
+Use `header_cell_at` for header presses outside those handles.
+
 - **Companion types:** `Row`, `TableColumnFit` (`Manual`/`Proportional`/`Balanced`)
 - **State model:** pure projection of caller-owned rows + `selected`/`offset`.
 

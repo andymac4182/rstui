@@ -375,6 +375,25 @@ impl<'a> Table<'a> {
         }
     }
 
+    /// Capture a header divider for a two-column resize. Returns the
+    /// left index and geometry for [`crate::ResizeDrag::sizes_at`].
+    /// Hit the gap between titles or, if spacing is zero, the last
+    /// cell of the left title. Test this before starting a reorder.
+    #[must_use]
+    pub fn column_resize_at(
+        &self,
+        area: Rect,
+        pos: Position,
+    ) -> Option<(usize, crate::ResizeDrag)> {
+        self.header.as_ref()?;
+        let inner = self.block.as_ref().map_or(area, |b| b.inner(area));
+        if pos.y != inner.y || !inner.contains(pos) {
+            return None;
+        }
+        let columns = self.columns(area);
+        crate::ResizeDrag::between(rstui_core::Direction::Horizontal, &columns, pos)
+    }
+
     // Only the visible window plus the header participates in auto-fit.
     // Hit testing and rendering share both the measurement and the solver.
     fn columns(&self, area: Rect) -> crate::scratch::Scratch<Rect> {

@@ -1313,7 +1313,10 @@ keys and press **Enter** to fold or expand it. Totals cover all matching
 records, including collapsed rows. The member total counts memberships
 across channels. A person in two channels would count twice.
 
-Use **Left** or **Right** to select a column, **+** or **-** to resize,
+Drag a vertical divider in the header to preview a new width. Release
+to keep it or press **Esc** to cancel. Resize and focus loss also
+cancel the drag. Use **Left** or **Right** to select a column,
+**+** or **-** to resize,
 **[** or **]** to move within a pin group, **p** to cycle pinning,
 **h** to hide a detail column and **s** to cycle its sort. Press **q**
 to save, then run the command again. **r** restores the full layout.

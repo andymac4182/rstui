@@ -262,7 +262,7 @@ editor). They have app-scale coverage in
 | `s` `o` `c` `/` `e` `G` | Data Grid: sort · group · collapse · filter · edit cell · `G` opens the modal group/sort config panel (`[` `]` pick the active column) |
 | `:` | Filter commands, then press `Enter` to jump. Use `Ctrl+K` or `⌘K` in a text-entry screen. |
 | `?` | Help overlay — the **live** keymap (reverse-looked-up, follows remaps) |
-| `g`, or `?`→`k` | Settings drawer — the keymap manager, the shared [`KeymapView`](widgets/overlays-and-control.md#keymapview) widget (capture-to-rebind, disable, theme). `?`→`k` is the universal gateway, the same two keystrokes in every rstui app |
+| `g`, or `?`→`k` | Settings drawer. Drag the left edge to resize it. Escape during the drag restores its width. The keymap manager uses the shared [`KeymapView`](widgets/overlays-and-control.md#keymapview) widget (capture-to-rebind, disable, theme). `?`→`k` is the universal gateway, the same two keystrokes in every rstui app |
 | `F2` | Cycle keymap: Default → Vim → opencode-style Leader |
 | `q` / `Esc` | Quit (opens a confirm modal; `y`/`Enter` confirms) |
 | typing | Into focused inputs; filters the palette |

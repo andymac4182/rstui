@@ -228,6 +228,50 @@ impl<'a> Grid<'a> {
         )
     }
 
+    /// Capture a divider between adjacent columns. Returns the left
+    /// column's index and a [`crate::ResizeDrag`] for both column widths.
+    /// A zero-width gap is grabbed on the last cell of the left column.
+    #[must_use]
+    pub fn column_resize_at(
+        &self,
+        area: Rect,
+        pos: rstui_core::Position,
+    ) -> Option<(usize, crate::ResizeDrag)> {
+        let inner = self.inner(area);
+        if !inner.contains(pos) {
+            return None;
+        }
+        let columns = crate::scratch::axis(
+            Direction::Horizontal,
+            inner,
+            self.column_spacing,
+            self.columns.iter().copied(),
+        );
+        crate::ResizeDrag::between(Direction::Horizontal, &columns, pos)
+    }
+
+    /// Capture a divider between adjacent rows. Returns the upper row's
+    /// index and a [`crate::ResizeDrag`] for both heights. With no gap
+    /// the bottom cell of the upper row is the grab point.
+    #[must_use]
+    pub fn row_resize_at(
+        &self,
+        area: Rect,
+        pos: rstui_core::Position,
+    ) -> Option<(usize, crate::ResizeDrag)> {
+        let inner = self.inner(area);
+        if !inner.contains(pos) {
+            return None;
+        }
+        let rows = crate::scratch::axis(
+            Direction::Vertical,
+            inner,
+            self.row_spacing,
+            self.rows.iter().copied(),
+        );
+        crate::ResizeDrag::between(Direction::Vertical, &rows, pos)
+    }
+
     /// The rect of a single cell, or `None` if either index is out of range.
     #[must_use]
     pub fn cell(&self, area: Rect, row: usize, column: usize) -> Option<Rect> {

@@ -5,6 +5,8 @@ use rstui::{core::format_inline, prelude::*, widgets::TableStyle};
 impl Traffic {
     pub(super) fn draw(&self, frame: &mut Frame<'_>) {
         let bounds = frame.area();
+        let previous_left = self.viewport.get().1;
+        self.viewport.set((Rect::default(), 0));
         if bounds.is_empty() {
             return;
         }
@@ -18,7 +20,9 @@ impl Traffic {
             "  CHANNEL ACTIVITY    10,000 channels    Row {} / {}    {}",
             current + 1,
             self.display.len(),
-            if self.saved.saving() {
+            if self.resize.is_some() {
+                "Resizing…    Esc cancel"
+            } else if self.saved.saving() {
                 "Saving…"
             } else if self.saved.dirty() {
                 "Unsaved layout"
@@ -29,7 +33,7 @@ impl Traffic {
         let actions = if self.failed {
             "  Could not save layout    q retry    Esc discard and quit"
         } else {
-            "  q save & quit    Enter fold    Arrows move    s sort    - + width    [ ] move    p pin    h hide    r reset"
+            "  q save & quit    Enter fold    Arrows move    s sort    drag │ or - + width    [ ] move    p pin    h hide    r reset"
         };
         let stripe = |frame: &mut Frame<'_>, y, text: &str| {
             Paragraph::render_runs(
@@ -53,6 +57,7 @@ impl Traffic {
         let rows = self.groups.view(&self.source);
         let table = VirtualTable::new(&rows, &self.display)
             .sort_indicators(&self.sort)
+            .resize_handles(bar)
             .style(TableStyle {
                 body: base,
                 header: bar.add_modifier(Modifier::BOLD),
@@ -64,7 +69,13 @@ impl Traffic {
                 ..TableStyle::default()
             });
         let top = current.saturating_sub(usize::from(area.height) / 2);
-        let (_, left) = table.reveal(area).unwrap_or_default();
+        // Preserve the viewport while a pointer owns the divider.
+        let left = if self.resize.is_some() {
+            previous_left
+        } else {
+            table.reveal(area).unwrap_or_default().1
+        };
+        self.viewport.set((area, left));
         frame.render_widget(table.offsets(top, left), area);
     }
 }

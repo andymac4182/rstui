@@ -219,6 +219,11 @@ impl Columns {
         self.positions.get(&id).copied()
     }
     fn get_mut(&mut self, id: u64) -> Option<&mut Column> {
+        // A dragged divider belongs to a visible column. Avoid a full
+        // schema scan for every report. Hidden columns have no rank.
+        if let Some(i) = self.position(id) {
+            return self.items.get_mut(self.order[i]);
+        }
         self.items.iter_mut().find(|c| c.id == id)
     }
     /// Move to a new index in the full list. Pins retain their group.
@@ -259,6 +264,25 @@ impl Columns {
         self.refresh();
         true
     }
+    pub(super) fn drag(
+        &self,
+        id: u64,
+        pos: rstui_core::Position,
+        viewport: u16,
+    ) -> Option<crate::ResizeDrag> {
+        let col = self.at(self.position(id)?)?;
+        Some(
+            crate::ResizeDrag::edge(
+                rstui_core::Direction::Horizontal,
+                pos,
+                col.width,
+                col.max,
+                col.pin() == Pin::End && self.axis.total() > usize::from(viewport),
+            )
+            .limits(col.min, col.max),
+        )
+    }
+
     /// Set an absolute width in cells. Returns whether it changed.
     pub fn resize(&mut self, id: u64, width: u16) -> bool {
         let Some(col) = self.get_mut(id) else {

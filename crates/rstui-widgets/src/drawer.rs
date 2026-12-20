@@ -217,6 +217,34 @@ impl<'a> Drawer<'a> {
         }
     }
 
+    /// Capture a press on the inner-facing edge of the open drawer.
+    /// Use [`crate::ResizeDrag::size_at`] with each new pointer position,
+    /// then pass the result back through `size(Constraint::Length(n))`.
+    #[must_use]
+    pub fn resize_at(&self, overlay: Rect, pos: rstui_core::Position) -> Option<crate::ResizeDrag> {
+        use rstui_core::Direction::{Horizontal, Vertical};
+        let panel = self.panel(overlay);
+        if !panel.contains(pos) {
+            return None;
+        }
+        let (direction, initial, span, reverse) = match self.side {
+            DrawerSide::Left if pos.x == panel.right() - 1 => {
+                (Horizontal, panel.width, overlay.width, false)
+            }
+            DrawerSide::Right if pos.x == panel.x => (Horizontal, panel.width, overlay.width, true),
+            DrawerSide::Top if pos.y == panel.bottom() - 1 => {
+                (Vertical, panel.height, overlay.height, false)
+            }
+            DrawerSide::Bottom if pos.y == panel.y => {
+                (Vertical, panel.height, overlay.height, true)
+            }
+            _ => return None,
+        };
+        Some(crate::ResizeDrag::edge(
+            direction, pos, initial, span, reverse,
+        ))
+    }
+
     /// The content rect inside the panel: [`panel`](Self::panel) minus the
     /// framing [`block`](Self::block) (or the whole panel when there is no
     /// block). Render the drawer's content here, exactly as with

@@ -448,6 +448,7 @@ pub mod radio;
 pub mod range_slider;
 mod raster_cache;
 pub mod render_cache;
+pub mod resize;
 pub mod resource_status;
 pub mod resource_view;
 pub mod route_outlet;
@@ -573,6 +574,7 @@ pub use radio::Radio;
 pub use render_cache::RenderCache;
 #[cfg(feature = "cache-stats")]
 pub use render_cache::{CacheLookups, RenderStats};
+pub use resize::ResizeDrag;
 pub use scroll_view::ScrollView;
 pub use scrollbar::{Scrollbar, ScrollbarOrientation};
 pub use select::Select;

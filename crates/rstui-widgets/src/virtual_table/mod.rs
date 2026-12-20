@@ -50,7 +50,8 @@ use rstui_core::{Buffer, Color, Modifier, Position, Rect, Reveal, Style, Virtual
 pub enum TableHit {
     /// Header label.
     Header(u64),
-    /// Gap just after a column heading (drag to resize).
+    /// Resize gap after a heading, or before a column fixed to the
+    /// right edge while the table overflows.
     Resize(u64),
     /// Visible body cell.
     Cell(CellKey),
@@ -96,6 +97,7 @@ pub struct VirtualTable<'a> {
     count: usize,
     pin: (usize, usize),
     style: TableStyle,
+    resize_handles: Option<Style>,
     layout: Option<&'a TableLayout<'a>>,
     gutter: Option<CheckState>,
     checks: Option<&'a [std::ops::Range<usize>]>,
@@ -122,6 +124,7 @@ impl<'a> VirtualTable<'a> {
             count,
             pin: (0, 0),
             style: TableStyle::default(),
+            resize_handles: None,
             layout: None,
             gutter: None,
             checks: None,
@@ -235,6 +238,29 @@ impl<'a> VirtualTable<'a> {
             self.cols(area).offset_for(col, Reveal::Nearest)?,
         ))
     }
+    /// Mark draggable header gaps with a vertical line. Only column
+    /// boundaries that resolve to [`TableHit::Resize`] receive a handle.
+    /// By default gaps are left blank.
+    #[must_use]
+    pub fn resize_handles(mut self, style: Style) -> Self {
+        self.resize_handles = Some(style);
+        self
+    }
+
+    /// Capture the stable column ID and width for a visible resize
+    /// handle. Pass [`crate::ResizeDrag::size_at`] to [`Columns::resize`]
+    /// on motion and release. The column's width limits apply.
+    #[must_use]
+    pub fn column_resize_at(&self, area: Rect, pos: Position) -> Option<(u64, crate::ResizeDrag)> {
+        let TableHit::Resize(id) = self.hit(area, pos)? else {
+            return None;
+        };
+        Some((
+            id,
+            self.model.columns.drag(id, pos, self.inner(area).width)?,
+        ))
+    }
+
     /// Resolve headers, resize handles and cells with the exact same clipped
     /// windows used for drawing.
     #[must_use]
@@ -301,6 +327,33 @@ impl Widget for VirtualTable<'_> {
                             '↓'
                         };
                         buf.set_cell(Position::new(rect.right() - 1, area.y), ch, style.header);
+                    }
+                }
+            }
+            if let Some(style) = self.resize_handles {
+                // Include a one-cell halo for boundaries just inside a
+                // clipped header, even when the label itself is offscreen.
+                let columns = &self.model.columns;
+                let end = columns.visible_ids().len() - columns.right;
+                let overflow = columns.axis.total() > usize::from(area.width);
+                let upto = usize::from(clip.right().saturating_sub(area.x)) + 1;
+                for col in self.cols(area).visible_in(x.saturating_sub(1), upto) {
+                    let gap = if overflow && col.index >= end {
+                        let Some(before) = col.offset.checked_sub(1) else {
+                            continue;
+                        };
+                        before
+                    } else {
+                        col.offset + col.visible
+                    };
+                    if gap < usize::from(area.width) {
+                        let pos = Position::new(area.x + gap as u16, area.y);
+                        if clip.contains(pos)
+                            && self.hit(outer, pos)
+                                == Some(TableHit::Resize(columns.visible_ids()[col.index]))
+                        {
+                            buf.set_cell(pos, '│', style);
+                        }
                     }
                 }
             }

@@ -33,7 +33,9 @@ ScrollView::new(content: &Buffer)
 ![Grid demo](media/grid_demo.gif)
 
 A 2-D layout tiling an area into rows × columns of cells (reuses
-[`Layout`](../core-reference.md#layout) per axis). Pure layout.
+[`Layout`](../core-reference.md#layout) per axis). Use `row_resize_at` and `column_resize_at` to
+[drag a divider](../composition.md#resize-a-panel-or-column). Both return
+the index of the preceding track and a `ResizeDrag`.
 
 - **State model:** pure layout projection of caller-owned `Constraint` lists.
 
@@ -96,7 +98,10 @@ Popover::new()
 ![Drawer demo](media/drawer_demo.gif)
 
 An edge-anchored side sheet over an opaque overlay, with an optional `Block`.
-The kitchen sink's settings panel.
+The kitchen sink uses it for the settings panel. Grab the edge facing
+the content with `resize_at(overlay, pos)`, then use the captured
+[`ResizeDrag`](../composition.md#resize-a-panel-or-column) to update
+the width or height.
 
 - **Companion types:** `DrawerSide` (`Left`/`Right`/`Top`/`Bottom`)
 - **State model:** pure projection of a caller-owned `open: bool`.

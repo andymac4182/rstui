@@ -151,6 +151,8 @@ pub enum Msg {
 /// drift.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ShellGeom {
+    /// Full area used by the overlay layer.
+    area: Rect,
     /// The navigation rail rect.
     pub(crate) sidebar: Rect,
     /// The active screen's drawable rect (inside its frame border).
@@ -241,6 +243,9 @@ pub struct KitchenSink {
     keymaps: keymap::Keymaps,
     /// The selected action row in the settings drawer's keymap table.
     drawer_sel: usize,
+    drawer_width: u16,
+    // Restore the preferred width, even if it was clipped on screen.
+    drawer_drag: Option<(rstui_widgets::ResizeDrag, u16)>,
     /// `Some(action)` while the drawer is capturing a key to rebind it to —
     /// the next key press becomes that action's new binding.
     rebind: Option<keymap::Action>,
@@ -338,6 +343,8 @@ impl KitchenSink {
                 k
             },
             drawer_sel: 0,
+            drawer_width: 36,
+            drawer_drag: None,
             rebind: None,
             fps: rstui_widgets::FpsMeter::new(),
             perf: std::rc::Rc::new(rstui_devtools::PerfMeter::with_capacity(240)),
@@ -475,6 +482,7 @@ impl KitchenSink {
         let [_, body, _] = Self::shell_rows(area);
         let [sidebar, content_outer] = Self::body_split(body);
         ShellGeom {
+            area,
             sidebar,
             // Mirror the one-cell rounded frame `chrome::view_content` draws
             // (`Block::bordered().inner()` == a 1-cell margin, no padding).
@@ -860,9 +868,33 @@ impl App for KitchenSink {
                 ));
         let palette_edit =
             self.overlay == Overlay::Palette && matches!(message, Msg::Key(..) | Msg::Paste(_));
-        if !overlay_drag && !palette_edit && !matches!(message, Msg::Tick) {
+        let drawer_release = self.drawer_drag.is_some() && matches!(message, Msg::MouseUp(_));
+        if !overlay_drag && !palette_edit && !drawer_release && !matches!(message, Msg::Tick) {
             self.content_revision = self.content_revision.wrapping_add(1);
             self.overlay_labels = chrome::OverlayLabels::default();
+        }
+        // The drawer consumes its own pointer stream ahead of the page.
+        // A key or focus change cancels the resize without closing it.
+        if let Some((drag, previous)) = self.drawer_drag {
+            match message {
+                Msg::MouseDrag(pos) | Msg::MouseUp(pos) => {
+                    self.drawer_width = drag.size_at(pos);
+                    if drawer_release {
+                        self.drawer_drag = None;
+                        self.press = None;
+                    }
+                    return Cmd::none();
+                }
+                Msg::Tick => {}
+                _ => {
+                    self.drawer_width = previous;
+                    self.drawer_drag = None;
+                    self.press = None;
+                    if matches!(message, Msg::Key(KeyCode::Esc, _)) {
+                        return Cmd::none();
+                    }
+                }
+            }
         }
         // Never deliver a release to a new screen, to a card displaced
         // by a key, or to a target from a stale layout. Escape cancels
@@ -1030,6 +1062,12 @@ impl App for KitchenSink {
                 self.drag_moved = false;
                 self.screen_drag = false;
                 self.press = Some(pos);
+                if self.overlay == Overlay::Drawer {
+                    let area = self.geom.get().area;
+                    if let Some(drag) = chrome::drawer(self).resize_at(area, pos) {
+                        self.drawer_drag = Some((drag.limits(20, area.width), self.drawer_width));
+                    }
+                }
                 if self.overlay == Overlay::None {
                     let content = self.content_rect();
                     if content.contains(pos) {
@@ -1291,6 +1329,39 @@ impl KitchenSink {
 mod panel_tests {
     use super::*;
     use rstui_core::{Backend, Terminal, TestBackend};
+
+    #[test]
+    fn drawer_resize_uses_painted_edges_and_cancels_on_interruptions() {
+        let mut app = KitchenSink::new(Size::new(80, 24));
+        app.overlay = Overlay::Drawer;
+        let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
+        terminal.draw(|f| app.view(f)).unwrap();
+        let edge = Position::new(364, 75);
+        let target = Position::new(304, 45);
+        for interrupt in [
+            Msg::CancelPointer,
+            Msg::Key(KeyCode::Esc, KeyModifiers::NONE),
+            Msg::Resized(Size::new(250, 100)),
+        ] {
+            let _ = app.update(Msg::MouseDown(edge));
+            let _ = app.update(Msg::MouseDrag(target));
+            assert_eq!(app.drawer_width, 96);
+            compare_with_repaint(&app, &mut terminal);
+            let _ = app.update(interrupt);
+            let _ = app.update(Msg::MouseUp(target));
+            assert_eq!(app.drawer_width, 36);
+            assert!(app.drawer_drag.is_none() && app.press.is_none());
+            assert_eq!(app.overlay, Overlay::Drawer);
+            compare_with_repaint(&app, &mut terminal);
+        }
+        let _ = app.update(Msg::MouseDown(edge));
+        let _ = app.update(Msg::MouseUp(target));
+        assert_eq!(app.drawer_width, 96);
+        let _ = app.update(Msg::MouseDown(target));
+        let _ = app.update(Msg::MouseUp(Position::new(399, 60)));
+        assert_eq!(app.drawer_width, 20);
+        compare_with_repaint(&app, &mut terminal);
+    }
 
     fn compare_with_repaint(app: &KitchenSink, terminal: &mut Terminal<TestBackend>) {
         terminal.draw(|f| app.view(f)).unwrap();

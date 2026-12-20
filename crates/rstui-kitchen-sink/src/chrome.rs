@@ -424,14 +424,12 @@ fn view_palette(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     palette.render_lines(area, frame.buffer_mut(), matches);
 }
 
-/// The settings drawer — a real right-side [`Drawer`]; `t` toggles the
-/// palette live so the whole colour path is seen to reflow.
-fn view_drawer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
+pub(crate) fn drawer(ks: &KitchenSink) -> Drawer<'static> {
     let theme = ks.theme();
-    let drawer = Drawer::new()
+    Drawer::new()
         .open(true)
         .side(DrawerSide::Right)
-        .size(Constraint::Length(36))
+        .size(Constraint::Length(ks.drawer_width))
         .block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
@@ -439,7 +437,14 @@ fn view_drawer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
                 .title_style(theme.heading()),
         )
         .style(theme.body())
-        .backdrop_style(Style::new().fg(theme.dim));
+        .backdrop_style(Style::new().fg(theme.dim))
+}
+
+/// The settings drawer — a real right-side [`Drawer`]; `t` toggles the
+/// palette live so the whole colour path is seen to reflow.
+fn view_drawer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
+    let theme = ks.theme();
+    let drawer = drawer(ks);
     let inner = drawer.inner(area);
     frame.render_widget(drawer, area);
 

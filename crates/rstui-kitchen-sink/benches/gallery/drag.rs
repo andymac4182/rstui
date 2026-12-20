@@ -29,30 +29,51 @@ fn locate(grid: &Buffer, title: &str, start_row: u16) -> Position {
     panic!("missing {title:?} below row {start_row}");
 }
 
-fn replay(name: &str, mode: Option<char>) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gesture {
+    Column,
+    Divider,
+    Drawer,
+    Calendar(char),
+}
+
+fn replay(name: &str, mode: Gesture) -> bool {
     let mut app = KitchenSink::new(Size::new(400, 120));
     let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
-    let screen = if mode.is_some() {
-        "Calendar"
+    if mode == Gesture::Drawer {
+        super::key(&mut app, KeyCode::Char('g'));
     } else {
-        "Data Grid"
-    };
-    let index = KitchenSink::screen_labels()
-        .position(|s| s == screen)
-        .unwrap();
-    for _ in 0..index {
-        super::key(&mut app, KeyCode::Down);
-    }
-    super::key(&mut app, KeyCode::Enter);
-    assert_eq!(app.active_screen(), screen);
-    if let Some(key) = mode {
-        super::key(&mut app, KeyCode::Char(key));
-    }
-    let subject = |grid: &Buffer| {
-        if mode.is_some() {
-            locate(grid, "Team standup", 7)
+        let screen = if matches!(mode, Gesture::Calendar(_)) {
+            "Calendar"
         } else {
-            locate(grid, "name", 3)
+            "Data Grid"
+        };
+        let index = KitchenSink::screen_labels()
+            .position(|s| s == screen)
+            .unwrap();
+        for _ in 0..index {
+            super::key(&mut app, KeyCode::Down);
+        }
+        super::key(&mut app, KeyCode::Enter);
+        assert_eq!(app.active_screen(), screen);
+        if let Gesture::Calendar(key) = mode {
+            super::key(&mut app, KeyCode::Char(key));
+        }
+    }
+    let subject = |grid: &Buffer| match mode {
+        Gesture::Calendar(_) => locate(grid, "Team standup", 7),
+        Gesture::Column => locate(grid, "name", 3),
+        Gesture::Divider => {
+            let pos = locate(grid, "role", 3);
+            Position::new(pos.x - 1, pos.y)
+        }
+        Gesture::Drawer => {
+            let edge = grid
+                .row_slice(0, 300..400)
+                .iter()
+                .position(|c| c.symbol == '╭')
+                .expect("drawer top left");
+            Position::new(300 + edge as u16, 26)
         }
     };
     terminal.draw(|f| app.view(f)).unwrap();
@@ -60,11 +81,15 @@ fn replay(name: &str, mode: Option<char>) -> bool {
     let mut baseline = snapshot();
     let mut start = subject(terminal.backend().buffer());
     for i in 0..N + WARMUP {
-        let end = if mode.is_none() {
+        let end = if mode == Gesture::Drawer {
+            Position::new(if i % 2 == 0 { 332 } else { 364 }, 26)
+        } else if mode == Gesture::Divider {
+            Position::new(if i % 2 == 0 { start.x + 3 } else { start.x - 3 }, start.y)
+        } else if mode == Gesture::Column {
             // Move name to team and then back to the first position.
             let target = if i % 2 == 0 { "team" } else { "role" };
             locate(terminal.backend().buffer(), target, 3)
-        } else if mode == Some('a') {
+        } else if mode == Gesture::Calendar('a') {
             let other = if i % 2 == 0 {
                 "Sprint planning"
             } else {
@@ -73,7 +98,14 @@ fn replay(name: &str, mode: Option<char>) -> bool {
             locate(terminal.backend().buffer(), other, 7)
         } else if i % 2 == 0 {
             // May starts on Friday. Pick a full week in Month view.
-            Position::new(86, if mode == Some('m') { 31 } else { 19 })
+            Position::new(
+                86,
+                if mode == Gesture::Calendar('m') {
+                    31
+                } else {
+                    19
+                },
+            )
         } else {
             Position::new(243, 91)
         };
@@ -102,7 +134,10 @@ fn replay(name: &str, mode: Option<char>) -> bool {
         }
         let next = subject(terminal.backend().buffer());
         assert_ne!(next, start, "{name} did not move on transfer {i}");
-        if mode.is_none() {
+        if matches!(mode, Gesture::Divider | Gesture::Drawer) {
+            assert_eq!(next, end, "released edge drifted");
+        }
+        if mode == Gesture::Column {
             let cell = locate(terminal.backend().buffer(), "Ada", 3);
             assert_eq!(cell.x, next.x, "lost the column's cells on transfer {i}");
         }
@@ -142,11 +177,13 @@ fn replay(name: &str, mode: Option<char>) -> bool {
 
 pub(super) fn check() -> usize {
     [
-        ("Data grid", None),
-        ("Calendar day", Some('d')),
-        ("Calendar week", Some('w')),
-        ("Calendar agenda", Some('a')),
-        ("Calendar month", Some('m')),
+        ("Data grid", Gesture::Column),
+        ("Column resize", Gesture::Divider),
+        ("Drawer resize", Gesture::Drawer),
+        ("Calendar day", Gesture::Calendar('d')),
+        ("Calendar week", Gesture::Calendar('w')),
+        ("Calendar agenda", Gesture::Calendar('a')),
+        ("Calendar month", Gesture::Calendar('m')),
     ]
     .into_iter()
     .filter(|&(name, mode)| !replay(name, mode))
