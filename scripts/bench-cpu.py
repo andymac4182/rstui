@@ -146,11 +146,12 @@ def main():
         if args.shapes:
             workloads = [("chart_cpu", [case]) for case in ("funnel", "bars", "bars_h", "stacked", "stacked_h",
                           "grouped", "grouped_h", "waterfall", "waterfall_h",
-                          "histogram", "heat", "heat_rgb", "heat_wide",
+                          "histogram", "heat", "heat_rgb", "heat_float", "heat_wide",
                           "violin", "violin_h", "scatter")]
         if args.charts:
             workloads = [("chart_cpu", [case]) for case in
-                         ("bullet", "vertical", "pie", "donut", "sankey")]
+                         ("bullet", "vertical", "pie", "donut", "sankey", "sparse_flow", "treemap",
+                          "background", "paired", "stripe")]
         if args.draw:
             workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
                          for pattern in ("field", "frame", "dense", "wash", "flip", "stripe", "drawer", "modal", "popup", "event", "content", "shimmer", "loading", "ring", "keymap", "help")]

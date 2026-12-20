@@ -2,6 +2,7 @@
 //! the left for horizontal bars and from the bottom for vertical bars.
 //! Patch the background underneath and clip each rectangle once.
 
+use crate::BarChartDirection;
 use rstui_core::{Buffer, Line, Position, Rect, Style};
 
 pub(super) const HORIZONTAL_EIGHTHS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
@@ -63,8 +64,6 @@ pub(super) fn label(buf: &mut Buffer, line: &Line, base: Style, left: u16, y: u1
             .map(|span| (span.content.as_ref(), style.patch(span.style))),
     );
 }
-
-use crate::BarChartDirection;
 
 /// Position of bars and labels in one chart. Thickness is the requested
 /// size of a category. The last visible category can be narrower.
@@ -201,16 +200,17 @@ impl Band {
         Some(self)
     }
 
-    /// Convert to the nearest eighth of a cell, including for u64::MAX.
-    #[inline]
-    pub(super) fn eighths(self, value: u64, ceiling: u64) -> u64 {
-        let span = if self.horizontal {
+    pub(super) fn length(self) -> u16 {
+        if self.horizontal {
             self.plot.width
         } else {
             self.plot.height
-        };
-        let clamped = u128::from(value.min(ceiling));
-        ((clamped * (u128::from(span) * 8) + u128::from(ceiling) / 2) / u128::from(ceiling)) as u64
+        }
+    }
+
+    #[inline]
+    pub(super) fn eighths(self, value: impl Into<u128>, ceiling: impl Into<u128>) -> u64 {
+        crate::chart_math::eighths(value.into(), ceiling.into(), self.length())
     }
 
     #[inline]
@@ -235,13 +235,6 @@ impl Band {
             vertical(buf, self.plot, start, end, rem, style);
         }
     }
-}
-
-pub(super) fn chart_inner(area: Rect, block: Option<&crate::Block<'_>>) -> Rect {
-    let mut rect = block.map_or(area, |block| block.inner(area));
-    rect.width = rect.right() - rect.x;
-    rect.height = rect.bottom() - rect.y;
-    rect
 }
 
 #[cfg(test)]

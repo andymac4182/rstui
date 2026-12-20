@@ -229,6 +229,11 @@ source entries in each orientation of the bar, waterfall, funnel and
 violin widgets. The first draws with prepared data made no heap calls.
 The [chart tests](../crates/rstui-widgets/tests/chart_bands.rs) compare
 cropped output with the complete chart at the edge of the coordinate range.
+The [flow check](../scripts/components/flow_charts.rs) exercises
+64 nodes across the full range of column IDs, a 40-tile treemap and a
+waterfall that temporarily exceeds `i64`. It checks 128 frames including
+link changes, hit testing and the complete 400×120 draw after warmup.
+
 The [pointer check](../scripts/components/bar_hits.rs) builds three
 charts from borrowed data, resolves labels, segments, bars, donut wedges,
 percentiles and grid padding, then renders the terminal 100 times without
@@ -237,7 +242,7 @@ use every cell for a reading in each heatmap and 100 large buckets in
 the histogram. They include the first draw into a fresh terminal.
 See the [CPU comparison](benchmarking.md#histograms-and-heatmaps).
 
-These are full `Terminal::draw` measurements over 1,600 repetitions in
+At `d8a329c`, the full `Terminal::draw` measurements covered 1,600 repetitions in
 16 rounds at 400×120. Data construction and terminal setup are outside
 the measurement.
 

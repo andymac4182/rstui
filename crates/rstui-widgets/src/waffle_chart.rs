@@ -44,39 +44,6 @@ impl Grid {
     }
 }
 
-// Round the cumulative fraction once. Even the largest possible slice
-// of u64 values has a sum below 2^127, so doubling a remainder is safe.
-fn tile_count(sum: u128, total: u128, count: u32) -> u32 {
-    if total == 0 {
-        return 0;
-    }
-    if let Some(n) = sum
-        .checked_mul(u128::from(count))
-        .and_then(|v| v.checked_add(total / 2))
-    {
-        return (n / total) as u32;
-    }
-    // A very large series can overflow the product. Divide as we
-    // multiply so no rounding error can change a tile's owner.
-    let (mut result, mut remainder) = (0u32, 0u128);
-    for bit in (0..32).rev() {
-        result *= 2;
-        remainder *= 2;
-        if remainder >= total {
-            result += 1;
-            remainder -= total;
-        }
-        if count & (1 << bit) != 0 {
-            remainder += sum;
-            if remainder >= total {
-                result += 1;
-                remainder -= total;
-            }
-        }
-    }
-    result + u32::from(remainder * 2 >= total)
-}
-
 /// Compare nonnegative values in a grid of equal units. Cells fill left to
 /// right starting on the bottom row. Empty slices never receive a tile.
 #[derive(Debug, Clone, Copy)]
@@ -164,7 +131,7 @@ impl<'a> WaffleChart<'a> {
         let mut prev = 0;
         self.slices.iter().enumerate().map(move |(i, s)| {
             sum += u128::from(s.value);
-            let end = tile_count(sum, total, count);
+            let end = crate::chart_math::rounded_share(sum, total, count);
             let span = prev..end;
             prev = end;
             (i, span)
@@ -243,7 +210,10 @@ mod tests {
             Slice::new(u64::MAX, Color::Green, "B"),
             Slice::new(u64::MAX, Color::Blue, "C"),
         ];
-        assert_eq!(tile_count(1 << 109, 1 << 110, u32::MAX), 1 << 31);
+        assert_eq!(
+            crate::chart_math::rounded_share(1 << 109, 1 << 110, u32::MAX),
+            1 << 31
+        );
         let shares = WaffleChart::new(&rows).shares(100).collect::<Vec<_>>();
         assert_eq!(shares, [(0, 0..33), (1, 33..67), (2, 67..100)]);
         let none = [Slice::new(0, Color::Red, "None")];

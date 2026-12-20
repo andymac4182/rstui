@@ -64,7 +64,9 @@ Pass the outer area used for rendering. Every column in a widened cell
 returns the same flat input index. The label bands, border and padding
 in a short row return `None`. Missing cells still display the floor of
 the scale. For large datasets, pass explicit bounds to skip scanning
-off-screen values for the minimum and maximum.
+off-screen values for the minimum and maximum. Dense count grids can
+use a small stack palette. The [measurements](../benchmarking.md#repeated-readings-and-color-fills)
+cover both integer and fractional readings.
 
 **Demo:** `cargo run -p rstui-widgets --example heatmap_demo`
 

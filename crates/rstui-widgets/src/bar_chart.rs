@@ -267,7 +267,7 @@ impl BarChart<'_> {
     /// no target. Pass the same area used for rendering.
     #[must_use]
     pub fn hit_test(&self, area: Rect, point: Position) -> Option<BarHit> {
-        let inner = bar_fill::chart_inner(area, self.block.as_ref());
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
         let (index, band) = self.bands(inner).at(point)?;
         let bar = self.bars.get(index)?;
         if band.is_label(point) {
@@ -283,7 +283,7 @@ impl Widget for BarChart<'_> {
         if area.is_empty() {
             return;
         }
-        let inner = bar_fill::chart_inner(area, self.block.as_ref());
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
         if let Some(b) = self.block.take() {
             b.render(area, buf);
         }

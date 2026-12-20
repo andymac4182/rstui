@@ -25,7 +25,7 @@
 //! is carried so cell rounding never loses or double-spends a column, and a
 //! sub-cell strip is clamped away rather than recursed into (no zero-size
 //! recursion, no divide-by-zero). Tiles are laid largest-first, so the order is
-//! a pure function of the weights and the rect — never the input order.
+//! determined by the weights and the rectangle. Ties keep input order.
 //!
 //! # Total, never a panic
 //!
@@ -40,7 +40,7 @@
 use crate::widget_data::Items;
 use rstui_core::{Buffer, Color, Line, Position, Rect, Style, Widget};
 
-use crate::block::Block;
+use crate::{bar_fill, block::Block};
 
 /// One category of a [`Treemap`]: a label [`Line`], its `u64` weight, and the
 /// background [`Color`] its tile is filled with.
@@ -179,24 +179,23 @@ struct Weighted {
 }
 
 /// The worst (largest) aspect ratio in a row of `areas` laid along a strip of
-/// thickness `side`, given the row's running area `sum` (Bruls et al.). Never
+/// squared side length `side2`, given the row's running area `sum` (Bruls et al.). Never
 /// divides by zero — an empty row or a zero side is "infinitely bad".
-fn worst_ratio(lo: f64, hi: f64, sum: f64, side: f64) -> f64 {
-    if side <= 0.0 || sum <= 0.0 {
+fn worst_ratio(lo: f64, hi: f64, sum: f64, side2: f64) -> f64 {
+    if side2 <= 0.0 || sum <= 0.0 {
         return f64::INFINITY;
     }
     let s2 = sum * sum;
-    let side2 = side * side;
     (side2 * hi / s2).max(s2 / (side2 * lo))
 }
 
 /// Squarified layout: places `weights` (already largest-first, all `> 0`) into
-/// `area`, appending one [`Placed`] per tile that rounds to a non-empty rect.
+/// `area`, visiting one [`Placed`] per tile that rounds to a non-empty rect.
 ///
 /// Iterative worklist over (sub-rect, weight-range, remaining-area) so a deep
 /// recursion can never blow the stack; integer cell rects with a carried
 /// fractional remainder so rounding neither loses nor double-spends a cell.
-fn squarify(weights: &[Weighted], area: Rect, out: &mut crate::scratch::Scratch<Placed>) {
+fn squarify(weights: &[Weighted], area: Rect, mut place: impl FnMut(Placed)) {
     // (start, end) into `weights`, the rect that range tiles, and the data-area
     // sum still to place inside it.
 
@@ -212,15 +211,11 @@ fn squarify(weights: &[Weighted], area: Rect, out: &mut crate::scratch::Scratch<
         }
         // Lay the next row along the shorter side so tiles trend square.
         let horizontal = rect.width <= rect.height;
-        let side = if horizontal {
-            f64::from(rect.width)
-        } else {
-            f64::from(rect.height)
-        };
-        if side <= 0.0 {
-            continue;
-        }
-
+        // Convert squared side length from cells to weight units.
+        // Using cell lengths directly makes unit changes alter the layout.
+        let short = f64::from(rect.width.min(rect.height));
+        let long = f64::from(rect.width.max(rect.height));
+        let side2 = remaining * short / long;
         // Grow the row while the worst aspect ratio keeps improving.
         let mut row_end = start + 1;
         let mut row_sum = weights[start].value;
@@ -228,8 +223,8 @@ fn squarify(weights: &[Weighted], area: Rect, out: &mut crate::scratch::Scratch<
         let largest = weights[start].value;
         while row_end < end {
             let next = weights[row_end].value;
-            let cur = worst_ratio(weights[row_end - 1].value, largest, row_sum, side);
-            let with = worst_ratio(next, largest, row_sum + next, side);
+            let cur = worst_ratio(weights[row_end - 1].value, largest, row_sum, side2);
+            let with = worst_ratio(next, largest, row_sum + next, side2);
             if with > cur {
                 break;
             }
@@ -281,7 +276,7 @@ fn squarify(weights: &[Weighted], area: Rect, out: &mut crate::scratch::Scratch<
                     (acc.round() as u16).saturating_sub(used)
                 };
                 if w_cells > 0 {
-                    out.push(Placed {
+                    place(Placed {
                         rect: Rect::new(x, placed_rect.y, w_cells, placed_rect.height),
                         idx: w.idx,
                     });
@@ -302,7 +297,7 @@ fn squarify(weights: &[Weighted], area: Rect, out: &mut crate::scratch::Scratch<
                     (acc.round() as u16).saturating_sub(used)
                 };
                 if h_cells > 0 {
-                    out.push(Placed {
+                    place(Placed {
                         rect: Rect::new(placed_rect.x, y, placed_rect.width, h_cells),
                         idx: w.idx,
                     });
@@ -319,114 +314,93 @@ fn squarify(weights: &[Weighted], area: Rect, out: &mut crate::scratch::Scratch<
     }
 }
 
-/// Stamps `line` left-to-right from `x0` on row `y`, clipped at `right`, with
-/// `base` beneath the line→span cascade (the [`BarChart`](crate::BarChart)
-/// clipped pattern).
-fn stamp_line(buf: &mut Buffer, line: &Line, base: Style, x0: u16, y: u16, right: u16) {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    'line: for span in &line.spans {
-        let style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                break 'line;
-            }
-            buf.set_cell(Position::new(x, y), ch, style);
-            x = x.saturating_add(1);
+impl Treemap<'_> {
+    fn visit(&self, inner: Rect, mut emit: impl FnMut(usize, Rect, bool)) {
+        if inner.is_empty() || self.tiles.is_empty() {
+            return;
         }
+        // A zero weight gets no cells unless every weight is zero, in
+        // which case all tiles have the same share. Compare the original
+        // integers for ordering, even when they exceed f64 precision.
+        let max = self.tiles.iter().map(|t| t.value).max().unwrap_or(0);
+        let mut weights: crate::scratch::Scratch<Weighted> = self
+            .tiles
+            .iter()
+            .enumerate()
+            .map(|(idx, tile)| Weighted {
+                idx,
+                value: if max == 0 {
+                    1.0
+                } else {
+                    tile.value as f64 / max as f64
+                },
+            })
+            .collect();
+        weights.sort_unstable_by_key(|t| (std::cmp::Reverse(self.tiles[t.idx].value), t.idx));
+        let n = weights.partition_point(|w| w.value > 0.0);
+        let pad = self.padding;
+        let both = pad.saturating_mul(2);
+        squarify(&weights[..n], inner, |piece| {
+            let r = piece.rect;
+            if r.width <= both || r.height <= both {
+                // Keep narrow slivers solid, without a caption.
+                emit(piece.idx, r, false);
+            } else {
+                emit(
+                    piece.idx,
+                    Rect::new(r.x + pad, r.y + pad, r.width - both, r.height - both),
+                    true,
+                );
+            }
+        });
+    }
+
+    /// Input tile at this point, including its caption. Padding between
+    /// tiles and the outer frame have no target.
+    #[must_use]
+    pub fn hit_test(&self, area: Rect, point: Position) -> Option<usize> {
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
+        if !inner.contains(point) {
+            return None;
+        }
+        let mut hit = None;
+        self.visit(inner, |index, rect, _| {
+            if rect.contains(point) {
+                hit = Some(index);
+            }
+        });
+        hit
     }
 }
 
 impl Widget for Treemap<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
-        let Treemap {
-            tiles,
-            padding,
-            block,
-            style,
-            label_style,
-        } = self;
-
-        // The block (if any) frames the content and reserves the inner area.
-        let inner = match &block {
-            Some(b) => b.inner(area),
-            None => area,
-        };
-        if let Some(b) = block {
-            b.render(area, buf);
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
+        if let Some(block) = self.block.take() {
+            block.render(area, buf);
         }
-        if inner.is_empty() {
+        if inner.intersection(buf.area()).is_empty() {
             return;
         }
-
-        // Base fills the content area so a background covers any gap a tile
-        // never reaches (padding gutters, sub-cell rounding loss).
-        buf.set_style(inner, style);
-        if tiles.is_empty() {
-            return;
-        }
-
-        // All-zero weights tile evenly (equal share) so the map is never blank
-        // for a degenerate series; otherwise the share is the weight. Largest
-        // first makes the layout a pure function of the weights, not the order.
-        let all_zero = tiles.iter().all(|t| t.value == 0);
-        let mut weights: crate::scratch::Scratch<Weighted> = tiles
-            .iter()
-            .enumerate()
-            .map(|(idx, t)| Weighted {
-                value: if all_zero { 1.0 } else { t.value as f64 },
-                idx,
-            })
-            .collect();
-        weights.sort_unstable_by(|a, b| {
-            b.value
-                .partial_cmp(&a.value)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.idx.cmp(&b.idx))
+        buf.set_style(inner, self.style);
+        let labels = self.style.patch(self.label_style);
+        self.visit(inner, |index, rect, caption| {
+            let tile = &self.tiles[index];
+            buf.set_style(rect, Style::new().bg(tile.color));
+            if caption {
+                bar_fill::label(
+                    buf,
+                    &tile.label,
+                    labels.bg(tile.color),
+                    rect.x,
+                    rect.y,
+                    rect.right(),
+                );
+            }
         });
-
-        let mut placed = crate::scratch::Scratch::default();
-        squarify(&weights, inner, &mut placed);
-
-        let label_base = style.patch(label_style);
-        for p in placed.iter() {
-            let tile = &tiles[p.idx];
-            // Apply the optional inter-tile gap; a tile the gap shrinks to
-            // nothing is simply not drawn (totality, no underflow).
-            let pad = padding;
-            let r = p.rect;
-            if r.width <= pad.saturating_mul(2) || r.height <= pad.saturating_mul(2) {
-                // Too small to inset both sides — fill it solid (no room for a
-                // gap) so a sliver still reads as its colour.
-                buf.set_style(r, style.patch(Style::new().bg(tile.color)));
-                continue;
-            }
-            let body = Rect::new(
-                r.x.saturating_add(pad),
-                r.y.saturating_add(pad),
-                r.width.saturating_sub(pad.saturating_mul(2)),
-                r.height.saturating_sub(pad.saturating_mul(2)),
-            );
-            if body.is_empty() {
-                continue;
-            }
-            // The tile background is the base patched with this tile's colour.
-            buf.set_style(body, style.patch(Style::new().bg(tile.color)));
-
-            // The caption, clipped to the tile body, on its first row.
-            let tile_base = label_base.patch(Style::new().bg(tile.color));
-            stamp_line(
-                buf,
-                &tile.label,
-                tile_base,
-                body.left(),
-                body.top(),
-                body.right(),
-            );
-        }
     }
 }
 
@@ -604,5 +578,37 @@ mod tests {
     fn a_block_too_small_for_an_inner_area_draws_no_tiles() {
         let map = Treemap::new([TreemapTile::new(1, Color::Red, "x")]).block(Block::bordered());
         assert_eq!(lines(map, 2, 2), "┌┐\n└┘\n");
+    }
+
+    #[test]
+    fn tile_geometry_depends_on_proportions_not_the_weight_unit() {
+        let tiles = |scale| {
+            [4u64, 1, 5, 2, 7, 3, 0]
+                .map(|v| TreemapTile::new(v * scale, Color::Indexed(v as u8), "x"))
+        };
+        let small = tiles(1u64);
+        let large = tiles(1_000_000_000);
+        for (w, h) in [(1, 1), (14, 5), (8, 18), (40, 16), (28, 22)] {
+            let rect = Rect::new(7, 5, w, h);
+            for padding in [0, 1, 3, u16::MAX] {
+                let chart = Treemap::from_slice(&small).padding(padding);
+                let mut a = Buffer::empty(rect);
+                let mut b = Buffer::empty(rect);
+                chart.clone().render(rect, &mut a);
+                Treemap::from_slice(&large)
+                    .padding(padding)
+                    .render(rect, &mut b);
+                for p in rect.positions() {
+                    let tile = a.get(p).unwrap();
+                    assert_eq!(b.get(p), Some(tile), "padding {padding}, {rect:?}, {p:?}");
+                    let input = small.iter().position(|t| t.color == tile.bg);
+                    assert_eq!(chart.hit_test(rect, p), input);
+                    assert_ne!(tile.bg, Color::Indexed(0));
+                    if padding == 0 {
+                        assert!(input.is_some());
+                    }
+                }
+            }
+        }
     }
 }

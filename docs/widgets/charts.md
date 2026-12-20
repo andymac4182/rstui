@@ -1,11 +1,11 @@
 # Charts & visualization
 
-The business-dashboard graph set: a free-form plotting keystone plus every
-standard chart type. Each is a **pure projection** of caller-owned series —
-it implements `rstui_core::Widget`, stamps glyphs through `Buffer::set_cell`,
-and is total (degenerate input clips or no-ops, never panics). The
-sub-cell-precision ones reuse the [`Gauge`](core-set.md#gauge) eighth-block
-ramp; the free-form ones plot on [`Canvas`](#canvas).
+Charts draw caller-owned data into the terminal buffer. Use a
+[`Plot`](#plot) to layer marks on shared axes. The specialized charts
+below cover common dashboards, distributions and flows. Many provide
+`hit_test` with the same geometry used for drawing. Pass the outer area
+of the chart and the terminal pointer position.
+
 [Back to the component library](README.md).
 
 The flagship composition is the `dashboard` example —
@@ -238,7 +238,12 @@ Waterfall::new(impl IntoIterator<Item = WaterfallStep>)
 .max(Option<u64>) .direction(WaterfallDirection) .bar_gap(u16) .block(Block)
 .rise_style(Style) .fall_style(Style) .total_style(Style) .connector_style(Style) .label_style(Style)
 Waterfall::from_slice(&[WaterfallStep])
+.hit_test(area, point) -> Option<BarHit>
 ```
+
+The running sum uses `i128` so opposite deltas still cancel when
+intermediate values exceed `i64`. Click a bar or label slot to get its
+input step through `hit.index()`. A connector in a gap has no target.
 
 **Demo:** `cargo run -p rstui-widgets --example waterfall_demo`
 
@@ -321,7 +326,13 @@ its share, laid out squarified.
 Treemap::new(impl IntoIterator<Item = TreemapTile>)   // TreemapTile::new(u64, Color, impl Into<Line>)
 .padding(u16) .block(Block) .style(Style) .label_style(Style)
 Treemap::from_slice(&[TreemapTile])
+.hit_test(area, point) -> Option<usize>
 ```
+
+The result is an input tile index. A label belongs to its tile and
+padding has no target. Layout uses relative weights so switching units
+preserves tile positions. Equal weights keep input order. If every
+weight is zero, tiles receive equal shares.
 
 **Demo:** `cargo run -p rstui-widgets --example treemap_demo`
 
@@ -336,14 +347,21 @@ are proportional connector bands.
 
 - **Companion types:** `SankeyNode`, `SankeyLink`
 - **State model:** pure projection of caller-owned `&[SankeyNode]` +
-  `&[SankeyLink]` (links index into the node slice; bad/back links are
-  skipped, never a panic).
+  `&[SankeyLink]`. Links with a missing endpoint are ignored. Same-column
+  and backward links contribute to throughput but draw no band.
 
 ```rust
 Sankey::new(&[SankeyNode], &[SankeyLink])             // SankeyNode::new(column,label); SankeyLink::new(from,to,value)
 .node_width(u16) .block(Block)
 .style(Style) .node_style(Style) .link_style(Style) .label_style(Style)
+.hit_test(area, point) -> Option<usize>
 ```
+
+Click a bar or caption to get its input node index. Captions take
+precedence where they overlap bars. Connector bands alone have no
+target. The layout groups populated columns by ID, preserving empty
+space between them. A node in column 65,535 costs the same storage
+as a node in column 1.
 
 **Demo:** `cargo run -p rstui-widgets --example sankey_demo`
 

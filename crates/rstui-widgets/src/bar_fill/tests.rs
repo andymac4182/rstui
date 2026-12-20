@@ -126,3 +126,30 @@ fn dense_groups_and_oversized_labels_do_not_wrap_to_zero() {
         Some(BarHit::Segment { bar: 0, segment: 0 })
     );
 }
+
+#[test]
+fn equal_maximum_segments_split_the_stack_and_its_targets() {
+    let bars = [StackedBar::new(
+        "",
+        vec![(u64::MAX, Color::Red), (u64::MAX, Color::Blue)],
+    )];
+    let area = Rect::new(5, 3, 1, 5);
+    let chart = StackedBarChart::from_slice(&bars).bar_width(1);
+    let mut buf = Buffer::empty(area);
+    chart.clone().render(area, &mut buf);
+    for i in 0..4 {
+        let p = Position::new(5, 3 + i);
+        let segment = usize::from(i < 2);
+        assert_eq!(buf.get(p).unwrap().fg, [Color::Red, Color::Blue][segment]);
+        assert_eq!(
+            chart.hit_test(area, p),
+            Some(BarHit::Segment { bar: 0, segment })
+        );
+    }
+    assert_eq!(
+        chart
+            .max(Some(u64::MAX))
+            .hit_test(area, Position::new(5, 3)),
+        Some(BarHit::Segment { bar: 0, segment: 0 })
+    );
+}

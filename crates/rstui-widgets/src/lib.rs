@@ -383,6 +383,7 @@ pub mod calendar_heatmap;
 pub mod candlestick;
 pub mod canvas;
 pub mod card;
+mod chart_math;
 pub mod checkbox;
 pub mod combobox;
 pub mod command_palette;

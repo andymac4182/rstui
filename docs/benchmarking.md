@@ -803,6 +803,61 @@ time full terminal draws with both dense ramps and a separate histogram
 of 100 large buckets. The pointer probe exercises fractional bars, chart
 labels, percentile markers and padding in a short row.
 
+### Repeated readings and color fills
+
+A dense one-cell heatmap with a short range can reuse a palette of
+1,024 entries on the stack. Integer count grids use this path. A short
+sample avoids setup for continuous data. Every lookup checks the actual
+reading, so mixed input preserves exact interpolation. These measurements
+compare the `--shapes` workloads with the row renderer at `d8a329c`.
+The floating-point workload uses signed values with fractional parts.
+The table reports median instructions per draw, including buffer reset,
+over five alternating 1,000-frame runs on the M1 Pro at 400×120.
+
+| Workload | Before | After | Reduction |
+|---|---:|---:|---:|
+| 48,000 counts, shades | 1,356,096 | 1,095,182 | 19.2% |
+| 48,000 counts, RGB | 2,467,489 | 1,108,368 | 55.1% |
+| 48,000 fractional readings, RGB | 2,466,410 | 2,225,807 | 9.8% |
+| 6,000 wide blocks, RGB | 888,129 | 858,307 | 3.4% |
+
+The `--charts` driver measures the same buffer reset and draw loop for
+plain color changes and weighted tiles. Cell color writes run in groups
+of four with a short remainder. The [reference test](../crates/rstui-core/src/buffer.rs)
+checks all offsets and remainders against individual cell patches.
+The table isolates that change on the same corrected treemap layout.
+The older layout used raw weights as screen areas in its aspect ratio
+calculation, so changing units could change the layout. It measured
+488,404 instructions on this input.
+
+| Workload | Before | After | Reduction |
+|---|---:|---:|---:|
+| Eight tiles, inset by one cell | 537,336 | 232,477 | 56.7% |
+| Solid background | 533,784 | 206,940 | 61.2% |
+| Foreground and background | 774,114 | 206,663 | 73.3% |
+| Background in 14-column strips | 663,194 | 383,946 | 42.1% |
+
+### Flow and cumulative charts
+
+The Sankey layout previously allocated counters for every column
+through the highest ID and scanned every node for each column.
+It now groups only the populated columns while preserving input order
+and spacing. With five nodes and four links, the `--charts` driver
+measured these instructions per draw before and after the layout change,
+using the same procedure as above.
+
+| Workload | Before | After | Reduction |
+|---|---:|---:|---:|
+| Columns 0, 1 and 2 | 639,695 | 606,397 | 5.2% |
+| Columns 0, 32,767 and 65,535 | 5,552,593 | 607,074 | 89.1% |
+
+The [flow check](../scripts/components/flow_charts.rs) changes link
+counts on a 64-node diagram, lays out 40 tiles and a waterfall, resolves
+pointer targets and draws all three together. Stack and waterfall scales
+use wide totals and integer rounding through the fractional edge. The
+extra precision changed instructions by less than 0.3% in each orientation
+on the `--shapes` inputs.
+
 ### Canvas layers and pixel rows
 
 ```sh

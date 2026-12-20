@@ -47,7 +47,7 @@ use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
 
-use crate::bar_fill;
+use crate::{BarChartDirection, BarHit, bar_fill};
 
 /// The thin connector glyph that joins one step's cumulative level to the next.
 const CONNECTOR: char = '·';
@@ -297,8 +297,8 @@ impl<'a> Waterfall<'a> {
 /// [`WaterfallKind`].
 #[derive(Clone, Copy)]
 struct StepSpan {
-    start: i64,
-    end: i64,
+    start: i128,
+    end: i128,
     kind: WaterfallKind,
 }
 
@@ -306,12 +306,12 @@ struct StepSpan {
 // The previous end is either the next start or zero for a total. Both
 // are already covered by including zero and every end in the range.
 fn walk<'a>(steps: &'a [WaterfallStep<'_>]) -> impl Iterator<Item = StepSpan> + 'a {
-    let mut cum = 0_i64;
+    let mut cum = 0_i128;
     steps.iter().map(move |step| {
         let start = match step.kind {
             WaterfallKind::Delta => {
                 let start = cum;
-                cum = cum.saturating_add(step.delta);
+                cum += i128::from(step.delta);
                 start
             }
             WaterfallKind::Total => 0,
@@ -324,31 +324,12 @@ fn walk<'a>(steps: &'a [WaterfallStep<'_>]) -> impl Iterator<Item = StepSpan> + 
     })
 }
 
-/// The position, in eighths from the axis origin, of cumulative `value` on a
-/// `cells`-cell axis covering `lo..=hi` (already non-degenerate, `hi > lo`).
-/// `value` is clamped into the range so the result is always in `0..=cells*8`.
-fn eighths(value: i64, lo: i64, hi: i64, cells: u16) -> u64 {
-    let clamped = value.clamp(lo, hi);
-    let offset = i128::from(clamped) - i128::from(lo);
-    let range = i128::from(hi) - i128::from(lo);
-    let total = i128::from(cells) * 8;
-    ((offset * total + range / 2) / range) as u64
-}
-
 /// The per-step group size along the category axis: the axis split evenly
 /// across `count` steps after removing the inter-step `gap`s, floored at `1`.
 fn group_width(axis: u16, count: usize, gap: u16) -> u16 {
     let count = count.clamp(1, usize::from(u16::MAX)) as u16;
     let gaps = gap.saturating_mul(count.saturating_sub(1));
     (axis.saturating_sub(gaps) / count).max(1)
-}
-
-/// Stamps a step's label centred under its `group_w`-wide column, clipped to
-/// the group.
-fn stamp_label(buf: &mut Buffer, step: &WaterfallStep, base: Style, x0: u16, y: u16, group_w: u16) {
-    let lw = step.label.width().min(usize::from(group_w)) as u16;
-    let lx = x0.saturating_add((group_w - lw) / 2);
-    bar_fill::label(buf, &step.label, base, lx, y, x0.saturating_add(group_w));
 }
 
 /// The bar style for a span: total/rise/fall over the base.
@@ -360,219 +341,128 @@ fn bar_style_for(span: &StepSpan, base: Style, rise: Style, fall: Style, total: 
     })
 }
 
-/// The `(trailing_cell, leading_full, leading_rem)` decomposition of a
-/// floating segment that spans eighths `from_e..=to_e` (already `from_e <=
-/// to_e`) on a `cells`-cell axis: the trailing edge snaps to the nearest whole
-/// cell, the leading edge keeps eighth precision (one boundary glyph). When
-/// `sliver` is set a zero-height segment still yields a one-eighth sliver so a
-/// break-even step is never invisible; on a flat walk (no real range) it does
-/// not, so the bars stay empty like the [`BarChart`](crate::BarChart)
-/// all-zero-series rule.
-fn segment(from_e: u64, to_e: u64, cells: u16, sliver: bool) -> (u16, u16, u16) {
-    if cells == 0 {
-        return (0, 0, 0);
+impl Waterfall<'_> {
+    fn bands(&self, inner: Rect) -> bar_fill::Bands {
+        let (direction, axis) = match self.direction {
+            WaterfallDirection::Vertical => (BarChartDirection::Vertical, inner.width),
+            WaterfallDirection::Horizontal => (BarChartDirection::Horizontal, inner.height),
+        };
+        bar_fill::Bands::new(
+            inner,
+            direction,
+            group_width(axis, self.steps.len(), self.bar_gap),
+            self.bar_gap,
+            self.steps.iter().map(|s| s.label.width()),
+        )
     }
-    let total = u64::from(cells) * 8;
-    if from_e == to_e {
-        // A zero-height (break-even) segment: nothing unless `sliver`, in
-        // which case exactly a one-eighth glyph in the cell at that level
-        // (clamped one cell down when the level sits on the very top edge so
-        // the sliver still has a cell to live in).
-        if !sliver {
-            return (0, 0, 0);
+
+    fn scale(&self) -> Option<Scale> {
+        let (lo, top) = walk(&self.steps).fold((0i128, 0i128), |(lo, hi), span| {
+            (lo.min(span.end), hi.max(span.end))
+        });
+        if self.max.is_none() && lo == top {
+            return None;
         }
-        let cell = (to_e / 8).min(u64::from(cells - 1)) as u16;
-        return (cell, cell, 1);
+        Some(Scale {
+            lo,
+            hi: self.max.map_or(top, i128::from).max(lo + 1),
+        })
     }
-    // Snap the trailing edge to its nearest whole cell; keep eighth precision
-    // on the leading edge, nudged up one eighth if rounding collapsed the
-    // segment so a thin float is never invisible.
-    let trailing_cell = ((from_e + 4) / 8).min(u64::from(cells)) as u16;
-    let lead = to_e.max(u64::from(trailing_cell) * 8 + 1).min(total);
-    let leading_full = (lead / 8) as u16;
-    let leading_rem = (lead % 8) as u16;
-    (trailing_cell, leading_full, leading_rem)
+
+    /// Return the input step for a delta, total or label. Connectors in
+    /// the gap between steps have no target. Use the original drawing area.
+    #[must_use]
+    pub fn hit_test(&self, area: Rect, point: Position) -> Option<BarHit> {
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
+        let (index, band) = self.bands(inner).at(point)?;
+        self.steps.get(index)?;
+        if band.is_label(point) {
+            return Some(BarHit::Label(index));
+        }
+        let span = walk(&self.steps).nth(index)?;
+        let (lo, hi, _) = self.scale()?.project(span, band.length());
+        band.covers(point, lo, hi).then_some(BarHit::Bar(index))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Scale {
+    lo: i128,
+    hi: i128,
+}
+
+impl Scale {
+    // Return the painted eighths and the connector's snapped cell. Snap
+    // the trailing edge to a whole cell. A break-even step gets a sliver.
+    fn project(self, span: StepSpan, cells: u16) -> (u64, u64, u16) {
+        let at = |value: i128| {
+            crate::chart_math::eighths(
+                self.lo.abs_diff(value.clamp(self.lo, self.hi)),
+                self.lo.abs_diff(self.hi),
+                cells,
+            )
+        };
+        let a = at(span.start);
+        let b = at(span.end);
+        let total = u64::from(cells) * 8;
+        let end = (((b + 4) / 8) as u16).min(cells - 1);
+        if a == b {
+            let start = (a / 8).min(u64::from(cells - 1)) * 8;
+            return (start, start + 1, end);
+        }
+        let start = (a.min(b) + 4) / 8 * 8;
+        (start, a.max(b).max(start + 1).min(total), end)
+    }
 }
 
 impl Widget for Waterfall<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
-        let Waterfall {
-            steps,
-            direction,
-            max,
-            bar_gap,
-            block,
-            style,
-            rise_style,
-            fall_style,
-            total_style,
-            connector_style,
-            label_style,
-        } = self;
-
-        // The block (if any) frames the content and reserves the inner area.
-        let mut inner = match &block {
-            Some(b) => b.inner(area),
-            None => area,
-        };
-        if let Some(b) = block {
-            b.render(area, buf);
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
+        if let Some(block) = self.block.take() {
+            block.render(area, buf);
         }
-        inner.width = inner.right() - inner.x;
-        inner.height = inner.bottom() - inner.y;
         if inner.intersection(buf.area()).is_empty() {
             return;
         }
-
-        // Base fills the content area so a background covers the whole pane.
-        buf.set_style(inner, style);
-        if steps.is_empty() {
+        buf.set_style(inner, self.style);
+        if self.steps.is_empty() {
             return;
         }
-
-        let (lo, raw_hi) = walk(&steps).fold((0i64, 0i64), |(lo, hi), span| {
-            (lo.min(span.end), hi.max(span.end))
-        });
-        // The caller's ceiling raises the visible top (clamping points above
-        // it); the range is floored non-degenerate so the scale math is total.
-        let hi = match max {
-            Some(m) => i64::try_from(m).unwrap_or(i64::MAX).max(lo),
-            None => raw_hi,
-        }
-        .max(lo.saturating_add(1));
-        // A flat walk with no explicit ceiling has no real cumulative range:
-        // every bar is empty (only the labels show), exactly the BarChart
-        // all-zero-series rule — no sliver floor, no connectors.
-        let flat = max.is_none() && raw_hi == lo;
-        let connector = style.patch(connector_style);
-
-        match direction {
-            WaterfallDirection::Vertical => {
-                let label_row = inner.height > 1;
-                let bar_rows = inner.height.saturating_sub(u16::from(label_row));
-                let label_y = inner.bottom().saturating_sub(1);
-                let right = inner.right();
-                let top = inner.top();
-                let group_w = group_width(inner.width, steps.len(), bar_gap);
-
-                let mut x0 = inner.left();
-                let mut prev_end_cell: Option<u16> = None;
-                for (step, span) in steps.iter().zip(walk(&steps)) {
-                    if x0 >= right {
-                        break;
-                    }
-                    let group_right = x0.saturating_add(group_w).min(right);
-                    let glyph = bar_style_for(&span, style, rise_style, fall_style, total_style);
-
-                    if bar_rows > 0 && !flat {
-                        let a = eighths(span.start, lo, hi, bar_rows);
-                        let b = eighths(span.end, lo, hi, bar_rows);
-                        let (trailing, lead_full, lead_rem) =
-                            segment(a.min(b), a.max(b), bar_rows, true);
-
-                        // The connector joins the previous step's cumulative
-                        // *end* level to this step, in the gap column just
-                        // left of the group so it never overpaints a bar
-                        // (flush bars — no gap — already read continuous).
-                        if let Some(pe) = prev_end_cell {
-                            if bar_gap > 0 && x0 > inner.left() {
-                                let r = pe.min(bar_rows - 1);
-                                let cy = top.saturating_add(bar_rows - 1 - r);
-                                buf.set_cell(Position::new(x0 - 1, cy), CONNECTOR, connector);
-                            }
+        let bands = self.bands(inner);
+        let scale = self.scale();
+        let labels = self.style.patch(self.label_style);
+        let connector = self.style.patch(self.connector_style);
+        let mut previous = None;
+        for (index, (step, span)) in self.steps.iter().zip(walk(&self.steps)).enumerate() {
+            let Some(band) = bands.band(index) else {
+                break;
+            };
+            if let Some(scale) = scale {
+                let (lo, hi, end) = scale.project(span, band.length());
+                if let Some(cell) = previous.filter(|_| self.bar_gap > 0) {
+                    let r = band.plot();
+                    let p = match self.direction {
+                        WaterfallDirection::Vertical => {
+                            Position::new(r.x - 1, r.bottom() - 1 - cell)
                         }
-
-                        bar_fill::vertical(
-                            buf,
-                            Rect::new(x0, top, group_right - x0, bar_rows),
-                            trailing,
-                            lead_full,
-                            lead_rem,
-                            glyph,
-                        );
-                        // Where the walk continues from: this step's end
-                        // cumulative level snapped to its whole cell.
-                        let end_e = b;
-                        prev_end_cell = Some(((end_e + 4) / 8).min(u64::from(bar_rows)) as u16);
-                    }
-
-                    if label_row {
-                        stamp_label(buf, step, style.patch(label_style), x0, label_y, group_w);
-                    }
-                    x0 = group_right.saturating_add(bar_gap);
+                        WaterfallDirection::Horizontal => Position::new(r.x + cell, r.y - 1),
+                    };
+                    buf.set_cell(p, CONNECTOR, connector);
                 }
+                let ink = bar_style_for(
+                    &span,
+                    self.style,
+                    self.rise_style,
+                    self.fall_style,
+                    self.total_style,
+                );
+                band.paint(buf, lo, hi, ink);
+                previous = Some(end);
             }
-            WaterfallDirection::Horizontal => {
-                let longest = steps
-                    .iter()
-                    .map(|s| s.label.width())
-                    .max()
-                    .unwrap_or(0)
-                    .min(usize::from(u16::MAX)) as u16;
-                let label_w = longest.min(inner.width / 2);
-                let bar_x0 = inner.left().saturating_add(label_w);
-                let bar_cols = inner.width.saturating_sub(label_w);
-                let bottom = inner.bottom();
-                let bar_right = inner.right();
-                let group_h = group_width(inner.height, steps.len(), bar_gap);
-
-                let mut y0 = inner.top();
-                let mut prev_end_cell: Option<u16> = None;
-                for (step, span) in steps.iter().zip(walk(&steps)) {
-                    if y0 >= bottom {
-                        break;
-                    }
-                    let group_bottom = y0.saturating_add(group_h).min(bottom);
-                    let glyph = bar_style_for(&span, style, rise_style, fall_style, total_style);
-
-                    if bar_cols > 0 && !flat {
-                        let a = eighths(span.start, lo, hi, bar_cols);
-                        let b = eighths(span.end, lo, hi, bar_cols);
-                        let (trailing, lead_full, lead_rem) =
-                            segment(a.min(b), a.max(b), bar_cols, true);
-
-                        // The connector joins the previous step's cumulative
-                        // *end* level to this step, on the gap row just above
-                        // the group so it never overpaints a bar (flush bars
-                        // — no gap — already read continuous).
-                        if let Some(pe) = prev_end_cell {
-                            if bar_gap > 0 && y0 > inner.top() {
-                                let c = pe.min(bar_cols - 1);
-                                let cx = bar_x0.saturating_add(c);
-                                if cx < bar_right {
-                                    buf.set_cell(Position::new(cx, y0 - 1), CONNECTOR, connector);
-                                }
-                            }
-                        }
-
-                        bar_fill::horizontal(
-                            buf,
-                            Rect::new(bar_x0, y0, bar_cols, group_bottom - y0),
-                            trailing,
-                            lead_full,
-                            lead_rem,
-                            glyph,
-                        );
-                        let end_e = b;
-                        prev_end_cell = Some(((end_e + 4) / 8).min(u64::from(bar_cols)) as u16);
-                    }
-
-                    if label_w > 0 {
-                        bar_fill::label(
-                            buf,
-                            &step.label,
-                            style.patch(label_style),
-                            inner.left(),
-                            y0,
-                            inner.left().saturating_add(label_w),
-                        );
-                    }
-                    y0 = group_bottom.saturating_add(bar_gap);
-                }
-            }
+            band.label(buf, &step.label, labels);
         }
     }
 }
@@ -783,5 +673,57 @@ mod tests {
         // Zero-width inner via a bordered block in a 1×1 area.
         let w = Waterfall::new([WaterfallStep::delta(4, "a")]).block(Block::bordered());
         let _ = lines(w, 1, 1);
+    }
+
+    #[test]
+    fn large_deltas_cancel_exactly_and_preserve_their_click_targets() {
+        let steps = [
+            WaterfallStep::delta(i64::MAX, "a"),
+            WaterfallStep::delta(i64::MAX, "b"),
+            WaterfallStep::delta(-i64::MAX, "c"),
+            WaterfallStep::total("t"),
+        ];
+        assert_eq!(walk(&steps).last().unwrap().end, i128::from(i64::MAX));
+        for dir in [WaterfallDirection::Vertical, WaterfallDirection::Horizontal] {
+            let chart = Waterfall::from_slice(&steps)
+                .direction(dir)
+                .rise_style(Style::new().fg(Color::Green))
+                .fall_style(Style::new().fg(Color::Red))
+                .total_style(Style::new().fg(Color::Blue));
+            for (w, h) in [(1, 1), (6, 2), (16, 17), (55, 38)] {
+                let rect = Rect::new(7, 5, w, h);
+                let mut buf = Buffer::empty(rect);
+                chart.clone().render(rect, &mut buf);
+                for p in rect.positions() {
+                    let cell = buf.get(p).unwrap();
+                    let hit = chart.hit_test(rect, p);
+                    match cell.symbol {
+                        ' ' if matches!(hit, Some(BarHit::Label(_))) => {
+                            // The whole label slot, including padding, selects the step.
+                            assert_eq!(dir, WaterfallDirection::Vertical);
+                            assert_eq!(p.y, rect.bottom() - 1);
+                        }
+                        ' ' | CONNECTOR => assert_eq!(hit, None),
+                        'a' | 'b' | 'c' | 't' => {
+                            assert_eq!(hit, Some(BarHit::Label("abct".find(cell.symbol).unwrap())))
+                        }
+                        _ => {
+                            let Some(BarHit::Bar(i)) = hit else {
+                                panic!("missing {p:?}")
+                            };
+                            assert_eq!(
+                                cell.fg,
+                                [Color::Green, Color::Green, Color::Red, Color::Blue][i]
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let a = Rect::new(0, 0, 7, 5);
+        let chart = Waterfall::from_slice(&steps);
+        assert_eq!(chart.hit_test(a, Position::new(0, 0)), None);
+        assert_eq!(chart.hit_test(a, Position::new(2, 0)), Some(BarHit::Bar(1)));
+        assert_eq!(chart.hit_test(a, Position::new(6, 2)), Some(BarHit::Bar(3)));
     }
 }

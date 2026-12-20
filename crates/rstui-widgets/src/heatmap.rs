@@ -269,7 +269,8 @@ fn shade_index(t: f64) -> usize {
 fn lerp_channel(a: u8, b: u8, t: f64) -> u8 {
     let lo = f64::from(a);
     let hi = f64::from(b);
-    (lo + (hi - lo) * t + 0.5) as u8
+    // With a clamped t, the rounded channel is always in 0..=255.
+    (lo + (hi - lo) * t + 0.5) as u32 as u8
 }
 
 /// The lerped colour for fraction `t` (`0.0..=1.0`) between `low` and `high`.
@@ -322,7 +323,7 @@ impl Heatmap<'_> {
     /// after the final value have none. Use the original outer chart area.
     #[must_use]
     pub fn hit_test(&self, area: Rect, point: Position) -> Option<usize> {
-        let grid = self.grid(crate::bar_fill::chart_inner(area, self.block.as_ref()));
+        let grid = self.grid(crate::chart_math::inner(area, self.block.as_ref()));
         if !grid.contains(point) {
             return None;
         }
@@ -349,12 +350,53 @@ impl Heatmap<'_> {
     }
 }
 
+// A one-column-per-sample grid has no internal run boundaries.
+// Specialize the loop for a shade or color ramp. Count grids often use a
+// small integer domain. Limit the optional palette to 4 KiB and skip it
+// for continuous data or small views. The prefix is only a hint. Every
+// value must still match its palette entry exactly before it can use it.
+const LEVELS: usize = 1024;
+impl Heatmap<'_> {
+    fn dense_grid<T: Copy>(
+        &self,
+        grid: Rect,
+        area: Rect,
+        buf: &mut Buffer,
+        lo: f64,
+        map: impl Fn(f64) -> T,
+        write: impl Fn(&mut rstui_core::Cell, T),
+    ) {
+        let table = std::array::from_fn::<_, LEVELS, _>(|i| map(lo + i as f64));
+        let start = usize::from(area.x - grid.x);
+        for y in area.y..area.bottom() {
+            let base = usize::from(y - grid.y) * self.cols;
+            let end = base.saturating_add(self.cols).min(self.values.len());
+            let row = self.values[base..end].get(start..).unwrap_or_default();
+            let cells = buf.row_slice_mut(y, area.x..area.right());
+            let len = cells.len().min(row.len());
+            let (present, padding) = cells.split_at_mut(len);
+            for (cell, &value) in present.iter_mut().zip(row) {
+                let i = ((value - lo) as u32).min((LEVELS - 1) as u32);
+                let entry = if value == lo + f64::from(i) {
+                    table[i as usize]
+                } else {
+                    map(value)
+                };
+                write(cell, entry);
+            }
+            for cell in padding {
+                write(cell, map(lo));
+            }
+        }
+    }
+}
+
 impl Widget for Heatmap<'_> {
     fn render(mut self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
-        let inner = crate::bar_fill::chart_inner(area, self.block.as_ref());
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
         if let Some(block) = self.block.take() {
             block.render(area, buf);
         }
@@ -418,6 +460,37 @@ impl Widget for Heatmap<'_> {
                 0.
             }
         };
+        if width == 1
+            && span > 0.
+            && span <= (LEVELS - 1) as f64
+            && usize::from(visible.width) * usize::from(bottom - clip.y) >= 8 * LEVELS
+            && self.values.iter().take(16).all(|&v| (v - lo).fract() == 0.)
+        {
+            let body = Rect::new(visible.x, visible.y, visible.width, bottom - visible.y);
+            if self.glyph_ramp {
+                self.dense_grid(
+                    grid,
+                    body,
+                    buf,
+                    lo,
+                    |v| SHADES[shade_index(level(v))],
+                    |cell, glyph| cell.symbol = glyph,
+                );
+            } else {
+                self.dense_grid(
+                    grid,
+                    body,
+                    buf,
+                    lo,
+                    |v| lerp_color(self.low_color, self.high_color, level(v)),
+                    |cell, bg| {
+                        cell.symbol = ' ';
+                        cell.bg = bg;
+                    },
+                );
+            }
+            return;
+        }
         let offset = visible.x - grid.x;
         let start = usize::from(offset / width);
         let first = usize::from(width - offset % width);
@@ -812,5 +885,59 @@ mod tests {
         assert_eq!(chart.hit_test(area, Position::new(65532, 65531)), None);
         assert_eq!(chart.hit_test(area, Position::new(65533, 65530)), None);
         assert_eq!(buf.get(Position::new(65532, 65530)).unwrap().symbol, '█');
+    }
+
+    #[test]
+    fn dense_counts_fall_back_to_exact_colors_at_fractional_or_missing_samples() {
+        let area = Rect::new(0, 0, 400, 120);
+        let low = Color::Rgb(45, 255, 0);
+        let high = Color::Rgb(200, 0, 1);
+        let values: Vec<_> = (0..47_997)
+            .map(|i| {
+                if i < 16 {
+                    return i as f64 - 99.;
+                }
+                match i % 127 {
+                    0 => f64::NAN,
+                    1 => f64::INFINITY,
+                    2 => f64::NEG_INFINITY,
+                    3 => 963.54,
+                    4 => -99.01,
+                    5 => -98.5,
+                    6 => 0.125,
+                    _ => (i % 1024) as f64 - 99.,
+                }
+            })
+            .collect();
+        for ramp in [false, true] {
+            for (bottom, top) in [(-99., 924.), (-90., 900.), (-10., 32.)] {
+                let grid = Heatmap::new(&values, 400)
+                    .min(Some(bottom))
+                    .max(Some(top))
+                    .low_color(low)
+                    .high_color(high)
+                    .glyph_ramp(ramp);
+                for clip in [area, Rect::new(41, 12, 359, 108)] {
+                    let mut buf = Buffer::empty(clip);
+                    grid.clone().render(area, &mut buf);
+                    for p in clip.positions() {
+                        let i = usize::from(p.y) * 400 + usize::from(p.x);
+                        let t = match values.get(i) {
+                            Some(v) if v.is_finite() => {
+                                ((*v - bottom) / (top - bottom)).clamp(0., 1.)
+                            }
+                            _ => 0.,
+                        };
+                        let cell = buf.get(p).unwrap();
+                        if ramp {
+                            assert_eq!(cell.symbol, SHADES[shade_index(t)], "{p:?}");
+                        } else {
+                            assert_eq!(cell.bg, lerp_color(low, high, t), "{p:?}");
+                        }
+                        assert_eq!(grid.hit_test(area, p), (i < values.len()).then_some(i));
+                    }
+                }
+            }
+        }
     }
 }

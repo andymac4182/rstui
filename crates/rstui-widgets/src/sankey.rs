@@ -41,8 +41,8 @@
 
 use rstui_core::{Buffer, Color, Line, Position, Rect, Style, Widget};
 
-use crate::block::Block;
 use crate::canvas::{Canvas, CanvasLine, Context};
+use crate::{bar_fill, block::Block, scratch::Scratch};
 
 /// One node of a [`Sankey`]: a label [`Line`] and the 0-based column it sits
 /// in.
@@ -193,261 +193,198 @@ impl<'a> Sankey<'a> {
     }
 }
 
-/// A node resolved to a vertical bar: its cell column span and row span.
-#[derive(Debug, Clone, Copy)]
-struct NodeBox {
-    x: u16,
-    /// The bar's top row.
-    top: u16,
-    /// The bar's height in rows (always `>= 1` once placed).
-    height: u16,
+#[derive(Clone, Copy, Default)]
+struct NodeLayout {
+    incoming: u128,
+    outgoing: u128,
+    bar: Rect,
 }
 
-/// Stamps `line` left-to-right from `x0` on row `y`, clipped at `right`, with
-/// `base` beneath the line→span cascade (the [`BarChart`](crate::BarChart)
-/// clipped pattern).
-fn stamp_line(buf: &mut Buffer, line: &Line, base: Style, x0: u16, y: u16, right: u16) {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    'line: for span in &line.spans {
-        let style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                break 'line;
-            }
-            buf.set_cell(Position::new(x, y), ch, style);
-            x = x.saturating_add(1);
+impl NodeLayout {
+    fn throughput(&self) -> u128 {
+        self.incoming.max(self.outgoing)
+    }
+
+    fn caption(&self, inner: Rect, label: &Line<'_>) -> Rect {
+        let width = label.width().min(usize::from(inner.width)) as u16;
+        let bar = self.bar;
+        if bar.right() < inner.right() {
+            Rect::new(
+                bar.right(),
+                bar.y,
+                width.min(inner.right() - bar.right()),
+                1,
+            )
+        } else {
+            let width = width.min(bar.x - inner.x);
+            Rect::new(bar.x - width, bar.y, width, 1)
         }
     }
 }
 
-impl Widget for Sankey<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        if area.is_empty() {
-            return;
-        }
-        let Sankey {
-            nodes,
-            links,
-            node_width,
-            block,
-            style,
-            node_style,
-            link_style,
-            label_style,
-        } = self;
-
-        // The block (if any) frames the content and reserves the inner area.
-        let inner = match &block {
-            Some(b) => b.inner(area),
-            None => area,
-        };
-        if let Some(b) = block {
-            b.render(area, buf);
-        }
-        if inner.is_empty() {
-            return;
-        }
-
-        // Base fills the content area so a background covers the whole pane.
-        buf.set_style(inner, style);
-        if nodes.is_empty() {
-            return;
-        }
-
-        // Each node's throughput is max(inbound, outbound); an out-of-range
-        // link index is skipped (the totality rule), never indexed.
-        let mut in_flow = crate::scratch::Scratch::filled(0u64, nodes.len());
-        let mut out_flow = crate::scratch::Scratch::filled(0u64, nodes.len());
-        for link in links {
-            if link.from < nodes.len() {
-                out_flow[link.from] = out_flow[link.from].saturating_add(link.value);
-            }
-            if link.to < nodes.len() {
-                in_flow[link.to] = in_flow[link.to].saturating_add(link.value);
+impl Sankey<'_> {
+    // Group only populated columns. Stable input order inside each column
+    // is encoded in the key so no extra sorting buffer is needed. A large
+    // gap in the column numbers only affects x coordinates.
+    fn layout(&self, inner: Rect) -> Scratch<NodeLayout> {
+        let mut rows = Scratch::filled(NodeLayout::default(), self.nodes.len());
+        for link in self.links {
+            if link.from < rows.len() && link.to < rows.len() {
+                rows[link.from].outgoing += u128::from(link.value);
+                rows[link.to].incoming += u128::from(link.value);
             }
         }
-        let throughput: crate::scratch::Scratch<u64> = (0..nodes.len())
-            .map(|i| in_flow[i].max(out_flow[i]))
-            .collect();
-
-        // Columns: the index range is [0, max_column]; an empty column simply
-        // contributes nothing. Width is divided evenly across the columns.
-        let max_col = nodes.iter().map(|n| n.column).max().unwrap_or(0);
-        let col_count = u32::from(max_col) + 1;
-        let node_w = node_width.max(1).min(inner.width.max(1));
-
-        // The busiest column's total flow scales every bar so the tallest
-        // column fills the height (minus inter-node gaps). Never zero.
-        let mut col_total = crate::scratch::Scratch::filled(0u64, col_count as usize);
-        let mut col_nodes = crate::scratch::Scratch::filled(0u32, col_count as usize);
-        for (i, n) in nodes.iter().enumerate() {
-            let c = usize::from(n.column);
-            col_total[c] = col_total[c].saturating_add(throughput[i]);
-            col_nodes[c] += 1;
+        let mut order: Scratch<usize> = (0..rows.len()).collect();
+        order.sort_unstable_by_key(|&i| (self.nodes[i].column, i));
+        let columns = || order.chunk_by(|&a, &b| self.nodes[a].column == self.nodes[b].column);
+        let mut busiest = 1u128;
+        let mut max_count = 1usize;
+        for group in columns() {
+            max_count = max_count.max(group.len());
+            busiest = busiest.max(group.iter().map(|&i| rows[i].throughput()).sum());
         }
-        let busiest = col_total.iter().copied().max().unwrap_or(0).max(1);
-        let max_nodes_in_col = col_nodes.iter().copied().max().unwrap_or(0);
-
-        // One blank row between stacked bars; never let gaps exceed the height.
-        let gap: u16 = 1;
-        let total_gap = gap.saturating_mul(max_nodes_in_col.saturating_sub(1) as u16);
-        let bar_span = inner.height.saturating_sub(total_gap).max(1);
-
-        // Place every node as a vertical bar. X is the column's left edge;
-        // columns are spread so the first hugs the left and the last the right.
-        let span_x = inner.width.saturating_sub(node_w);
-        let mut boxes: crate::scratch::Scratch<Option<NodeBox>> =
-            crate::scratch::Scratch::filled(None, nodes.len());
-        for col in 0..col_count {
-            let cx = if col_count <= 1 {
-                inner.left()
-            } else {
-                let frac = f64::from(col) / f64::from(col_count - 1);
-                inner
-                    .left()
-                    .saturating_add((frac * f64::from(span_x)).round() as u16)
-            };
-
-            // Stack this column's nodes (in input order) top to bottom.
-            let mut y = inner.top();
-            for (i, n) in nodes.iter().enumerate() {
-                if u32::from(n.column) != col {
-                    continue;
-                }
-                let h = ((u128::from(throughput[i]) * u128::from(bar_span)) / u128::from(busiest))
-                    as u16;
-                let h = h.max(1).min(inner.height);
+        let gaps = (max_count - 1).min(usize::from(inner.height)) as u16;
+        let span = inner.height.saturating_sub(gaps).max(1);
+        let width = self.node_width.max(1).min(inner.width);
+        let last = order
+            .last()
+            .map_or(1, |&i| u64::from(self.nodes[i].column).max(1));
+        for group in columns() {
+            let col = u64::from(self.nodes[group[0]].column);
+            let x = inner.x + ((col * u64::from(inner.width - width) + last / 2) / last) as u16;
+            let mut y = inner.y;
+            for &i in group {
                 if y >= inner.bottom() {
                     break;
                 }
-                let h = h.min(inner.bottom().saturating_sub(y));
-                if h == 0 {
-                    break;
-                }
-                boxes[i] = Some(NodeBox {
-                    x: cx,
-                    top: y,
-                    height: h,
-                });
-                y = y.saturating_add(h).saturating_add(gap);
+                let rows_high =
+                    crate::chart_math::share(rows[i].throughput(), busiest, u64::from(span)) as u16;
+                let h = rows_high.max(1).min(inner.bottom() - y);
+                rows[i].bar = Rect::new(x, y, width, h);
+                y = (y + h).saturating_add(1);
             }
         }
+        rows
+    }
 
-        // The connector bands: a reused Canvas + CanvasLine over the inner
-        // area (immediate mode, gap-free Bresenham, already total). Each link
-        // fans `value`-many evenly spaced segments from the source's right
-        // edge to the target's left edge so a band reads as a proportional
-        // ribbon without a second renderer.
-        let band_color = link_style.fg.unwrap_or(Color::DarkGray);
-        // Track how much of each node's edge is already consumed by earlier
-        // links so stacked links do not all overlap on the same row.
-        let mut src_used = crate::scratch::Scratch::filled(0u16, nodes.len());
-        let mut dst_used = crate::scratch::Scratch::filled(0u16, nodes.len());
+    /// Return the input node under the pointer, including its caption.
+    /// Labels are drawn above bars. A connector alone has no target.
+    #[must_use]
+    pub fn hit_test(&self, area: Rect, point: Position) -> Option<usize> {
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
+        if !inner.contains(point) {
+            return None;
+        }
+        let rows = self.layout(inner);
+        let mut bar = None;
+        for (i, row) in rows.iter().enumerate().rev() {
+            if row.bar.is_empty() {
+                continue;
+            }
+            if row.bar.y == point.y && row.caption(inner, &self.nodes[i].label).contains(point) {
+                return Some(i);
+            }
+            if bar.is_none() && row.bar.contains(point) {
+                bar = Some(i);
+            }
+        }
+        bar
+    }
+
+    fn draw_links(&self, rows: &[NodeLayout], inner: Rect, buf: &mut Buffer) {
+        if self.links.is_empty() {
+            return;
+        }
+        let links = self.links;
+        let band_color = self.link_style.fg.unwrap_or(Color::DarkGray);
+        let mut used = Scratch::filled((0u16, 0u16), rows.len());
         let w = inner.width;
         let h = inner.height;
-        let boxes_ref = &boxes;
         let canvas = Canvas::default()
-            .x_bounds([0.0, f64::from(w.max(1))])
-            .y_bounds([0.0, f64::from(h.max(1))])
+            .x_bounds([0.0, f64::from(w)])
+            .y_bounds([0.0, f64::from(h)])
             .single_ink(band_color)
             .paint(move |ctx: &mut Context| {
                 for link in links {
-                    if link.from >= boxes_ref.len() || link.to >= boxes_ref.len() {
-                        continue;
-                    }
-                    let (Some(s), Some(d)) = (boxes_ref[link.from], boxes_ref[link.to]) else {
+                    let (Some(src), Some(dst)) = (rows.get(link.from), rows.get(link.to)) else {
                         continue;
                     };
-                    if link.value == 0 {
+                    let (s, d) = (src.bar, dst.bar);
+                    if link.value == 0 || s.is_empty() || d.is_empty() || s.right() > d.x {
                         continue;
                     }
-                    // A band only reads as a flow when the source sits left of
-                    // the target; a same-column or backward link has no
-                    // sensible left→right ribbon, so it is skipped (still
-                    // total — the bars and labels are unaffected).
-                    if s.x.saturating_add(node_w) > d.x {
-                        continue;
-                    }
-                    // The band thickness is the link's share of the source's
-                    // throughput, mapped to the source bar height.
-                    let src_tp = throughput[link.from].max(1);
-                    let band_s = ((u128::from(link.value) * u128::from(s.height))
-                        / u128::from(src_tp)) as u16;
-                    let band_s = band_s.max(1).min(s.height);
-                    let dst_tp = throughput[link.to].max(1);
-                    let band_d = ((u128::from(link.value) * u128::from(d.height))
-                        / u128::from(dst_tp)) as u16;
-                    let band_d = band_d.max(1).min(d.height);
-
-                    let s_off = src_used[link.from].min(s.height.saturating_sub(1));
-                    let d_off = dst_used[link.to].min(d.height.saturating_sub(1));
-                    src_used[link.from] = src_used[link.from].saturating_add(band_s);
-                    dst_used[link.to] = dst_used[link.to].saturating_add(band_d);
-
-                    // Screen rows → canvas y (it grows upward, screen down).
-                    let to_cy =
-                        |row: u16| f64::from(h.saturating_sub(row.saturating_sub(inner.top())));
-                    let sx = f64::from(s.x.saturating_add(node_w).saturating_sub(inner.left()));
-                    let dx = f64::from(d.x.saturating_sub(inner.left()));
-                    let band = band_s.max(band_d);
-                    for k in 0..band {
-                        let sy = to_cy(
-                            s.top
-                                .saturating_add(s_off)
-                                .saturating_add(k.min(band_s.saturating_sub(1))),
-                        );
-                        let dy = to_cy(
-                            d.top
-                                .saturating_add(d_off)
-                                .saturating_add(k.min(band_d.saturating_sub(1))),
-                        );
+                    let height = |node: &NodeLayout| {
+                        let scaled = u128::from(link.value) * u128::from(node.bar.height)
+                            / node.throughput();
+                        (scaled as u16).max(1)
+                    };
+                    let band_s = height(src);
+                    let band_d = height(dst);
+                    let s_off = used[link.from].0;
+                    let d_off = used[link.to].1;
+                    used[link.from].0 = s_off.saturating_add(band_s);
+                    used[link.to].1 = d_off.saturating_add(band_d);
+                    // Very small shares still get one row. Clamp their last
+                    // shared pixel to the node, even with heavy fan-out.
+                    let to_cy = |bar: Rect, offset: u16, step: u16, size: u16| {
+                        let row = offset
+                            .saturating_add(step.min(size - 1))
+                            .min(bar.height - 1);
+                        f64::from(inner.bottom() - (bar.y + row))
+                    };
+                    let sx = f64::from(s.right() - inner.x);
+                    let dx = f64::from(d.x - inner.x);
+                    for k in 0..band_s.max(band_d) {
                         ctx.draw(&CanvasLine {
                             x1: sx,
-                            y1: sy,
+                            y1: to_cy(s, s_off, k, band_s),
                             x2: dx,
-                            y2: dy,
+                            y2: to_cy(d, d_off, k, band_d),
                             color: band_color,
                         });
                     }
                 }
             });
         canvas.render(inner, buf);
+    }
+}
 
-        // Node bars on top of the links so a node always reads as solid.
-        let bar_glyph = style.patch(node_style);
-        for b in boxes.iter().flatten() {
-            for dx in 0..node_w {
-                let x = b.x.saturating_add(dx);
-                if x >= inner.right() {
-                    break;
-                }
-                for dy in 0..b.height {
-                    let y = b.top.saturating_add(dy);
-                    if y >= inner.bottom() {
-                        break;
-                    }
-                    buf.set_cell(Position::new(x, y), '█', bar_glyph);
-                }
-            }
+impl Widget for Sankey<'_> {
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
+        if area.is_empty() {
+            return;
         }
-
-        // Labels last, beside each bar, clipped at the content edge.
-        let label_base = style.patch(label_style);
-        for (i, n) in nodes.iter().enumerate() {
-            let Some(b) = boxes[i] else {
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
+        if let Some(block) = self.block.take() {
+            block.render(area, buf);
+        }
+        if inner.intersection(buf.area()).is_empty() {
+            return;
+        }
+        buf.set_style(inner, self.style);
+        if self.nodes.is_empty() {
+            return;
+        }
+        let rows = self.layout(inner);
+        self.draw_links(&rows, inner, buf);
+        let bar_style = self.style.patch(self.node_style);
+        for row in rows.iter().filter(|row| !row.bar.is_empty()) {
+            buf.paint_region(row.bar, '█', bar_style);
+        }
+        let label_style = self.style.patch(self.label_style);
+        for (row, node) in rows.iter().zip(self.nodes) {
+            if row.bar.is_empty() {
                 continue;
-            };
-            // Place the caption just right of the bar, or left of it when the
-            // bar is hard against the right edge.
-            let lx = b.x.saturating_add(node_w);
-            if lx < inner.right() {
-                stamp_line(buf, &n.label, label_base, lx, b.top, inner.right());
-            } else {
-                let want = n.label.width() as u16;
-                let lx = b.x.saturating_sub(want).max(inner.left());
-                stamp_line(buf, &n.label, label_base, lx, b.top, b.x);
             }
+            let label = row.caption(inner, &node.label);
+            bar_fill::label(
+                buf,
+                &node.label,
+                label_style,
+                label.x,
+                label.y,
+                label.right(),
+            );
         }
     }
 }
@@ -497,9 +434,10 @@ mod tests {
         // `to = 9` is past the single node — the link is a no-op.
         let links = [SankeyLink::new(0, 9, 5), SankeyLink::new(7, 0, 3)];
         let out = lines(Sankey::new(&nodes, &links), 8, 3);
-        // The one valid node still renders as a full-height bar; no panic.
+        // A dangling link must not contribute flow to the valid endpoint.
+        assert_eq!(out, lines(Sankey::new(&nodes, &[]), 8, 3));
         assert_eq!(buf_char(&out, 0, 0), '█');
-        assert_eq!(buf_char(&out, 0, 2), '█');
+        assert_eq!(buf_char(&out, 0, 2), ' ');
     }
 
     #[test]
@@ -610,5 +548,60 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 2));
         Sankey::new(&nodes, &links).render(Rect::new(0, 0, 0, 0), &mut buf);
         assert!(buf.cells().iter().all(|c| c.symbol == ' '));
+    }
+
+    #[test]
+    fn wide_flows_keep_both_ends_and_overlapping_captions_match_the_picture() {
+        let nodes = [
+            SankeyNode::new(u16::MAX, "C"),
+            SankeyNode::new(0, "A"),
+            SankeyNode::new(0, "B"),
+        ];
+        let links = [
+            SankeyLink::new(1, 0, u64::MAX),
+            SankeyLink::new(2, 0, u64::MAX),
+        ];
+        let chart = Sankey::new(&nodes, &links);
+        let rect = Rect::new(5, 9, 12, 7);
+        let rows = chart.layout(rect);
+        assert_eq!(rows[0].bar, Rect::new(16, 9, 1, 6));
+        assert_eq!(rows[1].bar, Rect::new(5, 9, 1, 3));
+        assert_eq!(rows[2].bar, Rect::new(5, 13, 1, 3));
+        let mut buf = Buffer::empty(rect);
+        chart.clone().render(rect, &mut buf);
+        for p in rect.positions() {
+            let cell = buf.get(p).unwrap();
+            let expected = match cell.symbol {
+                'C' => Some(0),
+                'A' => Some(1),
+                'B' => Some(2),
+                '█' => rows.iter().position(|row| row.bar.contains(p)),
+                _ => None,
+            };
+            assert_eq!(chart.hit_test(rect, p), expected);
+        }
+        let small = Rect::new(0, 0, 3, 2);
+        // A and C both use the middle cell. The later caption wins.
+        assert_eq!(chart.hit_test(small, Position::new(1, 0)), Some(1));
+        assert_eq!(chart.hit_test(small, Position::new(0, 1)), None);
+    }
+
+    #[test]
+    fn a_large_column_number_does_not_change_relative_positions() {
+        let nodes = |k| {
+            [
+                SankeyNode::new(k, "B"),
+                SankeyNode::new(0, "A"),
+                SankeyNode::new(k * 2, "C"),
+            ]
+        };
+        let links = [SankeyLink::new(1, 0, 4), SankeyLink::new(0, 2, 4)];
+        let compact = nodes(1);
+        let sparse = nodes(32767);
+        let mut a = Buffer::empty(Rect::new(1, 1, 400, 120));
+        let mut b = Buffer::empty(a.area());
+        Sankey::new(&compact, &links).render(a.area(), &mut a);
+        Sankey::new(&sparse, &links).render(b.area(), &mut b);
+        assert_eq!(a.cells(), b.cells());
     }
 }

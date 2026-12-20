@@ -88,28 +88,34 @@ impl Cell {
         }
     }
 
+    // Fixed-size groups let the compiler unroll the common color
+    // writes without assuming a particular layout for Cell or Color.
+    #[inline]
+    fn patch_colors(cells: &mut [Self], apply: impl Fn(&mut Self)) {
+        let mut groups = cells.chunks_exact_mut(4);
+        for group in &mut groups {
+            for cell in group {
+                apply(cell);
+            }
+        }
+        let rest = groups.into_remainder();
+        for cell in rest {
+            apply(cell);
+        }
+    }
+
     #[inline]
     fn style_slice(cells: &mut [Self], style: Style) {
         // Avoid reading unchanged colors and attributes on common
         // full-row patches, including the foreground of a dim backdrop.
         let plain = style.add_modifier.is_empty() && style.sub_modifier.is_empty();
         match (style.fg, style.bg) {
-            (Some(fg), Some(bg)) if plain => {
-                for cell in cells {
-                    cell.fg = fg;
-                    cell.bg = bg;
-                }
-            }
-            (Some(fg), None) if plain => {
-                for cell in cells {
-                    cell.fg = fg;
-                }
-            }
-            (None, Some(bg)) if plain => {
-                for cell in cells {
-                    cell.bg = bg;
-                }
-            }
+            (Some(fg), Some(bg)) if plain => Self::patch_colors(cells, |cell| {
+                cell.fg = fg;
+                cell.bg = bg;
+            }),
+            (Some(fg), None) if plain => Self::patch_colors(cells, |cell| cell.fg = fg),
+            (None, Some(bg)) if plain => Self::patch_colors(cells, |cell| cell.bg = bg),
             (None, None) => {
                 for cell in cells {
                     cell.modifier = cell
@@ -1160,6 +1166,43 @@ mod tests {
                             assert_eq!(actual, reference);
                         }
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn color_patches_preserve_neighbors_glyphs_and_attributes_for_every_remainder() {
+        let initial: [Cell; 407] = std::array::from_fn(|i| Cell {
+            symbol: if i % 2 == 0 { 'ß' } else { 'λ' },
+            fg: Color::Indexed(i as u8),
+            bg: Color::Rgb(3, (i * 7) as u8, 173),
+            modifier: if i % 3 == 0 {
+                Modifier::BOLD
+            } else {
+                Modifier::ITALIC
+            },
+        });
+        for style in [
+            Style::new().fg(Color::Reset),
+            Style::new().bg(Color::Cyan),
+            Style::new().fg(Color::Indexed(7)).bg(Color::Rgb(1, 5, 3)),
+            Style::new()
+                .bg(Color::Red)
+                .remove_modifier(Modifier::ITALIC),
+        ] {
+            for start in 0..4 {
+                for len in (0..20).chain([31, 32, 33, 126, 127, 128, 399, 400]) {
+                    let mut expected = initial;
+                    for cell in &mut expected[start..start + len] {
+                        cell.apply_style(style);
+                    }
+                    let mut actual = initial;
+                    Cell::style_slice(&mut actual[start..start + len], style);
+                    assert_eq!(
+                        actual, expected,
+                        "start={start}, len={len}, style={style:?}"
+                    );
                 }
             }
         }

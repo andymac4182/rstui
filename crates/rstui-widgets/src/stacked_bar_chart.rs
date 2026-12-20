@@ -248,8 +248,9 @@ impl StackedBarChart<'_> {
         )
     }
 
-    fn ceiling(&self) -> u64 {
+    fn ceiling(&self) -> u128 {
         self.max
+            .map(u128::from)
             .or_else(|| match self.mode {
                 StackMode::Stacked => self
                     .bars
@@ -257,13 +258,14 @@ impl StackedBarChart<'_> {
                     .map(|b| {
                         b.segments
                             .iter()
-                            .fold(0u64, |acc, &(v, _)| acc.saturating_add(v))
+                            .map(|&(count, _)| u128::from(count))
+                            .sum::<u128>()
                     })
                     .max(),
                 StackMode::Grouped => self
                     .bars
                     .iter()
-                    .flat_map(|b| b.segments.iter().map(|s| s.0))
+                    .flat_map(|b| b.segments.iter().map(|s| u128::from(s.0)))
                     .max(),
             })
             .unwrap_or_default()
@@ -276,7 +278,7 @@ impl StackedBarChart<'_> {
     /// and unfilled bar cells return `None`.
     #[must_use]
     pub fn hit_test(&self, area: Rect, point: Position) -> Option<BarHit> {
-        let inner = bar_fill::chart_inner(area, self.block.as_ref());
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
         let (index, band) = self.bands(inner).at(point)?;
         let bar = self.bars.get(index)?;
         if band.is_label(point) {
@@ -307,15 +309,15 @@ fn visit(
     mode: StackMode,
     band: bar_fill::Band,
     bar: &StackedBar<'_>,
-    ceiling: u64,
+    ceiling: u128,
     mut draw: impl FnMut(bar_fill::Band, u64, u64, usize, Color),
 ) {
     match mode {
         StackMode::Stacked => {
-            let mut acc = 0u64;
+            let mut acc = 0u128;
             let mut lo = 0;
             for (i, &(value, color)) in bar.segments.iter().enumerate() {
-                acc = acc.saturating_add(value);
+                acc += u128::from(value);
                 let hi = band.eighths(acc, ceiling);
                 if hi > lo {
                     draw(band, lo, hi, i, color);
@@ -345,7 +347,7 @@ impl Widget for StackedBarChart<'_> {
         if area.is_empty() {
             return;
         }
-        let inner = bar_fill::chart_inner(area, self.block.as_ref());
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
         if let Some(b) = self.block.take() {
             b.render(area, buf);
         }

@@ -80,6 +80,7 @@ fn main() {
 }
 
 fn run() {
+    let mode = std::env::args().nth(1).unwrap_or_else(|| "bullet".into());
     let size = std::env::var("RSTUI_BENCH_SIZE").unwrap_or_else(|_| "400x120".into());
     let (cols, rows) = size.split_once('x').expect("expected COLSxROWS");
     let area = Rect::new(0, 0, cols.parse().unwrap(), rows.parse().unwrap());
@@ -96,12 +97,15 @@ fn run() {
         Slice::new(15, Color::Yellow, "/var"),
         Slice::new(10, Color::Green, "swap"),
     ];
+    let tiles = [48, 27, 15, 10, 7, 6, 4, 3]
+        .map(|n| rstui_widgets::TreemapTile::new(n, Color::Indexed(n as u8), "region"));
+    let end = if mode == "sparse_flow" { u16::MAX } else { 2 };
     let nodes = [
         SankeyNode::new(0, "visits"),
-        SankeyNode::new(1, "signup"),
-        SankeyNode::new(1, "bounce"),
-        SankeyNode::new(2, "active"),
-        SankeyNode::new(2, "churn"),
+        SankeyNode::new(end / 2, "signup"),
+        SankeyNode::new(end / 2, "bounce"),
+        SankeyNode::new(end, "active"),
+        SankeyNode::new(end, "churn"),
     ];
     let links = [
         SankeyLink::new(0, 1, 60),
@@ -133,7 +137,6 @@ fn run() {
             .with_color(Color::Yellow),
     ];
     let weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri"];
-    let mode = std::env::args().nth(1).unwrap_or_else(|| "bullet".into());
     let crowded: Vec<_> = (0..1024)
         .map(|n| {
             CalendarEvent::new(n, "Rooms")
@@ -360,7 +363,13 @@ fn run() {
     let columns = usize::from(area.width.div_ceil(cell_width));
     let values = if mode.starts_with("heat") {
         (0..columns * usize::from(area.height))
-            .map(|i| ((53 * i + 17) % 1000) as f64)
+            .map(|i| {
+                if mode == "heat_float" {
+                    ((i * 1748 + 17) % 12609) as f64 / 127.8 - 20.5
+                } else {
+                    ((53 * i + 17) % 1000) as f64
+                }
+            })
             .collect::<Vec<_>>()
     } else {
         Vec::new()
@@ -395,6 +404,22 @@ fn run() {
     let mut draw = || {
         buf.reset();
         match mode.as_str() {
+            "background" | "paired" | "stripe" => {
+                let mut style = Style::new().bg(Color::Indexed(42));
+                if mode == "paired" {
+                    style = style.fg(Color::Cyan);
+                }
+                if mode == "stripe" {
+                    for x in (0..area.width).step_by(14) {
+                        buf.set_style(
+                            Rect::new(x, 0, (area.width - x).min(14), area.height),
+                            black_box(style),
+                        );
+                    }
+                } else {
+                    buf.set_style(area, black_box(style));
+                }
+            }
             "rows" | "pixels" => rstui_widgets::canvas::Canvas::default()
                 .marker(Marker::HalfBlock)
                 .paint(|ctx| ctx.draw(black_box(&image)))
@@ -454,7 +479,7 @@ fn run() {
                 .percentiles(&percentiles)
                 .bar_style(Style::new().fg(Color::Blue))
                 .render(area, &mut buf),
-            "heat" | "heat_rgb" | "heat_wide" => {
+            "heat" | "heat_rgb" | "heat_float" | "heat_wide" => {
                 rstui_widgets::Heatmap::new(black_box(&values), columns)
                     .cell_width(cell_width)
                     .glyph_ramp(mode == "heat")
@@ -524,7 +549,10 @@ fn run() {
             "pie" | "donut" => PieChart::from_slice(black_box(&slices))
                 .donut((mode == "donut").then_some(0.5))
                 .render(area, &mut buf),
-            "sankey" => Sankey::new(black_box(&nodes), black_box(&links))
+            "treemap" => rstui_widgets::Treemap::from_slice(black_box(&tiles))
+                .padding(1)
+                .render(area, &mut buf),
+            "sankey" | "sparse_flow" => Sankey::new(black_box(&nodes), black_box(&links))
                 .node_width(2)
                 .render(area, &mut buf),
             "week" => WeekView::new(0, 5)

@@ -320,7 +320,7 @@ impl<'a> Histogram<'a> {
     /// at `point`. Pass the same outer `area` used to render the histogram.
     #[must_use]
     pub fn hit_test(&self, area: Rect, point: Position) -> Option<HistogramHit> {
-        let bands = self.bands(bar_fill::chart_inner(area, self.block.as_ref()));
+        let bands = self.bands(crate::chart_math::inner(area, self.block.as_ref()));
         let (index, band) = bands.at(point)?;
         let bucket = self.buckets.get(index)?;
         if band.is_label(point) {
@@ -396,7 +396,7 @@ impl Widget for Histogram<'_> {
         if area.is_empty() {
             return;
         }
-        let inner = bar_fill::chart_inner(area, self.block.as_ref());
+        let inner = crate::chart_math::inner(area, self.block.as_ref());
         if let Some(block) = self.block.take() {
             block.render(area, buf);
         }

@@ -93,6 +93,44 @@ fn cropped_bands_match_the_complete_chart_even_at_the_coordinate_limit() {
 }
 
 #[test]
+fn dense_grids_and_sparse_flows_clip_at_the_coordinate_limit() {
+    use rstui_widgets::{
+        Heatmap, Histogram, HistogramBucket, Percentile, Sankey, SankeyLink, SankeyNode, Treemap,
+        TreemapTile,
+    };
+    let nodes = [SankeyNode::new(0, "in"), SankeyNode::new(u16::MAX, "out")];
+    let links = [SankeyLink::new(0, 1, u64::MAX)];
+    let tiles = [
+        TreemapTile::new(7, Color::Red, "Ä"),
+        TreemapTile::new(4, Color::Green, "next"),
+        TreemapTile::new(1, Color::Blue, "end"),
+    ];
+    let buckets = [
+        HistogramBucket::new(u64::MAX, "a"),
+        HistogramBucket::new(u64::MAX, "b"),
+    ];
+    let markers = [Percentile::new(0.99, "p99")];
+    for (w, h) in [(1, 1), (2, 3), (37, 9), (400, 120)] {
+        let values: Vec<_> = (0..usize::from(w) * usize::from(h))
+            .map(|i| (i % 256) as f64)
+            .collect();
+        let grid = Heatmap::new(&values, usize::from(w));
+        verify_coordinates(&grid, w, h);
+        verify_coordinates(
+            &grid
+                .glyph_ramp(false)
+                .low_color(Color::Rgb(42, 83, 108))
+                .high_color(Color::Rgb(239, 115, 52)),
+            w,
+            h,
+        );
+        verify_coordinates(&Sankey::new(&nodes, &links), w, h);
+        verify_coordinates(&Treemap::from_slice(&tiles).padding(1), w, h);
+        verify_coordinates(&Histogram::new(&buckets).percentiles(&markers), w, h);
+    }
+}
+
+#[test]
 fn mixed_scatter_markers_preserve_colors_and_the_styled_background() {
     let pts = [(0., 0.), (0.5, 0.7), (0.5, 0.71), (1., 1.)];
     let series = [
