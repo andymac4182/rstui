@@ -281,6 +281,40 @@ for Markdown, 0.244 ms median and 1.710 ms p99 for chat. Memory pressure
 can increase individual delays to tens of milliseconds. Check the
 distribution alongside [frame budgets](#frame-budgets).
 
+#### Compare input traces
+
+```sh
+cargo xtask bench --check-input
+cargo xtask bench --check-input --output-thread
+python3 scripts/input_report.py --csv target/input-latency.csv \
+  target/input/*.csv target/input-threaded/*.csv
+```
+
+The [reporter](../scripts/input_report.py) checks each input file
+and writes one row per action and source trace. Run it without
+`--csv` to read a timing summary in the terminal. The raw traces
+remain available for analysis. Store the compact file outside the
+input directories to keep it out of the next replay.
+
+* **Event times** run from the PTY write through each handler, including
+  motions superseded before repaint. **Batch p99** ends after the final
+  handler. A multi-report press or burst can contribute several event
+  times and just one batch time.
+* **PTY times** end at the read that supplied matching output. For
+  streaming motion, several samples can share a frame. Use the
+  `_stream_latest` row to see just the latest report of each painted
+  motion. Exclude these duplicate rows when counting input events.
+* The four `at_p99` columns describe one actual event at its 99th
+  percentile. They split elapsed time across prior work, earlier
+  events in this batch, input pickup and the handler. They add up
+  to that event's delay. Empty fields mean the trace lacked the
+  corresponding measurement. The source name identifies the replay
+  and the `async-` prefix denotes the Tokio runs from xtask.
+* The `output` column distinguishes a direct flush from submission to
+  the output thread. Both modes use the same PTY read boundary.
+  The full replay has [extra cases for a slow terminal](#input-while-the-terminal-is-blocked)
+  with the thread enabled.
+
 #### Input batch timing
 
 ```sh

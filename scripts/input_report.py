@@ -68,10 +68,80 @@ def event_tail(samples, action):
     return times[at], details + prior_detail(samples, action, at)
 
 
-def summary(samples):
+def action_times(samples):
+    """Pair all reports with their batch and matching terminal timings."""
     actions = [k for k in samples if k + "_update" in samples]
     if not actions:
         raise ValueError("No paired timings found. Record with --stages or --summary")
+    for action in actions:
+        batch = samples[action + "_update"]
+        observed = samples[action]
+        events = samples.get(action + "_event_update")
+        if not batch or len(batch) != len(observed):
+            raise ValueError(f"Unpaired update and output for {action}")
+        # The last motion in a painted frame, or its release, is
+        # also the last handler in that batch.
+        if events is None and action.endswith(("_stream_latest", "_stream_drop")):
+            events = batch
+        if events is not None and (not events or len(events) % len(batch)):
+            raise ValueError(f"Incomplete event times for {action}")
+        yield action, events, batch, observed
+
+
+def distribution(values, prefix):
+    names = ("samples", "p50_us", "p95_us", "p99_us", "max_us", "over_1ms")
+    if values:
+        ns = sorted(values)
+        count = len(ns)
+        values = (count, median(ns) / 1e3, ns[ceil(count * .95) - 1] / 1e3,
+                  ns[ceil(count * .99) - 1] / 1e3, ns[-1] / 1e3,
+                  sum(t > 1_000_000 for t in ns))
+    else:
+        values = [None] * len(names)
+    return {f"{prefix}_{name}": value for name, value in zip(names, values)}
+
+
+def csv_rows(source, samples):
+    """Keep coalesced motions and their latest visible positions distinct."""
+    if any(k.endswith("_submit") for k in samples):
+        output = "thread"
+    elif any(k.endswith("_flush") for k in samples):
+        output = "direct"
+    else:
+        output = "unknown"
+    for action, events, batch, observed in action_times(samples):
+        row = dict(trace=source.name, output=output, action=action)
+        row.update(distribution(events, "event"))
+        row["batch_p99_us"] = batch[percentile_index(batch)] / 1e3
+        row.update(distribution(observed, "pty"))
+        # Keep every stage tied to the very same p99 input. The latest
+        # motion in a frame can lack its own breakdown in older traces.
+        at = percentile_index(events) if events is not None else None
+        for phase in ("busy", "earlier", "pickup", "handle"):
+            values = samples.get(f"{action}_event_{phase}")
+            row[f"at_p99_{phase}_us"] = values[at] / 1e3 if values and at is not None else None
+        yield row
+
+
+def write_report(paths, destination):
+    """Validate the full input set before writing the compact report."""
+    if destination.exists() and any(destination.samefile(source) for source in paths):
+        raise ValueError("Summary destination must differ from every raw trace")
+    rows = []
+    for source in paths:
+        samples = read_samples(source)
+        summary(samples)  # includes the per-report and prior-frame consistency checks
+        rows.extend(csv_rows(source, samples))
+    if not rows:
+        raise ValueError("No input traces")
+    with destination.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    return len(rows)
+
+
+def summary(samples):
     lines = [
         "Microseconds from the PTY write. Each duration ends at the indicated stage.",
         f"{'Action':<25} {'Events':>7} {'Event p50':>10} {'p99':>10} {'Evt >1ms':>9} {'Batch p99':>10} "
@@ -81,24 +151,13 @@ def summary(samples):
         lines.insert(0, "Output thread on. Submit ends at handoff. PTY includes the matching output.")
     slow = []
     tails = []
-    for action in actions:
+    for action, events, batch, observed in action_times(samples):
         if tail := event_tail(samples, action):
             tails.append(tail)
-        batch = samples[action + "_update"]
-        observed = samples[action]
-        events = samples.get(action + "_event_update")
-        if not batch or len(batch) != len(observed):
-            raise ValueError(f"Unpaired update and output for {action}")
-        # A stream release is the last input. The 'latest' row includes
-        # exactly the last report of each painted motion.
-        if action.endswith(("_stream_latest", "_stream_drop")):
-            events = batch
         at = percentile_index(batch)
         if events is None:
             event = f"{'-':>7} {'-':>10} {'-':>10} {'-':>9}"
         else:
-            if not events or len(events) % len(batch):
-                raise ValueError(f"Incomplete event times for {action}")
             tail = events[percentile_index(events)]
             late = sum(t > 1_000_000 for t in events)
             event = f"{len(events):7d} {median(events)/1e3:10.1f} {tail/1e3:10.1f} {late:9d}"
@@ -135,6 +194,12 @@ def summary(samples):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="+")
-    for source in parser.parse_args().files:
-        print(source)
-        print(summary(read_samples(source)))
+    parser.add_argument("--csv", type=Path, help="save one validated row per action and trace")
+    args = parser.parse_args()
+    if args.csv:
+        count = write_report(args.files, args.csv)
+        print(f"Saved {count} action rows from {len(args.files)} traces to {args.csv}")
+    else:
+        for source in args.files:
+            print(source)
+            print(summary(read_samples(source)))

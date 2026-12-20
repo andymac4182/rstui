@@ -1,17 +1,17 @@
 """Input summaries keep event, batch and PTY samples separate."""
 
 import csv
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from input_report import event_tail, read_samples, summary
+from input_report import csv_rows, event_tail, read_samples, summary, write_report
 from input_stages import parse_batch, record_event
 
 
 class InputReportTests(unittest.TestCase):
     def test_worker_submission_and_matching_frame_are_distinct(self):
-        from input_report import summary
         row = {"pin_after_drop": [2_100_000], "pin_after_drop_update": [10_000]}
         self.assertNotIn("Output thread", summary(row))
         row["pin_after_drop_submit"] = [20_000]
@@ -133,6 +133,59 @@ class InputReportTests(unittest.TestCase):
         samples["move_event_update"].pop()
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             summary(samples)
+
+    def test_compact_csv_tracks_p99_event_phases_and_separate_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "async-motion.csv"
+            out = Path(tmp) / "latency.csv"
+            times = [1_000_001, 990_000] + [25_000] * 98
+            fields = {
+                "move_event_update": times, "move_event_busy": [100] * 100,
+                "move_event_earlier": [200] * 100, "move_event_pickup": [300] * 100,
+                "move_event_handle": [v - 600 for v in times],
+                "move_update": times, "move_submit": [1_500_000] * 100,
+                "move": [2_100_000] * 100,
+            }
+            with path.open("w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["workload", "sample", "latency_ns"])
+                for name, values in fields.items():
+                    writer.writerows((name, n, ns) for n, ns in enumerate(values, 1))
+            with self.assertRaisesRegex(ValueError, "destination"):
+                write_report([path], path)
+            alias = Path(tmp) / "linked.csv"
+            os.link(path, alias)
+            with self.assertRaisesRegex(ValueError, "destination"):
+                write_report([path], alias)
+            self.assertEqual(write_report([path], out), 1)
+            with out.open(newline="") as f:
+                row, = csv.DictReader(f)
+            self.assertEqual((row["trace"], row["output"], row["action"]), (path.name, "thread", "move"))
+            self.assertEqual(float(row["event_p99_us"]), 990)
+            self.assertEqual(float(row["at_p99_handle_us"]), 989.4)
+            self.assertEqual(float(row["event_p95_us"]), 25)
+            self.assertEqual(int(row["event_over_1ms"]), 1)
+            self.assertEqual(float(row["event_max_us"]), 1000.001)
+            self.assertEqual(float(row["pty_p99_us"]), 2100)
+            self.assertEqual(int(row["pty_over_1ms"]), 100)
+            previous = out.read_bytes()
+            with path.open("a", newline="") as f:
+                csv.writer(f).writerow(["move_event_pickup", 101, 0])
+            with self.assertRaisesRegex(ValueError, "Missing event phases"):
+                write_report([path], out)
+            self.assertEqual(out.read_bytes(), previous)
+
+    def test_csv_marks_unavailable_phases_and_legacy_events_as_missing(self):
+        samples = {
+            "pin_stream": [60, 100], "pin_stream_update": [40, 20], "pin_stream_flush": [50, 80],
+            "pin_stream_latest": [60], "pin_stream_latest_update": [20],
+        }
+        motion, latest = csv_rows(Path("motion.csv"), samples)
+        self.assertEqual(motion["output"], "direct")
+        self.assertIsNone(motion["event_samples"])
+        self.assertEqual(motion["pty_samples"], 2)
+        self.assertEqual(latest["event_samples"], 1)
+        self.assertIsNone(latest["at_p99_pickup_us"])
 
     def test_csv_rejects_out_of_order_or_unpaired_values(self):
         with tempfile.TemporaryDirectory() as tmp:
