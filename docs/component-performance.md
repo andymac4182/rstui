@@ -337,6 +337,30 @@ measured region. Setup, opening overlays, changing themes, growing an
 input buffer beyond its capacity and transferring clipboard data can
 allocate. For the cost of emitting ANSI, see [the terminal tests](benchmarking.md#full-screen-on-macos).
 
+### Delivery through the async inbox
+
+```sh
+RSTUI_CHECK_FRAMES=1 cargo test --release -p rstui --features async --test inbox_cost -- --nocapture
+```
+
+The [live inbox check](../crates/rstui/tests/inbox_cost.rs) first fills and
+empties a 512-slot queue 1,000 times. It then sends 512,000 sequence numbers
+through the async driver while scrolling Markdown on a 400×120 test backend.
+It checks order in the reducer, counts accepted messages, and confirms
+that none remain on quit. After at least 2,048 warmup messages the counter
+covers both producer and consumer, including teardown of the driver, app and
+inbox. The ring test and warmed stream both require zero allocations and
+zero bytes.
+
+On an Apple M1 Pro the warmed stream processed 8.44 million integers per
+second across 1,992 measured frames. The p99 was 41 µs for active batch work
+and 46 µs between frame completions, including time spent waiting for the
+producer. The test uses a single Tokio thread and an in-memory backend.
+Parsing a network payload, creating tasks, logging, terminal output and the
+cost of waking threads across cores are outside this measurement. The
+allocation check runs with `cargo xtask bench --check-allocations`. Set
+`RSTUI_CHECK_FRAMES=1` on a quiet machine to check throughput and both p99s.
+
 ## The remaining 14 from the previous pass
 
 | Widgets | How to keep the warmed render allocation-free |

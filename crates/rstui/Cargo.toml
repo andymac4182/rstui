@@ -6,8 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-# The allocation benchmark uses the workspace-only allocator shim.
-exclude = ["benches"]
+# The allocation probes use the workspace-only allocator shim.
+exclude = ["benches", "tests/inbox_cost.rs"]
 description = "Complete terminal app toolkit with a threaded runtime, widgets, data loading and persistence."
 
 [lints]
@@ -36,6 +36,7 @@ rstui-theme = { path = "../rstui-theme", version = "0.0.1", optional = true }
 rstui-code = { path = "../rstui-code", version = "0.0.1", optional = true }
 
 [dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "time"] }
 tempfile = "3.27"
 rstui-devtools = { path = "../rstui-devtools" }
 

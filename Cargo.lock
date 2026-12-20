@@ -1519,6 +1519,7 @@ dependencies = [
  "rstui-widgets",
  "serde",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

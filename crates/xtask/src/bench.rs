@@ -68,6 +68,22 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
         if test != ExitCode::SUCCESS {
             return test;
         }
+        // Test the live queue and a cached 400x120 app through shutdown.
+        let live = execute(Command::new(&cargo).current_dir(root).args([
+            "test",
+            "--release",
+            "--package",
+            "rstui",
+            "--features",
+            "async",
+            "--test",
+            "inbox_cost",
+            "--",
+            "--nocapture",
+        ]));
+        if live != ExitCode::SUCCESS {
+            return live;
+        }
         return execute(
             Command::new("python3")
                 .current_dir(root)

@@ -338,18 +338,34 @@ pub async fn run_app_async_with<A: App>(
 where
     A::Message: Send + 'static,
 {
-    install_panic_restore_hook();
-    crate::signal::install_signal_restore_hook();
-
-    // Detect the real terminal's colour fidelity so a truecolor theme
-    // degrades to 256/16/none instead of emitting escapes it cannot parse.
-    let backend = stdout_backend(options);
-    let guard = TerminalGuard::with_options(backend, options).map_err(RunError::Backend)?;
+    let guard = enter(options)?;
     let mut events = crate::event_source_async::CrosstermAsyncEventSource::new();
 
     // The `tokio::select!` loop: input/results/ticks, no poll interval. Same
     // reducer as the sync paths and the headless `Harness`.
     rstui_runtime::run_async(app, guard, &mut events).await
+}
+
+/// Like [`run_app_async_with`] with an additional live message source.
+/// Closing or draining the [`rstui_runtime::MessageInbox`] leaves terminal
+/// input active. Drop or close the inbox after the run to wake any waiting
+/// senders. For scheduling details see [`rstui_runtime::run_async_with_inbox`].
+///
+/// # Errors
+///
+/// Identical to [`run_app`].
+#[cfg(feature = "async")]
+pub async fn run_app_async_with_inbox<A: App>(
+    app: A,
+    options: LifecycleOptions,
+    inbox: &mut rstui_runtime::MessageInbox<A::Message>,
+) -> Result<A, CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    let guard = enter(options)?;
+    let mut events = crate::event_source_async::CrosstermAsyncEventSource::new();
+    rstui_runtime::run_async_with_inbox(app, guard, &mut events, inbox).await
 }
 
 #[cfg(test)]

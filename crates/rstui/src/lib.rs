@@ -36,6 +36,9 @@ pub use rstui_runtime as runtime;
 pub use rstui_theme as theme;
 pub use rstui_widgets as widgets;
 
+mod cached_app;
+pub use cached_app::CachedApp;
+
 #[cfg(feature = "data")]
 pub mod json_form;
 #[cfg(feature = "data")]
@@ -60,6 +63,7 @@ pub use table_settings::TableSettings;
 /// Frequently used building blocks. The complete API is also available
 /// through the individual module re-exports.
 pub mod prelude {
+    pub use crate::CachedApp;
     #[cfg(feature = "code")]
     pub use crate::code::{
         CodeBlock, CodeDocument, CodeHit, CopyCode, Diff, DiffDocument, DiffLayout, DiffLocation,
@@ -98,6 +102,8 @@ pub mod prelude {
         ShortcutStyle,
     };
     pub use crate::runtime::{App, Cmd, Harness};
+    #[cfg(feature = "async")]
+    pub use crate::runtime::{MessageInbox, MessageSender};
     pub use crate::widgets::{
         AgendaIndex, AgendaView, AreaMode, AreaStack, ArrayError, ArrayHit, AxisBand, AxisWindow,
         BandPoint, Block, Borders, Breadcrumb, Button, Calendar, CalendarEvent, CalendarMonth,
@@ -169,6 +175,57 @@ where
     A::Message: Send + 'static,
 {
     widgets::RenderCache::new().scope(|| terminal::run_app_pooled(app, options, workers))
+}
+
+/// Run a cached full-screen application on the caller's Tokio runtime.
+///
+/// Await on the UI thread or a local task. Each app owns a [`CachedApp`]
+/// for the lifetime of the run. The future is thread-local, while messages
+/// returned from workers can cross threads.
+#[cfg(feature = "async")]
+pub async fn run_async<A: runtime::App>(app: A) -> Result<A, terminal::CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    run_async_with(app, terminal::LifecycleOptions::default()).await
+}
+
+/// Like [`run_async`] with explicit terminal settings.
+#[cfg(feature = "async")]
+pub async fn run_async_with<A: runtime::App>(
+    app: A,
+    options: terminal::LifecycleOptions,
+) -> Result<A, terminal::CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    terminal::run_app_async_with(CachedApp::new(app), options)
+        .await
+        .map(CachedApp::into_inner)
+}
+
+/// Run like [`run_async`] and accept live updates from a [`runtime::MessageInbox`].
+///
+/// A burst can share a single repaint. Each message still goes through
+/// [`runtime::App::update`] in FIFO order. The caller owns the inbox. Drop
+/// or close it on return to release waiting producers before joining them.
+/// For custom terminal options use [`terminal::run_app_async_with_inbox`]
+/// with a [`CachedApp`].
+#[cfg(feature = "async")]
+pub async fn run_async_with_inbox<A: runtime::App>(
+    app: A,
+    inbox: &mut runtime::MessageInbox<A::Message>,
+) -> Result<A, terminal::CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    terminal::run_app_async_with_inbox(
+        CachedApp::new(app),
+        terminal::LifecycleOptions::default(),
+        inbox,
+    )
+    .await
+    .map(CachedApp::into_inner)
 }
 
 /// Map a resource to the built-in status label, preserving the distinction

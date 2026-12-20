@@ -17,8 +17,8 @@
 //! entry point that composes all four with [`rstui_runtime::run()`] and a
 //! panic-restore hook. The framework now composes end to end: the same
 //! `rstui_runtime::run` the headless harness tests drive runs an unmodified
-//! app on a real terminal in a single call (see the `run_app` example). A
-//! feature-gated async `EventStream` source is a future enhancement.
+//! app on a real terminal in a single call (see the `run_app` example). Enable
+//! the `async` feature for an event stream and a bounded live message inbox.
 //!
 //! # App shell: one call from `App` to a live terminal
 //!
@@ -195,5 +195,5 @@ pub use signal::install_signal_restore_hook;
 #[cfg(feature = "async")]
 pub use {
     event_source_async::CrosstermAsyncEventSource,
-    shell::{run_app_async, run_app_async_with},
+    shell::{run_app_async, run_app_async_with, run_app_async_with_inbox},
 };

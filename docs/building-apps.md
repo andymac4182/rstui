@@ -145,12 +145,49 @@ themes and keymaps. Choose features in the app's dependency entry.
 | `http` | Blocking HTTP/JSON client for worker commands, with TLS using native roots |
 | `sqlite` | Bundled SQLite, transactions and revision checks |
 | `code` | Editor, syntax analysis, diffs and gutters |
-| `async` | Async terminal driver APIs. `rstui::run` always uses the pooled shell |
+| `async` | Tokio drivers with cached widgets and a bounded inbox for live updates. `rstui::run` always uses the pooled shell |
 | `full` | All features above |
 
 Use `default-features = false` for only the terminal, runtime and widgets.
 Applications can also depend on individual crates. See
 [ADR 0027](adr/0027-terminal-app-services.md) for the boundaries.
+
+## Connect an async producer
+
+Enable `rstui/async` and run the UI on a Tokio runtime. Use
+`rstui::run_async(app).await` for input, timers and commands. For a stream
+of changes, use `rstui::run_async_with_inbox`. The app can stay idle
+between arrivals without a tick. The following replaces `main` in the
+`Home` example and uses `tokio` with its `rt`, `macros` and `time` features.
+
+```rust
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let (tx, mut inbox) = MessageInbox::channel(std::num::NonZeroUsize::MIN);
+    let worker = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        let _ = tx.send(()).await;
+    });
+    // A key or the five-second timeout quits Home.
+    let result = rstui::run_async_with_inbox(Home, &mut inbox).await;
+    drop(inbox);
+    worker.abort();
+    result?;
+    Ok(())
+}
+```
+
+Await the driver directly or in a local task. Workers can run on other
+threads. The [bounded inbox](runtime.md#wake-an-idle-app-with-new-messages)
+applies backpressure and lets an entire burst share a repaint. If you need
+every remaining record on quit, close the inbox, join the producers and
+drain accepted messages before releasing it.
+
+The facade keeps a render cache per app across awaits. A custom driver or
+harness can wrap its model with [`CachedApp`](../crates/rstui/src/cached_app.rs)
+for the same behavior. Only the model's `view` uses this storage. It can
+retain source text, so clear it with `cache_mut().clear()` between screens
+that need separate lifetimes.
 
 ## Persist a local document
 
