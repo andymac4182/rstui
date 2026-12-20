@@ -24,6 +24,40 @@ fn number(out: &mut Vec<u8>, n: u32) {
     out.push(b'0' + (n % 10) as u8);
 }
 
+/// The run builder supplies only printable ASCII of one style on one row.
+/// Look for equal eight-byte chunks. A short, unaligned repetition may
+/// pass through unchanged. Always emit the first character literally so
+/// REP never depends on an earlier run or a terminal control sequence.
+#[cfg(not(windows))]
+pub(super) fn repeat(out: &mut Vec<u8>, text: &[u8]) {
+    let mut start = 0;
+    let mut i = 0;
+    while let Some(chunk) = text[i..].first_chunk::<8>() {
+        let ch = chunk[0];
+        if *chunk != [ch; 8] {
+            i += 8;
+            continue;
+        }
+        let mut first = i;
+        while first > start && text[first - 1] == ch {
+            first -= 1;
+        }
+        i += 8;
+        while text[i..].first_chunk::<8>() == Some(&[ch; 8]) {
+            i += 8;
+        }
+        while text.get(i) == Some(&ch) {
+            i += 1;
+        }
+        out.extend_from_slice(&text[start..=first]);
+        out.extend_from_slice(b"\x1b[");
+        number(out, (i - first - 1) as u32);
+        out.push(b'b');
+        start = i;
+    }
+    out.extend_from_slice(&text[start..]);
+}
+
 #[cfg(not(windows))]
 #[inline]
 pub(super) fn move_to(out: &mut Vec<u8>, pos: Position) {
@@ -111,6 +145,66 @@ pub(super) fn attribute(attr: CtAttribute) -> Option<&'static [u8]> {
 mod tests {
     use super::super::{CtColors, MoveTo, SetAttribute, SetColors, to_crossterm_color};
     use super::*;
+
+    #[test]
+    fn repeats_count_additional_cells_and_preserve_both_neighbors() {
+        let mut out = Vec::new();
+        repeat(&mut out, b"abc       !");
+        assert_eq!(out, b"abc       !");
+        for offset in 0..8 {
+            for n in [16, 17, 99, 100, 101, 399, 2048] {
+                let prefix = &"abcdefg"[..offset];
+                let text = format!("{prefix}{}xxxxxxxx!", " ".repeat(n));
+                out.clear();
+                repeat(&mut out, text.as_bytes());
+                let expected = format!("{prefix} \x1b[{}bx\x1b[7b!", n - 1);
+                assert_eq!(out, expected.as_bytes());
+                assert!(out.len() < text.len());
+            }
+        }
+        out.clear();
+        repeat(&mut out, &[b' '; 400]);
+        assert_eq!(out, b" \x1b[399b");
+    }
+
+    #[test]
+    fn rep_is_opt_in_and_cannot_cross_styles_rows_or_non_ascii_cells() {
+        use super::super::{Backend, Cell, CrosstermBackend};
+        if crossterm::style::Colored::ansi_color_disabled_memoized() {
+            return;
+        }
+        let a = Cell {
+            symbol: 'a',
+            ..Cell::default()
+        };
+        let b = Cell {
+            bg: Color::Blue,
+            ..a
+        };
+        let edge = Cell { symbol: '│', ..a };
+        let run = (0..2)
+            .flat_map(|y| (0..24).map(move |x| Position::new(x, y)))
+            .map(|pos| {
+                (
+                    pos,
+                    match pos.x {
+                        0..=7 => &a,
+                        8..=15 => &b,
+                        _ => &edge,
+                    },
+                )
+            });
+        let mut plain = CrosstermBackend::new(Vec::new()).with_scroll_regions(true);
+        plain.draw(run.clone()).unwrap();
+        let mut compact = CrosstermBackend::new(Vec::new()).with_repeat_chars(true);
+        compact.draw(run).unwrap();
+        let before = std::str::from_utf8(plain.writer()).unwrap();
+        let after = std::str::from_utf8(compact.writer()).unwrap();
+        assert!(!before.contains("\x1b[7b"));
+        assert_eq!(after.matches("a\x1b[7b").count(), 4);
+        assert_eq!(after.matches('│').count(), 16);
+        assert_eq!(after.replace("a\x1b[7b", "aaaaaaaa"), before);
+    }
 
     #[test]
     fn encodes_screen_coordinates_in_one_based_order() {

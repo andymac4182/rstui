@@ -5,6 +5,7 @@ import argparse
 import csv
 import json
 import math
+import os
 from pathlib import Path
 import statistics
 import subprocess
@@ -269,6 +270,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=300, help="measured samples per action")
     parser.add_argument("--csv", type=Path, help="write every sample in nanoseconds")
+    parser.add_argument("--repeat-chars", action="store_true", help="model support for CSI Ps b (REP)")
     parser.add_argument("--column-scroll", action="store_true", help="enable left/right margins")
     parser.add_argument("--only", choices=["board", "chat", "markdown", "pin", *GESTURES], help="limit the workload")
     parser.add_argument("--check-resize", action="store_true", help="exercise live resizes during a drag")
@@ -282,6 +284,11 @@ def main():
     parser.add_argument("--p99-ms", type=float, help="fail if any action exceeds this p99 in ms")
     parser.add_argument("--bin-dir", type=Path, help="use a directory with prebuilt binaries")
     args = parser.parse_args()
+    if args.repeat_chars:
+        os.environ["RSTUI_REPEAT"] = "1"
+        os.environ.pop("RSTUI_NO_SCROLL", None)
+    else:
+        os.environ.pop("RSTUI_REPEAT", None)
     if args.check_allocations:
         args.stages = True
     if args.drag_hz is not None:

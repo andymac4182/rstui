@@ -1,5 +1,6 @@
 """Replay the single-column fixtures and control sequences used by rstui's PTY tests."""
 
+from itertools import zip_longest
 import re
 
 
@@ -54,6 +55,7 @@ class Screen:
         self.offset = offset
         self.rows = [[BLANK] * width for _ in range(height)]
         self.scrolls = 0
+        self.repeats = 0
 
     def line(self, index):
         return "".join(char for char, _ in self.rows[index])
@@ -97,6 +99,13 @@ class Screen:
             args = list(map(int, params.split(";"))) if params else []
             if command == "H":
                 y, x = args[0] - 1, args[1] - 1
+            elif command == "b":
+                if (not text or not " " <= text[-1] <= "~" or len(args) != 1
+                        or not 1 <= args[0] <= self.width - x):
+                    raise ValueError("Invalid REP source or count")
+                self.rows[y][x:x + args[0]] = [(text[-1], style)] * args[0]
+                x += args[0]
+                self.repeats += 1
             elif command == "G":
                 x = args[0] - 1
             elif command == "s" and columns:
@@ -153,9 +162,11 @@ def fixed_header(screen):
 def compare_frames(width, height, regular, optimized, markdown):
     reference = Screen(width, height)
     current = Screen(width, height)
-    frames = zip(reference.frames(regular), current.frames(optimized))
+    frames = zip_longest(reference.frames(regular), current.frames(optimized))
     count = 0
     for count, (a, b) in enumerate(frames, start=1):
+        if a is None or b is None:
+            raise RuntimeError(f"Replays differ in frame count at {count}")
         for y, (left, right) in enumerate(zip(a.rows, b.rows)):
             if markdown and y == 0:
                 left, right = fixed_header(a), fixed_header(b)
@@ -164,4 +175,6 @@ def compare_frames(width, height, regular, optimized, markdown):
                 raise RuntimeError(f"Frame {count}, cell ({x}, {y}) expected {left[x]!r}, got {right[x]!r}")
     if count != 1101 or reference.scrolls:
         raise RuntimeError(f"Incomplete comparison or unexpected scrolling ({count=}, {reference.scrolls=})")
-    print(f"  PASS {count:,} frames, {count * width * height:,} cells, {current.scrolls:,} scrolls", flush=True)
+    print(f"  PASS {count:,} frames, {count * width * height:,} cells, "
+          f"{current.scrolls:,} scrolls, {current.repeats:,} repeats", flush=True)
+    return current.repeats

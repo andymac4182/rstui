@@ -53,6 +53,7 @@ def trial(binary, flags, cols, rows, *, verify_scroll=None, counters=None):
             os.environ.update(TERM="xterm-256color", COLORTERM="truecolor")
             if verify_scroll is False:
                 os.environ["RSTUI_NO_SCROLL"] = "1"
+                os.environ.pop("RSTUI_REPEAT", None)
             elif verify_scroll is True:
                 os.environ.pop("RSTUI_NO_SCROLL", None)
             os.execv(binary, [str(binary), *flags])
@@ -132,11 +133,17 @@ def main():
     parser.add_argument("--paced", action="store_true", help="also measure the 1 ms timer")
     parser.add_argument("--verify-screen", action="store_true",
                         help="compare each frame and style with scroll regions disabled in a separate run")
+    parser.add_argument("--repeat-chars", action="store_true", help="model support for CSI Ps b (REP)")
     parser.add_argument("--column-scroll", action="store_true",
                         help="model explicit DEC left/right margin support in the PTY")
     parser.add_argument("--only", choices=("chat", "frame_rate"), help="restrict to one example")
     parser.add_argument("--min-fps", type=float, help="fail if any unpaced median is below the threshold")
     args = parser.parse_args()
+    if args.repeat_chars:
+        os.environ["RSTUI_REPEAT"] = "1"
+        os.environ.pop("RSTUI_NO_SCROLL", None)
+    else:
+        os.environ.pop("RSTUI_REPEAT", None)
     if args.column_scroll:
         os.environ["RSTUI_COLUMN_SCROLL"] = "1"
         os.environ.pop("RSTUI_NO_SCROLL", None)
@@ -179,7 +186,9 @@ def main():
                 optimized = trial(*options, verify_scroll=True)
                 if args.column_scroll and "--split" in extra and b"\x1b[?69h" not in optimized:
                     raise RuntimeError("No rectangular pane scrolls in the split replay")
-                compare_frames(cols, rows, reference, optimized, name == "frame_rate")
+                repeats = compare_frames(cols, rows, reference, optimized, name == "frame_rate")
+                if args.repeat_chars and cols >= 400 and rows >= 120 and not repeats:
+                    raise RuntimeError("No repeated characters in the full-screen replay")
                 del reference, optimized
     if failures:
         raise SystemExit("Missed median throughput target\n" + "\n".join(failures))

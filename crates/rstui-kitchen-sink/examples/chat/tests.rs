@@ -404,3 +404,24 @@ fn motion_reuses_controls_while_only_unread_counts_change() {
         }
     }
 }
+
+#[test]
+fn coalesced_room_changes_clear_visible_badges_even_if_selection_returns() {
+    use rstui_core::{Terminal, TestBackend};
+    let mut app = Chat::new(10_000);
+    let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    app.receive(2, 1, "first unread");
+    terminal.draw(|f| app.view(f)).unwrap();
+    assert_eq!(app.channels[2].shown.get(), 1);
+    // Both updates run before the next draw. The same room is active
+    // and no message arrives, but channel 2 no longer has unread mail.
+    app.open(2);
+    app.open(0);
+    terminal.draw(|f| app.view(f)).unwrap();
+    assert_eq!(app.channels[2].shown.get(), 0);
+    let actual = terminal.backend().buffer().cells().to_owned();
+    app.pane.set(None);
+    app.controls.set(None);
+    terminal.draw(|f| app.view(f)).unwrap();
+    assert!(terminal.backend().buffer().cells() == actual);
+}

@@ -133,7 +133,28 @@ struct PaneKey {
     hint: bool,
 }
 
+// Bound badge checks to the intersection of the visible room list and
+// changes since its last draw. Multiple room opens may share one frame.
+#[derive(Clone, Copy)]
+struct BadgeChanges {
+    first: usize,
+    end: usize,
+}
+
+impl BadgeChanges {
+    const EMPTY: Self = Self {
+        first: usize::MAX,
+        end: 0,
+    };
+
+    fn mark(&mut self, id: usize) {
+        self.first = self.first.min(id);
+        self.end = self.end.max(id + 1);
+    }
+}
+
 struct Chat {
+    badges: std::cell::Cell<BadgeChanges>,
     channels: Vec<Channel>,
     active: usize,
     pinned: Option<usize>,
@@ -161,6 +182,7 @@ impl Chat {
     fn new(count: usize) -> Self {
         assert!(count >= 2);
         let mut chat = Self {
+            badges: std::cell::Cell::new(BadgeChanges::EMPTY),
             channels: (0..count).map(Channel::new).collect(),
             active: 0,
             pinned: None,
@@ -203,6 +225,7 @@ impl Chat {
         ));
         if channel != self.active {
             room.unread = room.unread.saturating_add(1);
+            self.badges.get_mut().mark(channel);
         } else if self.scroll > 0 {
             self.scroll = (self.scroll + 1).min(room.posts.len() - 1);
         }
@@ -241,6 +264,7 @@ impl Chat {
     fn open(&mut self, index: usize) {
         self.active = index;
         self.channels[index].unread = 0;
+        self.badges.get_mut().mark(index);
         self.scroll = 0;
         self.mode = Mode::Browse;
         self.draft.clear();

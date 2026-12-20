@@ -727,6 +727,38 @@ replay compared 4,404 frames against plain diffs and passed. The PTY
 reader drains bytes without displaying them. Background builds, emulator
 throughput and terminal capabilities all affect live results.
 
+### Compressing repeated text
+
+```sh
+RSTUI_REPEAT=1 cargo run --release -p rstui-kitchen-sink --example chat
+python3 scripts/bench-pty.py --size 400x120 --column-scroll --repeat-chars --verify-screen
+python3 scripts/bench-input.py --only drawer --drag-hz 1000 --count 2000 --repeat-chars --check-allocations
+```
+
+[REP](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
+repeats the preceding character. Enable this only if the emulator
+and every intermediate multiplexer support it. The shell leaves it
+off by default and requires a supported Unix alternate screen with
+truecolor and scrolling enabled. Custom backends can opt in via
+`CrosstermBackend::with_repeat_chars(true)`. Runs stay within one
+style and row and use printable ASCII exclusively. Short runs stay
+literal. The separate replay model checks positions, glyphs, and
+styles after each update, including scroll corrections.
+
+On a live resize replay the median full board update fell from
+75,990 to 36,568 bytes at 400×120, and from 39,709 to 26,059 bytes
+at 240×80. Grouping equally styled runs on exposed rows with REP
+and column margins enabled reduced scrolling Markdown from about
+602 KB to 259 KB for 1,101 frames. Instructions per frame changed
+by less than 1% across that last change.
+
+An almost empty first frame can compress much better than a later
+drag. The default scratch reservation on the first nonempty surface
+diff is two bytes per cell rounded up to a power of two, capped at
+128 KiB. For a known worst case, set `with_frame_capacity(bytes)`.
+The backend retains the buffer and can grow it if an update needs
+more space.
+
 ### Headless checks
 
 A separate run passed all 24 checks with zero calls and zero growth bytes.
@@ -1129,6 +1161,19 @@ action, p99 through the last handler was 45 µs for pin motion,
 47 µs for release and 68 µs for opening a room. The run covered
 22,911 input reports across all four scenarios including warmup
 with no heap activity in traced batches.
+
+The next pass narrowed badge checks to the intersection of visible
+rooms and changed IDs. Reopening A after visiting B within one input
+burst must still clear B's badge. A test compares this with a fresh
+paint. Highlight changes invalidate both the previous and current
+rows, including drag capture. Search and a changed viewport repaint
+the room window.
+
+Across five 400×120 trials, the median headless instruction count per
+distributed frame fell from 28,257 to 25,996 (8.0%) and pinning fell
+from 446,845 to 367,763 (17.7%). With PTY output, pinning fell from
+1,532,377 to 1,460,404 (4.7%). Distributed PTY traffic rose 2.4% in
+this comparison. The active and split rooms changed by less than 1%.
 
 ### Exact ANSI diffs and adjacent text
 

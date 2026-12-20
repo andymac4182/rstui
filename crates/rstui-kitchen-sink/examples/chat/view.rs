@@ -40,6 +40,7 @@ pub(super) struct Underlay {
 pub(super) struct Controls {
     area: Rect,
     active: usize,
+    first: usize,
     count: usize,
     drag: Option<usize>,
     pinned: Option<usize>,
@@ -152,6 +153,7 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
     let controls = (app.mode == Mode::Browse && app.draft.is_empty()).then(|| Controls {
         area,
         active: app.active,
+        first: window.first,
         count: window.count,
         drag: app.drag.map(|d| *d.payload()),
         pinned: app.pinned,
@@ -161,13 +163,25 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
         .controls
         .replace(controls.map(|key| (key, app.received)));
     let same = preview.is_some() && previous == keys;
-    let same_controls = previous[0].is_some() && old.is_some_and(|(key, _)| Some(key) == controls);
-    let keep_controls = same && same_controls && frame.reuse_region(area);
-    let restored = keep_controls || (same && frame.reuse_region(whole));
+    // The room list can survive a click, capture, pin or release. Its
+    // rows keep the same room IDs while the visible window is unchanged.
+    // Only the old and new highlights and changed badges need repainting.
+    let rail_keys = old
+        .map(|(key, _)| key)
+        .zip(controls)
+        .filter(|(before, now)| {
+            previous[0].is_some()
+                && before.area == now.area
+                && before.first == now.first
+                && before.count == now.count
+        });
+    let keep_all = same && rail_keys.is_some() && frame.reuse_region(area);
+    let restored = keep_all || (same && frame.reuse_region(whole));
+    let keep_controls = keep_all && rail_keys.is_some_and(|(before, now)| before == now);
     // A new post may scroll one or both transcripts. Reuse the channel
     // list independently so a hot room does not force 115 label layouts.
-    let keep_rail = keep_controls
-        || (same_controls
+    let keep_rail = keep_all
+        || (rail_keys.is_some()
             && rail != 0
             && frame.reuse_region(Rect::new(area.x, area.y + 1, rail, h - 2)));
     if restored {
@@ -266,35 +280,55 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
             emph(color),
             format_args!("{:>11}  {state}", app.received),
         );
-
-        if rail != 0 {
-            for row in 0..window.rows.height {
-                let i = window.first + usize::from(row);
-                let id = app.room_at(i);
-                let room = &app.channels[id];
-                let unread = room.unread.min(9999) as u16;
-                if room.shown.replace(unread) == unread && keep_rail {
-                    continue;
+    }
+    let mut changes = app.badges.replace(super::BadgeChanges::EMPTY);
+    if rail != 0 {
+        let mut visible = window.first..window.first + usize::from(window.rows.height);
+        if let Some((before, now)) = rail_keys.filter(|_| keep_rail) {
+            // Highlight changes can affect four additional labels.
+            let mut invalidate = |id: usize| {
+                changes.mark(id);
+                // The displayed unread count is capped at 9,999.
+                app.channels[id].shown.set(u16::MAX);
+            };
+            if before.active != now.active {
+                invalidate(before.active);
+                invalidate(now.active);
+            }
+            if before.drag != now.drag {
+                for id in [before.drag, now.drag].into_iter().flatten() {
+                    invalidate(id);
                 }
-                let y = window.rows.y + row - area.y;
-                if keep_rail {
-                    c.fill(0, y, rail, 1, RAIL);
-                }
-                let tone = if app.drag.is_some_and(|d| *d.payload() == id) {
-                    c.fill(0, y, rail, 1, SELECTED);
-                    emph(MINT)
-                } else if i == window.selected {
-                    c.fill(0, y, rail, 1, SELECTED);
-                    emph(INK)
-                } else if room.unread > 0 {
-                    fg(INK)
-                } else {
-                    fg(MUTED)
-                };
-                c.put(1, y, rail - 6, tone, format_args!("# {}", room.name));
-                if room.unread > 0 {
-                    c.put(rail - 5, y, 4, emph(MINT), format_args!("{unread:>4}"));
-                }
+            }
+            visible.start = visible.start.max(changes.first);
+            visible.end = visible.end.min(changes.end);
+        }
+        for i in visible {
+            let row = (i - window.first) as u16;
+            let id = app.room_at(i);
+            let room = &app.channels[id];
+            let unread = room.unread.min(9999) as u16;
+            if room.shown.replace(unread) == unread && keep_rail {
+                continue;
+            }
+            let y = window.rows.y + row - area.y;
+            if keep_rail {
+                c.fill(0, y, rail, 1, RAIL);
+            }
+            let tone = if app.drag.is_some_and(|d| *d.payload() == id) {
+                c.fill(0, y, rail, 1, SELECTED);
+                emph(MINT)
+            } else if i == window.selected {
+                c.fill(0, y, rail, 1, SELECTED);
+                emph(INK)
+            } else if room.unread > 0 {
+                fg(INK)
+            } else {
+                fg(MUTED)
+            };
+            c.put(1, y, rail - 6, tone, format_args!("# {}", room.name));
+            if room.unread > 0 {
+                c.put(rail - 5, y, 4, emph(MINT), format_args!("{unread:>4}"));
             }
         }
     }

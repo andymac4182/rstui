@@ -108,6 +108,7 @@ pub struct CrosstermBackend<W: Write> {
     /// retained) each frame, so steady state allocates nothing.
     frame: Vec<u8>,
     scroll_regions: bool,
+    repeat_chars: bool,
     column_margins: bool,
     fixed_size: Option<Size>,
     // Direct access to the writer invalidates visibility, but a guard
@@ -131,6 +132,7 @@ impl<W: Write> CrosstermBackend<W> {
             color: ColorLevel::TrueColor,
             frame: Vec::new(),
             scroll_regions: false,
+            repeat_chars: false,
             column_margins: false,
             fixed_size: None,
             visibility_known: false,
@@ -138,6 +140,16 @@ impl<W: Write> CrosstermBackend<W> {
             #[cfg(unix)]
             tty: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Reserve scratch bytes to assemble a synchronized update. The frame
+    /// keeps this capacity across flushes. Larger updates can still grow it.
+    /// With no explicit reservation, the first nonempty surface diff uses
+    /// a bounded estimate based on the grid, even with REP compression.
+    #[must_use]
+    pub fn with_frame_capacity(mut self, bytes: usize) -> Self {
+        self.frame.reserve(bytes.saturating_sub(self.frame.len()));
+        self
     }
 
     /// Use an explicit viewport for recording or testing the full runtime
@@ -158,6 +170,16 @@ impl<W: Write> CrosstermBackend<W> {
     #[must_use]
     pub fn with_scroll_regions(mut self, enabled: bool) -> Self {
         self.scroll_regions = enabled;
+        self
+    }
+
+    /// Use REP (CSI Ps b) to compress long runs of the same printable ASCII
+    /// character within a row and style. Limited to Unix truecolor output.
+    /// Off by default. Enable only if the terminal and every intervening
+    /// multiplexer implement REP. The shell accepts `RSTUI_REPEAT=1`.
+    #[must_use]
+    pub fn with_repeat_chars(mut self, enabled: bool) -> Self {
+        self.repeat_chars = enabled;
         self
     }
 
@@ -256,8 +278,7 @@ impl<W: Write> CrosstermBackend<W> {
         self.frame.clear();
 
         #[cfg(not(windows))]
-        let group = self.scroll_regions
-            && scroll.is_none()
+        let group = (self.repeat_chars || self.scroll_regions && scroll.is_none())
             && direct_colors
             && level == ColorLevel::TrueColor;
         #[cfg(windows)]
@@ -273,6 +294,16 @@ impl<W: Write> CrosstermBackend<W> {
             // written.
             let first = last_pos.is_none();
             if first {
+                if self.frame.capacity() == 0 {
+                    if let Some((_, current)) = surface {
+                        // A mostly blank first paint can compress extremely
+                        // well. Plan for a later, styled repaint too. Two
+                        // bytes/cell rounded up to the next growth step,
+                        // capped at 128 KiB even on very large grids.
+                        let cells = current.cells().len().min(65_536);
+                        self.frame.reserve((2 * cells).next_power_of_two());
+                    }
+                }
                 self.frame.extend_from_slice(BEGIN_SYNC);
                 if let Some(scroll) = scroll {
                     scroll.write(&mut self.frame)?;
@@ -344,6 +375,11 @@ impl<W: Write> CrosstermBackend<W> {
             // Print(char) writes exactly the UTF-8 bytes. Append them directly
             // to avoid a formatter and command dispatch for every glyph.
             if !text.is_empty() {
+                #[cfg(not(windows))]
+                if self.repeat_chars && text.len() >= 8 {
+                    ansi::repeat(&mut self.frame, text);
+                    return Ok(());
+                }
                 self.frame.extend_from_slice(text);
             } else if cell.symbol.is_ascii() {
                 self.frame.push(cell.symbol as u8);
@@ -724,6 +760,34 @@ mod tests {
         v.extend(body);
         v.extend_from_slice(END_SYNC);
         v
+    }
+
+    #[test]
+    fn surface_scratch_is_lazy_and_survives_a_short_first_paint() {
+        let empty = Buffer::empty(rstui_core::Rect::new(0, 0, 400, 120));
+        let mut painted = empty.clone();
+        painted.set_cell(Position::new(3, 5), 'a', rstui_core::Style::new());
+        let mut backend = CrosstermBackend::new(Vec::new());
+        backend.draw_diff(&empty, &empty).unwrap();
+        assert_eq!(backend.frame.capacity(), 0);
+        backend.draw_diff(&empty, &painted).unwrap();
+        let initial = backend.frame.capacity();
+        assert!(initial >= 2 * 400 * 120);
+        painted.fill_region(
+            painted.area(),
+            Cell {
+                symbol: 'X',
+                ..Cell::default()
+            },
+        );
+        backend.draw_diff(&empty, &painted).unwrap();
+        assert_eq!(backend.frame.capacity(), initial);
+
+        // Explicitly sized for sparse output.
+        let mut small = CrosstermBackend::new(Vec::new()).with_frame_capacity(4096);
+        let capacity = small.frame.capacity();
+        small.draw([(Position::new(0, 0), &Cell::EMPTY)]).unwrap();
+        assert_eq!(small.frame.capacity(), capacity);
     }
 
     #[test]
