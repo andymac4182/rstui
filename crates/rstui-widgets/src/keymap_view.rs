@@ -36,6 +36,7 @@ use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
 use crate::kbd::Kbd;
+use crate::widget_data::Caption;
 
 /// How one [`KeymapRow`] is drawn — the four states a rebindable key has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -60,10 +61,16 @@ pub enum RowState {
 /// `["Ctrl", "K"]` renders as `[Ctrl] [K]`, OS-aware caps the caller chooses).
 #[derive(Debug, Clone)]
 pub struct KeymapRow<'a> {
-    label: Line<'a>,
-    keys: Vec<Cow<'a, str>>,
+    label: Caption<'a>,
+    keys: Caps<'a>,
     id: Option<Cow<'a, str>>,
     state: RowState,
+}
+
+#[derive(Debug, Clone)]
+enum Caps<'a> {
+    Owned(Vec<Cow<'a, str>>),
+    Delimited(&'a str, &'a str),
 }
 
 impl<'a> KeymapRow<'a> {
@@ -76,8 +83,27 @@ impl<'a> KeymapRow<'a> {
         T: Into<Cow<'a, str>>,
     {
         Self {
-            label: label.into(),
-            keys: keys.into_iter().map(Into::into).collect(),
+            label: Caption::rich(label),
+            keys: Caps::Owned(keys.into_iter().map(Into::into).collect()),
+            id: None,
+            state: RowState::Normal,
+        }
+    }
+
+    /// Borrow a label and a list of shortcuts separated by `delimiter`.
+    /// An empty list draws no caps. An empty delimiter keeps one cap.
+    /// Keys are split on demand, so long lists need no storage for the
+    /// individual labels and drawing stops at the right edge.
+    ///
+    /// ```
+    /// use rstui_widgets::KeymapRow;
+    /// let row=KeymapRow::delimited("Search","Ctrl+F / /"," / ");
+    /// ```
+    #[must_use]
+    pub fn delimited(label: &'a str, keys: &'a str, delimiter: &'a str) -> Self {
+        Self {
+            label: Caption::Text(label),
+            keys: Caps::Delimited(keys, delimiter),
             id: None,
             state: RowState::Normal,
         }
@@ -147,6 +173,8 @@ pub struct KeymapView<'a> {
     capture_label: Cow<'a, str>,
     style: Style,
     backdrop_style: Style,
+    header_style: Style,
+    footer_style: Style,
     label_style: Style,
     id_style: Style,
     key_style: Style,
@@ -172,6 +200,8 @@ impl<'a> KeymapView<'a> {
             capture_label: Cow::Borrowed("…"),
             style: Style::new(),
             backdrop_style: Style::new(),
+            header_style: Style::new(),
+            footer_style: Style::new(),
             label_style: Style::new(),
             id_style: Style::new(),
             key_style: Style::new(),
@@ -186,6 +216,20 @@ impl<'a> KeymapView<'a> {
     #[must_use]
     pub fn block(mut self, block: Block<'a>) -> Self {
         self.block = Some(block);
+        self
+    }
+
+    /// Style beneath the header text and any span styles.
+    #[must_use]
+    pub fn header_style(mut self, style: Style) -> Self {
+        self.header_style = style;
+        self
+    }
+
+    /// Style beneath the footer text and any span styles.
+    #[must_use]
+    pub fn footer_style(mut self, style: Style) -> Self {
+        self.footer_style = style;
         self
     }
 
@@ -407,41 +451,6 @@ impl<'a> KeymapView<'a> {
     }
 }
 
-/// The display width of a [`Line`] in columns (one column per `char`).
-fn line_width(line: &Line<'_>) -> u16 {
-    let n: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
-    u16::try_from(n).unwrap_or(u16::MAX)
-}
-
-/// Stamps a [`Line`] at `(x, y)`, clipped at `right`, cascading
-/// `base → line → span`. Returns the x after the last glyph.
-fn put_line(buf: &mut Buffer, mut x: u16, y: u16, right: u16, base: Style, line: &Line<'_>) -> u16 {
-    let line_base = base.patch(line.style);
-    for span in &line.spans {
-        let st = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                return x;
-            }
-            buf.set_cell(Position::new(x, y), ch, st);
-            x = x.saturating_add(1);
-        }
-    }
-    x
-}
-
-/// Stamps `s` at `(x, y)`, clipped at `right`; returns the x after it.
-fn put_str(buf: &mut Buffer, mut x: u16, y: u16, right: u16, st: Style, s: &str) -> u16 {
-    for ch in s.chars() {
-        if x >= right {
-            break;
-        }
-        buf.set_cell(Position::new(x, y), ch, st);
-        x = x.saturating_add(1);
-    }
-    x
-}
-
 impl Widget for KeymapView<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
@@ -461,7 +470,7 @@ impl Widget for KeymapView<'_> {
             h.paint(
                 buf,
                 Rect::new(inner.left(), inner.top(), inner.width, 1),
-                self.style,
+                self.style.patch(self.header_style),
                 None,
             );
         }
@@ -470,7 +479,7 @@ impl Widget for KeymapView<'_> {
             f.paint(
                 buf,
                 Rect::new(inner.left(), fy, inner.width, 1),
-                self.style,
+                self.style.patch(self.footer_style),
                 None,
             );
         }
@@ -481,7 +490,7 @@ impl Widget for KeymapView<'_> {
         let label_col = self
             .rows
             .iter()
-            .map(|r| line_width(&r.label))
+            .map(|r| r.label.clipped_width(inner.width))
             .max()
             .unwrap_or(0);
         let show_id = self.rows.iter().any(|r| r.id.is_some());
@@ -535,21 +544,29 @@ impl Widget for KeymapView<'_> {
 
             // Cursor gutter (only on selected/capturing; blanks keep align).
             if matches!(row.state, RowState::Selected | RowState::Capturing) {
-                put_str(buf, inner.left(), y, right, base, &self.cursor);
+                buf.set_str_clipped(
+                    Position::new(inner.left(), y),
+                    inner.width,
+                    &self.cursor,
+                    base,
+                );
             }
 
             // Label, then optional id (dim), then the keys via `Kbd`.
-            put_line(
+            row.label.paint(
                 buf,
-                label_x,
-                y,
-                right,
+                Rect::new(label_x, y, right.saturating_sub(label_x), 1),
                 base.patch(self.label_style),
-                &row.label,
+                None,
             );
             if show_id {
                 if let Some(id) = &row.id {
-                    put_str(buf, id_x, y, right, base.patch(self.id_style), id);
+                    buf.set_str_clipped(
+                        Position::new(id_x, y),
+                        right.saturating_sub(id_x),
+                        id,
+                        base.patch(self.id_style),
+                    );
                 }
             }
             if keys_x < right {
@@ -561,8 +578,18 @@ impl Widget for KeymapView<'_> {
                     )
                     .render(Rect::new(keys_x, y, kw, 1), buf);
                 } else {
-                    self.kbd(&row.keys, base)
-                        .render(Rect::new(keys_x, y, kw, 1), buf);
+                    let rect = Rect::new(keys_x, y, kw, 1);
+                    match &row.keys {
+                        Caps::Owned(keys) => self.kbd(keys, base).render(rect, buf),
+                        Caps::Delimited("", _) => {}
+                        Caps::Delimited(keys, "") => {
+                            self.kbd(&[], base)
+                                .render_keys(rect, buf, std::iter::once(*keys))
+                        }
+                        Caps::Delimited(keys, sep) => {
+                            self.kbd(&[], base).render_keys(rect, buf, keys.split(*sep))
+                        }
+                    }
                 }
             }
         }
@@ -590,6 +617,45 @@ mod tests {
         (0..w)
             .map(|x| buf.get(Position::new(x, y)).unwrap().symbol)
             .collect()
+    }
+
+    #[test]
+    fn borrowed_bindings_match_styled_rows_while_scrolling_and_clipping() {
+        let owned = rows();
+        let plain = [
+            KeymapRow::delimited("Command palette", "Ctrl / K", " / ")
+                .id("app.palette")
+                .state(RowState::Selected),
+            KeymapRow::delimited("Quit", "q", "").id("app.quit"),
+            KeymapRow::delimited("Help", "?", " / ")
+                .id("app.help")
+                .state(RowState::Disabled),
+        ];
+        let style = Style::new().fg(Color::Green);
+        for width in [1, 10, 22, 33, 38, 48] {
+            for scroll in 0..4 {
+                let area = Rect::new(2, 3, width, 5);
+                let mut a = Buffer::empty(area);
+                let mut b = Buffer::empty(area);
+                KeymapView::new(&owned)
+                    .header(Line::raw("Help").style(style))
+                    .footer(Line::raw("End").style(style))
+                    .scroll(scroll)
+                    .render(area, &mut a);
+                KeymapView::new(&plain)
+                    .header_str("Help")
+                    .header_style(style)
+                    .footer_str("End")
+                    .footer_style(style)
+                    .scroll(scroll)
+                    .render(area, &mut b);
+                assert_eq!(a, b);
+            }
+        }
+        let disabled = [KeymapRow::delimited("Quit", "", " / ")];
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 1));
+        KeymapView::new(&disabled).render(buf.area(), &mut buf);
+        assert!(!glyphs(&buf, 0, 20).contains('['));
     }
 
     #[test]

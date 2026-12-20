@@ -9,13 +9,17 @@ fn key_dispatch_updates() {
     map.bind_in("editor", Action::Custom("save"), &["g 1"]);
     let mut maps = Keymaps::from_maps(vec![map]);
     maps.register_context("editor", Capture::Text);
-    maps.set_context("shell");
-    maps.push_context("editor");
-    maps.pop_context();
     let key = |c| KeyEvent::from_code(KeyCode::Char(c));
     let digit = |i: usize| key(char::from(b'0' + (i % 10) as u8));
     let g = key('g');
     let start = snapshot();
+    maps.set_context("shell");
+    for name in ["pane", "editor", "modal"] {
+        maps.push_context(name);
+    }
+    for name in ["modal", "editor", "pane"] {
+        assert_eq!(maps.pop_context(), Some(name));
+    }
     for i in 0..10_000 {
         let now = i as u64;
         for event in [g, digit(i / 1000), digit(i / 100), digit(i / 10)] {

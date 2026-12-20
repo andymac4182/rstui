@@ -10,7 +10,10 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::fmt::Write;
 
-use rstui_core::{Constraint, Line, Modifier, Position, Rect, Style, TextEdit, stylize::Stylize};
+use rstui_core::{
+    Constraint, InlineText, Line, Modifier, Position, Rect, Style, TextEdit, format_inline,
+    stylize::Stylize,
+};
 use rstui_runtime::Frame;
 use rstui_widgets::{
     Block, BorderType, CommandPalette, Drawer, DrawerSide, HelpEntry, HelpOverlay, KeymapRow,
@@ -33,20 +36,9 @@ pub(crate) struct OverlayLabels {
 
 #[derive(Debug)]
 struct DrawerLabels {
-    header: Line<'static>,
-    footer: Line<'static>,
-    rows: Vec<KeymapRow<'static>>,
-}
-
-/// Split a `keys_for` display string into [`KeymapView`] caps:
-/// `"⌘K / :"` → `["⌘K", ":"]`; the unbound sentinel `"—"` → `[]` (so the
-/// row reads disabled). The one adapter between `rstui-keymap` and the
-/// engine-agnostic widget.
-fn caps(keys: &str) -> Vec<String> {
-    if keys == "—" {
-        return Vec::new();
-    }
-    keys.split(" / ").map(str::to_owned).collect()
+    header: InlineText,
+    footer: InlineText,
+    keys: [InlineText; keymap::Action::shown().len()],
 }
 
 /// Raw screen-level keys the keymap deliberately doesn't own (they fall
@@ -434,6 +426,11 @@ pub(crate) fn drawer(ks: &KitchenSink) -> Drawer<'static> {
             Block::bordered()
                 .border_type(BorderType::Rounded)
                 .title_str(" Settings ")
+                .border_style(if ks.drawer_drag.is_some() {
+                    theme.border_focused()
+                } else {
+                    Style::new()
+                })
                 .title_style(theme.heading()),
         )
         .style(theme.body())
@@ -455,28 +452,15 @@ fn view_drawer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
     // widget only draws state and (when wired) reports the clicked row.
     let labels = ks.overlay_labels.drawer.get_or_init(|| {
         let km = ks.keymaps().effective_ref();
-        let leader = km.leader.map_or_else(|| "—".to_string(), |c| c.display());
-        let sel = ks.drawer_sel();
-        let rows: Vec<KeymapRow> = keymap::Action::shown()
-            .into_iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let keys = km.keys_for(a);
-                let state = if ks.rebind() == Some(a) {
-                    RowState::Capturing
-                } else if i == sel {
-                    RowState::Selected
-                } else if keys == "—" {
-                    RowState::Disabled
-                } else {
-                    RowState::Normal
-                };
-                KeymapRow::new(a.help(), caps(&keys))
-                    .id(a.id())
-                    .state(state)
-            })
-            .collect();
-        let header = format!(
+        let mut leader = InlineText::<32>::default();
+        if let Some(chord) = km.leader {
+            chord
+                .write_display(&mut leader)
+                .expect("writing to InlineText");
+        } else {
+            leader = "—".into();
+        }
+        let header = format_inline!(
             " {} · {} · leader {} · {}",
             ks.keymaps().active_name(),
             keymap::Keymaps::os_name(),
@@ -484,24 +468,45 @@ fn view_drawer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
             ks.theme_name(),
         );
         let footer = if let Some(act) = ks.rebind() {
-            format!("● press a key to bind “{}” — Esc cancels", act.help())
+            format_inline!("● press a key to bind “{}” — Esc cancels", act.help())
         } else {
-            "↑↓ select · r/⏎ rebind · x disable · c keymap · t theme · Esc close".to_string()
+            "↑↓ select · r/⏎ rebind · x disable · c keymap · t theme · Esc close".into()
         };
+        let keys = keymap::Action::shown().map(|a| format_inline!("{}", km.key_labels(a)));
         DrawerLabels {
-            rows,
-            header: Line::from(header).style(theme.heading()),
-            footer: Line::from(footer).style(if ks.rebind().is_some() {
+            keys,
+            header,
+            footer,
+        }
+    });
+    // Keep rows borrowed even when a user has mapped many alternatives.
+    let actions = keymap::Action::shown();
+    let rows: [_; keymap::Action::shown().len()] = std::array::from_fn(|i| {
+        let action = actions[i];
+        let keys = labels.keys[i].as_str();
+        let state = if ks.rebind() == Some(action) {
+            RowState::Capturing
+        } else if i == ks.drawer_sel() {
+            RowState::Selected
+        } else if keys == "—" {
+            RowState::Disabled
+        } else {
+            RowState::Normal
+        };
+        KeymapRow::delimited(action.help(), if keys == "—" { "" } else { keys }, " / ")
+            .id(action.id())
+            .state(state)
+    });
+    frame.render_widget(
+        KeymapView::new(&rows)
+            .header_str(&labels.header)
+            .header_style(theme.heading())
+            .footer_str(&labels.footer)
+            .footer_style(if ks.rebind().is_some() {
                 theme.accent_text()
             } else {
                 theme.caption()
-            }),
-        }
-    });
-    frame.render_widget(
-        KeymapView::new(&labels.rows)
-            .header_ref(&labels.header)
-            .footer_ref(&labels.footer)
+            })
             .separator("")
             .style(theme.body())
             .label_style(Style::new().fg(theme.text))

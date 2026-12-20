@@ -168,6 +168,7 @@ Kbd::from_slice(&keys) // borrow existing Cow<str> labels
 .separator(impl Into<Cow<str>>)
 .delimiters(open: impl Into<Cow<str>>, close: impl Into<Cow<str>>)
 .key_style(Style)
+Kbd::default().render_keys(area, buf, shortcuts.split(" / "))
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example kbd_demo`
@@ -217,11 +218,21 @@ widget draw covers its entire area with the opaque table.
   reducer-owned selection / capture FSM.
 
 ```rust
+KeymapRow::delimited("Find", "Ctrl+F / F3", " / ")
 KeymapView::new(rows: &[KeymapRow])
 .header(impl Into<Line>) .footer(impl Into<Line>)
+.header_str(&str) .header_style(Style)
+.footer_str(&str) .footer_style(Style)
 .scroll(usize) .block(Block) .separator(impl Into<Cow<str>>)
 .hit(area, pos) -> Option<usize>   // click → source row
 ```
+
+Use `KeymapRow::delimited` to borrow the label and the complete key
+string. For example, a shortcut containing two alternatives can display
+as `[Ctrl+F] [F3]` without building a list of caps. An empty string
+leaves the keys column blank. Selection and capture still use
+`RowState`. The [settings drawer](../../crates/rstui-kitchen-sink/src/chrome.rs)
+uses this during live resize.
 
 **Demo:** `cargo run -p rstui-widgets --example keymap_view_demo`
 

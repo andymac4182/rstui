@@ -193,7 +193,20 @@ impl<'a> Kbd<'a> {
 
 impl Widget for Kbd<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        if area.is_empty() || self.keys.is_empty() {
+        self.render_keys(area, buf, self.keys.iter().map(Cow::as_ref));
+    }
+}
+
+impl Kbd<'_> {
+    /// Paint borrowed labels in place of the stored keys. A lazy iterator
+    /// (for example `bindings.split(" / ")`) needs no collection.
+    pub fn render_keys<'a>(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        keys: impl Iterator<Item = &'a str>,
+    ) {
+        if area.is_empty() {
             return;
         }
         let y = area.top();
@@ -202,30 +215,19 @@ impl Widget for Kbd<'_> {
         let sep_style = self.style.patch(self.separator_style);
 
         let mut x = area.left();
-        // Stamp each cap (`open` + label + `close`) in the key style, joined by
-        // the separator in the separator style. Only these cells are painted —
-        // the widget is inline, like `Badge`.
-        'cluster: for (i, key) in self.keys.iter().enumerate() {
-            if i > 0 {
-                for ch in self.separator.chars() {
-                    if x >= right {
-                        break 'cluster;
-                    }
-                    buf.set_cell(Position::new(x, y), ch, sep_style);
-                    x = x.saturating_add(1);
-                }
-            }
-            for ch in self
-                .open
-                .chars()
-                .chain(key.chars())
-                .chain(self.close.chars())
+        let mut put = |s: &str, style: Style| {
+            x = buf
+                .set_str_clipped(Position::new(x, y), right - x, s, style)
+                .x;
+            x < right
+        };
+        for (i, key) in keys.enumerate() {
+            if (i > 0 && !put(&self.separator, sep_style))
+                || !put(&self.open, key_style)
+                || !put(key, key_style)
+                || !put(&self.close, key_style)
             {
-                if x >= right {
-                    break 'cluster;
-                }
-                buf.set_cell(Position::new(x, y), ch, key_style);
-                x = x.saturating_add(1);
+                break;
             }
         }
     }

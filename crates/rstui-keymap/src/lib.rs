@@ -112,6 +112,7 @@
 
 mod alternatives;
 mod bindings;
+mod contexts;
 use alternatives::Alternatives;
 mod dispatch_index;
 use dispatch_index::Prepared;
@@ -225,7 +226,7 @@ impl Action {
 
     /// The actions shown in help/settings, in display order (the nine
     /// per-screen `Goto` binds collapse to one row).
-    pub fn shown() -> [Action; 9] {
+    pub const fn shown() -> [Action; 9] {
         [
             Action::Palette,
             Action::Help,
@@ -740,7 +741,7 @@ pub struct Keymaps {
     /// The active **context stack** (Vim modes / VS Code focus chain). The
     /// top decides eligibility + [`Capture`]; empty = only globals resolve
     /// (exactly the pre-context behaviour, so this is fully back-compat).
-    ctx: Vec<&'static str>,
+    ctx: contexts::Contexts,
     /// Declared `(context, Capture)`; unregistered contexts default to
     /// [`Capture::Layer`].
     ctx_kinds: Vec<(&'static str, Capture)>,
@@ -782,7 +783,7 @@ impl Keymaps {
             overrides: Vec::new(),
             scoped: Vec::new(),
             pending: None,
-            ctx: Vec::new(),
+            ctx: contexts::Contexts::default(),
             ctx_kinds: Vec::new(),
         }
     }
@@ -1051,7 +1052,7 @@ impl Keymaps {
     /// mid-sequence should not silently complete it).
     pub fn set_context(&mut self, context: impl Into<Option<&'static str>>) {
         let next = context.into();
-        let unchanged = match (next, self.ctx.as_slice()) {
+        let unchanged = match (next, &*self.ctx) {
             (None, []) => true,
             (Some(c), [only]) => *only == c,
             _ => false,

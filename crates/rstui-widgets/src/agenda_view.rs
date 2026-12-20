@@ -267,7 +267,7 @@ impl<'a> AgendaView<'a> {
     /// [`Row::Header`] before each day's run. The single shared projection
     /// `render` / [`event_at`](Self::event_at) / [`row_count`](Self::row_count)
     /// all walk, so the geometry can never desync.
-    fn rows(&self) -> crate::scratch::Scratch<Row> {
+    fn rows(&self) -> crate::scratch::Inline<Row, 32> {
         // Stable sort of event *indices* by (day, start_min, id): stable so
         // equal keys keep input order, deterministic regardless of input.
         let mut order: crate::scratch::Scratch<usize> = (0..self.events.len()).collect();
@@ -280,7 +280,9 @@ impl<'a> AgendaView<'a> {
                 .then(a.cmp(&b))
         });
 
-        let mut rows = crate::scratch::Scratch::filled(Row::Header(0), 0);
+        // Each event can add both a day header and an event. Keep the
+        // same number of events local as the index sort above.
+        let mut rows = crate::scratch::Inline::filled(Row::Header(0), 0);
         let mut last_day: Option<i64> = None;
         for &idx in order.iter() {
             let day = self.events[idx].day();
