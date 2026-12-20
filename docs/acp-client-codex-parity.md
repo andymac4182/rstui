@@ -78,9 +78,8 @@ docs-updated slice, merged back under the serialized lock
    theme-persistence seam; `RSTUI_ACP_HISTORY` overrides; inert under
    `cargo test`).
 2. **W1-2 `/copy`** ✅ *(landed, iter 6)* — copies the last agent answer to
-   the system clipboard via OSC 52 (`src/clipboard.rs`, a faithful port of
-   the kitchen-sink helper; dependency-free, terminal-gated, best-effort with
-   a system-line breadcrumb).
+   the system clipboard with the [shared OSC 52 writer](building-apps.md#copy-a-selection).
+   The client reports whether it could send the request to the terminal.
 3. **W1-3 Terminal title** ✅ *(landed, iter 6)* — OSC 2 reflecting the
    session (`src/title.rs`: pure `session_title` + sanitize, unit-tested;
    terminal-gated emit; cleared on exit; `● … approval needed` attention

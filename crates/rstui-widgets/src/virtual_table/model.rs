@@ -352,33 +352,43 @@ impl TableModel {
                     out.write_char('\t')?
                 }
                 let column = self.columns.visible_ids()[c];
-                source.cell(index, column).with_text(|text| {
-                    if quoted {
-                        if !text.is_empty() && !text.contains(['\t', '\r', '\n', '"']) {
-                            return out.write_str(text);
-                        }
-                        out.write_char('"')?;
-                        for ch in text.chars() {
-                            if ch == '"' {
-                                out.write_char('"')?;
-                            }
-                            out.write_char(ch)?;
-                        }
-                        return out.write_char('"');
-                    }
-                    for ch in text.chars() {
-                        out.write_char(if matches!(ch, '\r' | '\n' | '\t') {
-                            ' '
-                        } else {
-                            ch
-                        })?;
-                    }
-                    Ok(())
-                })?;
+                source
+                    .cell(index, column)
+                    .with_text(|text| write_field(out, text, quoted))?;
                 count += 1;
             }
         }
         Ok(count)
+    }
+}
+
+// Copy whole UTF-8 spans. ASCII delimiters always fall on character
+// boundaries, so we can skip decoding the intervening text.
+fn write_field(out: &mut impl fmt::Write, text: &str, quoted: bool) -> fmt::Result {
+    let separator = |b: u8| matches!(b, b'\t' | b'\r' | b'\n');
+    if quoted {
+        if !text.is_empty() && !text.bytes().any(|b| b == b'"' || separator(b)) {
+            return out.write_str(text);
+        }
+        out.write_char('"')?;
+        let mut unescaped = text;
+        while let Some((head, tail)) = unescaped.split_once('"') {
+            out.write_str(head)?;
+            out.write_str("\"\"")?;
+            unescaped = tail;
+        }
+        out.write_str(unescaped)?;
+        out.write_char('"')
+    } else {
+        let mut start = 0;
+        for (i, byte) in text.bytes().enumerate() {
+            if separator(byte) {
+                out.write_str(&text[start..i])?;
+                out.write_char(' ')?;
+                start = i + 1;
+            }
+        }
+        out.write_str(&text[start..])
     }
 }
 

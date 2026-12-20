@@ -2046,9 +2046,11 @@ impl ChatApp {
             "copy" => {
                 match self.last_agent_text() {
                     Some(text) => {
-                        let text = text.to_owned();
                         let n = text.len();
-                        if crate::clipboard::copy(&text) {
+                        if rstui_crossterm::clipboard::Osc52::Direct
+                            .copy(text)
+                            .unwrap_or(false)
+                        {
                             self.push_system(format!("copied last response ({n} bytes)"));
                             self.toast("copied to clipboard");
                         } else {

@@ -204,6 +204,7 @@ fn main() {
                                 ("src/bar_fill/tests.rs", "bar_hits"),
                                 ("src/chart_math.rs", "flow_charts"),
                                 ("../rstui-crossterm/src/backend/snapshot.rs", "report"),
+                                ("../rstui-crossterm/src/clipboard.rs", "clipboard"),
                                 ("src/form_state/schema/conditions.rs", "conditional"),
                                 ("../rstui/src/json_form/decode/objects.rs", "json_nested"),
                                 ("src/diagram_view.rs", "diagram_layers"),

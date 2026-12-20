@@ -169,6 +169,7 @@
 //! ```
 
 pub mod backend;
+pub mod clipboard;
 pub mod event;
 pub mod event_source;
 #[cfg(feature = "async")]

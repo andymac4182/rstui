@@ -91,7 +91,7 @@ Recorded so the research is actionable, not lost. Roughly priority order:
 | B3 | tmux/screen **DCS passthrough** wrapping for any outgoing capability query / OSC 52 (`ESC P tmux; … ESC \`, ESC-doubled) | opentui/OpenCode | required or the multiplexer eats queries / clipboard |
 | B4 | Partial-chunk-safe stdin escape reassembler with idle-flush + WezTerm `\x1b\x1b[` Esc guard + X10-mouse incomplete guard | PI/OpenCode | only if rstui ever parses raw stdin itself (currently delegated to crossterm — verify it does this) |
 | B5 | OSC 8 hyperlinks — see the concrete cross-crate design in [Link activation](#link-activation-rstui-vs-textual) below; **gated** on capability + tmux-off (fallback `text (url)`) | Rich/PI | terminal-native click/copy; prevents disappearing URLs |
-| B6 | OSC 52 clipboard (`ESC]52;c;b64 BEL`) + tmux passthrough + native-CLI fallback | OpenCode | copy-over-SSH |
+| B6 | OSC 52 clipboard (`ESC]52;c;b64 BEL`) + tmux passthrough + native-CLI fallback | OpenCode | [OSC 52 with explicit tmux passthrough](../building-apps.md#copy-a-selection) shipped. Native commands remain an app choice. |
 | B7 | OSC 11 background query for true light/dark theme adaptation, **WSL-guarded** + timeout (HSL-lightness < 0.5 heuristic) | OpenCode | known hang on WSL |
 | B8 | Leave-sequence hardening: also emit `ESC[0m` + show cursor + `ESC[0 q` (default cursor shape) at teardown start | opentui | defensive vs. panic mid-frame |
 | B9 | Cursor-shape API (DECSCUSR `ESC[n q`) + restore `ESC[0 q` | — | text-input UX |

@@ -406,7 +406,7 @@ zero. Convert byte and UTF-16 offsets from external tools first.
 Use `syntax(&palette)`, `focus(rows)` and `marks(&annotations)` for the
 three styling passes. Horizontal and vertical scrolling, changing palettes,
 looking up a pointer target and borrowing text to copy do not parse the source.
-The app chooses the clipboard backend. For streaming lines, use a
+The app can [copy the selection](#copy-a-selection) on demand. For streaming lines, use a
 `LineLexer::with_capacity(max_line_characters)` and pass its returned
 `LexState` to the next call. Consume the borrowed token slice before reusing
 the lexer. Owning a document, decoding, parsing and growing storage can
@@ -1422,11 +1422,50 @@ database transaction.
 3. On paste, call `TablePaste::stage(&view, text, max_cells, max_bytes)`.
    Inspect `edits()` to show a preview. A ragged rectangle, a page overrun,
    malformed quoting or a duplicate merged destination fails before any
-   write. Clipboard access stays with the host.
+   write. See [copying a selection](#copy-a-selection) for terminal integration.
 4. Call `commit(&mut source)` on the staged paste, then reproject after
    a successful write. Both paths check the source revision and row count
    again at commit time. A source should give every data change a new
    revision, even if its length stays the same.
+
+## Copy a selection
+
+Handle a copy gesture in the app. For a [CodeBlock](widgets/code.md#codeblock)
+selection, pass the borrowed result of `copy_text` directly to
+`rstui::terminal::clipboard::Osc52::Direct.copy(text)`. This requires
+no extra string for the encoded payload. For a table, reuse a
+[`Clipboard`](../crates/rstui-crossterm/src/clipboard.rs) to limit the
+size of a copy and keep the text available for local paste.
+
+```rust
+use rstui::terminal::clipboard::{Clipboard, Osc52};
+use rstui::widgets::{CellSource, TableModel};
+
+fn copy_cells(
+    clip: &mut Clipboard,
+    model: &TableModel,
+    source: &dyn CellSource,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    clip.try_write(|out| match model.write_quoted_tsv(source, out)? {
+        0 => Err(std::fmt::Error),
+        _ => Ok(()),
+    })?;
+    Ok(Osc52::Direct.copy(clip.text())?)
+}
+```
+
+Construct `Clipboard::with_capacity(64 * 1024)` once in app state. It
+reserves 64 KiB each for the last selection and the current attempt.
+On a formatting error or overflow the old selection stays intact. Local
+paste can read `clip.text()` even if the terminal ignores copy requests.
+Receive text from the terminal through `Event::Paste`.
+
+Send only on a user's copy action, between frames. `copy` skips empty
+text and redirected output. `Ok(true)` means the request was flushed.
+The terminal can still reject it or impose a smaller limit. Use
+`Osc52::Tmux` only for a tmux session with passthrough enabled. Use
+`write_to` with an in-memory writer for tests. Neither method launches a
+process or reads the system clipboard.
 
 ## Browse persistent chat history
 

@@ -154,3 +154,34 @@ fn merged_navigation_prevents_double_writes_and_commits_to_stable_owner() {
     editor.cancel();
     assert_eq!(editor.commit(&mut sheet), Err(EditError::Inactive));
 }
+
+/// Compare both export modes to a character-at-a-time implementation,
+/// including adjacent separators, literal quotes, and multibyte boundaries.
+#[test]
+fn copy_fields_preserves_all_text_between_delimiters() {
+    let mut sheet = Sheet::default();
+    let model = sheet_model(&sheet);
+    let parts = [
+        "", "éñ", "水", "\r\n", "\"", "\t", "🙂\"'", "a\u{301}", "\"\t\n",
+    ];
+    let mut out = String::new();
+    for a in parts {
+        for b in parts {
+            for c in parts {
+                let value = format!("{a}{b}{c}");
+                sheet.cells[0][0].clone_from(&value);
+                out.clear();
+                assert_eq!(model.write_tsv(&sheet, &mut out), Ok(1));
+                assert_eq!(out, value.replace(['\t', '\n', '\r'], " "));
+                out.clear();
+                assert_eq!(model.write_quoted_tsv(&sheet, &mut out), Ok(1));
+                let encoded = if value.is_empty() || value.contains(['"', '\t', '\n', '\r']) {
+                    format!("\"{}\"", value.replace('"', "\"\""))
+                } else {
+                    value
+                };
+                assert_eq!(out, encoded);
+            }
+        }
+    }
+}

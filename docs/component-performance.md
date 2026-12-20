@@ -63,6 +63,21 @@ closed dropdown previously cost 8 allocations and 103 bytes per draw.
 The open dropdown cost 13 allocations and 423 bytes. Both now use zero
 allocations and zero growth bytes after the projection is ready.
 
+The [clipboard check](../scripts/components/clipboard.rs) selects a
+20-column, 120-row table from bottom right to top left. It verifies
+that a size error preserves the previous selection, formats 2,400 fields
+as quoted TSV, sends the result to an in-memory writer and stages a paste
+back at the top left. It checks every value and destination. Both direct
+OSC 52 and tmux output use preallocated storage from the first copy.
+
+For 35,999 bytes of those field values on an M1 Pro, the old encoder and
+payload formatting at `688be62` used 864,371 instructions per copy. The
+[stack-buffered writer](../crates/rstui-crossterm/src/clipboard.rs) used
+286,180 instructions and produced the same 48,008 bytes. Cycles fell
+from 115,648 to 43,462. Those medians cover seven alternating trials
+of 1,000 in-memory copies after 100 warmups. Neither the clipboard owner
+nor a terminal emulator ran inside the measurement.
+
 The [model update check](../scripts/components/state_paths.rs) appends and
 removes a scalar from a 10,000-item array, updates an escaped property, reads
 it in a scope and feeds a duplicate patch in five-byte fragments. On an M1

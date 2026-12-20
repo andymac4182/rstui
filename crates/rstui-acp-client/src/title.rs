@@ -2,9 +2,9 @@
 //! (reflects agent + state so a backgrounded tab says what it is doing) and
 //! the **bell** (BEL on turn completion), exactly like the Codex CLI.
 //!
-//! Same posture as [`crate::clipboard`]: dependency-free, written to
-//! `/dev/tty` (preferred, so it never interleaves with the alternate-screen
-//! frame bytes) or `stdout`, best-effort and silent, and **terminal-gated**
+//! Like [`rstui_crossterm::clipboard`], terminal feedback is best effort.
+//! Titles and bells go to `/dev/tty` if available, with a fallback to
+//! `stdout`. Both paths are **terminal-gated**
 //! so `cargo test` never emits an escape. The title string is derived by a
 //! pure function ([`session_title`]) so it is unit- and `Harness`-testable
 //! without a terminal; only the final byte-emit is the side effect.

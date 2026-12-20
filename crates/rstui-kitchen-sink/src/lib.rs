@@ -27,7 +27,6 @@
 //! ```
 
 pub(crate) mod chrome;
-pub(crate) mod clipboard;
 pub(crate) mod screens;
 pub(crate) mod theme;
 
@@ -498,13 +497,16 @@ impl KitchenSink {
 
     /// Puts `text` on the in-app clipboard *and* the host clipboard (OSC 52,
     /// best-effort), and toasts what happened. `verb` is "Copied" or "Cut".
-    fn do_copy(&mut self, text: String, verb: &str) {
+    fn do_copy(&mut self, verb: &str) {
+        let text = self.selected.get_mut();
         if text.is_empty() {
             return;
         }
         let n = text.chars().count();
-        let to_os = clipboard::copy(&text);
-        self.clipboard = text;
+        let to_os = rstui_crossterm::clipboard::Osc52::Direct
+            .copy(text)
+            .unwrap_or(false);
+        self.clipboard.clone_from(text);
         let where_ = if to_os {
             "clipboard"
         } else {
@@ -519,12 +521,12 @@ impl KitchenSink {
         if self.clipboard.is_empty() {
             return;
         }
-        let text = self.clipboard.clone();
+        let text = &self.clipboard;
         if self.overlay == Overlay::Palette {
             self.palette_row = 0;
-            self.palette_query.insert_str(&text);
+            self.palette_query.insert_str(text);
         } else if self.overlay == Overlay::None && self.pane == Pane::Content {
-            self.screens.on_paste(self.screen, &text);
+            self.screens.on_paste(self.screen, text);
         }
     }
 
@@ -567,14 +569,12 @@ impl KitchenSink {
                     // Nothing selected → Ctrl+C keeps its quit meaning.
                     return Cmd::quit();
                 }
-                let txt = self.selected.borrow().clone();
-                self.do_copy(txt, "Copied");
+                self.do_copy("Copied");
             }
             Action::Cut => {
                 if !self.selection.is_empty() {
-                    let txt = self.selected.borrow().clone();
-                    let cut = self.screens.cut(self.screen, &txt);
-                    self.do_copy(txt, if cut { "Cut" } else { "Copied" });
+                    let cut = self.screens.cut(self.screen, self.selected.get_mut());
+                    self.do_copy(if cut { "Cut" } else { "Copied" });
                     self.clear_selection();
                 }
             }
@@ -1064,8 +1064,7 @@ impl App for KitchenSink {
                     } else if self.screens.selection_auto_copy(self.screen) {
                         // Auto-copy containers (read-only renders): the
                         // selection *is* a copy — straight to the clipboard.
-                        let txt = self.selected.take();
-                        self.do_copy(txt, "Copied");
+                        self.do_copy("Copied");
                         self.clear_selection();
                     } else {
                         // Editable containers: keep the selection live so the

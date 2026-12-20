@@ -250,3 +250,27 @@ fn production_run_loop_emits_a_synchronized_degraded_stream() {
         "the production loop must degrade Rgb at Ansi256 (no 38;2): {out:?}"
     );
 }
+
+/// OSC 52 is opt-in. Control characters in a selection must remain data,
+/// including when a tmux session forwards the inner request.
+#[test]
+fn clipboard_requests_keep_one_envelope_and_encode_all_user_input() {
+    use rstui_crossterm::clipboard::Osc52;
+    let selection = "β\t\"42\"\n\x1b\x07";
+    let mut bytes = Vec::new();
+    Osc52::Direct.write_to(&mut bytes, selection).unwrap();
+    assert_eq!(bytes, b"\x1b]52;c;zrIJIjQyIgobBw==\x07");
+    bytes.clear();
+    Osc52::Tmux.write_to(&mut bytes, selection).unwrap();
+    assert_eq!(bytes, b"\x1bPtmux;\x1b\x1b]52;c;zrIJIjQyIgobBw==\x07\x1b\\");
+    bytes.clear();
+    let text = "漢字㊗".repeat(2000);
+    Osc52::Tmux.write_to(&mut bytes, &text).unwrap();
+    assert_eq!(count(&bytes, b"\x1bPtmux;"), 1);
+    assert_eq!(count(&bytes, b"\x1b\x1b]52;c;"), 1);
+    assert_eq!(count(&bytes, b"\x07\x1b\\"), 1);
+    assert_eq!(
+        bytes.len(),
+        b"\x1bPtmux;\x1b\x1b]52;c;\x07\x1b\\".len() + 24000
+    );
+}
