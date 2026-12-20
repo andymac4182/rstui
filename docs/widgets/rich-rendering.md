@@ -128,14 +128,24 @@ without truncation. This covers the drawing grid only. Parsing, layout
 and collecting link targets have separate storage costs. For repeated
 draws and interactive panning see [DiagramView](#diagramview).
 
+Flowcharts can draw directly from source or borrow the public graph.
+The node and route grid also uses four bytes per cell for small graphs
+up to 48,000 cells. Pointer motion only needs geometry. Call `link_at`
+on hover and `link_activation_at` on release to copy the chosen URL.
+Collecting every target with `link_regions` or `links` creates an owned
+list. Reuse that list when navigating by keyboard.
+
 - **Companion types:** `MermaidError`, `MermaidTheme`, `MermaidGraph` (flowchart AST), [`Link`](#link)
-- **State model:** pure projection of caller-owned Mermaid source + optional focused link.
+- **State model:** caller-owned source or flowchart model.
 
 ```rust
 Mermaid::new(src: &str)
+Mermaid::parse(src: &str) -> Result<MermaidGraph, MermaidError>
+Mermaid::from_graph(graph: &MermaidGraph)
 .theme(MermaidTheme)
-.links() -> Vec<Link>  .link_regions() -> Vec<LinkRegion>
-.link_at(pos: Position) -> Option<usize>
+.links() -> Vec<Link>  .link_regions(area: Rect) -> Vec<LinkRegion>
+.link_at(pos: Position, area: Rect) -> Option<usize>
+.link_activation_at(pos: Position, area: Rect) -> Option<LinkActivation>
 ```
 
 **Demo:** `cargo run -p rstui-widgets --example mermaid_demo`

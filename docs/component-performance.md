@@ -11,7 +11,7 @@ throughput, output volume and instructions per frame.
 | Profile | Widgets at zero | Render samples | Draw samples | Mean calls per draw | Mean bytes per draw |
 |---|---:|---:|---:|---:|---:|
 | Previous profile at `522a628` | 118 / 132 | 18,140 | 3,260 | 37.12 | 11,750 |
-| Current without a shared render cache | 168 / 171 | 27,560 | 4,260 | 5.27 | 5,556 |
+| Current without a shared render cache | 170 / 171 | 27,560 | 4,260 | 4.11 | 5,324 |
 | Warmed render cache, demo sizes | 171 / 171 | 27,520 | 4,260 | 0 | 0 |
 | Warmed render cache, 400×120 | 171 / 171 | 65,620 | 4,260 | 0 | 0 |
 
@@ -407,11 +407,10 @@ checks that the app leaves the alternate screen.
 | `Mermaid`, `Structurizr`, `JsonCanvas`, `Diagram` | Reuse layout and raster work with matching source, style and geometry. |
 | `Conversation`, `Message`, `Tool` | Borrow message content and reuse prepared Markdown and structured text. Keep completed messages stable. |
 
-Three widgets still allocated without the shared render cache in these
-fixtures. They were `Markdown`, `Mermaid` and the AI `Diagram` wrapper.
-The `--cold` label means
-the driver disables that shared cache. An individual fixture can still
-supply prepared state, so this profile does not measure application startup.
+Only `Markdown` still allocated in the `--cold` profile at the demo sizes.
+In this profile the driver disables the shared render cache. An individual
+fixture can still supply prepared state, so this profile does not measure
+application startup.
 
 ### Count the first draw after preparing data
 
@@ -467,17 +466,26 @@ The p99s were 56.5 and 59.4 µs. The first frames took 3.39 ms and
 67.3 µs, so the percentile limit does not guarantee every draw finishes
 in under a millisecond.
 
-Short journey, Gantt, pie, quadrant, timeline, packet, Kanban, Git,
-Sankey, XY and radar charts borrow their labels while drawing. So do
-class, state, entity relationship, requirement, mind map, architecture,
-C4, block, sequence and ZenUML diagrams. Class and state diagrams
-share node ranking and row placement. Sequence and ZenUML charts
-share participant sizing and lifeline placement.
+All 22 [Mermaid examples](../crates/rstui-widgets/examples/mermaid_demo.rs)
+draw from source without heap calls in this check. Class and state diagrams
+share node ranking and row placement. Sequence and ZenUML charts share
+participant sizing and lifeline placement. Flowcharts borrow node and
+edge text. `Mermaid::link_at` uses node positions to find a target
+without rasterizing the chart or collecting every link. The caller can
+still request owned data with `Mermaid::parse` and `link_regions`.
+
 The [allocation check](../scripts/components/prepared.rs) draws each example
-at eight sizes, from 1×2 through 400×120. These direct draws count parsing,
-layout, clipping and the tiny-screen fallback. Larger sources can grow
-the temporary lists. The diagram surface uses inline storage for up to
-48,000 cells and 32 palette entries.
+at eight sizes, from 1×2 through 400×120. It covers parsing, layout,
+clipping, the tiny-screen fallback and drawing a borrowed flowchart model.
+Larger sources can grow the temporary lists. The diagram surface uses
+inline storage for up to 48,000 cells and 32 palette entries.
+
+The [pointer check](../crates/rstui-devtools/tests/prepared.rs) alternates
+a decision graph between two revisions. From the first frame, 1,000
+source lookups and full draws at 400×120 took 15.2 µs on average and
+17.7 µs at p99 with zero allocations. This measures the M1 Pro with
+`TestBackend`. [PTY measurements](benchmarking.md#input-to-matching-screen-update)
+also include input delivery and terminal output.
 
 The [streaming checks](agent-ui.md#draw-an-answer-while-tokens-are-arriving)
 draw 1,000 changing inputs per case. Constructing input data and terminal
@@ -546,7 +554,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `Confirmation` | 180 | 180 | 0 | 0 | 0 | 0 | 0.28 |
 | `ContextMeter` | 140 | 140 | 0 | 0 | 0 | 0 | 1.04 |
 | `Conversation` | 340 | 340 | 90 | 0 | 0 | 0 | 0.56 |
-| `Diagram` | 80 | 80 | 90 | 52 | 0 | 0 | 2.13 |
+| `Diagram` | 80 | 80 | 90 | 0 | 0 | 0 | 2.13 |
 | `EnvVars` | 20 | 20 | 0 | 0 | 0 | 0 | 0.94 |
 | `FileTree` | 20 | 20 | 0 | 0 | 0 | 0 | 0.60 |
 | `InlineCitation` | 20 | 20 | 0 | 0 | 0 | 0 | 0.30 |
@@ -593,7 +601,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `Option` | 20 | 20 | 0 | 0 | 0 | 0 | 0.21 |
 | `Span` | 340 | 3,640 | 0 | 0 | 0 | 0 | 0.03 |
 | `String` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
-| `Terminal::draw` | 4,260 | 4,260 | 987 | 831 | 0 | 0 | 4.47 |
+| `Terminal::draw` | 4,260 | 4,260 | 987 | 733 | 0 | 0 | 4.47 |
 | `Text` | 20 | 20 | 0 | 0 | 0 | 0 | 0.10 |
 
 ### rstui-devtools
@@ -685,10 +693,10 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `LineChart` | 20 | 20 | 0 | 0 | 0 | 0 | 2.30 |
 | `List` | 140 | 140 | 0 | 0 | 0 | 0 | 0.28 |
 | `LogStream` | 20 | 20 | 0 | 0 | 0 | 0 | 2.41 |
-| `Markdown` | 500 | 500 | 986 | 831 | 0 | 0 | 0.51 |
+| `Markdown` | 500 | 500 | 986 | 733 | 0 | 0 | 0.51 |
 | `MaskedInput` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
 | `Menu` | 20 | 20 | 0 | 0 | 0 | 0 | 0.59 |
-| `Mermaid` | 1,040 | 140 | 99 | 98 | 0 | 0 | 1.00 |
+| `Mermaid` | 1,040 | 140 | 99 | 0 | 0 | 0 | 1.00 |
 | `MessageFeed` | 20 | 20 | — | 0 | 0 | 0 | 1.51 |
 | `Modal` | 140 | 140 | 0 | 0 | 0 | 0 | 0.38 |
 | `MonthView` | 60 | 60 | 0 | 0 | 0 | 0 | 4.48 |

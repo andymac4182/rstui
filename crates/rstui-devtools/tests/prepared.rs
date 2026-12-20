@@ -87,6 +87,22 @@ fn direct_messages() {
 #[test]
 fn fresh_draw_and_scroll() {
     direct_messages();
+    // A changing flowchart needs both click geometry and the new raster.
+    // Count both from source, even on the first draw of the new diagram.
+    let chart = "graph TD\nsubgraph Work queue\nA[Agent] -->|run| B{Tool?}\nB --> C[Result]\nB --> D[Retry]\nend\nD --> A\nstyle C fill:#86efac\nclick C \"#reply\"";
+    let changed = chart.replace("[Result]", "[Done]").replace("run", "call");
+    let area = rstui_core::Rect::new(0, 0, 400, 120);
+    let inputs = [chart, changed.as_str()].map(|source| {
+        let target = Mermaid::new(source).link_regions(area)[0].rect.position();
+        (source, target)
+    });
+    frames("Flow + hit", |f, i| {
+        let (source, target) = inputs[i % 2];
+        let graph = Mermaid::new(source);
+        assert_eq!(graph.link_at(target, f.area()), Some(0));
+        let area = f.area();
+        f.render_widget(graph, area);
+    });
     const DSL: &str = r#"workspace "Big Bank plc" "Internet banking." {
   model {
     customer = person "Personal Customer" "A customer of the bank."

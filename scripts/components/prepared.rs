@@ -28,28 +28,45 @@ fn prepared() {
     // outside the scope that owns the shared cache.
     let mut checked = 0;
     for &(kind, source) in mermaid_demo::DIAGRAMS {
-        if !matches!(
-            kind,
-            "journey" | "gantt" | "pie" | "quadrantChart" | "timeline" | "packet-beta"
-                | "kanban" | "gitGraph" | "sankey-beta" | "xychart-beta" | "radar-beta"
-                | "classDiagram" | "stateDiagram-v2" | "erDiagram" | "requirementDiagram"
-                | "mindmap" | "architecture-beta" | "C4Context" | "sequenceDiagram" | "zenuml" | "block-beta"
-        ) {
-            continue;
-        }
+        let model = (kind == "flowchart").then(|| Mermaid::parse(source).unwrap());
         for (w, h) in [(1, 2), (6, 4), (25, 7), (48, 11), (60, 16), (85, 32), (137, 55), (400, 120)] {
             let rect = Rect::new(0, 0, w, h);
             let mut direct = Buffer::empty(rect);
             let start = snapshot();
             Mermaid::new(source).render(rect, &mut direct);
             check_allocations(start, kind);
+            if let Some(graph) = &model {
+                let mut borrowed = Buffer::empty(rect);
+                let start = snapshot();
+                Mermaid::from_graph(graph).render(rect, &mut borrowed);
+                check_allocations(start, "Mermaid::from_graph");
+                assert_eq!(direct.cells(), borrowed.cells());
+            }
             if w == 400 {
                 assert!(direct.cells().iter().any(|c| c.symbol != ' '), "{kind}");
             }
         }
         checked += 1;
     }
-    assert_eq!(checked, 21);
+    assert_eq!(checked, 22);
+
+    // Hit tests must not build an owned graph, region list or raster on
+    // every pointer move. Compare raw and parsed forms with the registry.
+    let clickable = "graph LR\nA[Agent] -->|run| B{Tool?}\nB --> C[Answer]\nclick A \"#ask\"\nclick C \"#reply\"";
+    let model = Mermaid::parse(clickable).unwrap();
+    let raw = Mermaid::new(clickable);
+    let borrowed = Mermaid::from_graph(&model);
+    let regions = raw.link_regions(area);
+    assert_eq!(regions.len(), 2);
+    let start = snapshot();
+    for region in &regions {
+        let pos = region.rect.position();
+        for widget in [&raw, &borrowed] {
+            assert_eq!(widget.link_at(pos, area), Some(region.index));
+            assert_eq!(widget.link_at(area.position(), area), None);
+        }
+    }
+    check_allocations(start, "Mermaid::link_at");
     replay!(Mermaid::new(mermaid_demo::DIAGRAMS[0].1));
     replay!(Structurizr::new(structurizr_demo::WORKSPACE));
     replay!(JsonCanvas::new(json_canvas_demo::CANVAS));

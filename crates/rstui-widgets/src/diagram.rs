@@ -82,30 +82,39 @@ fn unpack(code: u32, palette: &[Style]) -> (char, Style) {
 // avoid reserving it in every branch of the renderer. Only called when
 // we know the grid will fit. A reference cannot outlive this one draw.
 #[inline(never)]
-fn local<const N: usize>(w: i32, h: i32, draw: &mut dyn FnMut(Surface<'_>)) {
+fn local<const N: usize>(len: usize, draw: &mut dyn FnMut(&mut [u32])) {
     let mut words = [0u32; N];
-    draw(Surface::from_cells(
-        w,
-        h,
-        Cells::Packed(&mut words[..w as usize * h as usize]),
-    ));
+    draw(&mut words[..len]);
+}
+
+/// A fresh zeroed grid for one draw. Large viewports can choose a
+/// different cell representation when inline storage is unavailable.
+pub(crate) fn with_grid(len: usize, draw: impl FnOnce(Option<&mut [u32]>)) {
+    if len > 48_000 {
+        draw(None);
+        return;
+    }
+    let mut draw = Some(draw);
+    let mut once = |grid: &mut [u32]| draw.take().expect("one drawing per grid")(Some(grid));
+    match len {
+        ..=512 => local::<512>(len, &mut once),
+        513..=2048 => local::<2048>(len, &mut once),
+        2049..=8192 => local::<8192>(len, &mut once),
+        _ => local::<48_000>(len, &mut once),
+    }
 }
 
 impl Surface<'_> {
     pub(crate) fn with(w: i32, h: i32, draw: impl FnOnce(Surface<'_>)) {
         let (w, h) = (w.max(0), h.max(0));
         let len = (w as usize).saturating_mul(h as usize);
-        if len > 48_000 {
-            draw(Self::from_cells(w, h, Cells::Full(vec![BLANK; len])));
-            return;
-        }
-        let mut draw = Some(draw);
-        let mut once = |grid: Surface<'_>| draw.take().expect("one drawing per grid")(grid);
-        match len {
-            ..=2048 => local::<2048>(w, h, &mut once),
-            2049..=8192 => local::<8192>(w, h, &mut once),
-            _ => local::<48_000>(w, h, &mut once),
-        }
+        with_grid(len, |grid| {
+            let cells = match grid {
+                Some(words) => Cells::Packed(words),
+                None => Cells::Full(vec![BLANK; len]),
+            };
+            draw(Surface::from_cells(w, h, cells))
+        });
     }
 }
 
