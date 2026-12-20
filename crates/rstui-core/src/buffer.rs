@@ -15,6 +15,7 @@ use crate::style::{Color, Modifier, Style};
 
 mod damage;
 use damage::Damage;
+pub(crate) use damage::LayerSnapshot;
 mod rows;
 use rows::Origin;
 pub use rows::{PreparedRows, RowCache};
@@ -543,8 +544,8 @@ impl Buffer {
             }
         }
         self.invalidate_origin(clip);
-        self.damage.patch(self.area, clip, Some(symbol), style);
-        if self.patch_flat(clip, Some(symbol), style) {
+        let preserved = self.damage.patch(self.area, clip, Some(symbol), style);
+        if self.patch_flat(clip, Some(symbol), style, preserved) {
             return;
         }
         let stride = usize::from(self.area.width);
@@ -588,8 +589,8 @@ impl Buffer {
             }
         }
         self.invalidate_origin(clipped);
-        self.damage.patch(self.area, clipped, None, style);
-        if self.patch_flat(clipped, None, style) {
+        let preserved = self.damage.patch(self.area, clipped, None, style);
+        if self.patch_flat(clipped, None, style, preserved) {
             return;
         }
         let stride = usize::from(self.area.width);
@@ -729,39 +730,70 @@ impl Buffer {
     }
 
     /// Reuse this buffer for a new rectangle, discarding all content.
-    /// Unlike [`Self::resize`], moving the origin or changing the stride
-    /// needs no new allocation when the backing capacity already fits.
+    /// Use this when there is no overlap to preserve. The buffer keeps
+    /// its capacity for later draws.
     pub fn reset_area(&mut self, area: Rect) {
         self.area = area;
         self.origin = None;
         if self.damage.tracked() {
             self.damage = Damage::blank(self.area);
         }
-        self.cells.clear();
-        self.cells.resize(area.area() as usize, Cell::EMPTY);
+        let n = area.area() as usize;
+        self.cells.truncate(n);
+        fill_cells(&mut self.cells, Cell::EMPTY);
+        self.cells.resize(n, Cell::EMPTY);
     }
 
     /// Resizes the buffer to cover `area`, preserving overlapping cells.
     ///
     /// Cells that fall outside the new area are dropped; newly exposed cells
-    /// are blank. This keeps a resize from flashing unrelated content.
+    /// are blank. Changing stride or origin reuses the backing storage
+    /// whenever the new area fits the existing capacity.
     pub fn resize(&mut self, area: Rect) {
         if area == self.area {
             return;
         }
-        let mut next = Self::empty(area);
-        // Copy the preserved overlap a row at a time: one flat index per row
-        // in each buffer + a `clone_from_slice`, instead of the per-cell
-        // `index_of`-twice (once per buffer) the `positions()` loop paid.
-        let overlap = area.intersection(self.area);
-        for (y, xs) in overlap.rows() {
-            let src = self.row_slice_mut(y, xs.clone());
-            let dst = next.row_slice_mut(y, xs);
-            // Both spans are the clipped overlap on row `y`, so they are the
-            // same length; `clone_from_slice` keeps `Cell`'s value clone.
-            dst.copy_from_slice(src);
+        let old = self.area;
+        let overlap = area.intersection(old);
+        self.damage = Damage::OFF;
+        if overlap.is_empty() {
+            self.reset_area(area);
+            return;
         }
-        *self = next;
+        let len = area.area() as usize;
+        if len > self.cells.len() {
+            self.cells.resize(len, Cell::EMPTY);
+        }
+
+        let offset = |a: Rect| {
+            usize::from(overlap.y - a.y) * usize::from(a.width) + usize::from(overlap.x - a.x)
+        };
+        let (src, dest) = (offset(old), offset(area));
+        let width = usize::from(overlap.width);
+        let rows = usize::from(overlap.height);
+        // A stride change can move some rows left and others right.
+        // Left movers cannot overwrite a later source. Right movers
+        // cannot overwrite an earlier one. Since destinations preserve
+        // row order, the two groups cannot clobber each other's sources.
+        if old.width != area.width || src != dest {
+            for i in 0..rows {
+                let a = src + i * usize::from(old.width);
+                let b = dest + i * usize::from(area.width);
+                if b < a {
+                    self.cells.copy_within(a..a + width, b);
+                }
+            }
+            for i in (0..rows).rev() {
+                let a = src + i * usize::from(old.width);
+                let b = dest + i * usize::from(area.width);
+                if b > a {
+                    self.cells.copy_within(a..a + width, b);
+                }
+            }
+        }
+        self.cells.truncate(len);
+        self.area = area;
+        self.clear_margins(overlap);
     }
 
     /// The cells that differ from `previous`, as absolute positions.
@@ -780,6 +812,41 @@ impl Buffer {
     #[must_use]
     pub fn diff<'a>(&'a self, previous: &Buffer) -> Vec<(Position, &'a Cell)> {
         self.diff_iter(previous).collect()
+    }
+
+    /// Candidate ranges for a row-oriented backend comparing this buffer
+    /// with the last frame. Index both [`Self::cells`] slices with each range
+    /// and compare the cells. A range may include unchanged cells, but never
+    /// crosses a row boundary. Ranges are disjoint and in display order.
+    ///
+    /// Returns `None` when exact cell iteration is preferred, for
+    /// example for sparse overlays, resizes or unrepresentable edges.
+    /// The backend should then use [`Self::diff_iter`].
+    pub fn comparison_ranges(
+        &self,
+        previous: &Self,
+    ) -> Option<impl Iterator<Item = std::ops::Range<usize>>> {
+        let area = self.area;
+        if area != previous.area || self.damage.plain_layer() {
+            return None;
+        }
+        area.x.checked_add(area.width)?;
+        area.y.checked_add(area.height)?;
+        let mut spans = self.damage.ranges(&previous.damage, area, 1);
+        let width = usize::from(area.width);
+        let end = self.cells.len();
+        let mut offset = 0;
+        Some(std::iter::from_fn(move || {
+            if let Some(tiles) = &mut spans {
+                return tiles.next();
+            }
+            if offset == end {
+                return None;
+            }
+            let start = offset;
+            offset += width;
+            Some(start..offset)
+        }))
     }
 
     /// Streams the same changes as [`Self::diff`] without allocating.
@@ -1335,6 +1402,45 @@ mod tests {
         // A region entirely outside the buffer is a total no-op.
         buf.clear_region(Rect::new(50, 50, 4, 4));
         assert_eq!(buf.get(Position::new(0, 0)).unwrap().symbol, 'x');
+    }
+
+    #[test]
+    fn resizing_in_place_preserves_exact_cells_even_when_row_moves_cross() {
+        let areas = (0..3)
+            .flat_map(|y| {
+                (0..3).flat_map(move |x| {
+                    (0..=5).flat_map(move |w| (0..=5).map(move |h| Rect::new(x, y, w, h)))
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 5, 5));
+        let storage = buf.cells.as_ptr();
+        for &from in &areas {
+            let mut old = Buffer::empty(from);
+            for pos in from.positions() {
+                old.set_cell(
+                    pos,
+                    char::from(b'a' + pos.x as u8),
+                    Style::new()
+                        .bg(Color::Indexed(pos.y as u8))
+                        .add_modifier(Modifier::BOLD),
+                );
+            }
+            for &to in &areas {
+                buf.reset_area(from);
+                buf.cells.copy_from_slice(old.cells());
+                buf.resize(to);
+                assert_eq!(buf.cells.as_ptr(), storage, "{from:?} to {to:?}");
+                assert_eq!(buf.area(), to);
+                for pos in to.positions() {
+                    assert_eq!(
+                        buf.get(pos).copied(),
+                        Some(old.get(pos).copied().unwrap_or(Cell::EMPTY)),
+                        "{from:?} to {to:?} at {pos:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -228,10 +228,10 @@ impl<W: Write> CrosstermBackend<W> {
     }
     fn write_frame<'a, I>(
         &mut self,
-        cells: I,
+        cells: impl FnOnce() -> I,
         scroll: Option<Motion>,
-        surface: Option<&Buffer>,
-        partial: Option<rstui_core::backend::PartialDiff<'_>>,
+        surface: Option<(&Buffer, &Buffer)>,
+        partial: Option<rstui_core::Rect>,
     ) -> io::Result<()>
     where
         I: IntoIterator<Item = (Position, &'a Cell)>,
@@ -355,13 +355,15 @@ impl<W: Write> CrosstermBackend<W> {
         };
         if group {
             #[cfg(not(windows))]
-            if let Some(diff) = partial {
-                runs::partial(diff.previous(), diff.current(), diff.unchanged(), &mut emit)?;
-            } else {
-                runs::clustered(cells, surface, &mut emit)?;
+            match (surface, partial) {
+                (Some((previous, current)), Some(covered)) => {
+                    runs::partial(previous, current, covered, &mut emit)?
+                }
+                (Some((previous, current)), None) => runs::full(previous, current, &mut emit)?,
+                (None, _) => runs::clustered(cells(), None, &mut emit)?,
             }
         } else {
-            for (pos, cell) in cells {
+            for (pos, cell) in cells() {
                 emit(pos, cell, &[])?;
             }
         }
@@ -392,13 +394,13 @@ impl<W: Write> Backend for CrosstermBackend<W> {
     where
         I: IntoIterator<Item = (Position, &'a Cell)>,
     {
-        self.write_frame(cells, None, None, None)
+        self.write_frame(|| cells, None, None, None)
     }
 
     fn draw_diff(&mut self, previous: &Buffer, current: &Buffer) -> io::Result<()> {
         if let Some(pane) = self.pane(previous, current) {
             return self.write_frame(
-                pane.changes(previous, current, rstui_core::Rect::ZERO),
+                || pane.changes(previous, current, rstui_core::Rect::ZERO),
                 Some(Motion::Pane(pane)),
                 None,
                 None,
@@ -407,20 +409,25 @@ impl<W: Write> Backend for CrosstermBackend<W> {
         if self.scroll_regions {
             if let Some(scroll) = Scroll::detect(previous, current) {
                 return self.write_frame(
-                    scroll.changes(previous, current),
+                    || scroll.changes(previous, current),
                     Some(Motion::Rows(scroll)),
                     None,
                     None,
                 );
             }
         }
-        self.write_frame(current.diff_iter(previous), None, Some(current), None)
+        self.write_frame(
+            || current.diff_iter(previous),
+            None,
+            Some((previous, current)),
+            None,
+        )
     }
 
     fn draw_partial(&mut self, diff: rstui_core::backend::PartialDiff<'_>) -> io::Result<()> {
         if let Some(pane) = self.pane(diff.previous(), diff.current()) {
             return self.write_frame(
-                pane.changes(diff.previous(), diff.current(), diff.unchanged()),
+                || pane.changes(diff.previous(), diff.current(), diff.unchanged()),
                 Some(Motion::Pane(pane)),
                 None,
                 None,
@@ -432,8 +439,13 @@ impl<W: Write> Backend for CrosstermBackend<W> {
         let rows = (area == diff.previous().area()
             && area.x.checked_add(area.width).is_some()
             && area.y.checked_add(area.height).is_some())
-        .then_some(diff);
-        self.write_frame(diff.changes(), None, Some(diff.current()), rows)
+        .then_some(diff.unchanged());
+        self.write_frame(
+            || diff.changes(),
+            None,
+            Some((diff.previous(), diff.current())),
+            rows,
+        )
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {

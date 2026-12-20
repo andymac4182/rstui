@@ -120,7 +120,15 @@ impl Frame<'_> {
         self.buffer.area()
     }
 
-    pub(crate) fn copy_layer(&mut self, surface: &Buffer, clip: Rect) {
+    pub(crate) fn copy_layer(
+        &mut self,
+        surface: &Buffer,
+        clip: Rect,
+        retired: Option<&crate::buffer::LayerSnapshot>,
+    ) {
+        if let (Some(retired), Some(previous)) = (retired, self.previous.as_deref_mut()) {
+            previous.advance_layer(retired, surface);
+        }
         if surface.area() != clip {
             self.buffer_mut().copy_region(surface, clip);
         } else if std::mem::take(self.pending_reset) {
@@ -419,11 +427,15 @@ impl<B: Backend> Terminal<B> {
     /// Returns [`B::Error`](Backend::Error) if clearing the resized surface
     /// fails.
     pub fn resize(&mut self, area: Rect) -> Result<(), B::Error> {
-        for buffer in &mut self.buffers {
-            buffer.resize_frame(area);
+        // Preserve pending manual writes. A deferred reset is logically
+        // empty, and the last presentation will be discarded by clear.
+        let current = &mut self.buffers[self.current];
+        if std::mem::take(&mut self.pending_reset) {
+            current.reset_frame(area);
+        } else {
+            current.resize_frame(area);
         }
-        // Resize preserves the overlap. Its old cells still need a reset
-        // if the last swap deferred one.
+        self.buffers[1 - self.current].reset_frame(area);
         self.last_known_area = area;
         self.clear()
     }

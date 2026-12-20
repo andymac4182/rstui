@@ -67,7 +67,7 @@ impl<K: Eq> WidgetCache<K> {
             key,
             area,
             buf.area(),
-            |surface, clip| {
+            |surface, clip, _| {
                 if surface.area() == clip {
                     buf.copy_layer(surface);
                 } else {
@@ -113,7 +113,7 @@ impl<K: Eq> WidgetCache<K> {
             key,
             area,
             frame.layer_bounds(),
-            |surface, clip| frame.copy_layer(surface, clip),
+            |surface, clip, retired| frame.copy_layer(surface, clip, retired),
             |surface| Frame::paint_layer(surface, render),
         );
         if let Some(position) = cursor {
@@ -126,7 +126,7 @@ impl<K: Eq> WidgetCache<K> {
         key: K,
         area: Rect,
         bounds: Rect,
-        paste: impl FnOnce(&Buffer, Rect),
+        paste: impl FnOnce(&Buffer, Rect, Option<&crate::buffer::LayerSnapshot>),
         draw: impl FnOnce(&mut Buffer) -> Option<Position>,
     ) -> Option<Position> {
         let clip = area.intersection(bounds);
@@ -135,31 +135,33 @@ impl<K: Eq> WidgetCache<K> {
         }
         if let Some(stored) = &*self.entry.borrow() {
             if stored.key == key && stored.area == area && stored.surface.area() == clip {
-                paste(&stored.surface, clip);
+                paste(&stored.surface, clip, None);
                 return stored.cursor;
             }
         }
         // No RefCell borrow across rendering. Keep storage on a key change
         // or resize whenever the backing capacity is sufficient.
+        let mut retired = None;
         let mut surface = if let Some(mut old) = self.entry.take() {
             if old.surface.area() == clip {
+                retired = old.surface.layer_snapshot();
                 old.surface.reset();
             } else {
                 old.surface.reset_area(clip);
             }
             old.surface
         } else {
-            Buffer::empty(clip)
+            Buffer::frame(clip)
         };
         let cursor = draw(&mut surface);
         if surface.area() != clip {
             // A custom widget can replace its buffer. Never copy outside
             // the promised area or tag an incomplete layer as reusable.
-            paste(&surface, clip);
+            paste(&surface, clip, None);
             return cursor;
         }
         surface.finish_layer();
-        paste(&surface, clip);
+        paste(&surface, clip, retired.as_ref());
         self.entry.replace(Some(Entry {
             key,
             area,
@@ -227,6 +229,75 @@ mod tests {
         assert!(fresh.reused_rows(&first).is_none());
         assert_eq!(fresh.get(pos).unwrap().symbol, ' ');
         assert!(!term.backend().cursor_visible());
+    }
+
+    #[test]
+    fn changing_cached_layers_match_full_redraws_across_two_terminals() {
+        use crate::{Color, Modifier, Style, Terminal, TestBackend};
+        let area = Rect::new(0, 0, 400, 120);
+        let mut terminals =
+            [0, 1].map(|_| Terminal::new(TestBackend::new(area.width, area.height)).unwrap());
+        let cache = WidgetCache::new();
+        let nested = WidgetCache::new();
+        for i in 0..90u16 {
+            let term = &mut terminals[usize::from(i % 7 == 0)];
+            let key = i / 2;
+            let panel = if (key / 8) % 2 == 0 {
+                Rect::new(4, 1, 387, 118)
+            } else {
+                Rect::new(60, 9, 321, 104)
+            };
+            let inner = Rect::new(panel.x + 2, panel.y + 3, panel.width - 4, panel.height - 6);
+            let title = Position::new(panel.x + 1, panel.y);
+            let pos = Position::new(inner.x + key * 5, inner.y + key);
+            let active = Rect::new(331 - i, 10, 29, 36);
+            let theme = Style::new()
+                .fg(Color::Cyan)
+                .bg(Color::Indexed((key / 6) as u8));
+            let focus = Style::new().add_modifier(Modifier::REVERSED);
+            let paint = |buf: &mut Buffer| {
+                buf.paint_region(panel, ' ', theme);
+                buf.paint_region(inner, ' ', theme.fg(Color::Blue));
+                buf.set_str(title, "Calendar", focus);
+                for row in (inner.y..inner.bottom()).step_by(7) {
+                    buf.paint_region(Rect::new(inner.x, row, inner.width, 1), '·', theme);
+                }
+                buf.set_str(pos, "Check status", focus);
+            };
+            let feedback = |buf: &mut Buffer| {
+                if i % 3 == 0 {
+                    buf.set_style_around(area, active, Style::new().fg(Color::DarkGray));
+                }
+                if i % 4 != 1 {
+                    buf.set_style(active, focus);
+                }
+                buf.set_cell(Position::new(20, 0), '#', theme);
+            };
+            let nested_area = Rect::new(panel.x + 1, panel.y + 1, 17, 1);
+            let mut expected = Buffer::empty(area);
+            paint(&mut expected);
+            // A nested opaque cache starts from empty cells, even over a
+            // colored panel.
+            expected.fill_region(nested_area, Cell::EMPTY);
+            expected.set_str(nested_area.position(), "Navigation", Style::new());
+            feedback(&mut expected);
+            let frame = term
+                .draw(|frame| {
+                    if i % 5 == 1 {
+                        frame.render_widget("covered", inner);
+                    }
+                    cache.render_frame(key, panel, frame, |layer| {
+                        paint(layer.buffer_mut());
+                        nested.render_frame(0, nested_area, layer, |label| {
+                            label.render_widget("Navigation", nested_area)
+                        });
+                    });
+                    feedback(frame.buffer_mut());
+                })
+                .unwrap();
+            assert_eq!(frame.buffer, &expected, "front frame {i}");
+            assert_eq!(term.backend().buffer(), &expected, "visible frame {i}");
+        }
     }
 
     #[test]

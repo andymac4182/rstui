@@ -169,6 +169,7 @@ buf.clear_region(area)                         // the opaque-overlay primitive
 buf.blit(&other, source_rect, dest_position) // row copies clipped at both ends
 buf.reset() / buf.reset_area(area) / buf.resize(area)
 buf.diff_iter(&previous) -> impl Iterator<Item = (Position, &Cell)>
+buf.comparison_ranges(&previous) -> Option<impl Iterator<Item = Range<usize>>>
 buf.reused_rows(&previous) -> Option<(Rect, Rect)>
 buf.diff(&previous) -> Vec<(Position, &Cell)>  // changed cells only
 ```
@@ -180,7 +181,17 @@ the terminal only receives the cells that changed since last frame.
 backend. Use `Buffer::diff` when you need to collect the changes into a vector.
 
 `reset_area` discards all old cells and reuses the backing capacity.
-`resize` preserves the overlap. The backend may translate rows when
+`resize` preserves overlapping cells, including style, and clears the
+new margins. Both operations can reuse capacity across changes of origin
+and row width. The terminal keeps both frame buffers for later resizes.
+Growing past the largest allocated area may still request memory.
+
+A backend can use `comparison_ranges` to scan pairs of slices in row
+order. Each disjoint index range fits one row of both cell arrays. Compare
+the cells within each range, since a marked tile can contain unchanged
+cells. Fall back to `diff_iter` on `None`, including when the sizes differ.
+
+The backend may translate rows when
 `reused_rows` returns identical source and target content at different
 coordinates. Mutating the overlap discards that information.
 

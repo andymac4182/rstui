@@ -19,6 +19,17 @@ const DISABLED: u8 = u8::MAX;
 // After a large write, skip coverage bookkeeping until the next clear.
 const DENSE: u8 = DISABLED - 1;
 
+// Repeated horizontal rules can touch every tile of a calendar or
+// timeline even when none of the rules actually moved. Describe one
+// repeated run precisely. Unrelated writes still use the tile mask.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Rules {
+    x: u16,
+    width: u16,
+    cell: Cell,
+    rows: [u64; 2],
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Damage {
     rows: [u64; ROWS],
@@ -29,8 +40,16 @@ pub(super) struct Damage {
     // Exact Style matters: Reset and leaving a channel unchanged can
     // look the same on a blank cell, but differ on the cached image.
     tint: Style,
+    rules: Option<Rules>,
     x: u8,
     y: u8,
+}
+
+// The just-retired source, while an opaque cached pane is being rebuilt.
+// Keep only metadata on the stack, with no second copy of the pixels.
+pub(crate) struct LayerSnapshot {
+    id: NonZeroUsize,
+    damage: Damage,
 }
 
 impl Damage {
@@ -40,6 +59,7 @@ impl Damage {
         panel: None,
         layer: None,
         tint: Style::new(),
+        rules: None,
         x: DISABLED,
         y: DISABLED,
     };
@@ -56,6 +76,7 @@ impl Damage {
             panel: None,
             layer: None,
             tint: Style::new(),
+            rules: None,
             x: x.saturating_sub(6) as u8,
             y: y.saturating_sub(5) as u8,
         }
@@ -88,33 +109,65 @@ impl Damage {
         }
         *self = Self::blank(area);
         self.layer = Some(id);
-        self.mark(area, Rect::new(area.x, area.y, area.width, clip.y - area.y));
+        self.mark_margins(area, clip);
+    }
+
+    fn mark_margins(&mut self, area: Rect, clip: Rect) {
+        self.mark_outside(area, area, clip);
+    }
+
+    // Cover the four strips between nested rectangles. The inner
+    // rectangle is known to be inside the outer one and nonempty.
+    fn mark_outside(&mut self, area: Rect, outer: Rect, inner: Rect) {
+        self.mark(
+            area,
+            Rect::new(outer.x, outer.y, outer.width, inner.y - outer.y),
+        );
         self.mark(
             area,
             Rect::new(
-                area.x,
-                clip.bottom(),
-                area.width,
-                area.bottom() - clip.bottom(),
+                outer.x,
+                inner.bottom(),
+                outer.width,
+                outer.bottom() - inner.bottom(),
             ),
         );
         self.mark(
             area,
-            Rect::new(area.x, clip.y, clip.x - area.x, clip.height),
+            Rect::new(outer.x, inner.y, inner.x - outer.x, inner.height),
         );
         self.mark(
             area,
             Rect::new(
-                clip.right(),
-                clip.y,
-                area.right() - clip.right(),
-                clip.height,
+                inner.right(),
+                inner.y,
+                outer.right() - inner.right(),
+                inner.height,
             ),
         );
     }
 
+    // A genuinely opaque fill overwrites every earlier stroke. A tile
+    // crossing the edge still has to be checked. Round both axes inward.
+    fn covered(&mut self, area: Rect, clip: Rect) {
+        let left = usize::from(clip.x - area.x).div_ceil(1 << self.x);
+        let right = usize::from(clip.right() - area.x) >> self.x;
+        let top = usize::from(clip.y - area.y).div_ceil(1 << self.y);
+        let bottom = usize::from(clip.bottom() - area.y) >> self.y;
+        if left < right && top < bottom {
+            let mask = (u64::MAX << left) & (u64::MAX >> (64 - right));
+            for row in &mut self.rows[top..bottom] {
+                *row &= !mask;
+            }
+        }
+    }
+
     pub(super) fn uniform(&self) -> Option<Cell> {
-        (self.enabled() && self.layer.is_none() && self.panel.is_none() && self.rows == [0; ROWS])
+        (self.enabled()
+            && self.layer.is_none()
+            && self.rules.is_none()
+            && self.panel.is_none()
+            && self.rows == [0; ROWS])
             .then_some(self.base)
     }
     // A freshly cleared frame often starts with an opaque dialog. It
@@ -122,7 +175,8 @@ impl Damage {
     // Once any tiles are dirty, use the normal write path.
     #[inline]
     pub(super) fn matches_fill(&self, clip: Rect, cell: Cell) -> bool {
-        if !self.enabled() || self.layer.is_some() || self.rows != [0; ROWS] {
+        if !self.enabled() || self.layer.is_some() || self.rules.is_some() || self.rows != [0; ROWS]
+        {
             return false;
         }
         match self.panel {
@@ -134,7 +188,11 @@ impl Damage {
     }
 
     pub(super) fn clear_spans(self, area: Rect) -> Option<Spans> {
-        if self.layer.is_none() && self.base == Cell::EMPTY && self.panel.is_none() {
+        if self.layer.is_none()
+            && self.rules.is_none()
+            && self.base == Cell::EMPTY
+            && self.panel.is_none()
+        {
             self.ranges(&self, area, 5)
         } else {
             None
@@ -144,7 +202,7 @@ impl Damage {
     // A full-screen backdrop transforms every unmarked cell the same
     // way except for this panel. Keep all marks, even inside the panel.
     pub(super) fn backdrop(&self, area: Rect, panel: Rect, style: Style) -> Option<Self> {
-        if !self.enabled() {
+        if !self.enabled() || self.rules.is_some() {
             return None;
         }
         let mut next = *self;
@@ -152,11 +210,15 @@ impl Damage {
             // The same cached pixels with the same tint are equal. Mark
             // the *hole* rather than all four bands of the backdrop.
             // More than one backdrop uses ordinary conservative marks.
-            if self.tint != Style::new() {
+            if self.tint != Style::new() || self.panel.is_some() {
                 return None;
             }
             next.tint = style;
-            next.mark(area, panel);
+            // Even a very wide drawer can immediately replace the hole
+            // with an opaque fill. Keep exact marks until that happens.
+            if !panel.is_empty() {
+                next.mark_tiles(area, panel);
+            }
             return Some(next);
         }
         let inner = match self.panel {
@@ -169,21 +231,59 @@ impl Damage {
         Some(next)
     }
 
+    // Only a uniform unmarked row can be described this way. A second
+    // patch to the same row might depend on the first. Mark it instead.
+    fn rule(&mut self, area: Rect, clip: Rect, glyph: char, style: Style) -> bool {
+        let y = usize::from(clip.y - area.y);
+        if y >= 128 {
+            return false;
+        }
+        let mut cell = match self.panel {
+            None => self.base,
+            Some((panel, cell)) if panel.intersection(clip) == clip => cell,
+            _ => return false,
+        };
+        cell.symbol = glyph;
+        cell.apply_style(style);
+        let rules = self.rules.get_or_insert(Rules {
+            x: clip.x,
+            width: clip.width,
+            cell,
+            rows: [0; 2],
+        });
+        let word = &mut rules.rows[y / 64];
+        let bit = 1 << (y % 64);
+        if rules.x != clip.x || rules.width != clip.width || rules.cell != cell || *word & bit != 0
+        {
+            return false;
+        }
+        *word |= bit;
+        true
+    }
+
     // Unmarked cells within a large rectangular patch all receive the
     // same transformation. Preserve earlier marks for text and borders.
+    // Return true when the patch leaves the uniform part unchanged.
     pub(super) fn patch(
         &mut self,
         area: Rect,
         clip: Rect,
         symbol: Option<char>,
         style: crate::Style,
-    ) {
+    ) -> bool {
         if !self.enabled() {
-            return;
+            return false;
         }
-        if self.layer.is_some() || clip.area() < area.area() / 8 {
+        if clip.height == 1
+            && clip.width > area.width / 2
+            && self.layer.is_none()
+            && symbol.is_some_and(|ch| ch != ' ' && self.rule(area, clip, ch, style))
+        {
+            return false;
+        }
+        if self.layer.is_some() || self.rules.is_some() || clip.area() < area.area() / 8 {
             self.mark(area, clip);
-            return;
+            return false;
         }
         let change = |mut cell: Cell| {
             if let Some(ch) = symbol {
@@ -193,18 +293,40 @@ impl Damage {
             cell
         };
         if clip == area {
-            self.base = change(self.base);
+            let base = self.base;
+            self.base = change(base);
             if let Some((rect, inside)) = self.panel {
                 let next = change(inside);
                 self.panel = (next != self.base).then_some((rect, next));
+                return base == self.base && next == inside;
             }
-        } else if self.panel.is_none_or(|(panel, _)| panel == clip) {
-            let inside = change(self.panel.map_or(self.base, |(_, cell)| cell));
-            self.panel = (inside != self.base).then_some((clip, inside));
-        } else {
-            // A different panel would require a second descriptor.
-            self.mark(area, clip);
+            return base == self.base;
         }
+
+        let inside = match self.panel {
+            None => self.base,
+            Some((panel, cell)) if panel.intersection(clip) == clip => cell,
+            _ => {
+                self.mark(area, clip);
+                return false;
+            }
+        };
+        let next = change(inside);
+        if next == inside {
+            return true;
+        }
+        if self.panel.is_some_and(|(panel, _)| panel != clip) {
+            if clip.area() <= area.area() / 2 {
+                self.mark(area, clip);
+                return false;
+            }
+            // A second large fill nested inside an existing panel
+            // (e.g. a weekly calendar grid). Keep the inner fill and
+            // cover the old panel's fringe with ordinary marks.
+            self.mark_margins(area, clip);
+        }
+        self.panel = (next != self.base).then_some((clip, next));
+        false
     }
 
     // Keep large fills as a rectangle instead of marking many tiles.
@@ -213,14 +335,37 @@ impl Damage {
         if !self.enabled() {
             return;
         }
-        let track = self.layer.is_none()
+        if self.layer.is_some() {
+            if clip.area() >= area.area() / 32 && self.panel.is_none_or(|(panel, _)| panel == clip)
+            {
+                // An opaque panel over a cached picture owns its cells
+                // even when its fill happens to match Cell::EMPTY.
+                self.panel = Some((clip, cell));
+                self.covered(area, clip);
+            } else if self
+                .panel
+                .is_some_and(|(panel, inner)| inner == cell && panel.intersection(clip) == clip)
+            {
+                // A nested view such as a keymap can repaint the drawer's
+                // interior without changing the surrounding base fill.
+                self.covered(area, clip);
+            } else {
+                self.mark(area, clip);
+            }
+            return;
+        }
+        let track = self.rules.is_none()
             && match self.panel {
                 Some((rect, _)) => rect == clip,
                 None => clip.area() >= area.area() / 8,
             };
         if track {
             self.panel = (cell != self.base).then_some((clip, cell));
-        } else {
+        } else if self.rules.is_some()
+            || !self
+                .panel
+                .is_some_and(|(panel, inner)| inner == cell && panel.intersection(clip) == clip)
+        {
             self.mark(area, clip);
         }
     }
@@ -246,6 +391,12 @@ impl Damage {
             self.x = DENSE;
             return;
         }
+        self.mark_tiles(area, visible);
+    }
+
+    // Both callers supply a clipped, nonempty rectangle.
+    #[inline]
+    fn mark_tiles(&mut self, area: Rect, visible: Rect) {
         let first = (visible.x - area.x) >> self.x;
         let last = (visible.right() - 1 - area.x) >> self.x;
         let mask = (u64::MAX << first) & (u64::MAX >> (63 - last));
@@ -267,16 +418,37 @@ impl Damage {
 
     // Dense frames cost less as a single contiguous span. Returning None
     // always selects the full scan, including mixed tracked/untracked pairs.
+    pub(super) fn plain_layer(&self) -> bool {
+        self.layer.is_some() && self.tint == Style::new()
+    }
+
     pub(super) fn ranges(mut self, old: &Self, area: Rect, threshold: u32) -> Option<Spans> {
         if !self.enabled()
             || !old.enabled()
             || area.is_empty()
             || self.layer != old.layer
             || self.tint != old.tint
+            || self.rules != old.rules
             || self.base != old.base
-            || self.panel != old.panel
         {
             return None;
+        }
+        if self.panel != old.panel {
+            match (self.panel, old.panel) {
+                (Some((a, x)), Some((b, y))) if x == y => {
+                    let overlap = a.intersection(b);
+                    if overlap.is_empty() {
+                        return None;
+                    }
+                    self.mark_outside(area, a, overlap);
+                    self.mark_outside(area, b, overlap);
+                }
+                (Some((panel, _)), None) | (None, Some((panel, _))) => self.mark(area, panel),
+                _ => return None,
+            }
+            if !self.enabled() {
+                return None;
+            }
         }
         debug_assert_eq!((self.x, self.y), (old.x, old.y));
         let mut count = 0;
@@ -361,6 +533,7 @@ impl Buffer {
         if clip.area() <= self.area.area() / 2 || !self.has_layer() {
             return false;
         }
+        let original;
         let other = if let Some(id) = cached {
             // The standalone cache stores original colors, even when
             // the last presentation painted a screen-wide backdrop.
@@ -370,7 +543,13 @@ impl Buffer {
             {
                 return false;
             }
-            &self.damage
+            // A cached source has no overlay. Include the entire former
+            // panel when restoring from it, including clean interior tiles.
+            original = Damage {
+                panel: None,
+                ..self.damage
+            };
+            &original
         } else {
             if source.area != self.area {
                 return false;
@@ -451,17 +630,19 @@ impl Buffer {
         clip: Rect,
         symbol: Option<char>,
         style: crate::Style,
+        preserved: bool,
     ) -> bool {
         let area = self.area;
         if !self.damage.enabled()
             || self.damage.layer.is_some()
+            || self.damage.rules.is_some()
             || clip.width < 64
             || clip.area() < area.area() / 4
         {
             return false;
         }
         let fill = match self.damage.panel {
-            Some((panel, cell)) if panel == clip => cell,
+            Some((panel, cell)) if panel.intersection(clip) == clip => cell,
             None => self.damage.base,
             _ => return false,
         };
@@ -480,6 +661,9 @@ impl Buffer {
         }
         let seed = [fill; 128];
         let copy_fill = |cells: &mut [Cell]| {
+            if preserved {
+                return;
+            }
             for run in cells.chunks_mut(seed.len()) {
                 run.copy_from_slice(&seed[..run.len()]);
             }
@@ -508,11 +692,69 @@ impl Buffer {
         true
     }
 
+    pub(crate) fn reset_frame(&mut self, area: Rect) {
+        self.reset_area(area);
+        self.damage = Damage::blank(area);
+    }
+
     pub(crate) fn resize_frame(&mut self, area: Rect) {
+        if self.damage.uniform() == Some(Cell::EMPTY) {
+            self.reset_frame(area);
+            return;
+        }
         let overlap = self.area.intersection(area);
         self.resize(area);
         self.damage = Damage::blank(area);
         self.damage.mark(area, overlap);
+    }
+
+    pub(crate) fn layer_snapshot(&self) -> Option<LayerSnapshot> {
+        Some(LayerSnapshot {
+            id: self.origin?.identity,
+            damage: self.damage,
+        })
+    }
+
+    // The previous frame may include a cursor, a drag preview, a selection
+    // or a backdrop over the old cache. Keep all of its marks. If the old
+    // and new sources share a background, the union of their marks proves
+    // where they can differ. Translate that union from layer-local tiles
+    // into terminal tiles, which can use a different origin and scale.
+    pub(crate) fn advance_layer(&mut self, old: &LayerSnapshot, layer: &Self) {
+        let Some(origin) = layer.origin else {
+            return;
+        };
+        let clip = layer.area;
+        if self.damage.layer != Some(old.id)
+            || !self.damage.enabled()
+            || self.area.intersection(clip) != clip
+        {
+            return;
+        }
+        let Some(spans) = layer.damage.ranges(&old.damage, clip, 1) else {
+            return;
+        };
+        let ink = spans.tiles;
+        self.damage.layer = Some(origin.identity);
+        let height = 1usize << ink.y;
+        for (band, mut mask) in ink.rows.into_iter().enumerate() {
+            if mask == 0 {
+                continue;
+            }
+            let y = band * height;
+            let h = height.min(usize::from(clip.height) - y);
+            while mask != 0 {
+                let run = take_run(&mut mask, ink.x);
+                let width = run.end.min(usize::from(clip.width)) - run.start;
+                let tile = Rect::new(
+                    clip.x + run.start as u16,
+                    clip.y + y as u16,
+                    width as u16,
+                    h as u16,
+                );
+                self.damage.mark(self.area, tile);
+            }
+        }
     }
 
     pub(crate) fn frame(area: Rect) -> Self {
@@ -538,6 +780,18 @@ mod tests {
             .collect();
         let actual: Vec<_> = new.diff_iter(old).map(|(p, c)| (p, *c)).collect();
         assert_eq!(actual, reference);
+        if let Some(ranges) = new.comparison_ranges(old) {
+            let mut end = 0;
+            let mut reconstructed = old.clone();
+            let width = usize::from(area.width);
+            for span in ranges {
+                assert!(span.start >= end && !span.is_empty());
+                assert_eq!(span.start / width, (span.end - 1) / width);
+                end = span.end;
+                reconstructed.cells[span.clone()].copy_from_slice(&new.cells[span]);
+            }
+            assert_eq!(reconstructed.cells, new.cells);
+        }
         if old.area() == new.area() {
             let mut display = old.clone();
             display.apply_diff(old, new, Rect::ZERO);
@@ -546,6 +800,36 @@ mod tests {
         let mut cleared = new.clone();
         cleared.reset();
         assert!(cleared.cells().iter().all(|&c| c == Cell::EMPTY));
+    }
+
+    #[test]
+    fn comparison_rows_respect_empty_resized_and_overflowing_areas() {
+        for area in [Rect::ZERO, Rect::new(3, 4, 0, 7), Rect::new(3, 4, 8, 0)] {
+            let blank = Buffer::empty(area);
+            assert_eq!(blank.comparison_ranges(&blank).unwrap().count(), 0);
+        }
+        let area = Rect::new(7, 4, 9, 3);
+        let blank = Buffer::empty(area);
+        let rows: Vec<_> = blank.comparison_ranges(&blank).unwrap().collect();
+        assert_eq!(rows, [0..9, 9..18, 18..27]);
+        for bad in [
+            Rect {
+                x: u16::MAX,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            Rect {
+                x: 10,
+                y: u16::MAX,
+                width: 4,
+                height: 1,
+            },
+        ] {
+            let other = Buffer::empty(bad);
+            assert!(other.comparison_ranges(&blank).is_none());
+            assert!(other.comparison_ranges(&other).is_none());
+        }
     }
 
     #[test]
@@ -665,6 +949,194 @@ mod tests {
         assert!(current.has_sparse_overlay(&old));
         old.resize_frame(Rect::new(0, 0, 401, 120));
         assert!(!current.has_sparse_overlay(&old));
+    }
+
+    #[test]
+    fn wide_moving_panels_only_skip_tiles_wholly_covered_by_matching_fills() {
+        let area = Rect::new(2, 3, 397, 117);
+        let clip = Rect::new(3, 5, 390, 113);
+        let mut cache = Buffer::empty(clip);
+        cache.paint_region(clip, '~', Style::new().fg(Color::Blue));
+        cache.finish_layer();
+        let mut front = Buffer::frame(area);
+        let mut back = Buffer::frame(area);
+        let mut hints = 0;
+        for i in 0..98u16 {
+            let pane = Rect::new(
+                area.x + (i * 3) % 113,
+                area.y + i % 3,
+                268 + i % 11,
+                108 + i % 4,
+            );
+            let dim = Style::new().fg(Color::Gray).add_modifier(Modifier::DIM);
+            let color = Style::new().bg(Color::Indexed((i / 13) as u8));
+            let mut fill = Cell::new(' ');
+            if i % 11 != 0 {
+                fill.apply_style(color);
+            }
+            let mut expected = Buffer::empty(area);
+            expected.copy_region(&cache, clip);
+            back.start_layer(&cache);
+            assert_eq!(back, expected, "failed to restore the layer on frame {i}");
+            for b in [&mut back, &mut expected] {
+                // Interior fills may discard these marks, but both edge
+                // fragments must survive. Include cached and plain cells.
+                b.set_str(Position::new(pane.x - 1, pane.y + 1), "old", color);
+                b.set_str(Position::new(pane.right() - 2, pane.y + 6), "right", color);
+                if i % 17 != 0 {
+                    b.set_style_around(area, pane, dim);
+                }
+                if i % 19 != 0 {
+                    b.fill_region(pane, fill);
+                    b.set_cell(Position::new(pane.x + 30, pane.y + 20), '?', color);
+                    b.fill_region(
+                        Rect::new(pane.x + 1, pane.y + 1, pane.width - 2, pane.height - 2),
+                        fill,
+                    );
+                }
+                b.set_str(Position::new(pane.x + 8, pane.y + 2), "resize", color);
+                if i % 9 == 2 {
+                    b.fill_region(Rect::new(17, 44, 200, 39), Cell::new('x'));
+                }
+            }
+            assert_eq!(back, expected);
+            verify_pair(&front, &back);
+            if back.has_sparse_overlay(&front) {
+                hints += 1;
+            }
+            std::mem::swap(&mut front, &mut back);
+        }
+        assert!(hints >= 25, "large panels forced a full scan ({hints})");
+    }
+
+    #[test]
+    fn repeated_rules_keep_styles_and_handle_partial_overwrites_and_row_limits() {
+        let area = Rect::new(7, 11, 181, 139);
+        let body = Rect::new(10, 12, 170, 136);
+        let mut old = Buffer::frame(area);
+        let mut matched = 0;
+        for i in 0..26u16 {
+            let mut frame = Buffer::frame(area);
+            let mut plain = Buffer::empty(area);
+            for b in [&mut frame, &mut plain] {
+                let base = Style::new().fg(Color::Gray);
+                let grid = base.fg(Color::Indexed((i / 5) as u8));
+                b.set_style(body, base);
+                b.set_str(
+                    Position::new(24 + i, 12),
+                    "early",
+                    Style::new().bg(Color::Blue),
+                );
+                for y in (12..145).step_by(4) {
+                    b.paint_region(Rect::new(15, y, 150, 1), '·', grid);
+                }
+                for y in [area.y + 63, area.y + 64, area.y + 127, area.y + 128] {
+                    b.paint_region(Rect::new(15, y, 150, 1), '·', grid);
+                }
+                b.paint_region(Rect::new(15, 16, 150, 1), '─', Style::new().bg(Color::Red));
+                b.paint_region(Rect::new(15, 16, 150, 1), '·', grid);
+                b.paint_region(Rect::new(16, 21, 148, 1), '·', grid);
+                b.set_str(
+                    Position::new(109, 20 + i),
+                    "late",
+                    Style::new().fg(Color::Yellow),
+                );
+                match i % 12 {
+                    6 => b.set_style(body, base),
+                    7 => b.fill_region(body, Cell::EMPTY),
+                    8 => b.set_style_around(area, body, grid),
+                    9 => b.paint_region(body, ' ', base),
+                    10 => b.set_style(area, grid),
+                    11 => b.reset(),
+                    _ => {}
+                }
+            }
+            assert_eq!(frame, plain);
+            verify_pair(&old, &frame);
+            if frame.damage.ranges(&old.damage, area, 1).is_some() {
+                matched += 1;
+            }
+            old = frame;
+        }
+        assert!(matched >= 7);
+        let mut ruled = Buffer::frame(area);
+        ruled.paint_region(Rect::new(area.x, area.y, 181, 1), '─', Style::new());
+        ruled.fill_region(area, Cell::EMPTY);
+        assert_eq!(ruled, Buffer::empty(area));
+        ruled.paint_region(Rect::new(area.x, area.y, 181, 1), '─', Style::new());
+        ruled.reset();
+        assert_eq!(ruled, Buffer::empty(area));
+    }
+
+    #[test]
+    fn cache_replacement_preserves_overlay_erasures_and_remaps_clipped_tiles() {
+        // Layer and terminal grids can have different tile widths and
+        // different origins. Their last tiles can be short in both axes.
+        for (area, clip) in [
+            (Rect::new(0, 0, 400, 120), Rect::new(0, 1, 400, 118)),
+            (Rect::new(3, 2, 270, 70), Rect::new(8, 5, 253, 62)),
+            (Rect::new(3, 4, 141, 67), Rect::new(14, 7, 128, 64)),
+        ] {
+            let panel = Rect::new(clip.x + 4, clip.y + 2, clip.width - 5, clip.height - 3);
+            let nested = Rect::new(panel.x + 1, panel.y + 1, panel.width - 4, panel.height - 3);
+            let selected = Rect::new(panel.x + 2, panel.y + 1, 12, 3);
+            let mut source = Buffer::frame(clip);
+            let mut full = Buffer::empty(clip);
+            let mut front = Buffer::frame(area);
+            let mut back = Buffer::frame(area);
+            let mut hints = 0;
+            for i in 0..40u16 {
+                let old = source.layer_snapshot();
+                let ink = Style::new()
+                    .fg(Color::Rgb(1, 55, (i / 7) as u8))
+                    .bg(Color::Blue);
+                let text = Style::new().fg(Color::White).add_modifier(Modifier::BOLD);
+                let pos = Position::new(
+                    clip.x + (i * 73) % clip.width,
+                    clip.y + (i * 31) % clip.height,
+                );
+                for b in [&mut source, &mut full] {
+                    b.reset();
+                    b.paint_region(panel, ' ', ink);
+                    b.set_str(pos, "moving text", text);
+                    b.set_style(nested, ink);
+                    let last = Position::new(clip.right() - 1, clip.bottom() - 1);
+                    if i % 2 == 0 {
+                        b.set_cell(last, '@', text);
+                    }
+                    if i % 5 == 0 {
+                        b.paint_region(selected, ' ', ink);
+                    }
+                }
+                assert_eq!(source, full);
+                source.finish_layer();
+                let before = front.clone();
+                if let Some(old) = old.as_ref() {
+                    front.advance_layer(old, &source);
+                }
+                // Re-tagging for diff/repair must never change actual cells.
+                assert_eq!(front, before);
+                back.start_layer(&source);
+                let mut reference = Buffer::empty(area);
+                reference.copy_region(&full, clip);
+                for b in [&mut back, &mut reference] {
+                    if i % 6 < 3 {
+                        b.set_style_around(area, selected, Style::new().fg(Color::Gray));
+                    }
+                    b.set_cell(Position::new(area.x, area.y), '#', ink);
+                    if i % 4 == 1 {
+                        b.set_style(selected, text);
+                    }
+                }
+                assert_eq!(back, reference);
+                verify_pair(&front, &back);
+                if back.has_sparse_overlay(&front) {
+                    hints += 1;
+                }
+                std::mem::swap(&mut front, &mut back);
+            }
+            assert!(hints > 8, "did not skip clean tiles at {area:?}");
+        }
     }
 
     #[test]

@@ -520,6 +520,34 @@ cached backdrop change (median of five runs on the M1 Pro).
 | Day view | Xterm | 5,122,591 | 4,834,645 | 5.6% |
 | Grid reorder | Xterm | 4,360,677 | 4,072,465 | 6.6% |
 
+A second pass compared the same seven Xterm replays with and without
+selective damage tracking. Each number is the median instruction count
+per transfer across five runs on the same Mac.
+
+| Gesture | Before | After | Reduction |
+|---|---:|---:|---:|
+| Grid reorder | 4,075,180 | 2,295,389 | 43.7% |
+| Grid divider | 4,338,836 | 2,538,686 | 41.5% |
+| Settings drawer | 3,400,155 | 2,733,057 | 19.6% |
+| Day | 4,835,853 | 3,894,271 | 19.5% |
+| Week | 4,587,377 | 2,351,238 | 48.7% |
+| Month | 4,316,262 | 2,627,003 | 39.1% |
+| Agenda | 4,213,545 | 2,097,840 | 50.2% |
+
+The renderer tracks changes to cached layers, horizontal rules and the
+exposed part of a moving panel. The backend compares the resulting row
+ranges and can group single-cell vertical borders by style. In a separate
+one-column drawer sweep this reduced average terminal output from 8,616
+to 5,201 bytes per move across 278 interior positions. The replay checked
+glyphs and styles, excluding the live clock.
+
+A terminal resize also keeps both frame buffers when capacity permits.
+Ten changes of the live PTY between 240×80 and 400×120 during board drags
+previously required 20 allocations totaling 10,752,000 bytes and 20 frees.
+Three repetitions with in-place resize recorded zero allocations, buffer
+resizes through the allocator or frees across all 47 reports per run.
+Expanding beyond the reserved size may still allocate.
+
 Run `RSTUI_CHECK_FRAMES=1 cargo bench -p rstui --bench apps -- --resize`
 for the [Traffic example](../crates/rstui/examples/traffic/main.rs).
 It checks 10,000 divider captures on both grid axes, followed by 500

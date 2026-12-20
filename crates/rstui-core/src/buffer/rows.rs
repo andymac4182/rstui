@@ -23,7 +23,7 @@ fn next_identity() -> Option<NonZeroUsize> {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Origin {
-    identity: NonZeroUsize,
+    pub(super) identity: NonZeroUsize,
     scroll: usize,
     pub(super) area: Rect,
 }

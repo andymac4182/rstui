@@ -33,6 +33,13 @@ struct Chain {
     tail: u16,
 }
 
+// In an internal cell diff, each vertical frame edge occupies one cell.
+// Keep it as its own empty-text Run so the emitter uses the cell's UTF-8
+// spelling and advances one column. Never append ASCII to that run.
+fn edge(symbol: char) -> bool {
+    matches!(symbol, '│' | '┃' | '║')
+}
+
 fn same_style(a: &Cell, b: &Cell) -> bool {
     a.fg == b.fg && a.bg == b.bg && a.modifier == b.modifier
 }
@@ -125,8 +132,10 @@ pub(super) fn clustered<'a>(
     let mut last = Position::new(0, 0);
     let mut previous = &Cell::EMPTY;
     for (pos, cell) in cells {
-        if !matches!(cell.symbol, ' '..='~') {
-            // Never move a run across Unicode or a control character.
+        let ascii = matches!(cell.symbol, ' '..='~');
+        if !ascii && (surface.is_none() || !edge(cell.symbol)) {
+            // Preserve the ordering of arbitrary iterators, controls and
+            // other Unicode. Only a real diff carries a backing surface.
             flush(&mut runs[..n], &text[..bytes], false, emit)?;
             emit(pos, cell, &[])?;
             (n, bytes, sorted) = (0, 0, true);
@@ -137,7 +146,13 @@ pub(super) fn clustered<'a>(
             (n, bytes, sorted) = (0, 0, true);
         }
         let mut join = false;
-        if n != 0 && pos.y == last.y && pos.x > last.x && same_style(previous, cell) {
+        if n != 0
+            && pos.y == last.y
+            && pos.x > last.x
+            && ascii
+            && previous.symbol.is_ascii()
+            && same_style(previous, cell)
+        {
             let gap = usize::from(pos.x - last.x - 1);
             join = gap == 0;
             if (1..=MAX_GAP).contains(&gap) && bytes + gap < TEXT {
@@ -172,8 +187,10 @@ pub(super) fn clustered<'a>(
             previous = cell;
         }
         last = pos;
-        text[bytes] = cell.symbol as u8;
-        bytes += 1;
+        if ascii {
+            text[bytes] = cell.symbol as u8;
+            bytes += 1;
+        }
     }
     flush(&mut runs[..n], &text[..bytes], sorted, emit)
 }
@@ -187,73 +204,115 @@ pub(super) fn partial(
     covered: Rect,
     emit: &mut Emit<'_>,
 ) -> io::Result<()> {
-    let mut runs = [EMPTY_RUN; LIMIT];
-    let mut text = [0; TEXT];
-    let (mut n, mut bytes) = (0, 0);
     let area = current.area();
     debug_assert_eq!(previous.area(), area);
     debug_assert_eq!(area.intersection(covered), covered);
-    for y in area.y..area.bottom() {
+    let rows = (area.y..area.bottom()).flat_map(|y| {
         let (left, right) = if (covered.y..covered.bottom()).contains(&y) {
             (covered.x, covered.right())
         } else {
             (area.right(), area.right())
         };
-        for cols in [area.x..left, right..area.right()] {
-            let begin = cols.start;
-            let row = current.row_slice(y, cols.clone());
-            let prior = previous.row_slice(y, cols);
-            let mut x = 0;
-            while x < row.len() {
-                let Some(skip) = row[x..].iter().zip(&prior[x..]).position(|(a, b)| a != b) else {
-                    break;
-                };
-                x += skip;
-                let pos = Position::new(begin + x as u16, y);
-                let cell = &row[x];
-                if !matches!(cell.symbol, ' '..='~') {
-                    flush(&mut runs[..n], &text[..bytes], false, emit)?;
-                    emit(pos, cell, &[])?;
-                    (n, bytes) = (0, 0);
-                    x += 1;
-                    continue;
-                }
-                if n == LIMIT || bytes == TEXT {
-                    flush(&mut runs[..n], &text[..bytes], true, emit)?;
-                    (n, bytes) = (0, 0);
-                }
-                runs[n] = Run {
-                    cell,
+        [area.x..left, right..area.right()]
+            .into_iter()
+            .map(move |cols| {
+                let pos = Position::new(cols.start, y);
+                (
                     pos,
-                    offset: bytes as u16,
-                    next: 0,
-                };
-                n += 1;
-                text[bytes] = cell.symbol as u8;
-                // Look ahead by at most four unchanged cells. Commit through the
-                // last changed glyph only, keeping the cursor on that glyph.
-                let mut written = 1;
-                for (i, ((new, old), byte)) in row[x + 1..]
-                    .iter()
-                    .zip(&prior[x + 1..])
-                    .zip(&mut text[bytes + 1..])
-                    .enumerate()
-                {
-                    if !matches!(new.symbol, ' '..='~') || !same_style(new, cell) {
-                        break;
-                    }
-                    if new != old {
-                        written = i + 2;
-                    } else if i + 2 - written > MAX_GAP {
-                        break;
-                    }
-                    *byte = new.symbol as u8;
-                }
-                x += written;
-                bytes += written;
+                    current.row_slice(y, cols.clone()),
+                    previous.row_slice(y, cols),
+                )
+            })
+    });
+    scan(rows, emit)
+}
+
+pub(super) fn full(previous: &Buffer, current: &Buffer, emit: &mut Emit<'_>) -> io::Result<()> {
+    let Some(ranges) = current.comparison_ranges(previous) else {
+        return clustered(current.diff_iter(previous), Some(current), emit);
+    };
+    let area = current.area();
+    let width = usize::from(area.width);
+    scan(
+        ranges.map(|range| {
+            let pos = Position::new(
+                area.x + (range.start % width) as u16,
+                area.y + (range.start / width) as u16,
+            );
+            (
+                pos,
+                &current.cells()[range.clone()],
+                &previous.cells()[range],
+            )
+        }),
+        emit,
+    )
+}
+
+fn scan<'a>(
+    rows: impl Iterator<Item = (Position, &'a [Cell], &'a [Cell])>,
+    emit: &mut Emit<'_>,
+) -> io::Result<()> {
+    let mut runs = [EMPTY_RUN; LIMIT];
+    let mut text = [0; TEXT];
+    let (mut n, mut bytes) = (0, 0);
+    for (Position { x: begin, y }, row, prior) in rows {
+        let mut x = 0;
+        while x < row.len() {
+            let Some(skip) = row[x..].iter().zip(&prior[x..]).position(|(a, b)| a != b) else {
+                break;
+            };
+            x += skip;
+            let pos = Position::new(begin + x as u16, y);
+            let cell = &row[x];
+            let ascii = matches!(cell.symbol, ' '..='~');
+            if !ascii && !edge(cell.symbol) {
+                flush(&mut runs[..n], &text[..bytes], false, emit)?;
+                emit(pos, cell, &[])?;
+                (n, bytes) = (0, 0);
+                x += 1;
+                continue;
             }
+            if n == LIMIT || bytes == TEXT {
+                flush(&mut runs[..n], &text[..bytes], true, emit)?;
+                (n, bytes) = (0, 0);
+            }
+            runs[n] = Run {
+                cell,
+                pos,
+                offset: bytes as u16,
+                next: 0,
+            };
+            n += 1;
+            if !ascii {
+                x += 1;
+                continue;
+            }
+            text[bytes] = cell.symbol as u8;
+            // Look ahead by at most four unchanged cells. Commit through the
+            // last changed glyph only, keeping the cursor on that glyph.
+            let mut written = 1;
+            for (i, ((new, old), byte)) in row[x + 1..]
+                .iter()
+                .zip(&prior[x + 1..])
+                .zip(&mut text[bytes + 1..])
+                .enumerate()
+            {
+                if !matches!(new.symbol, ' '..='~') || !same_style(new, cell) {
+                    break;
+                }
+                if new != old {
+                    written = i + 2;
+                } else if i + 2 - written > MAX_GAP {
+                    break;
+                }
+                *byte = new.symbol as u8;
+            }
+            x += written;
+            bytes += written;
         }
     }
+
     flush(&mut runs[..n], &text[..bytes], true, emit)
 }
 
@@ -351,7 +410,7 @@ mod tests {
         let mut input = data(512);
         input.swap(0, 400);
         check(input);
-        for ch in ['\n', '\x1b', '\u{301}', '界', 'é', '\u{7f}'] {
+        for ch in ['\n', '\x1b', '\u{301}', '界', 'é', '│', '┃', '║', '\u{7f}'] {
             let mut input = data(512);
             input[510].1.symbol = ch;
             check(input);
@@ -431,6 +490,74 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tinted_vertical_edges_group_as_individual_cells_between_ascii_runs() {
+        let area = Rect::new(5, 3, 8, 134);
+        let old = Buffer::filled(area, Cell::new('.'));
+        let mut view = old.clone();
+        for y in area.y..area.bottom() {
+            for (i, symbol) in ['a', '│', 'x', '┃', '║', ' ', 'b', '║']
+                .into_iter()
+                .enumerate()
+            {
+                let pos = Position::new(area.x + i as u16, y);
+                *view.get_mut(pos).unwrap() = Cell {
+                    symbol,
+                    // Same-style ASCII neighbors must not merge into a stroke.
+                    fg: if (1..=3).contains(&i) {
+                        Color::Rgb(33, 1, 1)
+                    } else {
+                        Color::Rgb(3, 8, 8)
+                    },
+                    ..Cell::EMPTY
+                };
+            }
+        }
+        for mode in 0..3 {
+            let mut patched = old.clone();
+            let mut last = None;
+            let mut prev = Color::Reset;
+            let mut styles = 0;
+            let mut count = 0;
+            let mut emit = |pos: Position, style: &Cell, text: &[u8]| {
+                if prev != style.fg {
+                    prev = style.fg;
+                    styles += 1;
+                }
+                assert_eq!(text.is_empty(), edge(style.symbol));
+                for i in 0..text.len().max(1) {
+                    let p = Position::new(pos.x + i as u16, pos.y);
+                    let symbol = text.get(i).copied().map_or(style.symbol, char::from);
+                    let to = patched.get_mut(p).unwrap();
+                    assert_eq!(to.symbol, '.');
+                    *to = Cell { symbol, ..*style };
+                    last = Some(p);
+                    count += 1;
+                }
+                Ok(())
+            };
+            if mode == 0 {
+                partial(
+                    &old,
+                    &view,
+                    Rect::new(area.x, area.y, 0, area.height),
+                    &mut emit,
+                )
+                .unwrap();
+            } else if mode == 1 {
+                full(&old, &view, &mut emit).unwrap();
+            } else {
+                clustered(view.diff_iter(&old), Some(&view), &mut emit).unwrap();
+            }
+            assert_eq!(patched.cells(), view.cells());
+            assert_eq!(
+                last,
+                Some(Position::new(area.right() - 1, area.bottom() - 1))
+            );
+            assert_eq!(count, view.cells().len());
+            assert!(styles < 30, "{styles}");
+        }
+    }
     #[test]
     fn partial_rows_restore_exact_cells_and_cursor_across_batches() {
         let area = Rect::new(41, 47, 2 * TEXT as u16 + 23, 7);
