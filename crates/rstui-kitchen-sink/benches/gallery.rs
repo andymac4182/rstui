@@ -98,7 +98,8 @@ fn key(app: &mut KitchenSink, code: KeyCode) {
 
 fn main() {
     let new = || KitchenSink::new(Size::new(400, 120));
-    let mut failures = RenderCache::new().scope(drag::check);
+    let timing_misses = RenderCache::new().scope(drag::check);
+    let mut failures = 0;
     for (i, label) in KitchenSink::screen_labels().enumerate() {
         let mut app = new();
         for _ in 0..i {
@@ -135,4 +136,8 @@ fn main() {
         failures += usize::from(!RenderCache::new().scope(|| measure(name, app, false)));
     }
     assert_eq!(failures, 0, "gallery scenarios allocating after warmup");
+    assert_eq!(
+        timing_misses, 0,
+        "gesture replays exceeding the 1 ms mean or p99 budget"
+    );
 }

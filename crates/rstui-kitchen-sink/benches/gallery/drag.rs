@@ -109,10 +109,15 @@ fn replay(name: &str, mode: Option<char>) -> bool {
         start = next;
     }
     let delta = snapshot().delta(&baseline);
-    let mut ok = delta.allocs == 0 && delta.bytes == 0;
+    let mut ok = true;
     println!(
         "{name}: {N} transfers, {} allocations, {} bytes",
         delta.allocs, delta.bytes
+    );
+    assert_eq!(
+        (delta.allocs, delta.bytes),
+        (0, 0),
+        "{name} allocated after warmup"
     );
     for (stage, mut samples) in ["press", "move", "drop"].into_iter().zip(stages) {
         let median = (N - 1) / 2;
@@ -125,8 +130,11 @@ fn replay(name: &str, mode: Option<char>) -> bool {
         println!(
             "{name} {stage}: update p50 {update:?} p99 {update_tail:?}, total mean {mean:?} p50 {p50:?} p99 {p99:?}"
         );
-        if std::env::var_os("RSTUI_CHECK_FRAMES").is_some() {
-            ok &= mean < Duration::from_millis(1) && p99 <= Duration::from_millis(1);
+        if std::env::var_os("RSTUI_CHECK_FRAMES").is_some()
+            && (mean >= Duration::from_millis(1) || p99 > Duration::from_millis(1))
+        {
+            eprintln!("{name} {stage} exceeded 1 ms (mean {mean:?}, p99 {p99:?})");
+            ok = false;
         }
     }
     ok

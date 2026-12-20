@@ -158,6 +158,17 @@ const COALESCE_LIMIT: usize = 1024;
 /// for drawing and flushing. A single slow reducer can still overrun.
 const COALESCE_TIME_BUDGET: Duration = Duration::from_micros(500_000 / TARGET_FPS);
 
+// Give the next input an early chance after an interactive paint.
+// This affects one background batch. With no further input, a busy
+// producer gets the full drain budget again on the following turn.
+const fn result_budget(after_input: bool) -> (usize, Duration) {
+    if after_input {
+        (64, Duration::from_micros(125_000 / TARGET_FPS))
+    } else {
+        (COALESCE_LIMIT, COALESCE_TIME_BUDGET)
+    }
+}
+
 /// Keep the phase across small timer overshoots. Coalesce missed periods
 /// after a stall, and allow a scripted source to simulate a timeout early.
 fn advance_tick(deadline: Instant, now: Instant, period: Duration) -> Instant {
@@ -866,12 +877,19 @@ where
     )
 }
 
-// Rotate the first branch after each bounded batch. A producer with work
-// always ready must still give input, the clock and command results a turn.
+// Offer input a turn between background batches. Keep the background
+// cursor across input so a busy feed cannot starve a timer or completion.
 #[cfg(feature = "async")]
-#[derive(Clone, Copy)]
-enum Priority {
-    Input,
+#[derive(Default)]
+struct Priority {
+    background_first: bool,
+    next: Background,
+}
+
+#[cfg(feature = "async")]
+#[derive(Default, Clone, Copy)]
+enum Background {
+    #[default]
     Command,
     Inbox,
     Tick,
@@ -893,13 +911,17 @@ enum Wake<M, E> {
 
 #[cfg(feature = "async")]
 async fn wait_for_work<S: AsyncEventSource, M>(
-    priority: Priority,
+    priority: &mut Priority,
     events: &mut S,
     exec: &mut TokioCommandExecutor<M>,
     inbox: Option<&mut crate::MessageInbox<M>>,
     ticker: &mut Option<tokio::time::Interval>,
 ) -> Wake<M, S::Error> {
     let input = events.next_event();
+    if exec.replies.is_none() && inbox.is_none() && ticker.is_none() {
+        priority.background_first = true;
+        return Wake::Input(input.await);
+    }
     let result = exec.recv();
     let incoming = async { inbox?.recv().await };
     let tick = async {
@@ -909,38 +931,51 @@ async fn wait_for_work<S: AsyncEventSource, M>(
             std::future::pending::<()>().await;
         }
     };
-    // Some(message) disables an absent or drained inbox for the rest
-    // of this select. Closing a feed never ends terminal input.
-    match priority {
-        Priority::Input => tokio::select! {
+    // A closed inbox disables its own arm. The tick future stays pending
+    // when no interval is armed, even if there are no other live sources.
+    let background = async {
+        match priority.next {
+            Background::Command => tokio::select! {
+                biased;
+                Some(message) = result => Wake::Batch(message, BatchSource::Commands),
+                Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
+                () = tick => Wake::Tick,
+            },
+            Background::Inbox => tokio::select! {
+                biased;
+                Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
+                () = tick => Wake::Tick,
+                Some(message) = result => Wake::Batch(message, BatchSource::Commands),
+            },
+            Background::Tick => tokio::select! {
+                biased;
+                () = tick => Wake::Tick,
+                Some(message) = result => Wake::Batch(message, BatchSource::Commands),
+                Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
+            },
+        }
+    };
+    let wake = if priority.background_first {
+        tokio::select! {
+            biased;
+            work = background => work,
+            event = input => Wake::Input(event),
+        }
+    } else {
+        tokio::select! {
             biased;
             event = input => Wake::Input(event),
-            Some(message) = result => Wake::Batch(message, BatchSource::Commands),
-            Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
-            () = tick => Wake::Tick,
-        },
-        Priority::Command => tokio::select! {
-            biased;
-            Some(message) = result => Wake::Batch(message, BatchSource::Commands),
-            Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
-            () = tick => Wake::Tick,
-            event = input => Wake::Input(event),
-        },
-        Priority::Inbox => tokio::select! {
-            biased;
-            Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
-            () = tick => Wake::Tick,
-            event = input => Wake::Input(event),
-            Some(message) = result => Wake::Batch(message, BatchSource::Commands),
-        },
-        Priority::Tick => tokio::select! {
-            biased;
-            () = tick => Wake::Tick,
-            event = input => Wake::Input(event),
-            Some(message) = result => Wake::Batch(message, BatchSource::Commands),
-            Some(message) = incoming => Wake::Batch(message, BatchSource::Inbox),
-        },
-    }
+            work = background => work,
+        }
+    };
+    priority.background_first = matches!(wake, Wake::Input(_));
+    priority.next = match wake {
+        Wake::Batch(_, BatchSource::Commands) => Background::Inbox,
+        Wake::Batch(_, BatchSource::Inbox) => Background::Tick,
+        Wake::Tick => Background::Command,
+        Wake::Input(_) => priority.next,
+    };
+    wake
 }
 
 /// The **async event loop**: drives `app` over an [`AsyncEventSource`] with a
@@ -962,9 +997,10 @@ async fn wait_for_work<S: AsyncEventSource, M>(
 ///   [`tick_rate`](App::tick_rate) is `Some`, mapped through
 ///   [`on_tick`](App::on_tick).
 ///
-/// The first tie goes to input. Subsequent batches rotate priority between
-/// input, command completions and ticks, so even a continuously ready
-/// source yields to the others. Every arm calls the same
+/// The first tie goes to input. Subsequent ties alternate between input
+/// and one background batch. Command completions, inbox messages and ticks
+/// rotate on background turns so every ready source gets a turn.
+/// Every arm calls the same
 /// sync `step`/`settle`/`render`, so the headless [`Harness`](crate::Harness)
 /// (which drives that same `settle`) remains the exact deterministic test of
 /// app logic; only effect/IO multiplexing is async. The loop stops on
@@ -1023,7 +1059,7 @@ where
 /// Drive an asynchronous app with live data in addition to input,
 /// command results and ticks. A queued message wakes an idle app.
 /// The reducer receives each message in FIFO order. The driver batches
-/// ready updates into a single paint and rotates priority between sources.
+/// ready updates into a single paint and alternates input with background work.
 ///
 /// Closing the inbox ends just that stream. On quit or end of input the
 /// caller retains the inbox, including any messages awaiting delivery.
@@ -1090,7 +1126,8 @@ where
     O: FrameObserver + ?Sized,
 {
     let mut frames = Frames::new(observer);
-    let mut priority = Priority::Input;
+    let mut priority = Priority::default();
+    let mut after_input = false;
     let mut terminal = Terminal::new(backend).map_err(RunError::Backend)?;
 
     let mut exec = TokioCommandExecutor {
@@ -1124,8 +1161,9 @@ where
             last_rate = rate;
         }
 
+        let (limit, budget) = result_budget(std::mem::take(&mut after_input));
         match wait_for_work(
-            priority,
+            &mut priority,
             events,
             &mut exec,
             inbox.as_deref_mut(),
@@ -1135,7 +1173,6 @@ where
         {
             Wake::Input(event) => match event {
                 Ok(Some(event)) => {
-                    priority = Priority::Command;
                     let batch_start = Instant::now();
                     // A resize repaints even with no modeled message
                     // (`view` re-reads `frame.area()`); a no-op flood does
@@ -1190,6 +1227,7 @@ where
                     // any-motion mouse-move reports): rendering once per
                     // such burst is the RT-01 saturation that froze the UI
                     // during mouse movement. State is always exact.
+                    after_input = changed;
                     frames
                         .finish(
                             &mut terminal,
@@ -1211,17 +1249,10 @@ where
             },
 
             Wake::Batch(message, source) => {
-                priority = match source {
-                    BatchSource::Commands => Priority::Inbox,
-                    BatchSource::Inbox => Priority::Tick,
-                };
                 let start = Instant::now();
                 let mut outcome = step(&mut app, message, &mut exec);
                 let mut count = 1;
-                while outcome == Settled::Running
-                    && count < COALESCE_LIMIT
-                    && start.elapsed() < COALESCE_TIME_BUDGET
-                {
+                while outcome == Settled::Running && count < limit && start.elapsed() < budget {
                     let next = match source {
                         BatchSource::Commands => exec.try_recv(),
                         BatchSource::Inbox => {
@@ -1248,7 +1279,6 @@ where
                 }
             }
             Wake::Tick => {
-                priority = Priority::Input;
                 let start = frames.observer.as_ref().map(|_| Instant::now());
                 if let Some(message) = app.on_tick() {
                     if step(&mut app, message, &mut exec) == Settled::Quit {
@@ -1315,6 +1345,7 @@ where
     // wall clock; it never reaches the shared `settle` core or the headless
     // `Harness`, both of which stay clock-free.
     let mut ticker: Option<(Duration, Instant)> = None;
+    let mut after_input = false;
 
     while running {
         // Threaded mode: fold every off-loop command result that has arrived,
@@ -1323,6 +1354,7 @@ where
         // is byte-for-byte the pre-async loop.
         let mut more_results = false;
         if let Some(rx) = results {
+            let (limit, budget) = result_budget(std::mem::take(&mut after_input));
             let mut count = 0;
             let mut started = None;
             while let Ok(result) = rx.try_recv() {
@@ -1341,7 +1373,7 @@ where
                 }
                 // Give input and tick deadlines a turn even if producers
                 // keep the result channel continuously non-empty.
-                if count == COALESCE_LIMIT || start.elapsed() >= COALESCE_TIME_BUDGET {
+                if count == limit || start.elapsed() >= budget {
                     more_results = true;
                     break;
                 }
@@ -1415,6 +1447,7 @@ where
                 if outcome == Settled::Quit {
                     running = false;
                 }
+                after_input = changed;
                 // Service a due tick even while input is flooding. Under
                 // continuous motion `poll_event` never times out, so the
                 // `None` arm's tick path is unreachable — without this the

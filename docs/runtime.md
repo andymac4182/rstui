@@ -123,8 +123,11 @@ fn tick_rate(&self) -> Option<std::time::Duration> {
 
 The synchronous loop checks the clock between events and stops draining a
 burst after 500 µs or 1,024 events including the first. This leaves time for rendering
-and output. Result bursts also yield after 500 µs or 1,024 replies in the
-synchronous loop. While results may be ready, command checks run at most
+and output. Worker results normally get the same budget. Immediately
+after an input paint, the next turn processes at most 64 replies or
+125 µs of replies, whichever comes first. This lets a second key or
+drag report through promptly. With no further input, the normal
+budget resumes on the following turn. Command checks run at most
 1 ms apart subject to the cost of rendering and handling each message.
 
 `rstui::run` and `rstui::run_with` start up to four workers on demand.
@@ -196,13 +199,19 @@ where
 
 ### Observe input, worker results and ticks
 
-The async loop initially gives input priority when several sources are
-ready. After each batch it checks the next source first, cycling through
-input, command results, optional inbox messages and ticks. Each input or result batch ends at
-1,024 items or 500 µs. Individual reducers still run to completion.
-The rotation prevents a stream of ready pointer events from blocking a
-completed query or a due tick. It also gives input a turn when a worker
-keeps sending results.
+The async loop gives the first tie to terminal input. When several
+sources stay ready, it alternates input with one background batch.
+Command results, inbox messages and ticks rotate on background turns.
+If any source is idle, the others run immediately. No turn waits for
+a quota to fill.
+
+Input and background batches normally stop at 1,024 items or 500 µs.
+The turn immediately after a painted input uses the shorter 64-item,
+125 µs limit for worker replies and inbox messages. This keeps the
+queue responsive during sustained motion. It also means processing
+fewer data items per paint while dragging. Individual reducers still
+run to completion. A slow reducer or blocked backend can exceed these
+budgets. See the [loaded input replay](benchmarking.md#queued-input-under-load).
 
 Use `run_with_observer`, `run_threaded_with_observer`,
 `run_pooled_with_observer` or `run_async_with_observer` in

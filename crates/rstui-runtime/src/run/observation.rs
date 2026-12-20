@@ -38,6 +38,57 @@ impl FrameObserver for Trace {
     }
 }
 
+#[test]
+fn a_large_worker_burst_after_a_paint_gets_a_short_first_turn() {
+    #[derive(Default)]
+    struct Live(usize);
+    impl App for Live {
+        type Message = usize;
+        fn on_event(&self, _: Event) -> Option<usize> {
+            Some(0)
+        }
+        fn update(&mut self, seq: usize) -> Cmd<usize> {
+            assert_eq!(seq, self.0);
+            self.0 += 1;
+            if seq == 2048 {
+                Cmd::quit()
+            } else {
+                Cmd::none()
+            }
+        }
+        fn view(&self, _: &mut rstui_core::Frame<'_>) {}
+    }
+    struct Input(Option<mpsc::Sender<thread::Result<usize>>>);
+    impl EventSource for Input {
+        type Error = std::convert::Infallible;
+        fn poll_event(&mut self, _: Option<Duration>) -> Result<Option<Event>, Self::Error> {
+            let Some(tx) = self.0.take() else {
+                return Ok(None);
+            };
+            for n in 1..=2048 {
+                tx.send(Ok(n)).unwrap();
+            }
+            Ok(Some(Event::from(KeyEvent::char('d'))))
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let mut trace = Trace::default();
+    let done = run_core(
+        Live::default(),
+        TestBackend::new(2, 1),
+        &mut Input(Some(tx)),
+        &mut InlineExecutor,
+        Some(&rx),
+        Some(&mut trace),
+    )
+    .unwrap();
+    assert_eq!(done.0, 2049);
+    assert_eq!(trace.0[0].0, FrameCause::Input(1));
+    assert!(matches!(trace.0[1].0, FrameCause::Commands(1..=64)));
+    assert_eq!(result_budget(false), (COALESCE_LIMIT, COALESCE_TIME_BUDGET));
+    assert_eq!(result_budget(true), (64, Duration::from_micros(125)));
+}
+
 struct Jobs(usize);
 impl App for Jobs {
     type Message = ();
@@ -114,6 +165,66 @@ impl AsyncEventSource for Flood {
         self.0 += 1;
         // Stop at a finite bound even if polling loses fairness.
         Ok((self.0 < COALESCE_LIMIT * 512).then(|| Event::from(KeyEvent::char('a'))))
+    }
+}
+
+#[cfg(feature = "async")]
+#[tokio::test(start_paused = true)]
+async fn ready_pointer_gets_a_turn_between_background_batches() {
+    // Keep each chosen source continuously ready. A burst timer here
+    // models a fresh deadline on every turn, even with paused time.
+    for mask in 0u8..8 {
+        let mut priority = Priority::default();
+        let mut events = Flood(0);
+        let mut exec = TokioCommandExecutor {
+            handle: tokio::runtime::Handle::current(),
+            replies: None,
+        };
+        let (tx, mut inbox) = crate::MessageInbox::channel(NonZeroUsize::new(8).unwrap());
+        let mut timer = (mask & 4 != 0).then(|| tokio::time::interval(Duration::from_millis(1)));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for n in 0..8 {
+            if mask & 1 != 0 {
+                exec.sender().send(n).unwrap();
+            }
+            if mask & 2 != 0 {
+                tx.try_send(n).unwrap();
+            }
+        }
+        let expected: Vec<_> = [1, 2, 4]
+            .into_iter()
+            .filter(|source| mask & source != 0)
+            .collect();
+        let mut index = 0;
+        for turn in 0..12 {
+            let wake = wait_for_work(
+                &mut priority,
+                &mut events,
+                &mut exec,
+                (mask & 2 != 0).then_some(&mut inbox),
+                &mut timer,
+            )
+            .await;
+            if mask == 0 || turn % 2 == 0 {
+                assert!(
+                    matches!(wake, Wake::Input(Ok(Some(_)))),
+                    "mask {mask} turn {turn}"
+                );
+            } else {
+                let source = match wake {
+                    Wake::Batch(_, BatchSource::Commands) => 1,
+                    Wake::Batch(_, BatchSource::Inbox) => 2,
+                    Wake::Tick => 4,
+                    Wake::Input(_) => panic!("starved background mask {mask} on turn {turn}"),
+                };
+                assert_eq!(
+                    source,
+                    expected[index % expected.len()],
+                    "mask {mask} turn {turn}"
+                );
+                index += 1;
+            }
+        }
     }
 }
 

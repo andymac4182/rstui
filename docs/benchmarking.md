@@ -271,6 +271,49 @@ The replay fails if the appointment or column stays put, a column
 leaves its data behind, or a transfer allocates.
 The optional timing check applies separately to every action.
 
+### Queued input under load
+
+```sh
+RSTUI_CHECK_FRAMES=1 cargo test --release -p rstui --features async --test pointer_cost -- --nocapture
+```
+
+This [async replay](../crates/rstui/tests/pointer_cost.rs) queues one
+pointer report immediately after each pointer paint. It keeps the
+inbox full, requests a tick every millisecond and scrolls a Markdown
+document behind the cursor at 400×120. It skips 32 reports, then checks
+4,096. All three clocks start at enqueue. **Queue** stops when the runtime
+reads the report, **update** when the reducer updates the cursor and
+**frame** when the observer sees the memory backend flush. These times
+include intervening data and animation paints. The ordinary runtime
+observer starts later, at event receipt.
+
+After a painted input, the [runtime](runtime.md#observe-input-worker-results-and-ticks)
+gives the next background batch a smaller budget. Without further
+input it returns to 1,024 items or 500 µs. In this test, the pointer
+remains continuously ready, so smaller batches trade data throughput
+for lower input latency. The [delivery test](../crates/rstui/tests/inbox_cost.rs)
+covers an uninterrupted producer separately.
+
+On an M1 Pro these were the medians of six runs per setting with
+rotating order. Times are microseconds. Data rates are approximate,
+using the mean interval per pointer paint and the number of data
+messages processed per paint. The original loop and the rotation-only
+variant used a 500 µs limit. The smaller budgets also stop at 125 µs.
+
+| Maximum background batch | Update p50 | Update p99 | Frame p50 | Frame p99 | Million messages/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,024, original | 75.41 | 294.00 | 87.77 | 344.27 | 9.86 |
+| 1,024, alternating | 74.34 | 154.20 | 86.66 | 178.17 | 10.97 |
+| 512 | 44.06 | 91.73 | 56.38 | 115.04 | 8.42 |
+| 256 | 28.44 | 81.86 | 40.77 | 113.69 | 5.68 |
+| 128 | 20.33 | 54.39 | 32.50 | 85.88 | 3.61 |
+| 64, current | 16.46 | 38.46 | 28.73 | 65.11 | 2.07 |
+
+All settings used zero allocations after warmup. The replay requires
+every report in order, at most one intervening background batch and
+zero allocations. The optional timing gate checks the entire interval
+from enqueue through draw.
+
 ### Scrolling inside one pane
 
 ```sh

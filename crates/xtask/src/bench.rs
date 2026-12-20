@@ -79,6 +79,8 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
             "async",
             "--test",
             "inbox_cost",
+            "--test",
+            "pointer_cost",
             "--",
             "--nocapture",
         ]));
