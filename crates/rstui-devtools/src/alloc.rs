@@ -121,8 +121,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 }
 
-/// An immutable read of the process-global allocation counters at one
-/// instant. Cheap (five relaxed atomic loads); never allocates.
+/// An allocation-free sample of the process-global counters. The five
+/// relaxed atomic loads can observe different stages of a concurrent
+/// allocation. The peak always includes the sampled live byte count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AllocSnapshot {
     /// Bytes currently outstanding (alloc'd minus freed), by `Layout` size.
@@ -172,12 +173,21 @@ pub struct AllocDelta {
     pub net_live: i64,
 }
 
+// Allocation updates live bytes before publishing the peak. A reset may
+// also begin between the two reads. Preserve the observed high water
+// mark locally without writes or retries in the frame observer.
+fn sample_sizes(live: &AtomicUsize, peak: &AtomicUsize) -> (usize, usize) {
+    let bytes = live.load(REL);
+    (bytes, peak.load(REL).max(bytes))
+}
+
 /// Reads the process-global allocation counters. Never allocates.
 #[must_use]
 pub fn snapshot() -> AllocSnapshot {
+    let (live_bytes, peak_bytes) = sample_sizes(&LIVE_BYTES, &PEAK_BYTES);
     AllocSnapshot {
-        live_bytes: LIVE_BYTES.load(REL),
-        peak_bytes: PEAK_BYTES.load(REL),
+        live_bytes,
+        peak_bytes,
         total_allocs: TOTAL_ALLOCS.load(REL),
         total_deallocs: TOTAL_DEALLOCS.load(REL),
         total_bytes: TOTAL_BYTES.load(REL),
@@ -187,12 +197,42 @@ pub fn snapshot() -> AllocSnapshot {
 /// Re-baselines the peak to the current live bytes, so a subsequent
 /// `snapshot().peak_bytes` measures only the next window's high-water mark.
 pub fn reset_peak() {
-    PEAK_BYTES.store(LIVE_BYTES.load(REL), REL);
+    rebase(&PEAK_BYTES, || LIVE_BYTES.load(REL));
+}
+
+fn rebase(peak: &AtomicUsize, read_live: impl FnOnce() -> usize) {
+    // Start the window before reading the baseline. An ordinary store
+    // of the stale live count could erase a concurrent new high.
+    peak.swap(0, Ordering::AcqRel);
+    peak.fetch_max(read_live(), REL);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sample_can_interrupt_growth_or_a_peak_reset() {
+        // Model the precise gaps between atomic operations on isolated
+        // counters, without relying on thread scheduling.
+        let live = AtomicUsize::new(12);
+        let peak = AtomicUsize::new(16);
+        live.fetch_add(8, REL);
+        assert_eq!(sample_sizes(&live, &peak), (20, 20));
+        peak.fetch_max(20, REL);
+        live.fetch_sub(8, REL);
+        assert_eq!(sample_sizes(&live, &peak), (12, 20));
+
+        rebase(&peak, || {
+            assert_eq!(sample_sizes(&live, &peak), (12, 12));
+            let baseline = live.load(REL);
+            live.fetch_add(24, REL);
+            peak.fetch_max(36, REL);
+            live.fetch_sub(24, REL);
+            baseline
+        });
+        assert_eq!(sample_sizes(&live, &peak), (12, 36));
+    }
 
     // `delta` arithmetic is pure — no globals, fully deterministic.
     #[test]
