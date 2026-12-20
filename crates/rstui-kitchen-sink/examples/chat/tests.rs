@@ -425,3 +425,22 @@ fn coalesced_room_changes_clear_visible_badges_even_if_selection_returns() {
     terminal.draw(|f| app.view(f)).unwrap();
     assert!(terminal.backend().buffer().cells() == actual);
 }
+
+#[test]
+fn delivery_draw_after_resize_rejects_the_old_pin_gesture() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    use rstui_core::{Terminal, TestBackend};
+    let mut h = Harness::new(Chat::new(100), 400, 120);
+    h.handle(mouse(Down(Left), 5, 5));
+    h.handle(mouse(Drag(Left), 214, 17));
+    assert!(h.snapshot().contains("PIN #"));
+    let mut terminal = Terminal::new(TestBackend::new(240, 80)).unwrap();
+    let rendered = terminal.draw(|frame| h.app().view(frame)).unwrap();
+    let text: String = rendered.buffer.cells().iter().map(|c| c.symbol).collect();
+    assert!(!text.contains("PIN #"));
+    assert!(!text.contains("Drag #"));
+    h.handle(mouse(Up(Left), 214, 17));
+    assert_eq!(h.app().pinned, None);
+    assert!(h.app().drag.is_none());
+}

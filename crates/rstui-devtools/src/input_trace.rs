@@ -1,7 +1,7 @@
 //! Correlate decoded input, reducer completion and flush with an external
-//! input driver. Only timings and counts are retained.
+//! input driver. Event classes are optional. No input contents are retained.
 use crate::alloc::{AllocDelta, AllocSnapshot, reallocations, snapshot};
-use rstui_runtime::{FrameCause, FrameMetrics, FrameObserver};
+use rstui_runtime::{FrameCause, FrameMetrics, FrameObserver, InputKind};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,7 @@ pub struct InputTrace<'a> {
     samples: Vec<InputBatch>,
     missed: usize,
     event_times: Option<Vec<Duration>>,
+    event_kinds: Option<Vec<InputKind>>,
     event_limit: usize,
     missed_events: usize,
     baseline: Option<(AllocSnapshot, u64)>,
@@ -69,6 +70,7 @@ impl<'a> InputTrace<'a> {
             samples: Vec::with_capacity(limit),
             missed: 0,
             event_times: None,
+            event_kinds: None,
             event_limit: 0,
             missed_events: 0,
             baseline: None,
@@ -84,10 +86,27 @@ impl<'a> InputTrace<'a> {
     /// each burst. Recording needs no clock calls or heap growth.
     #[must_use]
     pub fn with_event_times(mut self, limit: usize) -> Self {
+        self.event_kinds = None;
         self.event_times = Some(Vec::with_capacity(limit));
         self.event_limit = limit;
         self.missed_events = 0;
         self
+    }
+
+    /// Record event classes alongside per-event times. Use this instead
+    /// of [`Self::with_event_times`] to distinguish motion, releases and
+    /// terminal resizes. No keys, mouse positions or pasted text are stored.
+    #[must_use]
+    pub fn with_classified_events(self, limit: usize) -> Self {
+        let mut trace = self.with_event_times(limit);
+        trace.event_kinds = Some(Vec::with_capacity(limit));
+        trace
+    }
+
+    /// One class per recorded event, in the same order as [`Self::event_times`].
+    #[must_use]
+    pub fn event_kinds(&self) -> Option<&[InputKind]> {
+        self.event_kinds.as_deref()
     }
 
     /// Handler completion offsets since the first event in each batch,
@@ -175,7 +194,11 @@ impl<'a> InputTrace<'a> {
             {
                 return Err(io::Error::other("incomplete per-event input trace"));
             }
-            ",event_updates_ns"
+            if self.event_kinds.is_some() {
+                ",event_kinds,event_updates_ns"
+            } else {
+                ",event_updates_ns"
+            }
         } else {
             ""
         };
@@ -219,6 +242,27 @@ impl<'a> InputTrace<'a> {
             }
             if let Some(times) = &self.event_times {
                 let end = offset + b.events as usize;
+                if let Some(kinds) = &self.event_kinds {
+                    for (i, kind) in kinds[offset..end].iter().enumerate() {
+                        let sep = if i == 0 { ',' } else { ' ' };
+                        let tag = match kind {
+                            InputKind::Key => "key",
+                            InputKind::Press => "press",
+                            InputKind::Drag => "drag",
+                            InputKind::Release => "release",
+                            InputKind::Move => "move",
+                            InputKind::Scroll => "scroll",
+                            InputKind::Resize(size) => {
+                                write!(out, "{sep}resize-{}x{}", size.width, size.height)?;
+                                continue;
+                            }
+                            InputKind::Focus => "focus",
+                            InputKind::Paste => "paste",
+                            _ => "unknown",
+                        };
+                        write!(out, "{sep}{tag}")?;
+                    }
+                }
                 for (i, t) in times[offset..end].iter().enumerate() {
                     let sep = if i == 0 { ',' } else { ' ' };
                     write!(out, "{sep}{}", b.received_ns + t.as_nanos())?;
@@ -302,15 +346,22 @@ impl FrameObserver for InputTrace<'_> {
     }
 
     fn on_input_update(&mut self, report: u32, handled: Duration) {
+        self.on_input_kind(report, InputKind::Unknown, handled);
+    }
+
+    fn on_input_kind(&mut self, report: u32, kind: InputKind, handled: Duration) {
         if let Some(times) = self.event_times.as_mut() {
             if times.len() < self.event_limit {
                 times.push(handled);
+                if let Some(kinds) = &mut self.event_kinds {
+                    kinds.push(kind);
+                }
             } else {
                 self.missed_events += 1;
             }
         }
         if let Some(observer) = self.observer.as_deref_mut() {
-            observer.on_input_update(report, handled);
+            observer.on_input_kind(report, kind, handled);
         }
     }
 
@@ -387,6 +438,54 @@ mod tests {
             }
             assert!(ready.0);
         }
+    }
+
+    #[test]
+    fn classified_reports_pair_resize_and_drag_with_their_own_handler() {
+        use rstui_core::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind, Position, Size};
+        let mouse = |kind| {
+            Event::Mouse(MouseEvent::new(
+                kind,
+                Position::new(321, 93),
+                KeyModifiers::NONE,
+            ))
+        };
+        let size = Size::new(240, 80);
+        let mut source = TestEventSource::with_events([
+            Event::Paste("do not record".into()),
+            Event::from(KeyEvent::char('x')),
+            mouse(MouseEventKind::Down(MouseButton::Left)),
+            mouse(MouseEventKind::Drag(MouseButton::Left)),
+            Event::Resize(size),
+            mouse(MouseEventKind::Up(MouseButton::Left)),
+        ]);
+        let mut trace = InputTrace::new(6, || 4_000_000_000).with_classified_events(6);
+        run_with_observer(Probe, TestBackend::new(4, 1), &mut source, &mut trace).unwrap();
+        assert_eq!(
+            trace.event_kinds().unwrap(),
+            [
+                InputKind::Paste,
+                InputKind::Key,
+                InputKind::Press,
+                InputKind::Drag,
+                InputKind::Resize(size),
+                InputKind::Release,
+            ]
+        );
+        assert_eq!(trace.event_times().unwrap().len(), 6);
+        let mut csv = Vec::new();
+        trace.write_csv(&mut csv).unwrap();
+        let text = String::from_utf8(csv).unwrap();
+        assert!(!text.contains("do not record"));
+        let tags: Vec<_> = text
+            .lines()
+            .skip(1)
+            .flat_map(|line| line.rsplit(',').nth(1).unwrap().split_whitespace())
+            .collect();
+        assert_eq!(
+            tags,
+            ["paste", "key", "press", "drag", "resize-240x80", "release"]
+        );
     }
 
     #[test]

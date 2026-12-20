@@ -353,20 +353,45 @@ let mut trace = rstui_devtools::InputTrace::new(4096, || {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     t.tv_sec as u128 * 1_000_000_000 + t.tv_nsec as u128
 })
-.with_event_times(80_000)
+.with_classified_events(80_000)
 .with_frame_times();
 rstui::run_with_observer(app, &mut trace)?;
 trace.write_csv(std::fs::File::create_new("input.csv")?)?;
 ```
 
+With the SDK's `async` feature, use the same trace on the UI task.
+
+```rust,ignore
+// Optional on a fresh current-thread runtime with time enabled.
+rstui::runtime::prepare_async_driver().await;
+let app = rstui::run_async_with_inbox_and_observer(app, &mut inbox, &mut trace).await?;
+```
+
+For an app without a producer, use
+`rstui::run_async_with_observer(app, &mut trace).await?`. The
+[comparison commands](benchmarking.md#comparing-the-sync-and-async-loops)
+drive both paths. `prepare_async_driver` yields once and waits one 1 ms
+timer period plus scheduler overhead to initialize lazy driver state.
+Skip it for an active runtime. It cannot warm every worker on a
+multithreaded scheduler. Separately measure startup if the first
+visible frame is part of the latency budget.
+
 Allocate for the entire run, including warmup. Each record describes
-one input batch, even when no repaint occurred. The trace stores counts
-and times only. It stops at the reserved limit, increments `missed()`
+one input batch, even when no repaint occurred. By default the trace stores
+only counts and times. It stops at the reserved limit, increments `missed()`
 for each later batch and rejects incomplete exports. CSV writing happens
 after terminal teardown. Use the [paired PTY driver](benchmarking.md#input-batch-timing)
 to check which visible change each batch produced.
 
-For continuous pointer motion, `.with_event_times(limit)` reserves one
+Use `.with_classified_events(limit)` to pair each handler with its
+event class. The CSV column `event_kinds` can contain `press drag release`
+for a single frame or `resize-400x120` when a terminal changes size.
+The trace omits key identities, modifiers, mouse coordinates and text.
+The in-memory `event_kinds()` slice has the same order as `event_times()`.
+If you wrap an observer, forward `on_input_kind` to preserve this detail.
+The default hook forwards the timing to `on_input_update` once.
+
+For just the timings, `.with_event_times(limit)` reserves one
 slot per **report**. Each `event_updates_ns` field lists absolute
 handler completion times, separated by spaces, in input order.
 The last value equals `updated_ns` for the batch. The runtime calls

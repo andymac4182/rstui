@@ -1,9 +1,9 @@
-//! The crossterm [`AsyncEventSource`]: `EventStream`-driven, unmodeled input
+//! The crossterm [`AsyncEventSource`], with unmodeled input
 //! skipped — the async dual of [`CrosstermEventSource`](crate::CrosstermEventSource).
 //!
-//! Available only with the `async` cargo feature (ADR 0011). It wraps
-//! crossterm's runtime-agnostic [`EventStream`](crossterm::event::EventStream)
-//! (a `futures::Stream` — crossterm pulls no tokio of its own) and translates
+//! Available only with the `async` cargo feature (ADR 0011). On Unix with
+//! a terminal on stdin a worker waits for readiness. Other configurations use
+//! [`EventStream`](crossterm::event::EventStream). Both paths translate
 //! each native event through the already-tested [`from_crossterm`] map, so the
 //! deterministic event vocabulary is unchanged: this is the *only* extra
 //! surface async adds on the input side, and even it is unit-tested in memory
@@ -28,13 +28,12 @@
 //! # Cancel-safety
 //!
 //! [`AsyncEventSource::next_event`] must be cancel-safe (a `tokio::select!`
-//! drops the losing branch's future). crossterm's `EventStream` reads on an
-//! internal thread into a buffered channel and yields from it, so dropping a
-//! partially-driven `next()` does **not** lose an event — it stays buffered
-//! for the next poll. This source therefore satisfies the contract
-//! `rstui_runtime::run_async` requires.
+//! drops the losing branch's future). On a pending read,
+//! a worker waits for input on another thread.
+//! The subscription and its waker live in the source, so the next arm
+//! can resume the read without losing input or competing for that lock.
 //!
-//! # Testability: the one PTY-only surface is the real `EventStream`
+//! # Testability: the one PTY-only surface is the real input source
 //!
 //! Mirroring [`CrosstermEventSource`](crate::CrosstermEventSource) being
 //! generic over a private `RawEventReader`, this is generic over a private
@@ -47,11 +46,17 @@
 #[cfg(test)]
 use std::collections::VecDeque;
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::task::{Context, Poll};
 
 use rstui_core::event::Event;
 use rstui_runtime::AsyncEventSource;
 
 use crate::event::from_crossterm;
+
+#[cfg(unix)]
+mod tty;
 
 /// crossterm's input `Stream`, abstracted so the source's decision logic is
 /// unit-testable without a TTY (the async analog of the sync source's
@@ -67,24 +72,113 @@ trait AsyncEventReader {
     ) -> impl std::future::Future<Output = Option<io::Result<crossterm::event::Event>>> + Send;
 }
 
-/// The production `AsyncEventReader`: crossterm's
-/// [`EventStream`](crossterm::event::EventStream).
-///
-/// The sole genuinely TTY-bound surface of the async source (ADR 0001 testing
-/// layer L4c); it is the default type parameter of
-/// [`CrosstermAsyncEventSource`], so applications never name it.
+/// Native input for [`CrosstermAsyncEventSource`]. On Unix TTYs, keep
+/// decoding on the UI thread and delegate only the wait for new input.
+/// A redirected stdin or unavailable watcher uses crossterm's stream.
+#[derive(Debug)]
+pub struct CrosstermEventStream(Driver);
+
+#[derive(Debug)]
+enum Driver {
+    #[cfg(unix)]
+    Terminal(tty::Watch),
+    Stream {
+        inner: crossterm::event::EventStream,
+        subscription: Subscription,
+    },
+}
+
+impl Default for CrosstermEventStream {
+    fn default() -> Self {
+        #[cfg(unix)]
+        if let Ok(watch) = tty::Watch::start() {
+            return Self(Driver::Terminal(watch));
+        }
+        Self(Driver::Stream {
+            inner: crossterm::event::EventStream::new(),
+            subscription: Subscription::default(),
+        })
+    }
+}
+
+// If a timer or an inbox wakes the UI while crossterm's read thread
+// holds the terminal lock, a speculative poll can contend on that lock.
+// Keep the subscription across cancelled select arms. Poll the stream
+// again only when its own waker fires. An already-buffered event still
+// takes the direct path and doesn't register an additional waker.
 #[derive(Debug, Default)]
-pub struct CrosstermEventStream {
-    inner: crossterm::event::EventStream,
+struct Signal {
+    ready: std::sync::atomic::AtomicBool,
+    task: futures_util::task::AtomicWaker,
+}
+
+impl std::task::Wake for Signal {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.ready.store(true, Ordering::Release);
+        self.task.wake();
+    }
+}
+
+#[derive(Debug)]
+struct Subscription {
+    signal: Arc<Signal>,
+    waker: std::task::Waker,
+    waiting: bool,
+}
+
+impl Default for Subscription {
+    fn default() -> Self {
+        let signal = Arc::new(Signal::default());
+        Self {
+            waker: std::task::Waker::from(signal.clone()),
+            signal,
+            waiting: false,
+        }
+    }
+}
+
+impl Subscription {
+    fn poll<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        mut poll: impl FnMut(&mut Context<'_>) -> Poll<T>,
+    ) -> Poll<T> {
+        loop {
+            if self.waiting {
+                // A new select arm may use a different task. Register
+                // before checking the flag to cover a racing wakeup.
+                self.signal.task.register(cx.waker());
+                if !self.signal.ready.swap(false, Ordering::Acquire) {
+                    return Poll::Pending;
+                }
+                self.signal.task.take();
+                self.waiting = false;
+            }
+            match poll(&mut Context::from_waker(&self.waker)) {
+                Poll::Ready(value) => return Poll::Ready(value),
+                Poll::Pending => self.waiting = true,
+            }
+        }
+    }
 }
 
 impl AsyncEventReader for CrosstermEventStream {
     fn next(
         &mut self,
     ) -> impl std::future::Future<Output = Option<io::Result<crossterm::event::Event>>> + Send {
-        // `StreamExt::next` borrows the stream and yields its next item; the
-        // returned future is `Send` (crossterm's `EventStream` is `Send`).
-        futures_util::StreamExt::next(&mut self.inner)
+        use futures_util::Stream;
+        std::future::poll_fn(|cx| match &mut self.0 {
+            #[cfg(unix)]
+            Driver::Terminal(watch) => watch.next(cx),
+            Driver::Stream {
+                inner,
+                subscription,
+            } => subscription.poll(cx, |cx| std::pin::Pin::new(&mut *inner).poll_next(cx)),
+        })
     }
 }
 
@@ -98,6 +192,7 @@ impl AsyncEventReader for CrosstermEventStream {
 #[derive(Debug)]
 pub struct CrosstermAsyncEventSource<R = CrosstermEventStream> {
     reader: R,
+    first: Option<io::Result<Option<Event>>>,
 }
 
 impl CrosstermAsyncEventSource {
@@ -109,6 +204,7 @@ impl CrosstermAsyncEventSource {
     pub fn new() -> Self {
         Self {
             reader: CrosstermEventStream::default(),
+            first: None,
         }
     }
 }
@@ -128,7 +224,31 @@ impl<R> CrosstermAsyncEventSource<R> {
     /// [`new`](CrosstermAsyncEventSource::new).
     #[cfg(test)]
     fn with_reader(reader: R) -> Self {
-        Self { reader }
+        Self {
+            reader,
+            first: None,
+        }
+    }
+}
+
+impl<R> CrosstermAsyncEventSource<R> {
+    // Arm the stream during terminal setup. Poll once with the real
+    // task waker, keeping any input that arrived before the first draw.
+    pub(crate) async fn prepare(&mut self)
+    where
+        Self: AsyncEventSource<Error = io::Error>,
+    {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+        if self.first.is_none() {
+            let ready = {
+                let mut event = std::pin::pin!(self.next_event());
+                poll_fn(|cx| Poll::Ready(event.as_mut().poll(cx))).await
+            };
+            if let Poll::Ready(item) = ready {
+                self.first = Some(item);
+            }
+        }
     }
 }
 
@@ -136,6 +256,9 @@ impl<R: AsyncEventReader + Send> AsyncEventSource for CrosstermAsyncEventSource<
     type Error = io::Error;
 
     async fn next_event(&mut self) -> Result<Option<Event>, io::Error> {
+        if let Some(event) = self.first.take() {
+            return event;
+        }
         loop {
             match self.reader.next().await {
                 // A modeled event: translate and deliver.
@@ -226,6 +349,78 @@ mod tests {
         CtEvent::Key(CtKeyEvent::new(CtKeyCode::CapsLock, CtKeyModifiers::NONE))
     }
 
+    #[test]
+    fn preparing_twice_preserves_input_order_errors_and_end_of_stream() {
+        let mut src = CrosstermAsyncEventSource::with_reader(ScriptedReader::with([
+            Ok(ct_unmodeled()),
+            Ok(ct_char('a')),
+            Ok(ct_char('b')),
+            Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+        ]));
+        for expected in ['a', 'b'] {
+            block_on(src.prepare());
+            block_on(src.prepare());
+            let e = block_on(src.next_event()).unwrap().unwrap();
+            assert_eq!(e.as_key_press().unwrap().code, KeyCode::Char(expected));
+        }
+        block_on(src.prepare());
+        assert_eq!(
+            block_on(src.next_event()).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        block_on(src.prepare());
+        assert!(block_on(src.next_event()).unwrap().is_none());
+    }
+
+    #[test]
+    fn pending_reader_waits_for_its_wake_and_notifies_the_latest_task() {
+        use std::sync::atomic::AtomicUsize;
+        #[derive(Default)]
+        struct Count(AtomicUsize);
+        impl std::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let old = Arc::new(Count::default());
+        let next = Arc::new(Count::default());
+        let (a, b) = (Waker::from(old.clone()), Waker::from(next.clone()));
+        let mut sub = Subscription::default();
+        let mut notification = None;
+        let r = sub.poll(&mut Context::from_waker(&a), |cx| {
+            notification = Some(cx.waker().clone());
+            Poll::<usize>::Pending
+        });
+        assert!(r.is_pending());
+        let mut cx = Context::from_waker(&b);
+        for _ in 0..128 {
+            let result: Poll<()> = sub.poll(&mut cx, |_| panic!("contended with reader"));
+            assert!(result.is_pending());
+        }
+        notification.unwrap().wake();
+        assert_eq!(old.0.load(Ordering::Relaxed), 0);
+        assert_eq!(next.0.load(Ordering::Relaxed), 1);
+        assert_eq!(sub.poll(&mut cx, |_| Poll::Ready(1)), Poll::Ready(1));
+        // Extra buffered reports should be available immediately.
+        assert_eq!(sub.poll(&mut cx, |_| Poll::Ready(2)), Poll::Ready(2));
+    }
+
+    #[test]
+    fn notification_before_registration_is_not_lost() {
+        let mut sub = Subscription::default();
+        let mut calls = 0;
+        let out = sub.poll(&mut Context::from_waker(Waker::noop()), |cx| {
+            calls += 1;
+            if calls == 1 {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                Poll::Ready(42)
+            }
+        });
+        assert_eq!(out, Poll::Ready(42));
+        assert_eq!(calls, 2);
+    }
     #[test]
     fn translates_a_modeled_event() {
         let mut src =

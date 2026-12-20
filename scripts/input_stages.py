@@ -30,6 +30,7 @@ def frame_phases(sent, batches):
 
 
 def parse_batch(row):
+    tags = row.pop("event_kinds", None)
     stamps = row.pop("event_updates_ns", None)
     batch = {key: int(value) for key, value in row.items()}
     if stamps is not None:
@@ -41,20 +42,31 @@ def parse_batch(row):
                 or values[0] < batch["received_ns"] or values[-1] != batch["updated_ns"]):
             raise RuntimeError(f"Invalid handler times at frame {batch['frame']}")
         batch["event_updates_ns"] = values
+    if tags is not None:
+        kinds = tags.split()
+        if stamps is None or len(kinds) != batch["events"]:
+            raise RuntimeError(f"Invalid event classes at frame {batch['frame']}")
+        batch["event_kinds"] = kinds
     return batch
 
 
 class InputStages:
     """Match a PTY write and verified frame to every intervening Rust input batch."""
 
-    def __init__(self, path, *, check_allocations=False, check_events=False):
+    def __init__(self, path, *, check_allocations=False, check_events=False, async_runtime=False):
         self.path = path
         self.steps = []
         self.check_allocations = check_allocations
         self.check_events = check_events
+        self.async_runtime = async_runtime
         self.checked_batches = 0
         self.checked_reports = 0
         self.last_frame = -1
+
+    def trace_environment(self):
+        # A sync-only legacy binary must never be timed as async.
+        name = "RSTUI_ASYNC_INPUT_TRACE" if self.async_runtime else "RSTUI_INPUT_TRACE"
+        return {name: str(self.path)}
 
     def audit(self, action, batch):
         """Include first use, warmup, every part of a split burst and exit."""
@@ -101,11 +113,30 @@ class InputStages:
         resolution = round(time.clock_getres(time.CLOCK_MONOTONIC) * 1e9)
         results = {}
         end = 0
-        for stage, sent, arrived, reports in self.steps:
-            i = bisect_left(times, sent - resolution - 1000, lo=end)
-            first = i
+        for step, (stage, sent, arrived, reports) in enumerate(self.steps):
+            first = bisect_left(times, sent - resolution - 1000, lo=end)
+            i = first
+            resize = stage.startswith("board_resize_") and batches and "event_kinds" in batches[0]
+            resize_event = None
+            if resize:
+                # Terminal::draw can see new dimensions on a tick, ahead
+                # of SIGWINCH dispatch. Match the actual resize handler by
+                # size, even if the following mouse release shares its draw.
+                target = "resize-" + stage.removeprefix("board_resize_")
+                stop = len(batches)
+                if step + 1 < len(self.steps):
+                    stop = bisect_left(times, self.steps[step + 1][1] - resolution - 1000, lo=first)
+                matches = [(j, k) for j in range(first, stop)
+                           for k, tag in enumerate(batches[j]["event_kinds"]) if tag.startswith("resize-")]
+                if len(matches) != 1:
+                    raise RuntimeError(f"Expected one {target} report, found {len(matches)}")
+                first, resize_event = matches[0]
+                if batches[first]["event_kinds"][resize_event] != target:
+                    raise RuntimeError(f"Wrong resize dimensions for {stage}")
+                i = first
+                reports = batches[first]["events"]
             while reports > 0:
-                if i == len(batches) or times[i] > arrived + resolution + 1000:
+                if i == len(batches) or (not resize and times[i] > arrived + resolution + 1000):
                     raise RuntimeError(f"Missing {stage} input batch")
                 b = batches[i]
                 if (not 0 < b["events"] <= reports or b["bracket_ns"] > 2000
@@ -115,7 +146,7 @@ class InputStages:
                 i += 1
             end = i
             last = batches[end - 1]
-            if not last["produced"] or last["ready_ns"] > arrived + resolution + 1000:
+            if not last["produced"] or (not resize and last["ready_ns"] > arrived + resolution + 1000):
                 raise RuntimeError(f"Missing {stage} update before verified screen change")
             # A writer can return from flush after the PTY read completes.
             # Keep those two boundaries independent.
@@ -126,8 +157,13 @@ class InputStages:
             # including the ones preceding the final shared repaint.
             if "event_updates_ns" in last:
                 timings = results.setdefault(f"{stage}_event_update", [])
-                for b in batches[first:end]:
-                    timings.extend(max(0, t - sent) for t in b["event_updates_ns"])
+                if resize_event is not None:
+                    stamp = last["event_updates_ns"][resize_event]
+                    timings.append(max(0, stamp - sent))
+                    results.setdefault(f"{stage}_reflow_lead", []).append(max(0, stamp - arrived))
+                else:
+                    for b in batches[first:end]:
+                        timings.extend(max(0, t - sent) for t in b["event_updates_ns"])
             phases = frame_phases(sent, batches[first:end])
             if "view" in phases:
                 # _decoded already records this interval.

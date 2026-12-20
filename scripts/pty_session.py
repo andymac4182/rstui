@@ -35,6 +35,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 120, 400, 0, 0))
             os.environ.pop("NO_COLOR", None)
             os.environ.pop("RSTUI_INPUT_TRACE", None)
+            os.environ.pop("RSTUI_ASYNC_INPUT_TRACE", None)
             os.environ.pop("RSTUI_NO_SCROLL", None)
             if column_scroll:
                 os.environ["RSTUI_COLUMN_SCROLL"] = "1"

@@ -148,14 +148,17 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
             hint: index == 0 && pinned_here,
         })
     });
-    let overlay = app.drag.filter(|d| d.is_dragging() && !target.is_empty());
+    // A timer or delivery can redraw the resized terminal before
+    // crossterm delivers the resize event to the reducer.
+    let captured = app.drag.filter(|d| d.payload().area == area);
+    let overlay = captured.filter(|d| d.is_dragging() && !target.is_empty());
     let mut previous = app.pane.replace(Some(keys)).unwrap_or([None; 2]);
     let controls = (app.mode == Mode::Browse && app.draft.is_empty()).then(|| Controls {
         area,
         active: app.active,
         first: window.first,
         count: window.count,
-        drag: app.drag.map(|d| *d.payload()),
+        drag: captured.map(|d| d.payload().id),
         pinned: app.pinned,
         paused: app.paused,
     });
@@ -248,7 +251,7 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
             format_args!("› {prompt}  {}{cursor}", &app.draft[start..]),
         );
         let hint = match app.mode {
-            _ if app.drag.is_some() && !target.is_empty() => {
+            _ if captured.is_some() && !target.is_empty() => {
                 "Drag to the right half to pin    Release over the same row to open    Esc cancel"
             }
             Mode::Browse if w >= PIN_WIDTH && app.pinned.is_some() => {
@@ -315,7 +318,7 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
             if keep_rail {
                 c.fill(0, y, rail, 1, RAIL);
             }
-            let tone = if app.drag.is_some_and(|d| *d.payload() == id) {
+            let tone = if captured.is_some_and(|d| d.payload().id == id) {
                 c.fill(0, y, rail, 1, SELECTED);
                 emph(MINT)
             } else if i == window.selected {
@@ -402,7 +405,7 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
             y,
             rect.width - 1,
             emph(BACK),
-            format_args!("{label} # {}", app.channels[*drag.payload()].name),
+            format_args!("{label} # {}", app.channels[drag.payload().id].name),
         );
     }
 }

@@ -15,15 +15,17 @@ from pty_session import run_session
 from gallery_input import GESTURES, exercise
 from drag_stream import CARD, continuous_drag, locate, pointer
 from input_stages import InputStages, monotonic_ns
+from input_report import summary
 
 
 ROOT = Path(__file__).resolve().parent.parent
 WARMUP = 20
 
 
-def build(package, name, kind="--example"):
+def build(package, name, kind="--example", async_runtime=False):
     messages = subprocess.check_output(
         ["cargo", "build", "--release", "-p", package, kind, name,
+         *(["--features", "async"] if async_runtime else []),
          "--message-format=json-render-diagnostics"],
         cwd=ROOT, text=True,
     )
@@ -35,7 +37,7 @@ def session_options(stages, env=None):
     options = {"child_env": dict(env or {})}
     if stages:
         options["clock"] = monotonic_ns
-        options["child_env"]["RSTUI_INPUT_TRACE"] = str(stages.path)
+        options["child_env"].update(stages.trace_environment())
     return options
 
 
@@ -278,6 +280,10 @@ def main():
                         help="send continuous board, pin and drawer motion at 125 to 8000 Hz and measure every report")
     parser.add_argument("--check-allocations", action="store_true",
                         help="enable stages and reject any heap activity in traced input batches, including warmup")
+    parser.add_argument("--summary", action="store_true",
+                        help="enable stages and show one timing row per action, preserving detailed CSV data")
+    parser.add_argument("--async", action="store_true", dest="async_runtime",
+                        help="trace the async event loop on a single-thread Tokio runtime")
     parser.add_argument("--stages", action="store_true",
                         help="also measure PTY write to decoded input, handler completion, ready state and flush")
     parser.add_argument("--p99-update-ms", type=float, help="enable stages and enforce p99 for each event and through the last handler")
@@ -289,7 +295,7 @@ def main():
         os.environ.pop("RSTUI_NO_SCROLL", None)
     else:
         os.environ.pop("RSTUI_REPEAT", None)
-    if args.check_allocations:
+    if args.check_allocations or args.async_runtime or args.summary:
         args.stages = True
     if args.drag_hz is not None:
         if not 125 <= args.drag_hz <= 8000 or args.only not in (None, "board", "pin", "drawer"):
@@ -306,8 +312,11 @@ def main():
             parser.error("--p99-update-ms needs a positive finite number")
         args.stages = True
 
+    if args.async_runtime:
+        print("Using the Tokio event loop on one UI thread", flush=True)
+
     def binary(package, name, kind="--example"):
-        return args.bin_dir.resolve() / name if args.bin_dir else build(package, name, kind)
+        return args.bin_dir.resolve() / name if args.bin_dir else build(package, name, kind, args.async_runtime)
 
     reader = binary("rstui", "reader") if not args.drag_hz and args.only in (None, "markdown") else None
     campfire = binary("rstui-kitchen-sink", "chat") if args.only in (None, "chat", "pin") else None
@@ -322,7 +331,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         if args.check_resize:
             stages = (InputStages(Path(d) / "resize.csv", check_allocations=args.check_allocations,
-                                  check_events=args.bin_dir is None) if args.stages else None)
+                                  check_events=args.bin_dir is None, async_runtime=args.async_runtime) if args.stages else None)
             resize_exe = gallery or (binary("rstui-kitchen-sink", "board_input") if args.stages
                                      else binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
             results.update(resize_board(resize_exe, stages))
@@ -336,7 +345,7 @@ def main():
             if exe is None:
                 continue
             stages = (InputStages(Path(d) / (name + ".csv"), check_allocations=args.check_allocations,
-                                  check_events=args.bin_dir is None)
+                                  check_events=args.bin_dir is None, async_runtime=args.async_runtime)
                       if args.stages else None)
             if args.drag_hz:
                 results.update(continuous_drag(exe, name, args.count, args.drag_hz, args.column_scroll, stages))
@@ -365,9 +374,13 @@ def main():
             limit = args.p99_update_ms
         if limit and p99 > limit * 1e6:
             failed.append(f"{name} ({limit:g} ms)")
+        if args.summary:
+            continue
         grid = name.split("_")[2].replace("x", "×") if name.startswith("board_resize_") else "400×120"
         print(f"{name} {grid}, {len(times)} samples, median {statistics.median(times) / 1e6:.3f} ms,"
               f" p95 {p95 / 1e6:.3f} ms, p99 {p99 / 1e6:.3f} ms, max {max(times) / 1e6:.3f} ms")
+    if args.summary:
+        print(summary(results))
     if args.csv:
         with args.csv.open("w", newline="") as f:
             writer = csv.writer(f)

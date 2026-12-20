@@ -304,8 +304,54 @@ raw mode, before drawing. Its zero-time poll leaves pending events
 queued. On the M1 Pro the first input in the reader and board used to
 include 20 allocator calls and 13,408 bytes of lazy queue setup. Preparing
 the queue moved that work to startup. Direct users can call
-`CrosstermEventSource::prepare()` once. The async source owns a
-separate event stream.
+`CrosstermEventSource::prepare()` once. The async driver uses
+[terminal readiness](adr/0011-async-event-loop.md#terminal-readiness)
+when stdin is a Unix TTY. Both drivers drain buffered motion on the UI
+thread.
+
+#### Comparing the sync and async loops
+
+```sh
+python3 scripts/bench-input.py --count 420 --check-resize --check-allocations --summary
+python3 scripts/bench-input.py --async --count 420 --check-resize --check-allocations --summary
+python3 scripts/bench-input.py --async --drag-hz 1000 --count 2000 --check-allocations --summary
+python3 scripts/input_report.py target/input/*.csv
+```
+
+`--summary` enables timestamps and shows microseconds for each
+action. The event columns count individual inputs through their own
+handlers. The batch p99 covers completion of the last handler, so
+a burst of 32 moves has 32 event samples and one batch sample.
+The PTY columns end at receipt of the bytes for the verified update.
+Both sets report how many observations exceeded 1 ms. A passing p99
+can still include isolated long stalls.
+For discrete actions, the slowest p99 line breaks down the **same
+sample** by prior work, input pickup and handler time. Adding p99s
+from separate phases can combine unrelated delays. The CSV retains
+the original samples and phase boundaries.
+
+Use `--async` for the same gestures with the Tokio driver on one UI
+thread. This builds the examples with their `async` feature. Each
+process prepares its scheduler before entering the terminal, including
+one yield and a 1 ms timer wait. The runtime polls its event stream during setup,
+preserving any early event or error. The heap check starts after the
+initial draw. It includes the first interaction, timer changes while
+dragging and the exit input. It excludes startup and terminal teardown.
+The [timer regression test](../crates/rstui/tests/tick_cost.rs)
+also checks 2,000 idle and active rate changes in isolation.
+
+#### Resizing during a drag
+
+A timer can draw at the new size before the resize signal reaches the
+reducer. The gallery and chat examples check the layout captured on
+press before showing a preview or committing a release. The driver
+requires a clean first repaint with a single card and no stale marker.
+It pairs each resize with the matching `resize-WIDTHxHEIGHT` event
+even if a button release arrives in the same batch. The event time is
+the completion of the resize handler. The batch time includes any
+remaining handlers. The `_reflow_lead` samples show how far the first
+valid PTY repaint preceded that handler, or zero when the handler
+finished first. The summary calls out early reflows.
 
 #### Continuous pointer motion
 

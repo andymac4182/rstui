@@ -421,7 +421,10 @@ pub(crate) fn drawer(ks: &KitchenSink) -> Drawer<'static> {
     Drawer::new()
         .open(true)
         .side(DrawerSide::Right)
-        .size(Constraint::Length(ks.drawer_width))
+        .size(Constraint::Length(match ks.drawer_drag {
+            Some((_, previous)) if ks.press != Some(ks.geom.get().area) => previous,
+            _ => ks.drawer_width,
+        }))
         .block(
             Block::bordered()
                 .border_type(BorderType::Rounded)

@@ -1709,6 +1709,7 @@ dependencies = [
  "rstui-widgets",
  "rustix",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

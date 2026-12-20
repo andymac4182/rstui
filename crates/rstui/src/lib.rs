@@ -250,6 +250,51 @@ where
     .map(CachedApp::into_inner)
 }
 
+/// Run [`run_async`] with a borrowed observer, for example an input
+/// trace or a profiler. Callbacks run on the same task as the UI.
+/// The caller can read the collected measurements after the app exits.
+#[cfg(feature = "async")]
+pub async fn run_async_with_observer<A: runtime::App, O: runtime::FrameObserver + ?Sized>(
+    app: A,
+    observer: &mut O,
+) -> Result<A, terminal::CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    terminal::run_app_async_with_observer(
+        CachedApp::new(app),
+        terminal::LifecycleOptions::default(),
+        observer,
+    )
+    .await
+    .map(CachedApp::into_inner)
+}
+
+/// Observe [`run_async_with_inbox`] with the same render cache and
+/// terminal settings. The observer receives an input timing callback
+/// for each report, even if several reports share a single frame.
+#[cfg(feature = "async")]
+pub async fn run_async_with_inbox_and_observer<
+    A: runtime::App,
+    O: runtime::FrameObserver + ?Sized,
+>(
+    app: A,
+    inbox: &mut runtime::MessageInbox<A::Message>,
+    observer: &mut O,
+) -> Result<A, terminal::CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    terminal::run_app_async_with_inbox_and_observer(
+        CachedApp::new(app),
+        terminal::LifecycleOptions::default(),
+        inbox,
+        observer,
+    )
+    .await
+    .map(CachedApp::into_inner)
+}
+
 /// Map a resource to the built-in status label, preserving the distinction
 /// between a cold load, a refresh and a failed refresh with usable data.
 #[cfg(feature = "data")]

@@ -190,11 +190,14 @@ pub use shell::{
 };
 pub use signal::install_signal_restore_hook;
 
-/// The async full-screen entry point and crossterm `EventStream` source,
+/// The async full-screen entry point and crossterm input source,
 /// available only with the `async` cargo feature (ADR 0011); the default
 /// build stays on the sync `run_app`.
 #[cfg(feature = "async")]
 pub use {
     event_source_async::CrosstermAsyncEventSource,
-    shell::{run_app_async, run_app_async_with, run_app_async_with_inbox},
+    shell::{
+        run_app_async, run_app_async_with, run_app_async_with_inbox,
+        run_app_async_with_inbox_and_observer, run_app_async_with_observer,
+    },
 };

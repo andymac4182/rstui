@@ -323,16 +323,14 @@ where
 }
 
 /// Like [`run_app`], but drives the **async event loop**
-/// ([`rstui_runtime::run_async`], ADR 0011) over a crossterm
-/// [`EventStream`](crossterm::event::EventStream). Available only with the
+/// ([`rstui_runtime::run_async`], ADR 0011) over a
+/// [`CrosstermAsyncEventSource`](crate::CrosstermAsyncEventSource). Available only with the
 /// `async` cargo feature; **must be awaited inside a tokio runtime**
 /// (e.g. `#[tokio::main]`).
 ///
-/// This is the lowest-latency full-screen entry point: input, command
-/// results, and ticks are `tokio::select!`ed, so a resize, a scroll, or a
-/// finished background command repaints *immediately* with none of the sync
-/// loops' poll-interval, and the process is genuinely idle (zero wakeups)
-/// when nothing is happening. The reducer is the *same* one the headless
+/// Input, command results and ticks wake the loop via `tokio::select!`.
+/// A command completion needs no periodic poll. With no tick or pending
+/// work, the loop sleeps until an event arrives. The reducer is the one
 /// `Harness` drives (ADR 0011) — only IO/effect multiplexing is async — so an
 /// app is unchanged between `cargo test` and production.
 ///
@@ -367,10 +365,33 @@ where
 {
     let guard = enter(options)?;
     let mut events = crate::event_source_async::CrosstermAsyncEventSource::new();
+    events.prepare().await;
 
     // The `tokio::select!` loop: input/results/ticks, no poll interval. Same
     // reducer as the sync paths and the headless `Harness`.
     rstui_runtime::run_async(app, guard, &mut events).await
+}
+
+/// Run [`run_app_async_with`] with a borrowed frame and input observer.
+/// See [`FrameObserver::on_input_update`] for per-report timing. The
+/// observer runs on the UI thread after each handler. Avoid blocking it.
+///
+/// # Errors
+///
+/// Identical to [`run_app`].
+#[cfg(feature = "async")]
+pub async fn run_app_async_with_observer<A: App, O: FrameObserver + ?Sized>(
+    app: A,
+    options: LifecycleOptions,
+    observer: &mut O,
+) -> Result<A, CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    let guard = enter(options)?;
+    let mut events = crate::event_source_async::CrosstermAsyncEventSource::new();
+    events.prepare().await;
+    rstui_runtime::run_async_with_observer(app, guard, &mut events, observer).await
 }
 
 /// Like [`run_app_async_with`] with an additional live message source.
@@ -392,7 +413,31 @@ where
 {
     let guard = enter(options)?;
     let mut events = crate::event_source_async::CrosstermAsyncEventSource::new();
+    events.prepare().await;
     rstui_runtime::run_async_with_inbox(app, guard, &mut events, inbox).await
+}
+
+/// Observe [`run_app_async_with_inbox`] without taking ownership of
+/// the observer or inbox. Input, live messages, command completions and
+/// ticks use the same frame callbacks as the headless runtime.
+///
+/// # Errors
+///
+/// Identical to [`run_app`].
+#[cfg(feature = "async")]
+pub async fn run_app_async_with_inbox_and_observer<A: App, O: FrameObserver + ?Sized>(
+    app: A,
+    options: LifecycleOptions,
+    inbox: &mut rstui_runtime::MessageInbox<A::Message>,
+    observer: &mut O,
+) -> Result<A, CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    let guard = enter(options)?;
+    let mut events = crate::event_source_async::CrosstermAsyncEventSource::new();
+    events.prepare().await;
+    rstui_runtime::run_async_with_inbox_and_observer(app, guard, &mut events, inbox, observer).await
 }
 
 #[cfg(test)]

@@ -262,16 +262,34 @@ fn main() -> Result<(), Box<dyn Error>> {
     let size = rstui::terminal::CrosstermBackend::new(std::io::stdout()).size()?;
     let reader = Reader::new(session, size);
     #[cfg(unix)]
-    let mut app = if let Some(path) = std::env::var_os("RSTUI_INPUT_TRACE") {
+    let mut app = if let Some((path, asynchronous)) = std::env::var_os("RSTUI_ASYNC_INPUT_TRACE")
+        .map(|path| (path, true))
+        .or_else(|| std::env::var_os("RSTUI_INPUT_TRACE").map(|path| (path, false)))
+    {
         let out = std::fs::File::create_new(path)?;
         let mut trace = rstui_devtools::InputTrace::new(4096, || {
             let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
             now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128
         })
         .with_frame_times()
-        .with_event_times(4096)
+        .with_classified_events(4096)
         .with_allocations();
-        let app = rstui::run_with_observer(reader, &mut trace)?;
+        let app = if asynchronous {
+            #[cfg(feature = "async")]
+            {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()?
+                    .block_on(async {
+                        rstui::runtime::prepare_async_driver().await;
+                        rstui::run_async_with_observer(reader, &mut trace).await
+                    })?
+            }
+            #[cfg(not(feature = "async"))]
+            return Err("rebuild with --features async for an async input trace".into());
+        } else {
+            rstui::run_with_observer(reader, &mut trace)?
+        };
         trace.write_csv(std::io::BufWriter::new(out))?;
         app
     } else {

@@ -780,11 +780,12 @@ impl ScreenState {
         tick: u64,
         frame: &mut Frame<'_>,
         area: Rect,
+        preview: bool,
     ) {
         match screen {
-            Screen::Board => self.board.view_cards(theme, frame, area),
-            Screen::DataGrid => self.data_grid.view_drag(theme, frame, area),
-            Screen::Calendar => self.calendar.view_drag(theme, frame, area),
+            Screen::Board => self.board.view_cards(theme, frame, area, preview),
+            Screen::DataGrid if preview => self.data_grid.view_drag(theme, frame, area),
+            Screen::Calendar if preview => self.calendar.view_drag(theme, frame, area),
             Screen::Analytics => self.analytics.animate(theme, tick, frame, area),
             Screen::Chat => self.chat.animate(theme, tick, frame, area),
             Screen::Player => self.player.animate(theme, tick, frame, area),

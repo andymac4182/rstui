@@ -593,6 +593,55 @@ pub enum FrameCause {
     Tick,
 }
 
+/// The class of one decoded report. This excludes key identities, text,
+/// pointer coordinates and modifiers. Resize reports include the new
+/// terminal dimensions to distinguish successive layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InputKind {
+    /// An observer wrapper only forwarded timing information.
+    Unknown,
+    /// Keyboard input.
+    Key,
+    /// Mouse button pressed.
+    Press,
+    /// Pointer motion while a button is down.
+    Drag,
+    /// Mouse button released, including drops.
+    Release,
+    /// Pointer moved with no button down.
+    Move,
+    /// Mouse wheel input.
+    Scroll,
+    /// Terminal size changed.
+    Resize(rstui_core::Size),
+    /// Terminal gained or lost focus.
+    Focus,
+    /// Bracketed paste.
+    Paste,
+}
+
+impl From<&rstui_core::Event> for InputKind {
+    fn from(event: &rstui_core::Event) -> Self {
+        use rstui_core::{Event, MouseEventKind as Mouse};
+        match event {
+            Event::Key(_) => Self::Key,
+            Event::Resize(size) => Self::Resize(*size),
+            Event::FocusGained | Event::FocusLost => Self::Focus,
+            Event::Paste(_) => Self::Paste,
+            Event::Mouse(event) => match event.kind {
+                Mouse::Down(_) => Self::Press,
+                Mouse::Up(_) => Self::Release,
+                Mouse::Drag(_) => Self::Drag,
+                Mouse::Moved => Self::Move,
+                Mouse::ScrollUp | Mouse::ScrollDown | Mouse::ScrollLeft | Mouse::ScrollRight => {
+                    Self::Scroll
+                }
+            },
+        }
+    }
+}
+
 /// A caller-supplied observer for input, command, message and tick batches (ADR 0018).
 ///
 /// Pass one to [`run_with_observer`] or the other observed entry points.
@@ -626,6 +675,14 @@ pub trait FrameObserver {
         let _ = (report, handled);
     }
 
+    /// Like [`Self::on_input_update`], including the event class. The
+    /// default forwards to that method, without an extra clock read.
+    /// Override this hook to separate drags, releases and other inputs.
+    fn on_input_kind(&mut self, report: u32, kind: InputKind, handled: Duration) {
+        let _ = kind;
+        self.on_input_update(report, handled);
+    }
+
     /// Called after each input batch instead of [`Self::on_batch`].
     /// `received` is the first decoded report. `handled` measures the
     /// interval from there through the final event and its immediate
@@ -644,6 +701,7 @@ pub trait FrameObserver {
 struct Frames<'a, O: ?Sized> {
     observer: Option<&'a mut O>,
     next: u64,
+    kind: InputKind,
     handled: Duration,
 }
 
@@ -652,8 +710,19 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
         Self {
             observer,
             next: 0,
+            kind: InputKind::Unknown,
             handled: Duration::ZERO,
         }
+    }
+
+    // The runtime needs the resize bit even without an observer. Only
+    // classify the other events when collecting input timings.
+    #[inline]
+    fn is_resize(&mut self, event: &rstui_core::Event) -> bool {
+        if self.observer.is_some() {
+            self.kind = InputKind::from(event);
+        }
+        matches!(event, rstui_core::Event::Resize(_))
     }
 
     // Reuse the existing coalescing budget clock. After a failed
@@ -666,7 +735,7 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
         }
         self.handled = start.elapsed();
         if let Some(observer) = self.observer.as_deref_mut() {
-            observer.on_input_update(count as u32, self.handled);
+            observer.on_input_kind(count as u32, self.kind, self.handled);
         }
         more && self.handled < COALESCE_TIME_BUDGET
     }
@@ -952,6 +1021,25 @@ enum BatchSource {
     Inbox,
 }
 
+/// Exercise a cooperative yield and a timer before starting a latency-sensitive UI.
+///
+/// On some systems Tokio initializes timekeeping and the scheduler's
+/// deferred wakeups and parking primitives lazily. On a fresh current-thread runtime you can
+/// await this once **before** entering the terminal or starting an input
+/// trace. It waits one [`FRAME_BUDGET`] plus scheduler overhead. It never
+/// reads terminal input or runs any application code. Skip this on an
+/// already active runtime. This cannot initialize all workers of a
+/// multithreaded runtime.
+///
+/// # Panics
+///
+/// Requires a Tokio runtime with time enabled.
+#[cfg(feature = "async")]
+pub async fn prepare_async_driver() {
+    tokio::task::yield_now().await;
+    tokio::time::sleep(FRAME_BUDGET).await;
+}
+
 #[cfg(feature = "async")]
 enum Wake<M, E> {
     Input(Result<Option<rstui_core::Event>, E>),
@@ -965,7 +1053,7 @@ async fn wait_for_work<S: AsyncEventSource, M>(
     events: &mut S,
     exec: &mut TokioCommandExecutor<M>,
     inbox: Option<&mut crate::MessageInbox<M>>,
-    ticker: &mut Option<tokio::time::Interval>,
+    ticker: Option<std::pin::Pin<&mut tokio::time::Sleep>>,
 ) -> Wake<M, S::Error> {
     let input = events.next_event();
     if exec.replies.is_none() && inbox.is_none() && ticker.is_none() {
@@ -976,7 +1064,7 @@ async fn wait_for_work<S: AsyncEventSource, M>(
     let incoming = async { inbox?.recv().await };
     let tick = async {
         if let Some(timer) = ticker {
-            timer.tick().await;
+            timer.await;
         } else {
             std::future::pending::<()>().await;
         }
@@ -1043,7 +1131,7 @@ async fn wait_for_work<S: AsyncEventSource, M>(
 /// - **command results** — a tokio `mpsc` the off-loop
 ///   `TokioCommandExecutor` feeds, folded through
 ///   [`update`](App::update) the moment they finish;
-/// - **ticks** — a `tokio::time::interval` when
+/// - **ticks** — a pinned `tokio::time::Sleep` when
 ///   [`tick_rate`](App::tick_rate) is `Some`, mapped through
 ///   [`on_tick`](App::on_tick).
 ///
@@ -1061,7 +1149,7 @@ async fn wait_for_work<S: AsyncEventSource, M>(
 /// the losing branch's future): it must not lose an event if its future is
 /// dropped before completing. Channel/stream-backed sources (tokio `mpsc`,
 /// crossterm `EventStream`) satisfy this, as do `tokio::mpsc::Receiver::recv`
-/// and `Interval::tick` used here.
+/// and the borrowed timer used here.
 ///
 /// # Errors
 ///
@@ -1194,23 +1282,19 @@ where
         observer.on_initial_frame();
     }
 
-    // Rebuilt only when `tick_rate` toggles/retunes (not every iteration), so
-    // the cadence is a stable wall-clock schedule input does not reset —
-    // `Interval::tick` is cancel-safe, so a `select!` loss keeps the schedule.
-    let mut ticker: Option<tokio::time::Interval> = None;
+    // Keep one timer in the driver future. Borrow its pin for each
+    // select so a losing arm never loses the deadline. Unlike an
+    // Interval this needs no boxed sleep on a tick-rate change.
+    let mut ticker = std::pin::pin!(None::<tokio::time::Sleep>);
     let mut last_rate: Option<Duration> = None;
 
     while running {
         let rate = app.tick_rate();
         if rate != last_rate {
-            ticker = rate.map(|period| {
-                let mut interval =
-                    tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-                // Coalesce missed ticks (a slow frame never bursts) — the same
-                // rule the sync loop's `saturating_duration_since` gives.
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                interval
-            });
+            ticker.as_mut().set(rate.map(|period| {
+                assert!(!period.is_zero(), "tick period must be non-zero");
+                tokio::time::sleep(period)
+            }));
             last_rate = rate;
         }
 
@@ -1220,7 +1304,7 @@ where
             events,
             &mut exec,
             inbox.as_deref_mut(),
-            &mut ticker,
+            ticker.as_mut().as_pin_mut(),
         )
         .await
         {
@@ -1230,7 +1314,7 @@ where
                     // A resize repaints even with no modeled message
                     // (`view` re-reads `frame.area()`); a no-op flood does
                     // not — see the sync loop for the full rationale.
-                    let mut changed = matches!(event, rstui_core::Event::Resize(_));
+                    let mut changed = frames.is_resize(&event);
                     let (mut outcome, produced) = handle_input(&mut app, event, &mut exec);
                     changed |= produced;
                     // Coalesce a burst the same way the sync loop does.
@@ -1255,7 +1339,7 @@ where
                             biased;
                             more = events.next_event() => match more {
                                 Ok(Some(next)) => {
-                                    changed |= matches!(next, rstui_core::Event::Resize(_));
+                                    changed |= frames.is_resize(&next);
                                     let (next_outcome, next_produced) =
                                         handle_input(&mut app, next, &mut exec);
                                     outcome = next_outcome;
@@ -1330,6 +1414,13 @@ where
                 }
             }
             Wake::Tick => {
+                let mut timer = ticker.as_mut().as_pin_mut().expect("a tick has a timer");
+                let next = advance_tick(
+                    timer.deadline().into_std(),
+                    tokio::time::Instant::now().into_std(),
+                    rate.expect("a tick has a period"),
+                );
+                timer.as_mut().reset(next.into());
                 let start = frames.observer.as_ref().map(|_| Instant::now());
                 if let Some(message) = app.on_tick() {
                     if step(&mut app, message, &mut exec) == Settled::Quit {
@@ -1469,7 +1560,7 @@ where
                 // A resize must repaint even if the app models no message for
                 // it (`view` re-reads `frame.area()`), so it counts as a
                 // change independently of whether it produced a message.
-                let mut changed = matches!(event, rstui_core::Event::Resize(_));
+                let mut changed = frames.is_resize(&event);
                 let (mut outcome, produced) = handle_input(&mut app, event, exec);
                 changed |= produced;
                 // Coalesce a burst (fast resize-drag / scroll-wheel spin / a
@@ -1486,7 +1577,7 @@ where
                         .map_err(RunError::Input)?
                     {
                         Some(next) => {
-                            changed |= matches!(next, rstui_core::Event::Resize(_));
+                            changed |= frames.is_resize(&next);
                             let (next_outcome, next_produced) = handle_input(&mut app, next, exec);
                             outcome = next_outcome;
                             changed |= next_produced;

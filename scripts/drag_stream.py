@@ -75,6 +75,13 @@ def verify(name, batches, sent, frames, previous, destination):
                 and sent[end - 1] <= batch["updated_ns"] + 2_000):
             raise RuntimeError(f"Wrong report count or timing at {name} batch {batch['frame']}")
         dropping = end == len(sent)
+        kinds = batch.get("event_kinds")
+        if kinds is not None:
+            expected = ["drag"] * (end - first - int(dropping))
+            if dropping:
+                expected.append("release")
+            if kinds != expected:
+                raise RuntimeError(f"Unexpected {name} event at frame {batch['frame']}")
         target = destination if dropping else preview(name, end - 1)
         for screen, arrival in frames:
             if arrival < sent[0]:
@@ -100,6 +107,8 @@ def verify(name, batches, sent, frames, previous, destination):
             results[name + "_stream_flush"].append(max(0, batch["finished_ns"] - sent[i]))
             delay.append(arrival - sent[i])
         if dropping:
+            if updates is not None:
+                results[name + "_stream_drop_event_update"] = [max(0, updates[-1] - sent[-1])]
             results[name + "_stream_drop_update"].append(max(0, batch["updated_ns"] - sent[-1]))
             results[name + "_stream_drop"].append(arrival - sent[-1])
             if not latest:
@@ -120,7 +129,7 @@ def continuous_drag(binary, name, count, hz, column_scroll, stages):
     """No waits for matching frames between the first move and button up."""
     board = name == "board"
     drawer = name == "drawer"
-    env = {"RSTUI_INPUT_TRACE": str(stages.path)}
+    env = stages.trace_environment()
     if board or drawer:
         env.update(RSTUI_THEME="default", RSTUI_KEYMAP="Default")
     capture = {}

@@ -1,7 +1,7 @@
 //! The rail paint and hit test share one window. A pointer capture
 //! contains only a room ID. A pin never copies or moves its history.
 
-use super::{Chat, Mode};
+use super::{CapturedRoom, Chat, Mode};
 use rstui_core::{MouseButton::Left, MouseEvent, MouseEventKind, Position, Rect};
 use rstui_widgets::{Drag, DragRelease};
 
@@ -79,9 +79,24 @@ impl Chat {
     pub(super) fn pointer(&mut self, mouse: MouseEvent) {
         use MouseEventKind::{Down, Drag as Move, Up};
         let at = mouse.position;
+        if self
+            .drag
+            .is_some_and(|d| d.payload().area != self.viewport.get())
+        {
+            self.drag = None;
+        }
         match mouse.kind {
             Down(Left) => {
-                self.drag = self.hit_room(at).map(|id| Drag::new(id, at).threshold(2));
+                self.drag = self.hit_room(at).map(|id| {
+                    Drag::new(
+                        CapturedRoom {
+                            id,
+                            area: self.viewport.get(),
+                        },
+                        at,
+                    )
+                    .threshold(2)
+                });
             }
             Move(Left) => {
                 if let Some(drag) = &mut self.drag {
@@ -93,8 +108,14 @@ impl Chat {
                     return;
                 };
                 match capture.finish(at) {
-                    DragRelease::Click(id) if self.hit_room(at) == Some(id) => self.open(id),
-                    DragRelease::Drop(id) if pin_target(self.viewport.get()).contains(at) => {
+                    DragRelease::Click(CapturedRoom { id, .. })
+                        if self.hit_room(at) == Some(id) =>
+                    {
+                        self.open(id)
+                    }
+                    DragRelease::Drop(CapturedRoom { id, .. })
+                        if pin_target(self.viewport.get()).contains(at) =>
+                    {
                         self.pinned = Some(id);
                         self.mode = Mode::Browse;
                         self.draft.clear();

@@ -215,8 +215,8 @@ pub struct KitchenSink {
     /// from the mouse, `view` projects it as a highlight and reads it back
     /// with [`rstui_core::SelectionSpan::copy_into`]. Coordinates are content-buffer cells.
     selection: Selection,
-    /// The cell the left button went down on, while it is still held.
-    press: Option<Position>,
+    /// Layout in which the left button went down, while it is held.
+    press: Option<Rect>,
     /// Whether the pointer moved since [`press`](Self::press) (a drag, not a
     /// click) — decides copy-vs-click on release.
     drag_moved: bool,
@@ -858,6 +858,20 @@ impl App for KitchenSink {
     }
 
     fn update(&mut self, message: Msg) -> Cmd<Msg> {
+        // A draw triggered by a tick can see the new terminal dimensions
+        // before the resize event. Never deliver a release in that gap.
+        if self.press.is_some_and(|area| area != self.geom.get().area) {
+            if self.screen_drag {
+                self.screens.cancel_drag(self.screen);
+                self.screen_drag = false;
+            }
+            if let Some((_, previous)) = self.drawer_drag.take() {
+                self.drawer_width = previous;
+            }
+            self.clear_selection();
+            self.press = None;
+            self.drag_moved = false;
+        }
         // Selection and drag feedback are overlays. Keep the panel drawn
         // on press until release while the pointer moves.
         let overlay_drag = matches!(message, Msg::MouseDown(_) | Msg::MouseDrag(_))
@@ -1061,7 +1075,7 @@ impl App for KitchenSink {
                 self.clear_selection();
                 self.drag_moved = false;
                 self.screen_drag = false;
-                self.press = Some(pos);
+                self.press = Some(self.geom.get().area);
                 if self.overlay == Overlay::Drawer {
                     let area = self.geom.get().area;
                     if let Some(drag) = chrome::drawer(self).resize_at(area, pos) {
@@ -1197,10 +1211,13 @@ impl App for KitchenSink {
             self.tick,
             frame,
             screens::block_inner(content),
+            self.screen_drag && self.press == Some(area),
         );
         // Project the selection over the freshly-drawn screen, then draw
         // overlays last so a modal/toast still sits above it.
-        self.project_selection(frame);
+        if self.press.is_none_or(|at_press| at_press == area) {
+            self.project_selection(frame);
+        }
         chrome::view_footer(self, frame, footer);
         chrome::view_overlays(self, frame, area);
         // The which-key leader hint, last, bottom-anchored within the body

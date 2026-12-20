@@ -63,9 +63,10 @@ feature**, superseding ADR 0009's sync-loop `run_async`:
 - Redefine `run_async` as an `async fn` that `tokio::select!`s, `biased`
   with a rotating first choice (input → results → ticks) over the
   `AsyncEventSource`, a `tokio::sync::mpsc` of command results fed by a
-  new `TokioCommandExecutor`, and a `tokio::time::interval` armed when
-  `tick_rate()` is `Some` (missed ticks coalesce via
-  `MissedTickBehavior::Skip`). Every arm calls the **same sync**
+  new `TokioCommandExecutor`, and a pinned `tokio::time::Sleep` armed when
+  `tick_rate()` is `Some`. Small overruns retain the original phase.
+  Missed periods coalesce and reset the next deadline. The timer
+  stays in the driver future across cancelled polls and rate changes. Every arm calls the **same sync**
   `step`/`settle`/`render` — no `await` in the reducer path.
 - Remove the ADR 0009 sync-loop `run_async` and its `spawn_blocking`-
   over-`std::mpsc` executor (pre-1.0, feature-gated, unused externally):
@@ -75,10 +76,8 @@ feature**, superseding ADR 0009's sync-loop `run_async`:
   features (`rt`, `sync`, `time`, `macros`, `test-util`), justified and
   documented; `run`/`run_threaded`/`run_pooled`/`Harness`/the default
   build are tokio-free and untouched.
-- `rstui_crossterm::run_app` stays on the sync `run_threaded` (no
-  dependency); the async path is opted into explicitly (a future
-  `run_app_async` over a crossterm `EventStream` source — separate
-  slice).
+- `rstui_crossterm::run_app` stays synchronous. Applications that enable
+  `async` can await `run_app_async` inside a Tokio runtime they own.
 
 Still **deliberately not** done (recorded so it is decided, not "TBD"):
 a futures-valued `Cmd::perform_future` (the cross-executor
@@ -96,9 +95,9 @@ seam keeps it non-breaking later). The async loop does not require it.
   drops cleanly into `AsyncEventSource` via the existing, tested
   `from_crossterm` map, with no change to the deterministic event
   vocabulary.
-- **tokio**: `select!` with `biased`, `Interval::tick`, and
-  `mpsc::Receiver::recv` are all documented cancel-safe, which is what
-  makes the loss-of-a-`select!`-branch sound; `start_paused` virtual
+- **tokio** uses a biased `select!` with rotating priority. A cancelled
+  `mpsc::Receiver::recv` leaves its item in the channel. A cancelled
+  poll borrows the pinned timer without dropping it. The `start_paused` virtual
   time makes the loop deterministically testable with no wall clock —
   the async analogue of the sync `Harness` guarantee.
 - **`crates/xtask/src/ci.rs`** — the gate runs `--all-features`, so the
@@ -140,14 +139,25 @@ seam keeps it non-breaking later). The async loop does not require it.
 
 - `Cmd::perform_future`: still deferred (ADR 0009 §Option D rationale);
   non-breaking later via the same seam.
-- A crossterm `EventStream` `AsyncEventSource` + `run_app_async` shell
-  entry: the natural next slice (separate, additive, default untouched).
 
-## Follow-up
+## Terminal readiness
 
-1. `rstui-crossterm`: a feature-gated `CrosstermAsyncEventSource`
-   (crossterm `event-stream`) implementing `AsyncEventSource`, plus a
-   `run_app_async` that owns a tokio runtime and composes guard +
-   async source + `run_async`.
-2. Re-open `Cmd::perform_future` only via a new ADR if a concrete
-   consumer needs it (recorded non-breaking path through the seam).
+On a Unix terminal connected to stdin, a dedicated worker waits in
+`rustix::event::poll` for readable input or a resize. The worker
+never consumes a byte. The foreground task drains crossterm's parser
+and reads each event in order. This avoids sending a new job down a
+thread channel for each wait, including lazy channel allocations that
+could otherwise occur on the very first gesture.
+
+The worker enters its wait loop before the first frame. A pending
+select arm stores a waker in the source and updates it if a different
+task resumes the read. A notification remains ready until consumed,
+even when a timer or message wins the current turn. The wake socket
+also receives SIGWINCH through `signal-hook`. Dropping the source
+unregisters the notification, interrupts the wait and joins the worker.
+
+Redirected Unix stdin, systems without this watcher and failures to
+initialize it use crossterm's `EventStream`. A subscription survives
+cancelled polls so a timer need not contend with its active reader.
+Both paths translate through `from_crossterm` and share the runtime's
+ordering and fairness budgets.

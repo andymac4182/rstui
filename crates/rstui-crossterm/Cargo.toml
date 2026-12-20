@@ -14,13 +14,13 @@ workspace = true
 [features]
 # Off by default (ADR 0011): the sync `run_app` path stays dependency-light.
 # Opt in with `--features async` for `run_app_async` over the
-# `tokio::select!` event loop. It enables crossterm's runtime-agnostic
-# `event-stream` (a `futures::Stream` of input — crossterm itself pulls no
-# tokio), `futures-util` only for `StreamExt::next`, and
+# `tokio::select!` event loop. On Unix, wait directly on a terminal stdin
+# with rustix. Other inputs use crossterm's event-stream feature and
+# futures-util for the subscription. The input source implements
 # `rstui-runtime/async` (the `AsyncEventSource`/`run_async` seam). The caller
 # supplies the tokio runtime (`#[tokio::main]`), so this crate takes **no**
 # direct tokio dependency.
-async = ["dep:futures-util", "crossterm/event-stream", "rstui-runtime/async"]
+async = ["rustix/event", "dep:futures-util", "crossterm/event-stream", "rstui-runtime/async"]
 
 [dependencies]
 # `version` + `path` so this crate is publishable (a bare path dep makes a
@@ -43,13 +43,13 @@ crossterm = "0.29"
 # *transitively* in the tree — crossterm's `events` feature pulls
 # `signal-hook-registry`/`signal-hook-mio` for its own SIGWINCH/resize handling
 # — but those are the low-level registry, not the safe blocking iterator. The
-# direct dep is scoped to exactly one concern (restore the terminal on
-# SIGTERM/SIGHUP/SIGINT/SIGQUIT), stays inside this ADR 0001 backend crate so
+# async Unix source also uses its self-pipe for resize notifications.
+# The direct dependency stays inside this ADR 0001 backend crate so
 # `rstui-core` keeps zero dependencies, and buys the `iterator::Signals` thread
 # API specifically so the restore runs *off* the async-signal handler with no
 # `unsafe` (the workspace forbids `unsafe_code`).
 signal-hook = "0.3"
-# OPTIONAL, only with `--features async`: `StreamExt::next` to drive
+# OPTIONAL, only with `--features async`: `Stream` and `AtomicWaker` to drive
 # crossterm's `EventStream`. `default-features = false` keeps it to the
 # `Stream` adapters (no executor/io); the caller's tokio runtime drives it.
 futures-util = { version = "0.3", optional = true, default-features = false }

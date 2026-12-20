@@ -235,7 +235,14 @@ impl State {
     /// Project cards, highlights and the ghost over the stable board.
     /// A drop changes two short lists, so avoid invalidating an entire
     /// full-height panel whenever the user picks up or releases a card.
-    pub(crate) fn view_cards(&self, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+    pub(crate) fn view_cards(
+        &self,
+        theme: &Theme,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        preview: bool,
+    ) {
+        let drag = self.drag.filter(|_| preview);
         let levels = [
             BadgeLevel::Neutral,
             BadgeLevel::Info,
@@ -243,9 +250,8 @@ impl State {
             BadgeLevel::Success,
         ];
         for (ci, rect) in Self::columns(area).into_iter().enumerate() {
-            let target = self
-                .drag
-                .is_some_and(|d| ci != d.payload().from_col && rect.contains(d.position()));
+            let target =
+                drag.is_some_and(|d| ci != d.payload().from_col && rect.contains(d.position()));
             if !rect.is_empty() && (ci == self.col || target) {
                 // Keep the target unmistakable without sending a pair of
                 // cursor jumps per terminal row when a column changes.
@@ -287,8 +293,7 @@ impl State {
                 let here = ci == self.col && ri == self.row;
                 // The card being carried is dimmed in place (its ghost is
                 // drawn under the pointer instead).
-                let lifted = self
-                    .drag
+                let lifted = drag
                     .as_ref()
                     .is_some_and(|d| d.payload().from_col == ci && d.payload().from_row == ri);
                 let crect = Rect::new(inner.x, y, inner.width, 3);
@@ -317,7 +322,7 @@ impl State {
             }
         }
 
-        if let Some(drag) = self.drag {
+        if let Some(drag) = drag {
             let d = drag.payload();
             if let Some(card) = self.cards.get(d.from_col).and_then(|c| c.get(d.from_row)) {
                 let w = (card.chars().count() as u16 + 4).min(24);

@@ -2,6 +2,9 @@
 //! full-screen load test, --check for the warmed frame budgets or --soak
 //! for 5 million deliveries with message and history verification.
 
+#[cfg(unix)]
+#[path = "../measurement/input.rs"]
+mod input;
 #[path = "../measurement/mod.rs"]
 mod measurement;
 mod pointer;
@@ -153,12 +156,18 @@ impl BadgeChanges {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CapturedRoom {
+    id: usize,
+    area: Rect,
+}
+
 struct Chat {
     badges: std::cell::Cell<BadgeChanges>,
     channels: Vec<Channel>,
     active: usize,
     pinned: Option<usize>,
-    drag: Option<Drag<usize>>,
+    drag: Option<Drag<CapturedRoom>>,
     viewport: std::cell::Cell<Rect>,
     label: std::cell::Cell<Option<view::Underlay>>,
     // Number of newer posts below the viewport. Zero follows the live tail.
@@ -461,7 +470,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let period = match mode.as_deref() {
         None => {
             #[cfg(unix)]
-            if let Some(path) = std::env::var_os("RSTUI_INPUT_TRACE") {
+            if let Some((path, asynchronous)) = input::destination() {
                 let out = std::fs::File::create_new(path)?;
                 // At most 2,020 gestures of six reports in the PTY replay.
                 let mut trace = rstui_devtools::InputTrace::new(12_288, || {
@@ -469,9 +478,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128
                 })
                 .with_frame_times()
-                .with_event_times(16_384)
+                .with_classified_events(16_384)
                 .with_allocations();
-                rstui_crossterm::run_app_with_observer(Chat::new(CHANNELS), &mut trace)?;
+                input::run(Chat::new(CHANNELS), &mut trace, asynchronous)?;
                 trace.write_csv(std::io::BufWriter::new(out))?;
                 return Ok(());
             }

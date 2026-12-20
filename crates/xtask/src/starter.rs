@@ -215,7 +215,9 @@ fn manifest(root: &Path, dir: &Path, name: &str, template: &str) -> io::Result<S
     // The two terminal replays can export input timings on Unix.
     // Keep these dependencies in their own table after [features].
     if matches!(template, "reader" | "chat") {
+        cargo.push_str("\n[features]\nasync = [\"rstui/async\", \"dep:tokio\"]\n");
         cargo.push_str("\n[target.'cfg(unix)'.dependencies]\n");
+        cargo.push_str("tokio = { version = \"1\", optional = true, default-features = false, features = [\"rt\", \"time\"] }\n");
         cargo.push_str(
             "rustix = { version = \"1.1.6\", default-features = false, features = [\"time\"] }\n",
         );
@@ -230,7 +232,7 @@ fn manifest(root: &Path, dir: &Path, name: &str, template: &str) -> io::Result<S
 fn sources(root: &Path, template: &str) -> io::Result<Vec<(PathBuf, String)>> {
     let examples = root.join("crates/rstui/examples");
     if template == "chat" {
-        // The live app and its driver share two files with other workspace
+        // The live app and its driver share files with other workspace
         // benchmarks. Put them in normal modules in the generated package
         // and use the facade's re-exports for the low-level crates.
         let mut files = Vec::new();
@@ -241,6 +243,10 @@ fn sources(root: &Path, template: &str) -> io::Result<Vec<(PathBuf, String)>> {
             ("rstui-kitchen-sink/examples/chat/tests.rs", "tests.rs"),
             ("rstui-kitchen-sink/examples/chat/soak.rs", "soak.rs"),
             (
+                "rstui-kitchen-sink/examples/measurement/input.rs",
+                "input.rs",
+            ),
+            (
                 "rstui-kitchen-sink/examples/measurement/mod.rs",
                 "measurement/mod.rs",
             ),
@@ -248,6 +254,7 @@ fn sources(root: &Path, template: &str) -> io::Result<Vec<(PathBuf, String)>> {
         ] {
             let text = fs::read_to_string(root.join("crates").join(source))?
                 .replace("\r\n", "\n")
+                .replace("#[path = \"../measurement/input.rs\"]\n", "")
                 .replace("#[path = \"../measurement/mod.rs\"]\n", "")
                 .replace("#[path = \"../../../rstui-bench/src/screen.rs\"]\n", "")
                 .replace("rstui_core::", "rstui::core::")
@@ -373,6 +380,7 @@ mod tests {
                 assert!(manifest.contains("tokio = "));
             }
             if matches!(kind, "chat" | "reader") {
+                assert!(manifest.contains("async = [\"rstui/async\", \"dep:tokio\"]"));
                 assert!(manifest.contains("rstui-devtools = "));
                 assert!(manifest.contains("[target.'cfg(unix)'.dependencies]"));
                 assert!(manifest.contains("rustix = "));
@@ -381,6 +389,7 @@ mod tests {
                 assert!(target.join("src/measurement/screen.rs").is_file());
                 for file in [
                     "main.rs",
+                    "input.rs",
                     "view.rs",
                     "pointer.rs",
                     "soak.rs",
@@ -423,7 +432,7 @@ mod tests {
                 check.arg("--target-dir").arg(root.join("target"));
             }
             if !check.status().unwrap().success()
-                || (matches!(kind, "inbox" | "questionnaire")
+                || (matches!(kind, "inbox" | "questionnaire" | "chat" | "reader")
                     && !check.arg("--all-features").status().unwrap().success())
             {
                 broken.push(kind);

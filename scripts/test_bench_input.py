@@ -80,6 +80,24 @@ class InputTests(unittest.TestCase):
                     with self.subTest(stamps=stamps), self.assertRaisesRegex(RuntimeError, "handler time"):
                         stages.totals()
 
+    def test_tick_can_reflow_before_resize_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "batches.csv"
+            header = "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns,event_kinds,event_updates_ns\n"
+            for tags in ["resize-240x80 release", "resize-400x120 release", "drag release",
+                         "resize-240x80 resize-240x80", "resize-240x80"]:
+                path.write_text(header + f"3,2,1,16000,18000,19000,20000,30,{tags},17000 18000\n")
+                stages = InputStages(path)
+                stages.record("board_resize_240x80", 10000, 12000)
+                if tags == "resize-240x80 release":
+                    totals = stages.totals()
+                    self.assertEqual(totals["board_resize_240x80_update"], [8000])
+                    self.assertEqual(totals["board_resize_240x80_event_update"], [7000])
+                    self.assertEqual(totals["board_resize_240x80_reflow_lead"], [5000])
+                else:
+                    with self.subTest(tags=tags), self.assertRaises(RuntimeError):
+                        stages.totals()
+
     def test_allocation_check_includes_warmup_and_split_bursts(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "batches.csv"
@@ -167,6 +185,13 @@ class InputTests(unittest.TestCase):
         timed = verify("board", stamped, sent, iter(frames), prior, final)
         self.assertEqual(timed["board_stream_event_update"], [500, 400, 700])
         self.assertEqual(timed["board_stream_drop_update"], [400])
+        self.assertEqual(timed["board_stream_drop_event_update"], [400])
+        typed = [stamped[1] | {"event_kinds": ["drag", "drag"]},
+                 stamped[2] | {"event_kinds": ["drag", "release"]}]
+        self.assertEqual(verify("board", typed, sent, iter(frames), prior, final), timed)
+        typed[-1]["event_kinds"] = ["release", "drag"]
+        with self.assertRaisesRegex(RuntimeError, "Unexpected board event"):
+            verify("board", typed, sent, iter(frames), prior, final)
         self.assertEqual(measured["board_stream_flush"], [3600, 2600, 3600])
         self.assertEqual(measured["board_stream"], [1800, 800, 1700])
         self.assertEqual(measured["board_stream_latest"], [800])

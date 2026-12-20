@@ -859,3 +859,27 @@ fn kanban_cancels_interrupted_drags_and_ignores_stray_releases() {
         assert_eq!(h.app().active_screen(), "Kanban Board");
     }
 }
+
+#[test]
+fn resize_before_the_input_event_invalidates_the_board_preview_and_release() {
+    use rstui_core::{Terminal, TestBackend};
+    use rstui_runtime::App;
+    let mut h = Harness::new(KitchenSink::new(Size::new(400, 120)), 400, 120);
+    goto(&mut h, "Kanban Board");
+    let (sx, sy) = cell_of(&h, "Audit widget catalog");
+    let (dx, _) = cell_of(&h, "In Progress");
+    mouse(&mut h, MouseEventKind::Down(MouseButton::Left), sx, sy);
+    mouse(&mut h, MouseEventKind::Drag(MouseButton::Left), dx + 6, 22);
+    assert_eq!(h.snapshot().matches("Audit widget catalog").count(), 2);
+
+    // The backend discovers the resize on an unrelated draw. No
+    // Event::Resize has reached the model yet.
+    let mut terminal = Terminal::new(TestBackend::new(240, 80)).unwrap();
+    let rendered = terminal.draw(|frame| h.app().view(frame)).unwrap();
+    let text: String = rendered.buffer.cells().iter().map(|c| c.symbol).collect();
+    assert_eq!(text.matches("Audit widget catalog").count(), 1);
+    assert!(!text.contains('⤵'));
+    mouse(&mut h, MouseEventKind::Up(MouseButton::Left), 145, 22);
+    assert!(!h.snapshot().contains("Moved to"));
+    assert_eq!(cell_of(&h, "Audit widget catalog"), (sx, sy));
+}

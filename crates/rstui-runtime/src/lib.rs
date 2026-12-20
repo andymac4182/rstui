@@ -90,8 +90,8 @@ pub use app::App;
 pub use cmd::Cmd;
 pub use harness::Harness;
 pub use run::{
-    DEFAULT_COMMAND_BUDGET, FRAME_BUDGET, FrameCause, FrameMetrics, FrameObserver, RunError, run,
-    run_pooled, run_pooled_with_observer, run_threaded, run_threaded_with_observer,
+    DEFAULT_COMMAND_BUDGET, FRAME_BUDGET, FrameCause, FrameMetrics, FrameObserver, InputKind,
+    RunError, run, run_pooled, run_pooled_with_observer, run_threaded, run_threaded_with_observer,
     run_with_observer,
 };
 
@@ -100,8 +100,8 @@ pub use run::{
 /// dependency-free — ADR 0011).
 #[cfg(feature = "async")]
 pub use run::{
-    AsyncEventSource, run_async, run_async_with_inbox, run_async_with_inbox_and_observer,
-    run_async_with_observer,
+    AsyncEventSource, prepare_async_driver, run_async, run_async_with_inbox,
+    run_async_with_inbox_and_observer, run_async_with_observer,
 };
 
 // Re-exported so an `App` implementor needs only `rstui_runtime` in scope for

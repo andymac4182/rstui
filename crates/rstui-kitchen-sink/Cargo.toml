@@ -17,7 +17,13 @@ workspace = true
 # cross-crate regression fails `cargo test` here. It is `publish = false`
 # (an application, not a library), so path deps need no `version` and it is
 # excluded from `cargo xtask publish-check`.
+[features]
+# Only the live input replays need a Tokio runtime. They use a single
+# UI thread and the same opt-in terminal source as async applications.
+async = ["rstui-crossterm/async", "dep:tokio"]
+
 [dependencies]
+tokio = { version = "1", optional = true, default-features = false, features = ["rt", "time"] }
 rstui-core = { path = "../rstui-core" }
 rstui-widgets = { path = "../rstui-widgets" }
 # ADR 0024: the IDE / Agent-UI screens use the `Editor` + `LineNumberGutter`

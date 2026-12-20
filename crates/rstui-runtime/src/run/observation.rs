@@ -193,7 +193,7 @@ impl AsyncEventSource for Flood {
 #[cfg(feature = "async")]
 #[tokio::test(start_paused = true)]
 async fn ready_pointer_gets_a_turn_between_background_batches() {
-    // Keep each chosen source continuously ready. A burst timer here
+    // Keep each chosen source continuously ready. A completed sleep
     // models a fresh deadline on every turn, even with paused time.
     for mask in 0u8..8 {
         let mut priority = Priority::default();
@@ -203,7 +203,8 @@ async fn ready_pointer_gets_a_turn_between_background_batches() {
             replies: None,
         };
         let (tx, mut inbox) = crate::MessageInbox::channel(NonZeroUsize::new(8).unwrap());
-        let mut timer = (mask & 4 != 0).then(|| tokio::time::interval(Duration::from_millis(1)));
+        let mut timer =
+            std::pin::pin!((mask & 4 != 0).then(|| tokio::time::sleep(Duration::from_millis(1))));
         tokio::time::advance(Duration::from_secs(1)).await;
         for n in 0..8 {
             if mask & 1 != 0 {
@@ -224,7 +225,7 @@ async fn ready_pointer_gets_a_turn_between_background_batches() {
                 &mut events,
                 &mut exec,
                 (mask & 2 != 0).then_some(&mut inbox),
-                &mut timer,
+                timer.as_mut().as_pin_mut(),
             )
             .await;
             if mask == 0 || turn % 2 == 0 {

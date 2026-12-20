@@ -292,6 +292,12 @@ one cell of motion during a click.
    `DragRelease::Drop(id)`, hit-test the release location even if
    the last motion report was elsewhere. Apply the change once.
 4. Clear the capture on Escape, focus loss, resize or source removal.
+   Save the viewport at press time alongside the item ID. Check it
+   against the current frame before drawing the preview and again
+   against the last painted layout before committing a drop. A timer
+   or incoming message can draw a resized terminal before the host
+   delivers the resize event. The [resize replay](benchmarking.md#resizing-during-a-drag)
+   exercises this ordering.
 
 See the [capture API](../crates/rstui-widgets/src/drag.rs), [card preview](../crates/rstui-kitchen-sink/src/screens/board.rs)
 and [live channel pinning](../crates/rstui-kitchen-sink/examples/chat/pointer.rs).

@@ -252,6 +252,7 @@ fn check_input(root: &Path) -> ExitCode {
                     "-B",
                     "scripts/bench-input.py",
                     "--check-allocations",
+                    "--summary",
                     "--p99-update-ms",
                     "1",
                     "--csv",

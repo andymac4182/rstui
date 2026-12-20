@@ -265,6 +265,23 @@ It uses the same caches and four-worker pool as `rstui::run`. Use
 `rstui_crossterm::run_app_pooled_with_observer` for custom terminal
 options or a different worker limit.
 
+With `async`, call `rstui::run_async_with_observer` or
+`rstui::run_async_with_inbox_and_observer` with the observer as
+the final argument. The SDK keeps the normal rendering cache in both
+paths. The corresponding `rstui_crossterm::run_app_async_with_observer`
+and `run_app_async_with_inbox_and_observer` functions take lifecycle
+options after the app. All callbacks run inline on the UI task.
+
+The async loop pins one optional timer in its own future. A rate change
+replaces it in place. When another source wins, the timer keeps its
+deadline. On a Unix TTY, a worker waits for readiness and resize
+signals while the UI thread decodes input. Pending reads survive ticks
+and worker completions. Buffered reports drain immediately. See
+[terminal readiness](adr/0011-async-event-loop.md#terminal-readiness)
+for the portable fallback and cancellation behavior.
+See [input timing](devtools.md#match-state-changes-to-external-input)
+for first-use costs.
+
 The [Events tab](devtools.md#explore-a-long-history) shows p50 and p99
 through the handlers, paint readiness and flush. A custom wrapper around
 `DevToolsAdapter` should forward `on_input_batch` to keep all three
