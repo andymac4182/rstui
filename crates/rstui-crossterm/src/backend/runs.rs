@@ -134,9 +134,15 @@ pub(super) fn clustered<'a>(
     for (pos, cell) in cells {
         let ascii = matches!(cell.symbol, ' '..='~');
         if !ascii && (surface.is_none() || !edge(cell.symbol)) {
-            // Preserve the ordering of arbitrary iterators, controls and
-            // other Unicode. Only a real diff carries a backing surface.
-            flush(&mut runs[..n], &text[..bytes], false, emit)?;
+            // This glyph remains a hard boundary. A surface diff can
+            // still group the complete runs preceding it. Both ends
+            // stay in place so the cursor at the boundary is unchanged.
+            flush(
+                &mut runs[..n],
+                &text[..bytes],
+                sorted && surface.is_some(),
+                emit,
+            )?;
             emit(pos, cell, &[])?;
             (n, bytes, sorted) = (0, 0, true);
             continue;
@@ -267,7 +273,9 @@ fn scan<'a>(
             let cell = &row[x];
             let ascii = matches!(cell.symbol, ' '..='~');
             if !ascii && !edge(cell.symbol) {
-                flush(&mut runs[..n], &text[..bytes], false, emit)?;
+                // Don't discard a whole group of style links at the
+                // first Unicode glyph after a run of rows.
+                flush(&mut runs[..n], &text[..bytes], true, emit)?;
                 emit(pos, cell, &[])?;
                 (n, bytes) = (0, 0);
                 x += 1;
@@ -457,6 +465,45 @@ mod tests {
         ] {
             *buf.get_mut(Position::new(14, 7)).unwrap() = gap;
             assert_eq!(encode(Some(&buf), 5), expected);
+        }
+    }
+
+    #[test]
+    fn a_unicode_boundary_keeps_the_preceding_group_and_both_endpoints() {
+        let area = Rect::new(7, 5, 3, 48);
+        let old = Buffer::filled(area, Cell::new('.'));
+        let mut next = old.clone();
+        for y in area.y..area.bottom() {
+            for (x, red) in [(7, 20), (8, 60)] {
+                *next.get_mut(Position::new(x, y)).unwrap() = Cell {
+                    symbol: if x == 7 { '│' } else { ' ' },
+                    fg: Color::Rgb(red, 100, 155),
+                    ..Cell::EMPTY
+                };
+            }
+        }
+        let end = Position::new(9, area.bottom() - 1);
+        *next.get_mut(end).unwrap() = Cell::new('✓');
+        for rows in [true, false] {
+            let mut changes = Vec::new();
+            let mut emit = |pos: Position, cell: &Cell, _: &[u8]| {
+                changes.push((pos, *cell));
+                Ok(())
+            };
+            if rows {
+                full(&old, &next, &mut emit).unwrap();
+            } else {
+                clustered(next.diff_iter(&old), Some(&next), &mut emit).unwrap();
+            }
+            assert_eq!(changes[0].0, Position::new(7, 5));
+            assert_eq!(changes[1].0, Position::new(7, 6));
+            assert_eq!(changes[95].0, Position::new(8, end.y));
+            assert_eq!(changes[96].0, end);
+            let mut patched = old.clone();
+            for (pos, cell) in changes {
+                *patched.get_mut(pos).unwrap() = cell;
+            }
+            assert_eq!(patched.cells(), next.cells());
         }
     }
 

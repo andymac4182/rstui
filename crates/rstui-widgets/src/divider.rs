@@ -28,6 +28,7 @@
 //! area, a width/height of `1`, and a caption wider than the rule (clipped at
 //! the far edge) are all safe clips/no-ops — never a panic.
 
+use crate::widget_data::{Caption, WidgetData};
 use rstui_core::{Alignment, Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::BorderType;
@@ -71,7 +72,7 @@ pub enum DividerOrientation {
 /// ```
 #[derive(Debug, Default, Clone)]
 pub struct Divider<'a> {
-    label: Option<crate::widget_data::WidgetData<'a, Line<'a>>>,
+    label: Option<Caption<'a>>,
     orientation: DividerOrientation,
     label_alignment: Alignment,
     border_type: BorderType,
@@ -94,14 +95,21 @@ impl<'a> Divider<'a> {
     /// [`Vertical`](DividerOrientation::Vertical) divider.
     #[must_use]
     pub fn label(mut self, label: impl Into<Line<'a>>) -> Self {
-        self.label = Some(crate::widget_data::WidgetData::Owned(label.into()));
+        self.label = Some(Caption::rich(label));
         self
     }
 
     /// Borrows a prepared caption.
     #[must_use]
     pub fn label_ref(mut self, label: &'a Line<'a>) -> Self {
-        self.label = Some(crate::widget_data::WidgetData::Borrowed(label));
+        self.label = Some(Caption::Rich(WidgetData::Borrowed(label)));
+        self
+    }
+
+    /// Borrow a plain caption without allocating a line or spans.
+    #[must_use]
+    pub fn label_str(mut self, label: &'a str) -> Self {
+        self.label = Some(Caption::Text(label));
         self
     }
 
@@ -181,14 +189,18 @@ impl Widget for Divider<'_> {
 
                 // Inset the caption (if any) with one blank column each side.
                 let Some(label) = label else { return };
-                let label_w = label.width() as u16;
+                let Ok(label_w) = u16::try_from(label.width()) else {
+                    return;
+                };
                 if label_w == 0 {
                     return;
                 }
                 // If the caption plus its breathing space cannot fit the
                 // rule, drop it for a clean full rule rather than paint a
                 // ragged stub (still total — just the cleaner projection).
-                let total = label_w.saturating_add(2);
+                let Some(total) = label_w.checked_add(2) else {
+                    return;
+                };
                 if total > area.width {
                     return;
                 }
@@ -197,28 +209,17 @@ impl Widget for Divider<'_> {
                     Alignment::Right => right.saturating_sub(total),
                     Alignment::Center => left.saturating_add(area.width.saturating_sub(total) / 2),
                 };
-                let line_base = style.patch(label_style).patch(label.style);
-
-                // Leading breathing space, the caption spans, trailing space —
-                // all over the rule, clipped at the right edge.
-                let mut x = start;
-                let mut put = |x: &mut u16, ch: char, st: Style| {
-                    if *x < right {
-                        buf.set_cell(Position::new(*x, y), ch, st);
-                        *x = x.saturating_add(1);
-                    }
+                let base = style.patch(label_style);
+                let padding = match &label {
+                    Caption::Rich(line) => base.patch(line.style),
+                    _ => base,
                 };
-                put(&mut x, ' ', line_base);
-                'cap: for span in &label.spans {
-                    let st = line_base.patch(span.style);
-                    for ch in span.content.chars() {
-                        if x >= right {
-                            break 'cap;
-                        }
-                        put(&mut x, ch, st);
-                    }
+                buf.set_cell(Position::new(start, y), ' ', padding);
+                let row = Rect::new(start.saturating_add(1), y, label_w, 1);
+                label.paint(buf, row, base, None);
+                if row.right() < right {
+                    buf.set_cell(Position::new(row.right(), y), ' ', padding);
                 }
-                put(&mut x, ' ', line_base);
             }
         }
     }
@@ -242,6 +243,29 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn plain_label_preserves_padding_alignment_and_clipping() {
+        let label = "发布 · test";
+        let fg = Style::new().fg(Color::Red);
+        for alignment in [Alignment::Left, Alignment::Center, Alignment::Right] {
+            for width in 0..24 {
+                let area = Rect::new(3, 5, width, 1);
+                let mut a = Buffer::empty(area);
+                let mut b = a.clone();
+                Divider::new()
+                    .label(Line::from(label).style(fg))
+                    .label_alignment(alignment)
+                    .render(area, &mut a);
+                Divider::new()
+                    .label_str(label)
+                    .label_style(fg)
+                    .label_alignment(alignment)
+                    .render(area, &mut b);
+                assert_eq!(a.cells(), b.cells());
+            }
+        }
     }
 
     #[test]

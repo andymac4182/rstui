@@ -27,8 +27,20 @@
 //! list, a zero/tiny area, and an item **wider than the whole area** (clipped
 //! to the row, taking its own line) are all safe no-ops/clips — never a panic.
 
-use crate::widget_data::Items;
-use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
+use crate::widget_data::{Caption, Items, WidgetData};
+use rstui_core::{Buffer, Line, Rect, Style, Widget};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Labels<'a> {
+    Lines(Items<'a, Line<'a>>),
+    Plain(&'a [&'a str]),
+}
+
+impl Default for Labels<'_> {
+    fn default() -> Self {
+        Self::Lines(Items::default())
+    }
+}
 
 /// A wrapped horizontal run of [`Line`] items, packed left-to-right and
 /// flowing onto new rows when the next item would overflow the area.
@@ -62,7 +74,7 @@ use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 /// ```
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Flow<'a> {
-    items: Items<'a, Line<'a>>,
+    items: Labels<'a>,
     horizontal_gap: u16,
     vertical_gap: u16,
     style: Style,
@@ -77,7 +89,7 @@ impl<'a> Flow<'a> {
         T: Into<Line<'a>>,
     {
         Self {
-            items: Items::Owned(items.into_iter().map(Into::into).collect()),
+            items: Labels::Lines(Items::Owned(items.into_iter().map(Into::into).collect())),
             horizontal_gap: 0,
             vertical_gap: 0,
             style: Style::new(),
@@ -88,7 +100,16 @@ impl<'a> Flow<'a> {
     #[must_use]
     pub fn from_slice(items: &'a [Line<'a>]) -> Self {
         Self {
-            items: Items::Borrowed(items),
+            items: Labels::Lines(Items::Borrowed(items)),
+            ..Self::default()
+        }
+    }
+
+    /// Borrow plain labels without building a vector of lines or spans.
+    #[must_use]
+    pub fn plain(labels: &'a [&'a str]) -> Self {
+        Self {
+            items: Labels::Plain(labels),
             ..Self::default()
         }
     }
@@ -100,7 +121,7 @@ impl<'a> Flow<'a> {
         I: IntoIterator<Item = T>,
         T: Into<Line<'a>>,
     {
-        self.items = Items::Owned(items.into_iter().map(Into::into).collect());
+        self.items = Labels::Lines(Items::Owned(items.into_iter().map(Into::into).collect()));
         self
     }
 
@@ -145,16 +166,24 @@ impl<'a> Flow<'a> {
     /// to a zero-area rect (it simply does not render) — never a panic.
     #[must_use]
     pub fn layout(&self, area: Rect) -> Vec<Rect> {
-        self.slots(area).collect()
+        self.slots(area).map(|(rect, _)| rect).collect()
     }
 
-    fn slots(&self, area: Rect) -> impl Iterator<Item = Rect> + '_ {
+    fn slots(&self, area: Rect) -> impl Iterator<Item = (Rect, Caption<'_>)> + '_ {
         let mut x = area.left();
         let mut y = area.top();
         let mut row_start = true;
-        self.items.iter().map(move |line| {
+        let count = match &self.items {
+            Labels::Lines(lines) => lines.len(),
+            Labels::Plain(labels) => labels.len(),
+        };
+        (0..count).map(move |i| {
+            let line = match &self.items {
+                Labels::Lines(lines) => Caption::Rich(WidgetData::Borrowed(&lines[i])),
+                Labels::Plain(labels) => Caption::Text(labels[i]),
+            };
             if area.is_empty() {
-                return Rect::new(area.x, area.y, 0, 0);
+                return (Rect::new(area.x, area.y, 0, 0), line);
             }
             // A Line is one visual row, so the packed width is its display
             // width, clamped to u16 then to the row (a wider item is clipped
@@ -176,7 +205,7 @@ impl<'a> Flow<'a> {
             let slot = Rect::new(x, y, item_w, 1).intersection(area);
             x = x.saturating_add(item_w);
             row_start = false;
-            slot
+            (slot, line)
         })
     }
 }
@@ -186,26 +215,10 @@ impl Widget for Flow<'_> {
         if area.is_empty() {
             return;
         }
-        let slots = self.slots(area);
-        for (line, slot) in self.items.iter().zip(slots) {
-            if slot.is_empty() {
-                continue;
-            }
-            // Cascade base → line → span, exactly the text→line→span model the
-            // text widgets use; only the item's own glyph cells are stamped so
-            // the gaps stay transparent (the pill-row look).
-            let line_base = self.style.patch(line.style);
-            let right = slot.right();
-            let mut x = slot.x;
-            'item: for span in &line.spans {
-                let span_style = line_base.patch(span.style);
-                for ch in span.content.chars() {
-                    if x >= right {
-                        break 'item;
-                    }
-                    buf.set_cell(Position::new(x, slot.y), ch, span_style);
-                    x = x.saturating_add(1);
-                }
+        for (slot, label) in self.slots(area) {
+            if !slot.is_empty() {
+                // Only the item itself receives the style. Gaps stay transparent.
+                label.paint(buf, slot, self.style, None);
             }
         }
     }
@@ -214,7 +227,7 @@ impl Widget for Flow<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstui_core::{Color, Modifier, Span};
+    use rstui_core::{Color, Modifier, Position, Span};
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the
     /// glyphs as one newline-terminated line per row.
@@ -229,6 +242,23 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn plain_labels_match_owned_items_across_wraps_and_clipping() {
+        let words = ["", "aa", "🌿", "東京", "xyz", "a very long label"];
+        for w in 0..32 {
+            let area = Rect::new(2, 1, w, 4);
+            let style = Style::new().fg(Color::Red).bg(Color::White);
+            let rich = Flow::new(words).style(style).gap(1, 1);
+            let plain = Flow::plain(&words).style(style).gap(1, 1);
+            assert_eq!(plain.layout(area), rich.layout(area));
+            let mut a = Buffer::empty(area);
+            let mut b = Buffer::empty(area);
+            rich.render(area, &mut a);
+            plain.render(area, &mut b);
+            assert_eq!(a.cells(), b.cells());
+        }
     }
 
     #[test]

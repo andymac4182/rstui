@@ -78,6 +78,30 @@ pub(super) fn column(out: &mut Vec<u8>, x: u16) {
     out.push(b'G');
 }
 
+// Vertical rules, highlights and dividers often repeat at the same x
+// on successive rows. Only step back over a known printable sequence.
+// Never depend on whether writing the final column wrapped the cursor.
+#[cfg(not(windows))]
+#[inline]
+pub(super) fn reposition(
+    out: &mut Vec<u8>,
+    last: Position,
+    pos: Position,
+    known_column: bool,
+    right: u16,
+) {
+    if last.y == pos.y && last.x < pos.x {
+        return column(out, pos.x);
+    }
+    if pos.y.checked_sub(1) == Some(last.y) && known_column && last.x < right.saturating_sub(1) {
+        if let Some(back @ 0..=3) = (last.x + 1).checked_sub(pos.x) {
+            out.extend_from_slice(&b"\x08\x08\x08\x1b[B"[3 - usize::from(back)..]);
+            return;
+        }
+    }
+    move_to(out, pos);
+}
+
 #[inline]
 fn parameter(out: &mut Vec<u8>, prefix: u8, color: Color) {
     out.push(prefix);
@@ -145,6 +169,75 @@ pub(super) fn attribute(attr: CtAttribute) -> Option<&'static [u8]> {
 mod tests {
     use super::super::{CtColors, MoveTo, SetAttribute, SetColors, to_crossterm_color};
     use super::*;
+
+    #[test]
+    fn relative_positioning_requires_a_known_column_before_the_margin() {
+        let mut out = Vec::new();
+        let last = Position::new(105, 81);
+        for back in 0..4 {
+            out.clear();
+            reposition(&mut out, last, Position::new(106 - back, 82), true, 400);
+            assert_eq!(out, &b"\x08\x08\x08\x1b[B"[3 - usize::from(back)..]);
+        }
+        for (from, to, known, edge) in [
+            (last, Position::new(104, 82), false, 400),
+            (last, Position::new(104, 82), true, 106),
+            (last, Position::new(104, 82), true, 0),
+            (last, Position::new(102, 82), true, 400),
+            (last, Position::new(104, 83), true, 400),
+            (last, Position::new(104, 80), true, 400),
+            (
+                Position::new(0, 0),
+                Position::new(u16::MAX, 1),
+                true,
+                u16::MAX,
+            ),
+            (Position::new(0, u16::MAX), Position::new(0, 0), true, 1),
+        ] {
+            out.clear();
+            reposition(&mut out, from, to, known, edge);
+            let mut absolute = Vec::new();
+            move_to(&mut absolute, to);
+            assert_eq!(out, absolute);
+        }
+    }
+
+    #[test]
+    fn unicode_loses_relative_position_until_an_absolute_move() {
+        use super::super::{Backend, Buffer, Cell, CrosstermBackend};
+        use rstui_core::Rect;
+        let area = Rect::new(0, 0, 400, 12);
+        let old = Buffer::filled(area, Cell::EMPTY);
+        let mut new = old.clone();
+        for (row, s) in ["  ", "  ", "表x", "  ", "  ", "│ ", "  ", "  "]
+            .iter()
+            .enumerate()
+        {
+            for (x, ch) in s.chars().enumerate() {
+                *new.get_mut(Position::new(150 + x as u16, row as u16))
+                    .unwrap() = Cell {
+                    symbol: ch,
+                    fg: Color::Red,
+                    ..Cell::EMPTY
+                };
+            }
+        }
+        let mut backend = CrosstermBackend::new(Vec::new()).with_scroll_regions(true);
+        backend.draw_diff(&old, &new).unwrap();
+        let bytes = &backend.frame;
+        for row in [4, 7] {
+            let command = format!("\x1b[{row};151H");
+            assert!(
+                bytes
+                    .windows(command.len())
+                    .any(|b| b == command.as_bytes())
+            );
+        }
+        assert_eq!(
+            bytes.windows(5).filter(|b| b == b"\x08\x08\x1b[B").count(),
+            5
+        );
+    }
 
     #[test]
     fn repeats_count_additional_cells_and_preserve_both_neighbors() {

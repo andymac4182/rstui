@@ -419,7 +419,7 @@ impl Damage {
     // Dense frames cost less as a single contiguous span. Returning None
     // always selects the full scan, including mixed tracked/untracked pairs.
     pub(super) fn plain_layer(&self) -> bool {
-        self.layer.is_some() && self.tint == Style::new()
+        self.layer.is_some() && self.tint == Style::new() && self.panel.is_none()
     }
 
     pub(super) fn ranges(mut self, old: &Self, area: Rect, threshold: u32) -> Option<Spans> {

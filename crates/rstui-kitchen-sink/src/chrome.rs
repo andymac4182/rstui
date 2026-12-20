@@ -277,13 +277,13 @@ pub(crate) fn view_footer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
 
 /// Every floating layer, drawn last so it sits above the screen. Toasts are
 /// always drawn (even over an overlay) since they are transient status.
-pub(crate) fn view_overlays(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
+pub(crate) fn view_overlays(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect, shaded: bool) {
     let theme = ks.theme();
     match ks.overlay() {
         Overlay::None => {}
         Overlay::Help => view_help(ks, frame, area),
         Overlay::Palette => view_palette(ks, frame, area),
-        Overlay::Drawer => view_drawer(ks, frame, area),
+        Overlay::Drawer => view_drawer(ks, frame, area, shaded),
         Overlay::ThemePicker => view_theme_picker(ks, frame, area),
         Overlay::QuitConfirm => view_quit_confirm(ks, frame, area),
         Overlay::DevTools => view_devtools(ks, frame, area),
@@ -442,9 +442,12 @@ pub(crate) fn drawer(ks: &KitchenSink) -> Drawer<'static> {
 
 /// The settings drawer — a real right-side [`Drawer`]; `t` toggles the
 /// palette live so the whole colour path is seen to reflow.
-fn view_drawer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect) {
+fn view_drawer(ks: &KitchenSink, frame: &mut Frame<'_>, area: Rect, shaded: bool) {
     let theme = ks.theme();
-    let drawer = drawer(ks);
+    let mut drawer = drawer(ks);
+    if shaded {
+        drawer = drawer.backdrop_style(Style::new());
+    }
     let inner = drawer.inner(area);
     frame.render_widget(drawer, area);
 

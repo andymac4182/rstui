@@ -162,7 +162,7 @@ impl<W: Write> CrosstermBackend<W> {
     }
 
     /// Enable single-row vertical moves and compact same-row cursor moves
-    /// on a full-screen terminal supporting DECSTBM, SU/SD and CHA.
+    /// on a full-screen terminal supporting DECSTBM, SU/SD, CHA, CUD and BS.
     /// On Unix truecolor terminals this also groups disjoint ASCII runs by
     /// style to reduce repeated RGB escapes. Off for custom writers by default.
     /// The supplied shell enables this on known terminals unless the
@@ -264,6 +264,10 @@ impl<W: Write> CrosstermBackend<W> {
         let mut bg = Color::Reset;
         let mut modifier = Modifier::EMPTY;
         let mut last_pos: Option<Position> = None;
+        #[cfg(not(windows))]
+        let mut known_column = false;
+        #[cfg(not(windows))]
+        let right = surface.map_or(0, |(_, current)| current.area().right());
         // Copied out so the per-cell `degrade` does not borrow `self` while
         // `self.writer` is borrowed mutably below.
         let level = self.color;
@@ -319,7 +323,7 @@ impl<W: Write> CrosstermBackend<W> {
             if adjacent
                 && text.is_empty()
                 && level == ColorLevel::TrueColor
-                && cell.symbol.is_ascii()
+                && matches!(cell.symbol, ' '..='~')
                 && modifier == cell.modifier
                 && fg == cell.fg
                 && bg == cell.bg
@@ -328,14 +332,22 @@ impl<W: Write> CrosstermBackend<W> {
                 self.frame.push(cell.symbol as u8);
                 return Ok(());
             }
-            if !adjacent {
-                #[cfg(not(windows))]
-                if self.scroll_regions && last_pos.is_some_and(|p| p.y == pos.y && p.x < pos.x) {
-                    ansi::column(&mut self.frame, pos.x);
-                } else {
-                    ansi::move_to(&mut self.frame, pos);
+            #[cfg(not(windows))]
+            {
+                if !adjacent {
+                    if let Some(last) = last_pos.filter(|_| self.scroll_regions) {
+                        ansi::reposition(&mut self.frame, last, pos, known_column, right);
+                    } else {
+                        ansi::move_to(&mut self.frame, pos);
+                    }
                 }
-                #[cfg(windows)]
+                // A wide glyph, combining mark or control makes the next
+                // relative column ambiguous until an absolute address.
+                known_column = (!adjacent || known_column)
+                    && (!text.is_empty() || matches!(cell.symbol, ' '..='~'));
+            }
+            #[cfg(windows)]
+            if !adjacent {
                 queue!(self.frame, MoveTo(pos.x, pos.y))?;
             }
             last_pos = Some(Position::new(

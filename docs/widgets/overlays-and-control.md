@@ -280,7 +280,12 @@ Flow::new(items: impl IntoIterator)
 .horizontal_gap(u16) .vertical_gap(u16)
 .layout(area: Rect) -> Vec<Rect>    // one rect per item, wrapped
 Flow::from_slice(&[Line])
+Flow::plain(&[&str])
 ```
+
+Use `Flow::plain` for borrowed tags or shortcuts. Rendering walks
+the labels in place. Only call `layout` when you need a separate
+vector of rectangles.
 
 **Demo:** `cargo run -p rstui-widgets --example flow_demo`
 

@@ -255,7 +255,12 @@ A one-cell-thick rule with an optional caption. No `Block`.
 ```rust
 Divider::new()
 .orientation(DividerOrientation) .label(impl Into<Line>) .border_type(BorderType)
+Divider::new().label_str(" status ").label_style(style)
+Divider::new().label_ref(&line)
 ```
+
+A plain caption borrows the string directly. For multicolour
+text, build the line once and pass it to `label_ref`.
 
 **Demo:** `cargo run -p rstui-widgets --example divider_demo`
 

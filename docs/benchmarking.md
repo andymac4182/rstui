@@ -637,6 +637,30 @@ actual handle location after each event, outside the timer. Only
 release updates the layout preferences. Filesystem writes happen on
 save, outside this replay.
 
+#### Reducing work while moving the drawer
+
+The gallery keeps the dimmed body in its panel cache for a stationary
+screen. Only the header and footer need tinting on each frame. Selection,
+animation and a changed body revision still redraw the affected content.
+Opening the drawer uses borrowed labels and paragraphs so that the first
+cache miss on Welcome also avoids heap traffic.
+
+On the same M1 Pro at 400×120, five runs per version gave these median
+instruction counts per complete press, move and release.
+
+| Path | Previous | With cached shading and shorter moves | Reduction |
+|---|---:|---:|---:|
+| Memory | 1,074,002 | 580,356 | 46.0% |
+| Xterm | 2,733,707 | 2,279,646 | 16.6% |
+
+On an Xterm-compatible backend the encoder can group matching borders
+and use a short cursor move between adjacent rows. It only uses a
+relative column after known printable ASCII away from the right edge.
+The same drawer sweep fell from 5,201 to 4,259 bytes per move.
+Replaying the two byte streams produced matching cell contents and
+styles throughout the sweep, including reversal, release and cancel.
+The live clock is excluded from the comparison.
+
 ### Queued input under load
 
 ```sh

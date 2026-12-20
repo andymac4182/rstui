@@ -176,7 +176,7 @@ pub struct KitchenSink {
     // Keep one opaque layer for the active panel and navigation rail.
     // The clock, selections and floating overlays live outside it.
     content_revision: u64,
-    content_cache: rstui_core::WidgetCache<(u64, Screen, usize, Pane, Theme)>,
+    content_cache: rstui_core::WidgetCache<(u64, Screen, usize, Pane, Theme, bool)>,
     /// The sidebar cursor (may differ from [`screen`](Self::screen) until
     /// `Enter`).
     nav: usize,
@@ -1187,39 +1187,70 @@ impl App for KitchenSink {
         let [header, body, footer] = Self::shell_rows(area);
         let [sidebar, content] = Self::body_split(body);
 
-        if self.screen.cache_panel() {
-            // The landing page is static. The board paints all mutable
-            // cards and selection styles over its four cached frames.
-            let revision = if matches!(self.screen, Screen::Welcome | Screen::Board) {
+        let cache = self.screen.cache_panel();
+        // A stationary screen behind the settings drawer only needs
+        // shading once. Keep animated content and text selection live.
+        let shaded = self.overlay == Overlay::Drawer
+            && cache
+            && self.selection.span().is_none()
+            && !matches!(
+                self.screen,
+                Screen::Analytics | Screen::Player | Screen::Chat
+            );
+        let foreground = |target: &mut Frame<'_>| {
+            self.screens.animate(
+                self.screen,
+                &self.theme,
+                self.tick,
+                target,
+                screens::block_inner(content),
+                self.screen_drag && self.press == Some(area),
+            );
+        };
+        let shade = Style::new().fg(self.theme.dim);
+        if cache {
+            // The ordinary board paints its mutable cards over a cached
+            // frame. A shaded snapshot includes the cards as well.
+            let revision = if !shaded && matches!(self.screen, Screen::Welcome | Screen::Board) {
                 0
             } else {
                 self.content_revision
             };
-            let key = (revision, self.screen, self.nav, self.pane, self.theme);
+            let key = (
+                revision,
+                self.screen,
+                self.nav,
+                self.pane,
+                self.theme,
+                shaded,
+            );
             self.content_cache.render_frame(key, body, frame, |layer| {
                 chrome::view_content(self, layer, content);
                 chrome::view_sidebar(self, layer, sidebar);
+                if shaded {
+                    foreground(layer);
+                    layer.buffer_mut().set_style(body, shade);
+                }
             });
         } else {
             chrome::view_sidebar(self, frame, sidebar);
             chrome::view_content(self, frame, content);
         }
         chrome::view_header(self, frame, header);
-        self.screens.animate(
-            self.screen,
-            &self.theme,
-            self.tick,
-            frame,
-            screens::block_inner(content),
-            self.screen_drag && self.press == Some(area),
-        );
+        if !shaded {
+            foreground(frame);
+        }
         // Project the selection over the freshly-drawn screen, then draw
         // overlays last so a modal/toast still sits above it.
         if self.press.is_none_or(|at_press| at_press == area) {
             self.project_selection(frame);
         }
         chrome::view_footer(self, frame, footer);
-        chrome::view_overlays(self, frame, area);
+        if shaded {
+            frame.buffer_mut().set_style(header, shade);
+            frame.buffer_mut().set_style(footer, shade);
+        }
+        chrome::view_overlays(self, frame, area, shaded);
         // The which-key leader hint, last, bottom-anchored within the body
         // (just above the footer) so an armed prefix is discoverable.
         chrome::view_which_key(self, frame, body);
@@ -1346,6 +1377,72 @@ impl KitchenSink {
 mod panel_tests {
     use super::*;
     use rstui_core::{Backend, Terminal, TestBackend};
+
+    #[test]
+    fn drawer_matches_a_fresh_backdrop_as_it_uncovers_each_panel() {
+        rstui_widgets::RenderCache::new().scope(|| {
+            let mut app = KitchenSink::new(Size::new(140, 48));
+            let mut actual = Terminal::new(TestBackend::new(140, 48)).unwrap();
+            for screen in Screen::ALL.iter().copied().filter(|s| s.cache_panel()) {
+                app.overlay = Overlay::None;
+                app.nav = screen.index();
+                app.open_selected();
+                actual.draw(|f| app.view(f)).unwrap();
+                app.overlay = Overlay::Drawer;
+                for width in [36, 98, 140, 60, 20] {
+                    app.drawer_width = width;
+                    let _ = app.update(Msg::Tick);
+                    actual.draw(|f| app.view(f)).unwrap();
+
+                    // Independent paint, using the ordinary drawer to
+                    // shade the completed page and both live strips.
+                    let mut plain = Terminal::new(TestBackend::new(140, 48)).unwrap();
+                    plain
+                        .draw(|frame| {
+                            let area = frame.area();
+                            let [header, body, footer] = KitchenSink::shell_rows(area);
+                            let [sidebar, content] = KitchenSink::body_split(body);
+                            chrome::view_content(&app, frame, content);
+                            chrome::view_sidebar(&app, frame, sidebar);
+                            chrome::view_header(&app, frame, header);
+                            app.screens.animate(
+                                screen,
+                                &app.theme,
+                                app.tick,
+                                frame,
+                                screens::block_inner(content),
+                                app.screen_drag && app.press == Some(area),
+                            );
+                            app.project_selection(frame);
+                            chrome::view_footer(&app, frame, footer);
+                            chrome::view_overlays(&app, frame, area, false);
+                            chrome::view_which_key(&app, frame, body);
+                        })
+                        .unwrap();
+                    let a = actual.backend();
+                    let b = plain.backend();
+                    for (i, (left, right)) in a
+                        .buffer()
+                        .cells()
+                        .iter()
+                        .zip(b.buffer().cells())
+                        .enumerate()
+                    {
+                        assert_eq!(
+                            left,
+                            right,
+                            "{screen:?} width {width} at ({}, {})",
+                            i % 140,
+                            i / 140
+                        );
+                    }
+                    assert_eq!(a.cursor_visible(), b.cursor_visible());
+                }
+                app.overlay = Overlay::None;
+                compare_with_repaint(&app, &mut actual);
+            }
+        });
+    }
 
     #[test]
     fn drawer_resize_uses_painted_edges_and_cancels_on_interruptions() {

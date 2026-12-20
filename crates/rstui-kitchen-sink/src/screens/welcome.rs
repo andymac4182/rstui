@@ -2,14 +2,14 @@
 //! quickstart [`Card`], a [`Kbd`] keymap strip, and a labelled [`Divider`]
 //! with [`Badge`]s. Stateless — it only reads the theme.
 
-use rstui_core::{Constraint, Layout, Line, Position, Rect, Style, stylize::Stylize};
+use rstui_core::{Constraint, Layout, Position, Rect, Style};
 use rstui_runtime::Frame;
 use rstui_widgets::{
     Avatar, Badge, BadgeLevel, Block, BorderType, Card, Divider, Flow, Kbd, Markdown, Paragraph,
     Wrap,
 };
 
-use crate::screens::ScreenOutcome;
+use crate::screens::{Screen, ScreenOutcome};
 use crate::theme::Theme;
 
 /// The tour copy, rendered by the real Markdown widget.
@@ -94,15 +94,33 @@ pub(crate) fn view(theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         Avatar::new("RS").style(Style::new().fg(theme.base).bg(theme.accent)),
         Rect::new(badge.x, badge.y, 5, 3),
     );
-    frame.render_widget(
-        Paragraph::new(vec![
-            Line::from("rstui kitchen sink".bold().fg(theme.accent)),
-            Line::from(format!("{} screens · full colour", super::Screen::ALL.len()).fg(theme.dim)),
-            Line::from("keyboard + mouse · headless-testable".fg(theme.dim)),
-        ])
-        .style(theme.body()),
-        heading,
-    );
+    // The enclosing block already fills the body. Stamp the three
+    // headings directly, clipping to the actual banner width and height.
+    let buf = frame.buffer_mut();
+    if !heading.is_empty() {
+        buf.set_str_clipped(
+            heading.position(),
+            heading.width,
+            "rstui kitchen sink",
+            theme.heading(),
+        );
+    }
+    if heading.height > 1 {
+        buf.set_fmt(
+            Position::new(heading.x, heading.y + 1),
+            heading.width,
+            format_args!("{} screens · full colour", Screen::ALL.len()),
+            theme.caption(),
+        );
+    }
+    if heading.height > 2 {
+        buf.set_str_clipped(
+            Position::new(heading.x, heading.y + 2),
+            heading.width,
+            "keyboard + mouse · headless-testable",
+            theme.caption(),
+        );
+    }
 
     // The Markdown tour beside a quickstart Card.
     let [tour, card] = Layout::horizontal([Constraint::Fill(3), Constraint::Fill(2)]).areas(mid);
@@ -110,7 +128,8 @@ pub(crate) fn view(theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         Markdown::new(TOUR).style(theme.body()).block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .title(Line::from(" Tour ").style(theme.heading()))
+                .title_str(" Tour ")
+                .title_style(theme.heading())
                 .border_style(theme.border())
                 .style(theme.body()),
         ),
@@ -118,8 +137,8 @@ pub(crate) fn view(theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     );
 
     let quick = Card::new()
-        .title(Line::from(" Quickstart ").style(theme.heading()))
-        .footer(Line::from(" press 2 → Forms ").style(theme.caption()))
+        .footer_str(" press 2 → Forms ")
+        .footer_style(theme.caption())
         .block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
@@ -129,7 +148,7 @@ pub(crate) fn view(theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let quick_inner = quick.inner(card);
     frame.render_widget(quick, card);
     frame.render_widget(
-        Paragraph::new(
+        Paragraph::plain(
             "1  Welcome (here)\n2  Forms & Input\n3  Navigation\n4  Data Display\n5  Feedback\n6  Containers\n7  Rich Text\n8  Colour Lab\n9  Data Grid\n\nOr press : and type.",
         )
         .style(theme.body())
@@ -141,16 +160,19 @@ pub(crate) fn view(theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let kbd_style = Style::new().fg(theme.text).bg(theme.surface);
     let key_style = Style::new().fg(theme.base).bg(theme.accent);
     frame.render_widget(
-        Kbd::new(["Tab", "↑", "↓", "Enter", "Space", ":", "?", "g", "q"])
-            .style(kbd_style)
-            .key_style(key_style)
-            .separator_style(Style::new().fg(theme.dim)),
+        Kbd::from_slice(
+            &["Tab", "↑", "↓", "Enter", "Space", ":", "?", "g", "q"]
+                .map(std::borrow::Cow::Borrowed),
+        )
+        .style(kbd_style)
+        .key_style(key_style)
+        .separator_style(Style::new().fg(theme.dim)),
         Rect::new(keys.x, keys.y, keys.width, 1),
     );
     // A `Flow` chip-cloud: a wrapped run of variable-width pills (the one
     // layout plain `Layout` can't express — break points depend on content).
     frame.render_widget(
-        Flow::new([
+        Flow::plain(&[
             " rust ",
             " pure projection ",
             " no retained tree ",
@@ -169,7 +191,8 @@ pub(crate) fn view(theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     // A labelled divider with status badges.
     frame.render_widget(
         Divider::new()
-            .label(Line::from(" status ").style(theme.caption()))
+            .label_str(" status ")
+            .label_style(theme.caption())
             .style(theme.border()),
         Rect::new(foot.x, foot.y, foot.width.saturating_sub(28), 1),
     );

@@ -84,8 +84,12 @@ class Screen:
         for match in self.csi.finditer(body):
             text = body[prev:match.start()]
             prev = match.end()
+            back = 0
+            if match.group(2) == "B":
+                literal = text.rstrip("\b")
+                back, text = len(text) - len(literal), literal
             if text:
-                if ("\x1b" in text or not 0 <= x <= self.width - len(text)
+                if ("\b" in text or "\x1b" in text or not 0 <= x <= self.width - len(text)
                         or not 0 <= y < self.height):
                     raise ValueError(f"Invalid text at {x}, {y}: {text!r}")
                 self.rows[y][x:x + len(text)] = [(char, style) for char in text]
@@ -106,6 +110,11 @@ class Screen:
                 self.rows[y][x:x + args[0]] = [(text[-1], style)] * args[0]
                 x += args[0]
                 self.repeats += 1
+            elif command == "B":
+                if args or not 0 <= back <= min(3, x) or x >= self.width or not 0 <= y < self.height - 1:
+                    raise ValueError("Invalid CUD")
+                x -= back
+                y += 1
             elif command == "G":
                 x = args[0] - 1
             elif command == "s" and columns:
