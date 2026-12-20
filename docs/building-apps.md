@@ -70,6 +70,15 @@ cargo run --release
 | `data_flow` | `cargo xtask new ../worker data_flow` | Headless stream, sort, prefetch, save and replay |
 | `replay_list` | `cargo xtask new ../oracle replay_list` | Headless differential replay against a reference list |
 
+The template check compiles each generated app and its tests as a
+standalone package. It also checks optional HTTP and SQLite builds.
+Run it from the checkout after fetching dependencies.
+
+```sh
+cargo fetch --locked
+cargo test --offline -p xtask compile_generated_projects -- --ignored --nocapture
+```
+
 Each starter copies the example's Rust sources and tests, creates an
 independent Cargo workspace and links to this checkout. Keep the relative
 path in `Cargo.toml` valid when moving projects. Apps using `AppDir::State` derive the

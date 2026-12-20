@@ -49,6 +49,9 @@ jobs:
       - name: Test
         run: cargo test --all-features
 
+      - name: Compile standalone projects and their tests
+        run: cargo test --offline -p xtask compile_generated_projects -- --ignored --nocapture
+
   # Keep wall-clock thresholds on a quiet benchmark host. Allocation and
   # coverage checks are deterministic even when other VMs share this CPU.
   allocations:

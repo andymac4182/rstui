@@ -212,6 +212,18 @@ fn manifest(root: &Path, dir: &Path, name: &str, template: &str) -> io::Result<S
         "questionnaire" => cargo.push_str("\n[features]\nsqlite = [\"rstui/sqlite\"]\n"),
         _ => {}
     }
+    // The two terminal replays can export input timings on Unix.
+    // Keep these dependencies in their own table after [features].
+    if matches!(template, "reader" | "chat") {
+        cargo.push_str("\n[target.'cfg(unix)'.dependencies]\n");
+        cargo.push_str(
+            "rustix = { version = \"1.1.6\", default-features = false, features = [\"time\"] }\n",
+        );
+        if template == "reader" {
+            let tools = dependency_path(dir, &deps.join("rstui-devtools"))?;
+            cargo.push_str(&format!("rstui-devtools = {{ path = \"{tools}\" }}\n"));
+        }
+    }
     Ok(cargo)
 }
 
@@ -358,8 +370,12 @@ mod tests {
                 assert!(manifest.contains("features = [\"async\"]"));
                 assert!(manifest.contains("tokio = "));
             }
-            if kind == "chat" {
+            if matches!(kind, "chat" | "reader") {
                 assert!(manifest.contains("rstui-devtools = "));
+                assert!(manifest.contains("[target.'cfg(unix)'.dependencies]"));
+                assert!(manifest.contains("rustix = "));
+            }
+            if kind == "chat" {
                 assert!(target.join("src/measurement/screen.rs").is_file());
                 for file in ["main.rs", "soak.rs", "measurement/mod.rs"] {
                     let text = fs::read_to_string(target.join("src").join(file)).unwrap();
@@ -375,6 +391,37 @@ mod tests {
             }
         }
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    // The standalone manifest resolves a different set of features
+    // and dependency paths from those used to test the example in-tree.
+    #[test]
+    #[ignore = "compiles every generated project, run separately in CI"]
+    fn compile_generated_projects() {
+        let root = crate::workspace_root();
+        let temp = std::env::temp_dir().join(format!("rstui-starter-check-{}", std::process::id()));
+        fs::create_dir(&temp).unwrap();
+        let mut broken = Vec::new();
+        for &(kind, _, _) in TEMPLATES {
+            let dir = temp.join(kind);
+            create(&root, &dir, kind).unwrap();
+            let mut check = std::process::Command::new(env!("CARGO"));
+            check
+                .current_dir(&root)
+                .args(["check", "--offline", "--all-targets", "--manifest-path"])
+                .arg(dir.join("Cargo.toml"));
+            if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+                check.arg("--target-dir").arg(root.join("target"));
+            }
+            if !check.status().unwrap().success()
+                || (matches!(kind, "inbox" | "questionnaire")
+                    && !check.arg("--all-features").status().unwrap().success())
+            {
+                broken.push(kind);
+            }
+        }
+        fs::remove_dir_all(temp).unwrap();
+        assert!(broken.is_empty(), "broken starters: {broken:?}");
     }
 
     #[test]
