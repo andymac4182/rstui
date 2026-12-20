@@ -1173,7 +1173,6 @@ impl App for KitchenSink {
         let [header, body, footer] = Self::shell_rows(area);
         let [sidebar, content] = Self::body_split(body);
 
-        chrome::view_header(self, frame, header);
         if self.screen.cache_panel() {
             // The landing page is static. The board paints all mutable
             // cards and selection styles over its four cached frames.
@@ -1191,6 +1190,7 @@ impl App for KitchenSink {
             chrome::view_sidebar(self, frame, sidebar);
             chrome::view_content(self, frame, content);
         }
+        chrome::view_header(self, frame, header);
         self.screens.animate(
             self.screen,
             &self.theme,

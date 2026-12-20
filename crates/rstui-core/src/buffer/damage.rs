@@ -326,6 +326,79 @@ impl Iterator for Spans {
 }
 
 impl Buffer {
+    pub(crate) fn has_layer(&self) -> bool {
+        self.damage.enabled() && self.damage.layer.is_some()
+    }
+
+    // A closed layer matches at every clean tile. A frame assembled from
+    // the same layer additionally needs the source's dirty tiles. Restore
+    // those intersections and clear every cell outside the requested
+    // rectangle. Return false without writes when a full copy costs less.
+    pub(super) fn repair_layer(
+        &mut self,
+        source: &Self,
+        clip: Rect,
+        cached: Option<NonZeroUsize>,
+    ) -> bool {
+        if clip.area() <= self.area.area() / 2 || !self.has_layer() {
+            return false;
+        }
+        let other = if let Some(id) = cached {
+            if self.damage.layer != Some(id) || source.area != clip {
+                return false;
+            }
+            &self.damage
+        } else {
+            if source.area != self.area {
+                return false;
+            }
+            &source.damage
+        };
+        let Some(spans) = self.damage.ranges(other, self.area, 2) else {
+            return false;
+        };
+        debug_assert_eq!(self.area.intersection(clip), clip);
+        let width = usize::from(self.area.width);
+        let left = usize::from(clip.x - self.area.x);
+        let right = left + usize::from(clip.width);
+        let start = width * usize::from(clip.y - self.area.y);
+        let end = start + width * usize::from(clip.height);
+        if cached.is_none() || self.area == clip {
+            // Equal strides. Copying marked margins here is harmless as
+            // they are cleared below.
+            for run in spans {
+                self.cells[run.clone()].copy_from_slice(&source.cells[run]);
+            }
+        } else {
+            // Every span fits in one row. Rebase its intersection to
+            // the smaller cached surface's stride and starting point.
+            for run in spans {
+                if run.start < start || run.start >= end {
+                    continue;
+                }
+                let y = (run.start - start) / width;
+                let x0 = start + y * width + left;
+                let first = run.start.max(x0);
+                let last = run.end.min(x0 + usize::from(clip.width));
+                if first < last {
+                    let offset = y * usize::from(clip.width) + first - x0;
+                    self.cells[first..last]
+                        .copy_from_slice(&source.cells[offset..offset + (last - first)]);
+                }
+            }
+        }
+        super::fill_cells(&mut self.cells[..start], Cell::EMPTY);
+        super::fill_cells(&mut self.cells[end..], Cell::EMPTY);
+        if left != 0 || right != width {
+            for row in self.cells[start..end].chunks_exact_mut(width) {
+                super::fill_cells(&mut row[..left], Cell::EMPTY);
+                super::fill_cells(&mut row[right..], Cell::EMPTY);
+            }
+        }
+        self.origin = None;
+        true
+    }
+
     /// Whether less than half the frame needs comparison after painting
     /// over a shared layer. Useful for choosing a sparse diff instead of
     /// scanning the screen for scroll operations. Always use an exact diff
@@ -505,7 +578,7 @@ mod tests {
             let mut next = Buffer::frame(area);
             next.paint_region(area, '0', Style::new().fg(Color::Blue));
             let original = last.clone();
-            next.reuse_region(&mut last, central);
+            next.reuse_region(&mut last, central, false);
             assert!(next.has_sparse_overlay(&last));
             assert!(!next.has_sparse_overlay(&original));
             assert_eq!(last, original);
@@ -541,7 +614,7 @@ mod tests {
         let mut old = Buffer::frame(area);
         old.set_str(Position::new(41, 3), "abc", Style::new());
         for rect in [Rect::ZERO, Rect::new(1, 1, 200, 112)] {
-            current.reuse_region(&mut old, rect);
+            current.reuse_region(&mut old, rect, false);
             assert!(!current.has_sparse_overlay(&old));
             verify_pair(&old, &current);
         }
@@ -553,9 +626,9 @@ mod tests {
         assert!(!current.has_sparse_overlay(&old));
         verify_pair(&old, &current);
         let mut plain = Buffer::empty(area);
-        current.reuse_region(&mut plain, area);
+        current.reuse_region(&mut plain, area, false);
         assert!(!current.has_sparse_overlay(&plain));
-        current.reuse_region(&mut old, area);
+        current.reuse_region(&mut old, area, false);
         assert!(current.has_sparse_overlay(&old));
         old.resize_frame(Rect::new(0, 0, 401, 120));
         assert!(!current.has_sparse_overlay(&old));

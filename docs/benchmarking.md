@@ -834,6 +834,45 @@ The largest increase was 0.3%. These are three-run instructions per draw.
 | Border, ANSI | 475,312 | 215,596 |
 | Popup, ANSI | 360,369 | 200,886 |
 
+#### Restoring a retained view after motion
+
+The frame driver can defer clearing a buffer that holds an opaque
+layer. Start the next draw with `WidgetCache::render_frame` or
+`Frame::reuse_region` for that layer. A match lets it copy just the
+changed tiles and clear any surrounding margins. A miss, a different
+first write or an empty draw still starts with a blank surface.
+A subsequent write outside a retained pane preserves the evidence
+that the pane is unchanged. A write inside invalidates it.
+
+In five paired runs at 400×120 on the M1 Pro, a board transfer with
+`--pointer` and the xterm encoder went from 3,858,076 to 2,521,368
+instructions (34.6%). Median cycles fell from 847,701 to 446,959.
+In five PTY trials of Campfire the distributed workload went from
+766,171 to 523,315 instructions per frame (31.7%) and `--pin` fell
+from 2,019,761 to 1,903,647 (5.7%). The hot and split workloads
+changed by less than 0.1%. The chat view paints the larger unchanged
+pane before smaller updates when its previous contents can be reused.
+
+The live drag comparison used five pairs with alternating run order
+at each rate (1,000 moves at 1 kHz and 5,000 at 8 kHz). These are
+medians across trials, including time spent waiting to be scheduled.
+Update is measured from writing the mouse event until the application
+handles it. Latest measures from the last move in each displayed batch
+to reading the matching terminal output. Positions counts distinct
+moves seen by the PTY reader as a fraction of all sent moves.
+
+| Drag | Target | Positions before → after | Update p99 (µs) | Latest p50 (µs) | Latest p99 (µs) |
+|---|---:|---:|---:|---:|---:|
+| Board | 1 kHz | 99.9% → 100% | 424 → 400 | 123 → 98 | 862 → 767 |
+| Pin channel | 1 kHz | 99.9% → 99.2% | 253 → 755 | 124 → 106 | 504 → 1,061 |
+| Board | 8 kHz | 86.2% → 93.7% | 647 → 462 | 114 → 88 | 637 → 387 |
+| Pin channel | 8 kHz | 82.9% → 93.0% | 474 → 289 | 141 → 95 | 485 → 332 |
+
+The 1 kHz pin tail got worse in this comparison. Its update p99
+spanned 60–1,121 µs before and 142–6,472 µs after. Use multi-run
+traces on the target machine for tail latency. All four workloads
+showed a lower typical delay to the latest visible position.
+
 ### Exact ANSI diffs and adjacent text
 
 For streamed output, the diff iterator keeps scanning each marked span

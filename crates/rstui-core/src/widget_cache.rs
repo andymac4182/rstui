@@ -63,10 +63,22 @@ impl<K: Eq> WidgetCache<K> {
         buf: &mut Buffer,
         build: impl FnOnce() -> W,
     ) {
-        self.paint(key, area, buf, |surface| {
-            build().render(area, surface);
-            None
-        });
+        self.paint(
+            key,
+            area,
+            buf.area(),
+            |surface, clip| {
+                if surface.area() == clip {
+                    buf.copy_layer(surface);
+                } else {
+                    buf.copy_region(surface, clip);
+                }
+            },
+            |surface| {
+                build().render(area, surface);
+                None
+            },
+        );
     }
 
     /// Cache an opaque group of widgets drawn with the usual frame API.
@@ -97,9 +109,13 @@ impl<K: Eq> WidgetCache<K> {
         frame: &mut Frame<'_>,
         render: impl FnOnce(&mut Frame<'_>),
     ) {
-        let cursor = self.paint(key, area, frame.buffer_mut(), |surface| {
-            Frame::paint_layer(surface, render)
-        });
+        let cursor = self.paint(
+            key,
+            area,
+            frame.layer_bounds(),
+            |surface, clip| frame.copy_layer(surface, clip),
+            |surface| Frame::paint_layer(surface, render),
+        );
         if let Some(position) = cursor {
             frame.set_cursor_position(position);
         }
@@ -109,16 +125,17 @@ impl<K: Eq> WidgetCache<K> {
         &self,
         key: K,
         area: Rect,
-        buf: &mut Buffer,
+        bounds: Rect,
+        paste: impl FnOnce(&Buffer, Rect),
         draw: impl FnOnce(&mut Buffer) -> Option<Position>,
     ) -> Option<Position> {
-        let clip = area.intersection(buf.area());
+        let clip = area.intersection(bounds);
         if clip.is_empty() {
             return None;
         }
         if let Some(stored) = &*self.entry.borrow() {
             if stored.key == key && stored.area == area && stored.surface.area() == clip {
-                buf.copy_layer(&stored.surface);
+                paste(&stored.surface, clip);
                 return stored.cursor;
             }
         }
@@ -138,11 +155,11 @@ impl<K: Eq> WidgetCache<K> {
         if surface.area() != clip {
             // A custom widget can replace its buffer. Never copy outside
             // the promised area or tag an incomplete layer as reusable.
-            buf.copy_region(&surface, clip);
+            paste(&surface, clip);
             return cursor;
         }
         surface.finish_layer();
-        buf.copy_layer(&surface);
+        paste(&surface, clip);
         self.entry.replace(Some(Entry {
             key,
             area,

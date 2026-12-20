@@ -75,12 +75,12 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
         return;
     }
     let mut scratch = app.scratch.borrow_mut();
-    let mut c = Canvas {
-        buf: frame.buffer_mut(),
-        scratch: &mut scratch,
-        area,
-    };
     if w < 42 || h < 9 {
+        let mut c = Canvas {
+            buf: frame.buffer_mut(),
+            scratch: &mut scratch,
+            area,
+        };
         app.pane.set(None);
         c.fill(0, 0, w, h, BACK);
         c.put(
@@ -99,6 +99,55 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
         app.matches.get(app.selected).copied()
     } else {
         Some(app.active)
+    };
+    let x = rail + 2;
+    let width = w - x - 1;
+    let pinned = app
+        .pinned
+        .filter(|id| w >= PIN_WIDTH && Some(*id) != preview);
+    let target = pointer::pin_target(area);
+    // Present the largest opaque layer first. The terminal can restore
+    // just the modified tiles before we repaint the surrounding controls.
+    let divider = if pinned.is_some() {
+        pointer::divider(w)
+    } else {
+        w
+    };
+    let whole = Rect::new(area.x + rail, area.y + 1, w - rail, h - 3);
+    let panes = [
+        Rect::new(whole.x, whole.y, divider - rail, whole.height),
+        Rect::new(area.x + divider, whole.y, w - divider, whole.height),
+    ];
+    let pinned_here = w >= PIN_WIDTH && app.pinned.is_some() && pinned.is_none();
+    let keys = [0, 1].map(|index| {
+        [preview, pinned][index].map(|id| PaneKey {
+            active: id,
+            last: app.channels[id].posts.back().map(|p| p.id),
+            scroll: if index == 0 && id == app.active {
+                app.scroll
+            } else {
+                0
+            },
+            area: panes[index],
+            hint: index == 0 && pinned_here,
+        })
+    });
+    let overlay = app.drag.filter(|d| d.is_dragging() && !target.is_empty());
+    let mut previous = app.pane.replace(Some(keys)).unwrap_or([None; 2]);
+    let restored = preview.is_some() && previous == keys && frame.reuse_region(whole);
+    if restored {
+        if let Some(Underlay { rect, cells }) = covered {
+            frame
+                .buffer_mut()
+                .row_slice_mut(rect.y, rect.x..rect.right())
+                .copy_from_slice(&cells);
+        }
+    }
+
+    let mut c = Canvas {
+        buf: frame.buffer_mut(),
+        scratch: &mut scratch,
+        area,
     };
     let count = window.count;
     let state = if app.paused { "PAUSED" } else { "LIVE" };
@@ -164,8 +213,6 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
         }
     }
 
-    let x = rail + 2;
-    let width = w - x - 1;
     c.fill(0, h - 1, w, 1, BACK);
     c.fill(rail, h - 2, w - rail, 1, SELECTED);
     let prompt = match app.mode {
@@ -188,10 +235,6 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
         emph(MINT),
         format_args!("› {prompt}  {}{cursor}", &app.draft[start..]),
     );
-    let pinned = app
-        .pinned
-        .filter(|id| w >= PIN_WIDTH && Some(*id) != preview);
-    let target = pointer::pin_target(area);
     let hint = match app.mode {
         _ if app.drag.is_some() && !target.is_empty() => {
             "Drag to the right half to pin    Release over the same row to open    Esc cancel"
@@ -211,40 +254,9 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
     };
     c.put(1, h - 1, w - 1, fg(MUTED), format_args!("{hint}"));
 
-    let divider = if pinned.is_some() {
-        pointer::divider(w)
-    } else {
-        w
-    };
-    let whole = Rect::new(area.x + rail, area.y + 1, w - rail, h - 3);
-    let panes = [
-        Rect::new(whole.x, whole.y, divider - rail, whole.height),
-        Rect::new(area.x + divider, whole.y, w - divider, whole.height),
-    ];
-    let hint = w >= PIN_WIDTH && app.pinned.is_some() && pinned.is_none();
-    let keys = [0, 1].map(|index| {
-        [preview, pinned][index].map(|id| PaneKey {
-            active: id,
-            last: app.channels[id].posts.back().map(|p| p.id),
-            scroll: if index == 0 && id == app.active {
-                app.scroll
-            } else {
-                0
-            },
-            area: panes[index],
-            hint: index == 0 && hint,
-        })
-    });
-    let overlay = app.drag.filter(|d| d.is_dragging() && !target.is_empty());
-    let mut previous = app.pane.replace(Some(keys)).unwrap_or([None; 2]);
-    if preview.is_some() && previous == keys && frame.reuse_region(whole) {
-        if let Some(Underlay { rect, cells }) = covered {
-            frame
-                .buffer_mut()
-                .row_slice_mut(rect.y, rect.x..rect.right())
-                .copy_from_slice(&cells);
-        }
-    } else {
+    // On a split update, paint the unchanged side last. The backend
+    // can then skip it while scrolling the other pane independently.
+    if !restored {
         if let Some(old) = covered {
             for key in &mut previous {
                 if key.is_some_and(|pane| old.rect.intersects(pane.area)) {
@@ -277,7 +289,7 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
                 index == 1,
                 reused,
             );
-            if index == 0 && hint {
+            if index == 0 && pinned_here {
                 c.put(
                     x,
                     3,

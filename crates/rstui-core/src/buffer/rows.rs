@@ -53,6 +53,20 @@ impl Buffer {
         });
     }
 
+    // Called only when the layer is the first paint of a new frame.
+    pub(crate) fn start_layer(&mut self, layer: &Self) {
+        if let Some(origin) = layer.origin {
+            if self.repair_layer(layer, layer.area, Some(origin.identity)) {
+                self.damage
+                    .copied_layer(self.area, layer.area, origin.identity);
+                self.origin = Some(origin);
+                return;
+            }
+        }
+        self.reset();
+        self.copy_layer(layer);
+    }
+
     pub(crate) fn copy_layer(&mut self, layer: &Self) {
         self.copy_region(layer, layer.area);
         // copy_region invalidated any overlapping old proof. Preserve
@@ -74,14 +88,34 @@ impl Buffer {
     // if the rest of the frame was drawn first. Mark the margins and
     // subsequent writes on either side. The fresh identity must stay
     // distinct from cached layers and earlier copies in cloned buffers.
-    pub(crate) fn reuse_region(&mut self, previous: &mut Self, area: Rect) {
-        self.copy_region(previous, area);
-        if area.area() > self.area.area() / 2 && self.damage.tracked() && previous.damage.tracked()
+    pub(crate) fn reuse_region(&mut self, previous: &mut Self, area: Rect, first: bool) {
+        let identity = if area.area() > self.area.area() / 2
+            && self.damage.tracked()
+            && previous.damage.tracked()
         {
-            if let Some(identity) = next_identity() {
-                previous.damage.copied_layer(previous.area, area, identity);
-                self.damage.copied_layer(self.area, area, identity);
+            next_identity()
+        } else {
+            None
+        };
+        if !(first && identity.is_some() && self.repair_layer(previous, area, None)) {
+            if first {
+                self.reset();
             }
+            self.copy_region(previous, area);
+        }
+        if let Some(identity) = identity {
+            previous.damage.copied_layer(previous.area, area, identity);
+            self.damage.copied_layer(self.area, area, identity);
+            // A subsequent write outside the copy keeps it completely
+            // unchanged. Overlapping writes invalidate this stronger
+            // hint, leaving the conservative tiles for overlays.
+            let same = Some(Origin {
+                identity,
+                area,
+                scroll: 0,
+            });
+            self.origin = same;
+            previous.origin = same;
         }
     }
 

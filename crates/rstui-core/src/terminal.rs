@@ -54,8 +54,8 @@ use crate::widget::Widget;
 /// increasing [`count`](Frame::count) useful for animation phase, and an
 /// optional cursor position the [`Terminal`] applies after flushing.
 ///
-/// The buffer is always blank when the frame begins — [`Terminal`] resets it
-/// during the previous swap — so a render pass never observes stale cells.
+/// Rendering begins with a blank surface. An opaque layer drawn first can
+/// restore just the changed tiles. No render pass sees stale cells.
 #[derive(Debug)]
 pub struct Frame<'a> {
     cursor_position: Option<Position>,
@@ -64,6 +64,7 @@ pub struct Frame<'a> {
     buffer: &'a mut Buffer,
     previous: Option<&'a mut Buffer>,
     reused: &'a mut Option<Rect>,
+    pending_reset: &'a mut bool,
 }
 
 impl Frame<'_> {
@@ -78,6 +79,7 @@ impl Frame<'_> {
             buffer,
             previous: None,
             reused: &mut None,
+            pending_reset: &mut false,
         };
         render(&mut frame);
         frame.cursor_position.filter(|p| frame.area.contains(*p))
@@ -108,7 +110,25 @@ impl Frame<'_> {
     /// The buffer this frame draws into.
     pub fn buffer_mut(&mut self) -> &mut Buffer {
         *self.reused = None;
+        if std::mem::take(self.pending_reset) {
+            self.buffer.reset();
+        }
         self.buffer
+    }
+
+    pub(crate) fn layer_bounds(&self) -> Rect {
+        self.buffer.area()
+    }
+
+    pub(crate) fn copy_layer(&mut self, surface: &Buffer, clip: Rect) {
+        if surface.area() != clip {
+            self.buffer_mut().copy_region(surface, clip);
+        } else if std::mem::take(self.pending_reset) {
+            *self.reused = None;
+            self.buffer.start_layer(surface);
+        } else {
+            self.buffer_mut().copy_layer(surface);
+        }
     }
 
     /// Copy a rectangle from the previous frame to a new position. Use
@@ -133,6 +153,9 @@ impl Frame<'_> {
             return false;
         }
         *self.reused = None;
+        if std::mem::take(self.pending_reset) {
+            self.buffer.reset();
+        }
         self.buffer.copy_and_mark(previous, source, target);
         true
     }
@@ -156,7 +179,8 @@ impl Frame<'_> {
         {
             return false;
         }
-        self.buffer.reuse_region(previous, area);
+        self.buffer
+            .reuse_region(previous, area, std::mem::take(self.pending_reset));
         *self.reused = Some(area);
         true
     }
@@ -215,6 +239,7 @@ pub struct Terminal<B: Backend> {
     frame_count: usize,
     presented: bool,
     reused: Option<Rect>,
+    pending_reset: bool,
 }
 
 impl<B: Backend> Terminal<B> {
@@ -237,6 +262,7 @@ impl<B: Backend> Terminal<B> {
             frame_count: 0,
             presented: false,
             reused: None,
+            pending_reset: false,
         })
     }
 
@@ -280,6 +306,7 @@ impl<B: Backend> Terminal<B> {
             buffer,
             previous: self.presented.then_some(previous),
             reused: &mut self.reused,
+            pending_reset: &mut self.pending_reset,
         }
     }
 
@@ -340,6 +367,10 @@ impl<B: Backend> Terminal<B> {
     ///
     /// Returns [`B::Error`](Backend::Error) if the backend draw fails.
     pub fn flush(&mut self) -> Result<(), B::Error> {
+        // Empty and cursor-only frames still erase the previous content.
+        if std::mem::take(&mut self.pending_reset) {
+            self.buffers[self.current].reset();
+        }
         // Borrow the two buffer slots and the backend as disjoint fields so
         // the diff (which borrows `buffers`) and the draw (which borrows
         // `backend`) can coexist without an intermediate allocation.
@@ -391,6 +422,8 @@ impl<B: Backend> Terminal<B> {
         for buffer in &mut self.buffers {
             buffer.resize_frame(area);
         }
+        // Resize preserves the overlap. Its old cells still need a reset
+        // if the last swap deferred one.
         self.last_known_area = area;
         self.clear()
     }
@@ -404,13 +437,16 @@ impl<B: Backend> Terminal<B> {
         Ok(())
     }
 
-    /// Blanks the buffer that is about to become current and swaps.
-    ///
-    /// After this the just-presented frame is the tracking buffer and the
-    /// caller's next frame is drawn into a clean buffer.
+    // Keep an opaque layer until we know the first operation. A matching
+    // cache hit or frame copy can often restore the surface in place.
+    // Every other access, including an empty flush, resets it first.
     fn swap_buffers(&mut self) {
-        self.buffers[1 - self.current].reset();
         self.current = 1 - self.current;
+        let next = &mut self.buffers[self.current];
+        self.pending_reset = next.has_layer();
+        if !self.pending_reset {
+            next.reset();
+        }
     }
 }
 
@@ -422,6 +458,159 @@ mod tests {
     use crate::style::Style;
     use crate::{Color, TestBackend};
     use std::convert::Infallible;
+
+    fn overlay(buf: &mut Buffer, i: u16) {
+        let x = (113 * i) % buf.area().width;
+        let y = (37 * i) % buf.area().height;
+        buf.set_cell(Position::new(x, y), 'x', Style::new().fg(Color::Blue));
+        buf.fill_region(Rect::new(x, y, 23, 2), Cell::new('x'));
+        buf.set_cell(Position::new(i % 3, 0), '!', Style::new());
+        if i % 17 == 16 {
+            buf.fill_region(Rect::new(1, 1, 200, 60), Cell::new('w'));
+        }
+    }
+
+    #[test]
+    fn cached_first_layer_replays_only_exact_cells_and_erases_every_margin() {
+        use crate::WidgetCache;
+        let mut t = Terminal::new(TestBackend::new(203, 61)).unwrap();
+        let screen = t.area();
+        let cache = WidgetCache::new();
+        for area in [
+            screen,
+            Rect::new(2, 3, 197, 56),
+            Rect::new(5, 7, 176, 48),
+            Rect::new(0, 4, 203, 54),
+        ] {
+            for i in 0..48 {
+                let key = i / 13;
+                let background = |buf: &mut Buffer| {
+                    buf.fill_region(area, Cell::new(if key % 2 == 0 { '.' } else { '#' }));
+                    for dy in 0..area.height {
+                        buf.set_cell(
+                            Position::new(area.x + dy, area.y + dy),
+                            'z',
+                            Style::new().fg(Color::Red),
+                        );
+                    }
+                };
+                let mut reference = Buffer::empty(screen);
+                background(&mut reference);
+                overlay(&mut reference, i);
+                let drawn = t
+                    .draw(|f| {
+                        cache.render_frame(key, area, f, |layer| background(layer.buffer_mut()));
+                        overlay(f.buffer_mut(), i);
+                    })
+                    .unwrap();
+                assert_eq!(drawn.buffer, &reference);
+                assert_eq!(t.backend().buffer(), &reference);
+                if i == 6 {
+                    assert!(t.pending_reset);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn writing_beside_a_copy_retains_the_origin_until_an_overlay_touches_it() {
+        let mut term = Terminal::new(TestBackend::new(203, 61)).unwrap();
+        let region = Rect::new(4, 3, 180, 55);
+        term.draw(|f| f.buffer_mut().fill_region(region, Cell::new('F')))
+            .unwrap();
+        let mut f = term.get_frame();
+        assert!(f.reuse_region(region));
+        f.buffer_mut()
+            .set_cell(Position::new(3, 6), '!', Style::new());
+        let origin =
+            |frame: &Frame<'_>| frame.buffer.reused_rows(frame.previous.as_deref().unwrap());
+        assert_eq!(origin(&f), Some((region, region)));
+        f.buffer_mut().row_slice_mut(3, 3..5).fill(Cell::EMPTY);
+        assert_eq!(origin(&f), None);
+        term.flush().unwrap();
+        assert_eq!(term.backend().buffer(), &term.buffers[term.current]);
+    }
+
+    #[test]
+    fn copied_first_layer_retains_the_last_overlay_only_inside_the_new_clip() {
+        let mut t = Terminal::new(TestBackend::new(207, 66)).unwrap();
+        let screen = t.area();
+        t.draw(|f| f.buffer_mut().fill_region(screen, Cell::new('a')))
+            .unwrap();
+        for i in 0..100 {
+            let x = i % 9;
+            let y = i % 5;
+            let clip = Rect::new(x, y, screen.width - x - i % 3, screen.height - y - i % 4);
+            let mut reference = Buffer::empty(screen);
+            reference.copy_region(t.backend().buffer(), clip);
+            overlay(&mut reference, i);
+            t.draw(|f| {
+                assert!(f.reuse_region(clip));
+                overlay(f.buffer_mut(), i);
+            })
+            .unwrap();
+            assert_eq!(t.backend().buffer(), &reference);
+        }
+    }
+
+    #[test]
+    fn deferred_layers_never_leak_to_an_empty_frame_resize_clear_or_manual_access() {
+        for case in 0..9 {
+            let mut t = Terminal::new(TestBackend::new(193, 57)).unwrap();
+            let area = t.area();
+            t.draw(|f| f.buffer_mut().fill_region(area, Cell::new('#')))
+                .unwrap();
+            t.draw(|f| assert!(f.reuse_region(area))).unwrap();
+            assert!(t.pending_reset);
+            let blank = Buffer::empty(area);
+            match case {
+                0 => {
+                    t.draw(|_| {}).unwrap();
+                }
+                1 => {
+                    t.draw(|f| f.set_cursor_position(Position::new(2, 3)))
+                        .unwrap();
+                }
+                2 => {
+                    t.clear().unwrap();
+                    t.draw(|f| assert!(!f.reuse_region(area))).unwrap();
+                }
+                3 => {
+                    t.backend_mut().resize(110, 48);
+                    t.draw(|_| {}).unwrap();
+                }
+                4 => {
+                    t.resize(area).unwrap();
+                    t.draw(|_| {}).unwrap();
+                }
+                5 => {
+                    t.flush().unwrap();
+                }
+                6 => {
+                    assert_eq!(t.get_frame().buffer_mut(), &blank);
+                    t.flush().unwrap();
+                }
+                7 => {
+                    let one = Rect::new(3, 4, 1, 1);
+                    let mut expected = Buffer::empty(area);
+                    expected.copy_region(t.backend().buffer(), one);
+                    t.draw(|f| assert!(f.copy_previous(one, Position::new(3, 4))))
+                        .unwrap();
+                    assert_eq!(t.backend().buffer(), &expected);
+                    continue;
+                }
+                _ => {
+                    assert!(!t.get_frame().reuse_region(Rect::new(194, 1, 1, 1)));
+                    t.flush().unwrap();
+                }
+            }
+            assert_eq!(
+                t.backend().buffer(),
+                &Buffer::empty(t.area()),
+                "case {case}"
+            );
+        }
+    }
 
     #[test]
     fn reuse_preserves_the_region_and_clears_everything_else() {
