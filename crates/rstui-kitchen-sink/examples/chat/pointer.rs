@@ -131,10 +131,16 @@ impl Chat {
 /// Replay five full draws while keeping the message stream live. The
 /// first two channels take turns being active and rooms 2 and 3 take
 /// turns being pinned, so each release changes the visible transcript.
-pub(super) fn playback(chat: &mut Chat, step: u32) {
+/// In hot mode a message scrolls the active pane on every step,
+/// including when the dragged label obscures part of the text.
+pub(super) fn playback<const HOT: bool>(chat: &mut Chat, step: u32) {
     use super::{App, BATCH, Event, KeyModifiers, Msg};
     use MouseEventKind::{Down, Drag as Move, Up};
-    let _ = chat.update(Msg::Batch(BATCH));
+    if HOT {
+        chat.hot_batch(step);
+    } else {
+        let _ = chat.update(Msg::Batch(BATCH));
+    }
     let area = chat.viewport.get();
     let target = pin_target(area);
     assert!(!target.is_empty(), "channel drag requires at least 180×9");

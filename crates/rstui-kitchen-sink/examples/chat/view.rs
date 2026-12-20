@@ -24,8 +24,8 @@ fn emph(color: Color) -> Style {
     fg(color).add_modifier(Modifier::BOLD)
 }
 
-// Retain just the cells obscured by a drag. When either pane changes,
-// only a pane touching the old label needs to skip history reuse.
+// Keep the cells under the label. A transcript may scroll while a
+// channel is being dragged across either pane or their divider.
 const LABEL_WIDTH: usize = 24;
 
 // Keep the no-clipping proof in copy_posts tied to the text layout.
@@ -36,6 +36,24 @@ const RIGHT_PAD: u16 = 1;
 pub(super) struct Underlay {
     rect: Rect,
     cells: [Cell; LABEL_WIDTH],
+}
+
+impl Underlay {
+    // Copying a previous frame also copies its drag label. Restore only
+    // the part inside the copied source at its new row. The two halves
+    // may move independently, or one may no longer be visible.
+    fn restore(&self, frame: &mut Frame<'_>, source: Rect, dest_y: u16) {
+        let part = self.rect.intersection(source);
+        if part.is_empty() {
+            return;
+        }
+        let offset = usize::from(part.x - self.rect.x);
+        let y = dest_y + (part.y - source.y);
+        frame
+            .buffer_mut()
+            .row_slice_mut(y, part.x..part.right())
+            .copy_from_slice(&self.cells[offset..offset + usize::from(part.width)]);
+    }
 }
 
 // In browse mode, the channel names, order, prompt and controls are
@@ -157,7 +175,7 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
     // crossterm delivers the resize event to the reducer.
     let captured = app.drag.filter(|d| d.payload().area == area);
     let overlay = captured.filter(|d| d.is_dragging() && !target.is_empty());
-    let mut previous = app.pane.replace(Some(keys)).unwrap_or([None; 2]);
+    let previous = app.pane.replace(Some(keys)).unwrap_or([None; 2]);
     let controls = (app.mode == Mode::Browse && app.draft.is_empty()).then(|| Controls {
         area,
         active: app.active,
@@ -193,11 +211,8 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
             && rail != 0
             && frame.reuse_region(Rect::new(area.x, area.y + 1, rail, h - 2)));
     if restored {
-        if let Some(Underlay { rect, cells }) = covered {
-            frame
-                .buffer_mut()
-                .row_slice_mut(rect.y, rect.x..rect.right())
-                .copy_from_slice(&cells);
+        if let Some(old) = &covered {
+            old.restore(frame, whole, whole.y);
         }
     }
 
@@ -343,26 +358,20 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
     // On a split update, paint the unchanged side last. The backend
     // can then skip it while scrolling the other pane independently.
     if !restored {
-        if let Some(old) = covered {
-            for (key, area) in previous.iter_mut().zip(panes) {
-                // A label wholly inside the new right pane cannot cover
-                // any of the old columns retained on the left.
-                if key.is_some_and(|pane| old.rect.intersects(pane.area.intersection(area))) {
-                    *key = None;
-                }
-            }
-        }
         for (index, id) in [preview, pinned].into_iter().enumerate() {
             let rect = panes[index];
             if rect.is_empty() {
                 continue;
             }
             if id.is_some() && keys[index] == previous[index] && frame.reuse_region(rect) {
+                if let Some(old) = &covered {
+                    old.restore(frame, rect, rect.y);
+                }
                 continue;
             }
-            let reused = previous[index]
-                .zip(keys[index])
-                .map_or(0, |(old, new)| copy_posts(app, frame, old, new));
+            let reused = previous[index].zip(keys[index]).map_or(0, |(old, new)| {
+                copy_posts(app, frame, old, new, covered.as_ref())
+            });
             let mut c = Canvas {
                 buf: frame.buffer_mut(),
                 scratch: &mut scratch,
@@ -420,7 +429,13 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
 // Each channel is an append-only ring. A previous tail still present in
 // the visible range identifies the entire shared prefix of the new rows.
 // A switch, resize, scroll, clear or eviction falls back to a full redraw.
-fn copy_posts(app: &Chat, frame: &mut Frame<'_>, old: PaneKey, new: PaneKey) -> u16 {
+fn copy_posts(
+    app: &Chat,
+    frame: &mut Frame<'_>,
+    old: PaneKey,
+    new: PaneKey,
+    covered: Option<&Underlay>,
+) -> u16 {
     if old.active != new.active
         || old.scroll != 0
         || new.scroll != 0
@@ -455,6 +470,9 @@ fn copy_posts(app: &Chat, frame: &mut Frame<'_>, old: PaneKey, new: PaneKey) -> 
     let y = new.area.bottom() - 1 - count as u16;
     let source = Rect::new(new.area.x, y + shift as u16, width, rows);
     if frame.copy_previous(source, Position::new(new.area.x, y)) {
+        if let Some(label) = covered {
+            label.restore(frame, source, y);
+        }
         if width < new.area.width {
             // Only the active pane changes width on a pin or unpin.
             // Newly exposed padding also erases the old divider.

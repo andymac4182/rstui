@@ -39,7 +39,7 @@ const TEMPLATES: &[(&str, &str, &str)] = &[
     (
         "chat",
         "Simulated live chat with 10,000 channels and pinned panes",
-        "Press / to search, Enter to open a channel or compose, p to pin, Space to pause and q to quit. Click a room to open it. At 180 columns or wider, drag a room into the right half of the conversation area to pin it. The feed is generated locally. Use `cargo run --release --features async -- --inbox` to receive each post from a background worker.\n\nRun `RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check` for the headless performance check. Append `--hot` for one busy room or `--split` for two visible rooms. Use `--soak` in place of `--check` to verify five million deliveries and all retained message IDs. Run `--check --pin` to replay pointer gestures during delivery. The example uses the checkout's rstui-devtools allocator to count allocations.",
+        "Press / to search, Enter to open a channel or compose, p to pin, Space to pause and q to quit. Click a room to open it. At 180 columns or wider, drag a room into the right half of the conversation area to pin it. The feed is generated locally. Use `cargo run --release --features async -- --inbox` to receive each post from a background worker.\n\nRun `RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check` for the headless performance check. Append `--hot` for one busy room or `--split` for two visible rooms. Use `--soak` in place of `--check` to verify five million deliveries and all retained message IDs. Run `--check --pin` to replay pointer gestures during delivery or `--check --pin-hot` to drag over a scrolling conversation. The example uses the checkout's rstui-devtools allocator to count allocations.",
     ),
     (
         "routes",

@@ -269,6 +269,17 @@ impl Chat {
         }
     }
 
+    fn hot_batch(&mut self, step: u32) {
+        let start = self.received;
+        let _ = self.update(Msg::Batch(BATCH - 1));
+        self.receive(
+            self.active,
+            step as usize % 7,
+            POSTS[step as usize % POSTS.len()],
+        );
+        assert_eq!(self.received - start, BATCH as u64);
+    }
+
     fn advance(&mut self, now: Instant) {
         let Some(prev) = self.last.replace(now) else {
             return;
@@ -486,8 +497,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Some("--hot"), None) => (true, false, false),
         (Some("--split"), None) => (true, true, false),
         (Some("--pin"), None) if mode.as_deref() != Some("--soak") => (false, false, true),
+        (Some("--pin-hot"), None) if mode.as_deref() != Some("--soak") => (true, false, true),
         (None, None) => (false, false, false),
-        _ => return Err("expected --hot, --split or --pin (--pin requires playback)".into()),
+        _ => {
+            return Err(
+                "expected --hot, --split, --pin or --pin-hot (pin modes require playback)".into(),
+            );
+        }
     };
     let streaming = mode.as_deref() == Some("--inbox");
     if streaming && (pin || hot) {
@@ -584,19 +600,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         chat.open(CHANNELS - 1);
     }
     // Force an actual transcript shift each frame in the hot-room case.
-    let advance: fn(&mut Chat, u32) = if pin {
-        pointer::playback
+    let advance: fn(&mut Chat, u32) = if pin && hot {
+        pointer::playback::<true>
+    } else if pin {
+        pointer::playback::<false>
     } else if hot {
-        |chat, step| {
-            let start = chat.received;
-            let _ = chat.update(Msg::Batch(BATCH - 1));
-            chat.receive(
-                chat.active,
-                step as usize % 7,
-                POSTS[step as usize % POSTS.len()],
-            );
-            assert_eq!(chat.received - start, BATCH as u64);
-        }
+        Chat::hot_batch
     } else {
         |chat, _| {
             let start = chat.received;

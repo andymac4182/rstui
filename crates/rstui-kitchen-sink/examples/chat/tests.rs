@@ -518,3 +518,61 @@ fn changing_pane_width_keeps_only_the_common_message_columns() {
         }
     }
 }
+
+#[test]
+fn a_drag_can_cover_two_independently_scrolling_post_histories() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    use rstui_core::{Terminal, TestBackend};
+
+    let mut app = Chat::new(42);
+    app.pinned = Some(1);
+    let mut terminal = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    let mut oracle = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    for i in 0..HISTORY {
+        app.receive(1, 5, POSTS[i % POSTS.len()]);
+    }
+    let mut check = |app: &Chat| {
+        terminal.draw(|frame| app.view(frame)).unwrap();
+        let saved = (app.pane.take(), app.label.take(), app.controls.take());
+        oracle.draw(|frame| app.view(frame)).unwrap();
+        app.pane.set(saved.0);
+        app.label.set(saved.1);
+        app.controls.set(saved.2);
+        let shown = terminal.backend().buffer().cells();
+        let expected = oracle.backend().buffer().cells();
+        if let Some(i) = shown.iter().zip(expected).position(|(a, b)| a != b) {
+            assert_eq!(shown[i], expected[i], "row {} column {}", i / 400, i % 400);
+        }
+    };
+    check(&app);
+    let edge = pointer::divider(400);
+    let start = app.on_event(mouse(Down(Left), 5, 6)).unwrap();
+    let _ = app.update(start);
+    for y in [1, 4, 5, 44, 116, 117] {
+        for (left, right) in [(1, 3), (2, 0), (0, 1), (0, 0), (0, 120)] {
+            let move_label = app.on_event(mouse(Drag(Left), edge - 10, y)).unwrap();
+            let _ = app.update(move_label);
+            check(&app);
+            for _ in 0..left {
+                app.receive(0, 1, "left post");
+            }
+            for _ in 0..right {
+                app.receive(1, 2, "right post");
+            }
+            let move_away = app.on_event(mouse(Drag(Left), 52, 53)).unwrap();
+            let _ = app.update(move_away);
+            check(&app);
+        }
+    }
+    let drop = app.on_event(mouse(Up(Left), 304, 90)).unwrap();
+    let _ = app.update(drop);
+    check(&app);
+
+    for step in 0..25 {
+        let previous = app.received;
+        pointer::playback::<true>(&mut app, step);
+        assert_eq!(app.received, previous + BATCH as u64);
+        check(&app);
+    }
+}

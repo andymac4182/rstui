@@ -25,7 +25,7 @@ cargo xtask bench --alloc --json runtime/
 or **any allocation, reallocation or free** in its measurement
 window. It runs four runtime workloads and two applications in separate
 benchmark binaries using a **400×120** in-memory terminal (48,000 cells).
-Chat runs in four configurations on grids at least 180 columns wide.
+Chat runs in five configurations on grids at least 180 columns wide.
 Each workload defaults to
 100 warmup frames and 1,000 measured frames. A millisecond per frame
 corresponds to 1,000 fps. Keep this timing check separate from `xtask ci`
@@ -237,6 +237,30 @@ For repeatable throughput comparisons, chat playback with `--pin`
 applies this five-frame sequence repeatedly while delivering 50 posts
 per frame. For terminal playback use at least 180×9. The headless driver needs
 at least 180×24.
+
+To move the label across scrolling messages, choose `--pin-hot` in
+place of `--pin`. Each batch still delivers 50 posts. The last post
+goes to the active room. It forces the transcript to scroll even while
+the drag label covers part of the message history. Both scenarios run
+in the wide-screen frame checks.
+
+```sh
+cargo run --release -p rstui-kitchen-sink --example chat -- --check --pin-hot
+python3 scripts/bench-pty.py --size 400x120 --column-scroll --only chat --verify-screen
+```
+
+Chat saves the 24 cells under the label. When it copies an old message
+window, it restores the intersection with the label at the new row.
+A label over the divider can cover messages that move by different
+amounts. The [chat tests](../crates/rstui-kitchen-sink/examples/chat/tests.rs)
+check both panes against fresh repaints, even when an entire screen of
+posts arrives between draws.
+
+Four alternating pairs on the M1 Pro measured 620,128 → 569,002
+instructions per `--pin-hot` frame in memory (−8.2%) and 2,945,082 →
+2,895,922 through the PTY (−1.7%). Median cycles fell by 9.5% and
+4.6% respectively. Instructions in ordinary `--pin` changed by less
+than 0.3% on either path.
 
 On the Kanban board the driver picks up a card, moves it within a column,
 crosses into another column, sends 32 motion reports in one write and
@@ -2942,6 +2966,7 @@ target/release/examples/chat --unpaced
 target/release/examples/chat --unpaced --hot
 target/release/examples/chat --unpaced --split
 target/release/examples/chat --unpaced --pin
+target/release/examples/chat --unpaced --pin-hot
 target/release/examples/chat --check --split
 target/release/examples/chat --paced
 ```

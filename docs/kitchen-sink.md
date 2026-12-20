@@ -86,6 +86,8 @@ channel every frame, e.g. `-- --unpaced --hot`. Use `-- --unpaced --split` for t
 `-- --check --split` for the allocation and timing check.
 For a continuous sequence of channel drags and clicks during message
 delivery, run `-- --unpaced --pin` or `-- --check --pin` on a wide grid.
+Use `--pin-hot` in place of `--pin` to drag across scrolling messages.
+Each batch then delivers one of its 50 posts to the open channel.
 Headless playback needs at least 180×24, terminal playback at least 180×9.
 The [PTY replay](benchmarking.md#input-to-matching-screen-update) checks
 the result of each step against the decoded screen.
