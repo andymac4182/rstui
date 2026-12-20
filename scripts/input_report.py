@@ -6,6 +6,8 @@ from math import ceil
 from pathlib import Path
 from statistics import median
 
+from input_stages import PRIOR_CAUSES, PRIOR_PHASES
+
 
 def read_samples(path):
     samples = {}
@@ -21,6 +23,29 @@ def read_samples(path):
 def percentile_index(times):
     """Return the original index so every phase describes the very same input."""
     return sorted(range(len(times)), key=times.__getitem__)[ceil(len(times) * .99) - 1]
+
+
+def prior_detail(samples, action, at):
+    """Explain the preceding frame for a specific event, never a sum of percentiles."""
+    keys = [action + "_event_prior_" + name for name in (*PRIOR_PHASES, *PRIOR_CAUSES)]
+    if not any(key in samples for key in keys):
+        return ""
+    parts = [samples.get(key, []) for key in keys]
+    busy = samples[action + "_event_busy"]
+    if any(len(values) != len(busy) for values in parts):
+        raise ValueError(f"Incomplete prior frame data for {action}")
+    for delay, *values in zip(busy, *parts):
+        phases, causes = values[:len(PRIOR_PHASES)], values[len(PRIOR_PHASES):]
+        if (min(values) < 0 or sum(phases) != delay or sum(causes) != delay - phases[0]
+                or sum(v > 0 for v in causes) > 1):
+            raise ValueError(f"Inconsistent prior frame data for {action}")
+    if not busy[at]:
+        return ""
+    cause = next((name for name, values in zip(PRIOR_CAUSES, parts[len(PRIOR_PHASES):])
+                  if values[at]), "unobserved")
+    fields = [f"{name} {values[at] / 1e3:.1f}" for name, values in zip(PRIOR_PHASES, parts)
+              if values[at]]
+    return f" Time overlapping prior work ({cause}) included " + ", ".join(fields) + " µs."
 
 
 def event_tail(samples, action):
@@ -40,7 +65,7 @@ def event_tail(samples, action):
     details = (f"{action} event {at + 1} reached p99 at {times[at]/1e3:.1f} µs. "
                f"Prior work {busy:.1f}, earlier input {earlier:.1f}, "
                f"pickup {pickup:.1f}, handler {handle:.1f} µs.")
-    return times[at], details
+    return times[at], details + prior_detail(samples, action, at)
 
 
 def summary(samples):

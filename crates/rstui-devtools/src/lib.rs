@@ -75,7 +75,7 @@ pub mod overlay;
 pub mod panels;
 mod session;
 
-pub use input_trace::{InputBatch, InputTrace};
+pub use input_trace::{InputBatch, InputTrace, PreviousFrame};
 pub use inspector::{
     Diagnostic, EventLog, Inspector, InspectorAction, InspectorFields, InspectorHit,
     InspectorLayout, InspectorPanel, InspectorRow, InspectorSelection, InspectorSettings,

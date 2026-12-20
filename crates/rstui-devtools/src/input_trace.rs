@@ -37,6 +37,72 @@ pub struct InputBatch {
     /// Last observation boundary before input receipt, on the same clock.
     /// Zero when previous batch timing was disabled or no batch preceded it.
     pub previous_end_ns: u128,
+    /// The most recent completed batch, including a timer or worker
+    /// completion. Available with [`InputTrace::with_frame_times`] after
+    /// the first observed batch.
+    pub previous: Option<PreviousFrame>,
+}
+
+/// Previous batch boundaries in nanoseconds on the same external clock
+/// as [`InputBatch`]. Intersect the interval after a particular input
+/// was written with each phase to measure its actual wait.
+#[derive(Clone, Copy, Debug)]
+pub struct PreviousFrame {
+    /// What started that batch.
+    pub cause: FrameCause,
+    /// Start of processing.
+    pub started_ns: u128,
+    /// End of logic, before backend setup and size checks.
+    pub ready_ns: u128,
+    /// Start of the application's view. Equals `ready_ns` if skipped.
+    pub view_start_ns: u128,
+    /// Return from the application's view.
+    pub view_end_ns: u128,
+    /// End of frame output, before observation.
+    pub finished_ns: u128,
+}
+
+impl PreviousFrame {
+    fn write_csv(self, out: &mut impl Write) -> io::Result<()> {
+        let cause = match self.cause {
+            FrameCause::Input(_) => "input",
+            FrameCause::Commands(_) => "commands",
+            FrameCause::Messages(_) => "messages",
+            FrameCause::Tick => "tick",
+            _ => "other",
+        };
+        write!(
+            out,
+            ",{cause},{},{},{},{},{}",
+            self.started_ns, self.ready_ns, self.view_start_ns, self.view_end_ns, self.finished_ns
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Timing {
+    cause: FrameCause,
+    start: Instant,
+    view: Option<Instant>,
+    metrics: FrameMetrics,
+}
+
+impl Timing {
+    fn on_clock(self, start: Instant, received_ns: u128) -> PreviousFrame {
+        let age = start.saturating_duration_since(self.start);
+        let at = |offset| received_ns.saturating_sub(age.saturating_sub(offset).as_nanos());
+        let projection = self.view.map_or(self.metrics.logic, |t| {
+            t.saturating_duration_since(self.start)
+        });
+        PreviousFrame {
+            cause: self.cause,
+            started_ns: at(Duration::ZERO),
+            ready_ns: at(self.metrics.logic),
+            view_start_ns: at(projection),
+            view_end_ns: at(projection + self.metrics.view),
+            finished_ns: at(self.metrics.total),
+        }
+    }
 }
 
 /// Bounded in-memory trace of input batches. Pass a monotonic clock
@@ -58,6 +124,8 @@ pub struct InputTrace<'a> {
     initial: Option<HeapCounters>,
     frame_times: bool,
     previous_end: Option<Instant>,
+    pending: Option<(Instant, Option<Instant>)>,
+    previous: Option<Timing>,
     observer: Option<&'a mut dyn FrameObserver>,
 }
 
@@ -80,6 +148,8 @@ impl<'a> InputTrace<'a> {
             initial: None,
             frame_times: false,
             previous_end: None,
+            pending: None,
+            previous: None,
             observer: None,
         }
     }
@@ -170,7 +240,7 @@ impl<'a> InputTrace<'a> {
         })
     }
 
-    /// Export view duration and the end of the previous runtime batch,
+    /// Export view duration and the phases of the previous runtime batch,
     /// including ticks and worker completions. A driver can use this to
     /// separate queueing behind prior work from waiting for a decoded
     /// event. Adds one timestamp after each batch, after observer callbacks.
@@ -180,8 +250,18 @@ impl<'a> InputTrace<'a> {
         self
     }
 
-    fn advance(&mut self) {
+    fn advance(&mut self, batch: Option<(FrameCause, &FrameMetrics)>) {
         if self.frame_times {
+            self.previous =
+                self.pending
+                    .take()
+                    .zip(batch)
+                    .map(|((start, view), (cause, metrics))| Timing {
+                        cause,
+                        start,
+                        view,
+                        metrics: *metrics,
+                    });
             self.previous_end = Some(Instant::now());
         }
         if self.baseline.is_some() {
@@ -247,7 +327,10 @@ impl<'a> InputTrace<'a> {
             ""
         };
         let phases = if self.frame_times {
-            ",previous_end_ns,view_ns"
+            concat!(
+                ",previous_end_ns,view_ns,prior_cause,prior_start_ns,prior_ready_ns,",
+                "prior_view_start_ns,prior_view_end_ns,prior_finished_ns"
+            )
         } else {
             ""
         };
@@ -278,6 +361,11 @@ impl<'a> InputTrace<'a> {
             }
             if self.frame_times {
                 write!(out, ",{},{}", b.previous_end_ns, b.view_ns)?;
+                if let Some(previous) = b.previous {
+                    previous.write_csv(&mut out)?;
+                } else {
+                    write!(out, ",none,0,0,0,0,0")?;
+                }
             }
             if let Some(times) = &self.event_times {
                 let end = offset + b.events as usize;
@@ -355,6 +443,9 @@ impl<'a> InputTrace<'a> {
             allocations,
             reallocations,
             view_ns: metrics.view.as_nanos(),
+            previous: self
+                .previous
+                .map(|prior| prior.on_clock(start, received_ns)),
             previous_end_ns: self.previous_end.map_or(0, |end| {
                 received_ns.saturating_sub(start.saturating_duration_since(end).as_nanos())
             }),
@@ -371,11 +462,20 @@ fn write_times(out: &mut impl Write, received_ns: u128, times: &[Duration]) -> i
 }
 
 impl FrameObserver for InputTrace<'_> {
+    fn on_frame_times(&mut self, started: Instant, view_started: Option<Instant>) {
+        if self.frame_times {
+            self.pending = Some((started, view_started));
+        }
+        if let Some(observer) = self.observer.as_deref_mut() {
+            observer.on_frame_times(started, view_started);
+        }
+    }
+
     fn on_initial_frame(&mut self) {
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.on_initial_frame();
         }
-        self.advance();
+        self.advance(None);
         self.initial = self.heap_at_boundary();
     }
 
@@ -383,14 +483,14 @@ impl FrameObserver for InputTrace<'_> {
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.on_frame(metrics);
         }
-        self.advance();
+        self.advance(None);
     }
 
     fn on_batch(&mut self, cause: FrameCause, metrics: &FrameMetrics) {
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.on_batch(cause, metrics);
         }
-        self.advance();
+        self.advance(Some((cause, metrics)));
     }
 
     fn on_input_start(&mut self, report: u32, received: Instant) {
@@ -433,7 +533,7 @@ impl FrameObserver for InputTrace<'_> {
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.on_input_batch(received, handled, metrics);
         }
-        self.advance();
+        self.advance(Some((FrameCause::Input(metrics.events_coalesced), metrics)));
     }
 }
 #[cfg(test)]
@@ -498,7 +598,7 @@ mod tests {
             for line in text.lines() {
                 assert_eq!(
                     line.split(',').count(),
-                    8 + 5 * usize::from(enabled) + 2 * usize::from(timed)
+                    8 + 5 * usize::from(enabled) + 8 * usize::from(timed)
                 );
             }
             assert!(ready.0);
@@ -590,6 +690,52 @@ mod tests {
             tags,
             ["paste", "key", "press", "drag", "resize-240x80", "release"]
         );
+    }
+
+    #[test]
+    fn a_previous_worker_draw_uses_the_current_input_clock() {
+        let now = Instant::now();
+        let us = Duration::from_micros;
+        let mut trace = InputTrace::new(2, || 1u128 << 64).with_frame_times();
+        trace.on_initial_frame();
+        let prior = FrameMetrics {
+            logic: us(15),
+            view: us(20),
+            total: us(90),
+            flush: us(55),
+            produced: true,
+            ..Default::default()
+        };
+        trace.on_frame_times(now - us(100), Some(now - us(70)));
+        trace.on_batch(FrameCause::Messages(3), &prior);
+        let metrics = FrameMetrics {
+            events_coalesced: 1,
+            logic: us(2),
+            total: us(2),
+            ..Default::default()
+        };
+        trace.on_frame_times(now, None);
+        trace.on_input_batch(now, us(1), &metrics);
+        let batch = trace.samples()[0];
+        let draw = batch.previous.unwrap();
+        assert_eq!(draw.cause, FrameCause::Messages(3));
+        assert_eq!(draw.started_ns + 100_000, batch.received_ns);
+        assert_eq!(draw.ready_ns + 85_000, batch.received_ns);
+        assert_eq!(draw.view_start_ns + 70_000, batch.received_ns);
+        assert_eq!(draw.view_end_ns + 50_000, batch.received_ns);
+        assert_eq!(draw.finished_ns + 10_000, batch.received_ns);
+        let later = now + us(200);
+        trace.on_frame_times(later, None);
+        trace.on_input_batch(later, us(1), &metrics);
+        let skipped = trace.samples()[1].previous.unwrap();
+        assert_eq!(skipped.cause, FrameCause::Input(1));
+        assert_eq!(skipped.ready_ns, skipped.finished_ns);
+        assert_eq!(skipped.view_end_ns, skipped.view_start_ns);
+        let mut csv = Vec::new();
+        trace.write_csv(&mut csv).unwrap();
+        let csv = String::from_utf8(csv).unwrap();
+        assert!(csv.contains(",messages,"));
+        assert!(csv.contains(",input,"));
     }
 
     #[test]

@@ -658,6 +658,16 @@ pub trait FrameObserver {
     /// Called once per batch, including skipped repaints.
     fn on_frame(&mut self, metrics: &FrameMetrics);
 
+    /// The start of the current batch and the instant the view began,
+    /// or `None` for a skipped repaint. Called after a successful batch,
+    /// immediately before [`Self::on_batch`] or [`Self::on_input_batch`].
+    /// Together with [`FrameMetrics`], these boundaries locate input that
+    /// arrived while an earlier frame was busy. They reuse timestamps
+    /// already read by the observed loop.
+    fn on_frame_times(&mut self, started: Instant, view_started: Option<Instant>) {
+        let _ = (started, view_started);
+    }
+
     /// Override to distinguish worker completions from input and ticks.
     /// The default implementation calls [`Self::on_frame`].
     fn on_batch(&mut self, cause: FrameCause, metrics: &FrameMetrics) {
@@ -770,11 +780,13 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
         // The unobserved path above takes no additional timestamps.
         let logic = start.elapsed();
         let mut view = Duration::ZERO;
+        let mut view_started = None;
         let total = if produced {
             terminal.draw(|frame| {
                 let projection = Instant::now();
                 app.view(frame);
                 view = projection.elapsed();
+                view_started = Some(projection);
             })?;
             start.elapsed()
         } else {
@@ -795,6 +807,7 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
             events_coalesced,
             input_latency,
         };
+        observer.on_frame_times(start, view_started);
         if matches!(cause, FrameCause::Input(_)) {
             observer.on_input_batch(start, self.handled, &metrics);
         } else {

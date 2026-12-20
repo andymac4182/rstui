@@ -4,7 +4,12 @@ use crate::Cmd;
 use rstui_core::{Event, KeyEvent, TestBackend, TestEventSource};
 
 #[derive(Default)]
-struct Trace(Vec<(FrameCause, FrameMetrics)>, bool, Vec<Duration>);
+struct Trace(
+    Vec<(FrameCause, FrameMetrics)>,
+    bool,
+    Vec<Duration>,
+    Option<(Instant, Option<Instant>)>,
+);
 
 impl FrameObserver for Trace {
     fn on_initial_frame(&mut self) {
@@ -14,6 +19,10 @@ impl FrameObserver for Trace {
 
     fn on_frame(&mut self, _: &FrameMetrics) {
         panic!("batch cause missing");
+    }
+
+    fn on_frame_times(&mut self, started: Instant, view_started: Option<Instant>) {
+        assert!(self.3.replace((started, view_started)).is_none());
     }
 
     fn on_input_update(&mut self, report: u32, handled: Duration) {
@@ -34,6 +43,13 @@ impl FrameObserver for Trace {
     fn on_batch(&mut self, cause: FrameCause, metrics: &FrameMetrics) {
         assert!(self.1);
         assert!(self.2.is_empty());
+        let (start, view) = self.3.take().expect("timing precedes batch");
+        assert_eq!(view.is_some(), metrics.produced);
+        if let Some(view) = view {
+            let offset = view.duration_since(start);
+            assert!(offset >= metrics.logic);
+            assert!(offset + metrics.view <= metrics.total);
+        }
         assert_eq!(metrics.frame, self.0.len() as u64);
         assert_eq!(metrics.logic + metrics.view + metrics.flush, metrics.total);
         if let FrameCause::Input(n) = cause {

@@ -10,6 +10,52 @@ from input_stages import parse_batch, record_event
 
 
 class InputReportTests(unittest.TestCase):
+    def test_prior_phases_explain_only_the_overlap_with_this_report(self):
+        raw = dict(frame="12", events="3", previous_end_ns="300000", received_ns="400000",
+                   updated_ns="700000", event_starts_ns="400000 510000 650000",
+                   event_updates_ns="500000 600000 700000", prior_cause="messages",
+                   prior_start_ns="100000", prior_ready_ns="130000", prior_view_start_ns="140000",
+                   prior_view_end_ns="200000", prior_finished_ns="295000")
+        batch = parse_batch(dict(raw))
+        samples = {}
+        for i, sent in enumerate((75000, 175000, 325000)):
+            record_event(samples, "pin", batch, i, sent)
+
+        def prior(phase):
+            return [v // 1000 for v in samples[f"pin_event_prior_{phase}"]]
+
+        self.assertEqual(prior("older"), [25, 0, 0])
+        self.assertEqual(prior("logic"), [30, 0, 0])
+        self.assertEqual(prior("setup"), [10, 0, 0])
+        self.assertEqual(prior("view"), [60, 25, 0])
+        self.assertEqual(prior("output"), [95, 95, 0])
+        self.assertEqual(prior("observer"), [5, 5, 0])
+        self.assertEqual(prior("messages"), [200, 125, 0])
+        self.assertEqual(prior("input"), [0, 0, 0])
+        self.assertIn("output 95.0", event_tail(samples, "pin")[1])
+        for key in ("pin_event_prior_view", "pin_event_prior_messages"):
+            samples[key][1] += 1
+            with self.assertRaisesRegex(ValueError, "Inconsistent prior"):
+                event_tail(samples, "pin")
+            samples[key][1] -= 1
+        del samples["pin_event_prior_older"]
+        with self.assertRaisesRegex(ValueError, "Incomplete prior"):
+            event_tail(samples, "pin")
+        for invalid in ({"prior_cause": "none"}, {"prior_view_end_ns": "305000"},
+                        {"prior_cause": "?"}, {"prior_start_ns": "-2"}):
+            with self.assertRaisesRegex(RuntimeError, "preceding frame"):
+                parse_batch(raw | invalid)
+
+    def test_first_frame_has_no_prior_phase_times(self):
+        raw = dict(frame="0", events="1", received_ns="300", updated_ns="350",
+                   event_starts_ns="300", event_updates_ns="350", previous_end_ns="200",
+                   prior_cause="none", prior_start_ns="0", prior_ready_ns="0",
+                   prior_view_start_ns="0", prior_view_end_ns="0", prior_finished_ns="0")
+        samples = {}
+        record_event(samples, "key", parse_batch(raw), 0, 150)
+        self.assertEqual(samples["key_event_prior_older"], [50])
+        self.assertIn("unobserved", event_tail(samples, "key")[1])
+
     def test_overlapping_input_phases_are_clipped_at_each_write(self):
         raw = dict(frame="12", events="4", previous_end_ns="300000", received_ns="400000",
                    updated_ns="800000", event_starts_ns="400000 510000 650000 775000",

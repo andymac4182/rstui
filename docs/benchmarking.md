@@ -298,6 +298,25 @@ combine unrelated inputs.
 | `_event_pickup` | Remaining interval before dispatch, including scheduling, polling and decoding |
 | `_event_handle` | Dispatch, reducer and immediate commands through this report's own completion |
 
+The `_event_prior_` rows divide `_event_busy` into six intervals. Each
+starts no earlier than the report's write. These are wall times and
+can include scheduling delays.
+
+| Suffix | Part of the preceding interval |
+|---|---|
+| `older` | Time before the last observed batch began, including possible idle time or older batches |
+| `logic` | Input, message or timer processing in that batch |
+| `setup` | Frame preparation, including the terminal size check |
+| `view` | Application view |
+| `output` | Remaining draw work, including buffer comparison and backend writes |
+| `observer` | Time between draw completion and the observation boundary |
+
+The matching cause rows attribute the last five intervals together to
+`input`, `messages`, `commands`, `tick` or `other`. The summary checks the
+totals and identifies the cause when the report at p99 overlaps that
+batch. A large `older` value means the trace cannot attribute all the
+wait to that one batch.
+
 For a mouse release in a shared draw, inspect
 `drawer_stream_drop_event_handle` and the other three release columns.
 An earlier motion can account for most of the wait. The raw

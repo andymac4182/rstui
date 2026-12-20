@@ -29,6 +29,14 @@ def frame_phases(sent, batches):
     return phases
 
 
+# Start and end of each phase before the current input batch. Only
+# durations that overlap the individual PTY write count toward its delay.
+PRIOR_ENDS = ("prior_start_ns", "prior_ready_ns", "prior_view_start_ns",
+              "prior_view_end_ns", "prior_finished_ns", "previous_end_ns")
+PRIOR_PHASES = ("older", "logic", "setup", "view", "output", "observer")
+PRIOR_CAUSES = ("input", "messages", "commands", "tick", "other")
+
+
 def record_event(results, action, batch, index, sent):
     """Charge each report only for work that happened after its own write."""
     done = batch["event_updates_ns"][index]
@@ -45,6 +53,17 @@ def record_event(results, action, batch, index, sent):
     previous = max(idle, batch["event_updates_ns"][index - 1]) if index else idle
     start = max(sent, batch["event_starts_ns"][index])
     sample("busy", idle - sent)
+    if "prior_cause" in batch:
+        end = sent
+        for name, key in zip(PRIOR_PHASES, PRIOR_ENDS):
+            # With no previous batch, assign all pre-initialization
+            # waiting to "older", leaving the other phases empty.
+            boundary = idle if batch["prior_cause"] == "none" else max(sent, batch[key])
+            sample("prior_" + name, boundary - end)
+            end = boundary
+        duration = idle - max(sent, batch["prior_start_ns"])
+        for cause in PRIOR_CAUSES:
+            sample("prior_" + cause, duration if cause == batch["prior_cause"] else 0)
     sample("earlier", previous - idle)
     sample("pickup", start - previous)
     sample("handle", max(0, done - start))
@@ -54,7 +73,15 @@ def parse_batch(row):
     starts = row.pop("event_starts_ns", None)
     tags = row.pop("event_kinds", None)
     stamps = row.pop("event_updates_ns", None)
+    cause = row.pop("prior_cause", None)
     batch = {key: int(value) for key, value in row.items()}
+    if cause is not None or any(key in batch for key in PRIOR_ENDS[:-1]):
+        if cause not in (*PRIOR_CAUSES, "none") or any(key not in batch for key in PRIOR_ENDS):
+            raise RuntimeError("Incomplete preceding frame")
+        times = [0, *(batch[k] for k in PRIOR_ENDS), batch["received_ns"]]
+        if times != sorted(times) or (cause == "none" and batch["prior_finished_ns"]):
+            raise RuntimeError(f"Invalid preceding frame at batch {batch['frame']}")
+        batch["prior_cause"] = cause
     if stamps is not None:
         try:
             values = [int(stamp) for stamp in stamps.split()]

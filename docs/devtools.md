@@ -457,6 +457,16 @@ draw, including the backend and terminal size query. These fields
 use the existing runtime measurements and one additional timestamp
 per batch. The default CSV retains its eight columns.
 
+Frame timing also adds `prior_cause`, `prior_start_ns`, `prior_ready_ns`,
+`prior_view_start_ns`, `prior_view_end_ns` and `prior_finished_ns`.
+They describe the last completed batch, including batches that had
+no input. In memory, inspect `InputBatch::previous`. An empty value
+appears as `none` and zeroes in CSV. When a repaint was skipped, both
+view boundaries coincide with the end of logic. Forward
+`FrameObserver::on_frame_times` to keep this context if you wrap an
+observer. The hook runs just before the batch callback, using timestamps
+that the observed runtime already takes.
+
 The active FPS value includes skipped paints and excludes idle waits, so it describes loop
 throughput. Count `totals().produced` over wall time to measure paints.
 The Inspect tab also distinguishes input events, worker replies, queued messages and
