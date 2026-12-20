@@ -138,7 +138,7 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
     let keys = [0, 1].map(|index| {
         [preview, pinned][index].map(|id| PaneKey {
             active: id,
-            last: app.channels[id].posts.back().map(|p| p.id),
+            last: app.history.channel(id).back().map(|p| p.id),
             scroll: if index == 0 && id == app.active {
                 app.scroll
             } else {
@@ -420,15 +420,9 @@ fn copy_posts(app: &Chat, frame: &mut Frame<'_>, old: PaneKey, new: PaneKey) -> 
     let Some(last) = old.last else {
         return 0;
     };
-    let room = &app.channels[new.active];
-    let count = room.posts.len().min(usize::from(new.area.height - 4));
-    let Some(shift) = room
-        .posts
-        .iter()
-        .rev()
-        .take(count)
-        .position(|p| p.id == last)
-    else {
+    let posts = app.history.channel(new.active);
+    let count = posts.len().min(usize::from(new.area.height - 4));
+    let Some(shift) = posts.iter().rev().take(count).position(|p| p.id == last) else {
         return 0;
     };
     let rows = (count - shift) as u16;
@@ -465,7 +459,8 @@ fn transcript(
             0
         };
         let rows = usize::from(h - 7);
-        let end = room.posts.len().saturating_sub(scroll);
+        let posts = app.history.channel(id);
+        let end = posts.len().saturating_sub(scroll);
         let start = end.saturating_sub(rows);
         let first = h - 3 - (end - start) as u16;
         if reused != 0 {
@@ -495,7 +490,7 @@ fn transcript(
                 2,
                 14,
                 fg(MUTED),
-                format_args!("{:>5} recent", room.posts.len()),
+                format_args!("{:>5} recent", posts.len()),
             );
         } else {
             c.put(
@@ -506,9 +501,10 @@ fn transcript(
                 format_args!("{scroll:>5} newer"),
             );
         }
-        for (i, post) in room
-            .posts
-            .range(start + usize::from(reused)..end)
+        for (i, post) in posts
+            .iter()
+            .take(end)
+            .skip(start + usize::from(reused))
             .enumerate()
         {
             let y = first + reused + i as u16;
@@ -520,7 +516,7 @@ fn transcript(
                 y,
                 8,
                 fg(MUTED),
-                format_args!("{:>8}", post.id % 100_000_000),
+                format_args!("{:>8}", post.id.get() % 100_000_000),
             );
             c.put(x + 10, y, 6, emph(tint), format_args!("{name}"));
             c.put(

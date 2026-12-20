@@ -76,9 +76,10 @@ fn full_rings_evict_oldest_and_count_unread() {
     chat.ingest(50_000);
     assert_eq!(chat.received, 50_000);
     assert_eq!(chat.channels.iter().map(|c| c.unread).sum::<u32>(), 49_990);
-    for room in &chat.channels {
-        assert_eq!(room.posts.len(), HISTORY);
-        assert!(room.posts.front().unwrap().id < room.posts.back().unwrap().id);
+    for id in 0..chat.history.channels() {
+        let posts = chat.history.channel(id);
+        assert_eq!(posts.len(), HISTORY);
+        assert!(posts.front().unwrap().id < posts.back().unwrap().id);
     }
     chat.open(10);
     assert_eq!(chat.channels[10].unread, 0);
@@ -131,8 +132,8 @@ fn pacing_carries_fractional_messages_and_bounds_each_batch() {
     }
     assert_eq!(chat.received, 55);
     chat.advance(start + Duration::from_secs(1));
-    assert_eq!(chat.received, 55 + 4096);
-    for _ in 0..15 {
+    assert_eq!(chat.received, 55 + MAX_TICK);
+    for _ in 0..RATE.div_ceil(MAX_TICK) {
         chat.advance(start + Duration::from_secs(1));
     }
     assert_eq!(chat.received, RATE);
@@ -230,7 +231,7 @@ fn click_and_drag_capture_the_visible_room_without_opening_a_pinned_channel() {
     key(&mut h, KeyCode::Char('/'));
     h.handle(Event::Paste("999".into()));
     let room = h.app().matches[1];
-    let history = h.app().channels[room].posts.capacity();
+    let history = h.app().history.per_channel();
     h.handle(mouse(Down(Left), 1, 5));
     h.message(Msg::Batch(4096));
     h.handle(mouse(Drag(Left), 90, 17));
@@ -245,7 +246,7 @@ fn click_and_drag_capture_the_visible_room_without_opening_a_pinned_channel() {
     assert_eq!(h.app().active, 1);
     assert_eq!(h.app().pinned, Some(room));
     assert_eq!(h.app().channels[room].unread, unread);
-    assert_eq!(h.app().channels[room].posts.capacity(), history);
+    assert_eq!(h.app().history.per_channel(), history);
     assert!(!h.snapshot().contains("PIN # "));
     assert!(
         h.snapshot()

@@ -1702,6 +1702,7 @@ dependencies = [
  "rstui-code",
  "rstui-core",
  "rstui-crossterm",
+ "rstui-data",
  "rstui-devtools",
  "rstui-jsonui",
  "rstui-keymap",

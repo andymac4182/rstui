@@ -265,6 +265,7 @@ fn sources(root: &Path, template: &str) -> io::Result<Vec<(PathBuf, String)>> {
                 .replace("#[path = \"../measurement/mod.rs\"]\n", "")
                 .replace("#[path = \"../../../rstui-bench/src/screen.rs\"]\n", "")
                 .replace("rstui_core::", "rstui::core::")
+                .replace("rstui_data::", "rstui::data::")
                 .replace("rstui_widgets::", "rstui::widgets::")
                 .replace("rstui_runtime::", "rstui::runtime::")
                 .replace("rstui_crossterm::", "rstui::terminal::");

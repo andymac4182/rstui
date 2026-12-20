@@ -17,8 +17,8 @@ mod soak;
 mod tests;
 mod view;
 
+use rstui_data::ChannelHistory;
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use rstui_core::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, Rect};
@@ -34,6 +34,9 @@ const CHANNELS: usize = 10_000;
 const HISTORY: usize = 128;
 const BODY_BYTES: usize = 110;
 const RATE: u64 = 50_000;
+// Catch up after stalls without putting a large backlog in front of a
+// mouse press. A normal 1 ms tick has only 50 messages.
+const MAX_TICK: u64 = 256;
 const USERS: [&str; 8] = ["maya", "leo", "nina", "kai", "ava", "theo", "sam", "you"];
 const POSTS: [&str; 12] = [
     "First pass on the new sidebar is up for review.",
@@ -68,13 +71,14 @@ fn sample(n: u64, count: usize) -> (usize, usize, &'static str) {
 // Copy the payload into the ring. The producer can immediately reuse its
 // input buffer. Display only validated text and never forward control codes.
 struct Post {
-    id: u64,
+    id: std::num::NonZeroU64,
     author: u8,
     len: u8,
     body: [u8; BODY_BYTES],
 }
 
 impl Post {
+    #[inline(always)]
     fn new(id: u64, author: usize, text: &str) -> Self {
         let mut len = text.len().min(BODY_BYTES);
         while !text.is_char_boundary(len) {
@@ -83,7 +87,7 @@ impl Post {
         let mut body = [0; BODY_BYTES];
         body[..len].copy_from_slice(&text.as_bytes()[..len]);
         Self {
-            id,
+            id: std::num::NonZeroU64::new(id).expect("post ids start at one"),
             author: u8::try_from(author).expect("author index fits in a byte"),
             len: u8::try_from(len).expect("message length fits in a byte"),
             body,
@@ -97,35 +101,26 @@ impl Post {
 }
 
 struct Channel {
-    name: String,
+    name: rstui_core::InlineText<16>,
     unread: u32,
     shown: std::cell::Cell<u16>,
-    posts: VecDeque<Post>,
 }
 
 impl Channel {
     fn new(id: usize) -> Self {
         let name = match id {
-            0 => "general".to_owned(),
-            1 => "announcements".to_owned(),
-            2 => "engineering".to_owned(),
-            3 => "design".to_owned(),
-            4 => "random".to_owned(),
-            _ => format!("team-{id:04}"),
+            0 => "general".into(),
+            1 => "announcements".into(),
+            2 => "engineering".into(),
+            3 => "design".into(),
+            4 => "random".into(),
+            _ => rstui_core::InlineText::new(format_args!("team-{id:04}")),
         };
         Self {
             name,
             unread: 0,
             shown: std::cell::Cell::new(0),
-            posts: VecDeque::with_capacity(HISTORY),
         }
-    }
-
-    fn push(&mut self, post: Post) {
-        if self.posts.len() == HISTORY {
-            self.posts.pop_front();
-        }
-        self.posts.push_back(post);
     }
 }
 
@@ -156,7 +151,7 @@ enum Msg {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PaneKey {
     active: usize,
-    last: Option<u64>,
+    last: Option<std::num::NonZeroU64>,
     scroll: usize,
     area: rstui_core::Rect,
     hint: bool,
@@ -191,6 +186,7 @@ struct CapturedRoom {
 struct Chat {
     badges: std::cell::Cell<BadgeChanges>,
     channels: Vec<Channel>,
+    history: ChannelHistory<Post>,
     active: usize,
     pinned: Option<usize>,
     drag: Option<Drag<CapturedRoom>>,
@@ -218,6 +214,7 @@ impl Chat {
         assert!(count >= 2);
         let mut chat = Self {
             badges: std::cell::Cell::new(BadgeChanges::EMPTY),
+            history: ChannelHistory::new(count, HISTORY),
             channels: (0..count).map(Channel::new).collect(),
             active: 0,
             pinned: None,
@@ -239,30 +236,29 @@ impl Chat {
             pane: std::cell::Cell::new(None),
         };
         for i in 0..HISTORY {
-            chat.channels[0].push(Post::new(
-                i as u64 + 1,
-                i % (USERS.len() - 1),
-                POSTS[i % POSTS.len()],
-            ));
+            chat.history.push(
+                0,
+                Post::new(i as u64 + 1, i % (USERS.len() - 1), POSTS[i % POSTS.len()]),
+            );
         }
         chat
     }
 
     // A transport adapter can pass each decoded (channel id, author, body)
     // here on the reducer thread, then draw once for the whole batch.
+    #[inline(always)]
     fn receive(&mut self, channel: usize, author: usize, body: &str) {
         self.received += 1;
         let room = &mut self.channels[channel];
-        room.push(Post::new(
-            HISTORY as u64 + self.received + self.sent,
-            author,
-            body,
-        ));
+        self.history.push(
+            channel,
+            Post::new(HISTORY as u64 + self.received + self.sent, author, body),
+        );
         if channel != self.active {
             room.unread = room.unread.saturating_add(1);
             self.badges.get_mut().mark(channel);
         } else if self.scroll > 0 {
-            self.scroll = (self.scroll + 1).min(room.posts.len() - 1);
+            self.scroll = (self.scroll + 1).min(self.history.channel(channel).len() - 1);
         }
     }
 
@@ -280,7 +276,7 @@ impl Chat {
         // Keep fractional messages and carry work across delayed ticks.
         // Limit one update so the UI stays interactive after a long stall.
         self.credit += (now - prev).as_nanos() * u128::from(RATE);
-        let count = (self.credit / 1_000_000_000).min(4096);
+        let count = (self.credit / 1_000_000_000).min(u128::from(MAX_TICK));
         self.credit -= count * 1_000_000_000;
         self.ingest(count as usize);
     }
@@ -348,7 +344,8 @@ impl Chat {
                 Enter if !self.draft.trim().is_empty() => {
                     self.sent += 1;
                     let id = HISTORY as u64 + self.received + self.sent;
-                    self.channels[self.active].push(Post::new(id, USERS.len() - 1, &self.draft));
+                    self.history
+                        .push(self.active, Post::new(id, USERS.len() - 1, &self.draft));
                     self.open(self.active);
                 }
                 Backspace => {
@@ -387,8 +384,8 @@ impl Chat {
                 }
             }
             PageUp => {
-                self.scroll =
-                    (self.scroll + 10).min(self.channels[self.active].posts.len().saturating_sub(1))
+                self.scroll = (self.scroll + 10)
+                    .min(self.history.channel(self.active).len().saturating_sub(1))
             }
             PageDown => self.scroll = self.scroll.saturating_sub(10),
             End => self.scroll = 0,
@@ -581,10 +578,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("channel pin playback needs at least 180 columns and 9 rows".into());
         }
     }
-    let mut chat = Chat::new(CHANNELS);
-    // Fill even the coldest channels so every measured insertion evicts.
-    chat.ingest(CHANNELS * (HISTORY + 1));
-    assert!(chat.channels.iter().all(|ch| ch.posts.len() == HISTORY));
+    let mut chat = soak::filled(mode.as_deref() == Some("--soak"));
     if split {
         chat.pinned = Some(0);
         chat.open(CHANNELS - 1);

@@ -180,6 +180,37 @@ machine to limit scheduling delays.
 These tests measure the local UI and simulation. To include terminal
 encoding and backpressure, use the PTY tests above.
 
+#### Startup cost for 10,000 rooms
+
+The chat uses [`ChannelHistory`](building-apps.md#keep-a-separate-history-per-channel)
+to reserve one value pool, one slot index and a head per channel. Values
+are assigned in arrival order. The first 10,000 posts land together
+instead of touching a separate page in each of 10,000 rings.
+On the M1 Pro the example reserved 159,520,366 bytes in seven heap
+allocations, including the channel list and input buffers. The soak test
+also checks that the next 1,290,000 messages need no more heap calls.
+
+For the following comparison, six pairs of fresh processes ran in
+alternating order per mode. Each opened a 400×120 PTY without tracing
+and received messages for one second following the first synchronized
+frame. The table shows medians. Peak residency covers the entire process
+through exit, including its terminal buffers.
+
+| Delivery | History storage | Launch to first frame | Peak RSS | Minor page faults |
+|---|---|---:|---:|---:|
+| Ticks | Per-room rings | 34.93 ms | 161.69 MiB | 10,948 |
+| Ticks | Shared pool | 7.68 ms | 12.55 MiB | 1,358 |
+| Worker | Per-room rings | 27.29 ms | 162.05 MiB | 10,969 |
+| Worker | Shared pool | 11.99 ms | 12.38 MiB | 1,400 |
+
+Full histories still use the full reservation. The slot index costs
+four bytes per retained post. In a separate full-history headless
+comparison, median instructions per distributed frame changed from
+26,397 to 26,479, while cycles fell from 13,295 to 8,145. In the busy
+room, instructions changed from 480,504 to 484,193. The live tick
+handler processes up to 256 messages per turn and carries the remaining
+elapsed time forward so a delayed tick gives input another turn.
+
 ### Input to matching screen update
 
 ```sh

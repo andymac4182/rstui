@@ -81,17 +81,17 @@ pub mod prelude {
     pub use crate::data::HttpClient;
     #[cfg(feature = "data")]
     pub use crate::data::{
-        AppDir, Batcher, CachePolicy, CacheSnapshot, CacheTime, Change, CheckpointFailure,
-        Collection, ConnectionState, Contact, ContactTicket, DataError, Debounce, DeliveryReply,
-        DeliveryRequest, Derived, DiscardPermit, Document, DocumentRevision, DurableOutbox,
-        EditJournal, EnqueueError, Feed, FeedState, Fetch, GroupTotals, Guard, Hydration,
-        JoinByKey, JsonFile, JsonLines, LinkError, Location, Navigation, Outbox, Pace, PacedJob,
-        Pacer, PacerStats, Page, PageChange, PageLoader, PageReply, PageShift, PageTarget, Pages,
-        Persisted, PrefetchQueue, Projection, QueryGraph, QueryGraphError, QueryObserver,
-        QueryStep, RateLimit, Reachability, Reply, ResourceCache, Retry, RetryState, RouteAction,
-        RouteLink, RouteStack, RouteTicket, Router, SaveReply, SaveStatus, SecondaryIndex,
-        SourceChange, Store, Subscription, SyncFailure, SyncOutcome, SyncQueue, SyncReply,
-        SyncWork, Totals, WorkTicket, WriteBatch,
+        AppDir, Batcher, CachePolicy, CacheSnapshot, CacheTime, Change, ChannelHistory,
+        CheckpointFailure, Collection, ConnectionState, Contact, ContactTicket, DataError,
+        Debounce, DeliveryReply, DeliveryRequest, Derived, DiscardPermit, Document,
+        DocumentRevision, DurableOutbox, EditJournal, EnqueueError, Feed, FeedState, Fetch,
+        GroupTotals, Guard, Hydration, JoinByKey, JsonFile, JsonLines, LinkError, Location,
+        Navigation, Outbox, Pace, PacedJob, Pacer, PacerStats, Page, PageChange, PageLoader,
+        PageReply, PageShift, PageTarget, Pages, Persisted, PrefetchQueue, Projection, QueryGraph,
+        QueryGraphError, QueryObserver, QueryStep, RateLimit, Reachability, Reply, ResourceCache,
+        Retry, RetryState, RouteAction, RouteLink, RouteStack, RouteTicket, Router, SaveReply,
+        SaveStatus, SecondaryIndex, SourceChange, Store, Subscription, SyncFailure, SyncOutcome,
+        SyncQueue, SyncReply, SyncWork, Totals, WorkTicket, WriteBatch,
     };
     #[cfg(feature = "sqlite")]
     pub use crate::data::{HistoryCursor, HistoryEntry, SqliteStore};

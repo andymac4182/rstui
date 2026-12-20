@@ -810,6 +810,42 @@ checks that at most three requests are outstanding.
    still occupies a slot until its request or reply drops. A completed
    response waiting in the event queue also counts against the limit.
 
+## Keep a separate history per channel
+
+Use [`ChannelHistory`](../crates/rstui-data/src/channel_history.rs)
+when thousands of channels each need a fixed, independent retention
+limit. Map external identifiers to dense indices once. A hot room can
+evict only its own messages. The return value of `push` is the evicted
+entry, which you can pass to a writer on another thread.
+
+```rust
+use rstui::data::ChannelHistory;
+let mut rooms = ChannelHistory::new(10_000, 128);
+rooms.push(17, "build requested");
+rooms.push(9, "release ready");
+rooms.push(17, "build finished");
+let posts = rooms.channel(17);
+assert_eq!(posts.back(), Some(&"build finished"));
+let start = posts.len().saturating_sub(113);
+for post in posts.iter().skip(start) {
+    assert!(!post.is_empty());
+}
+```
+
+Construction reserves the full value pool plus four bytes per slot and
+two indices per channel. Values become resident as the app writes
+them. The first wave across many channels fills adjacent slots. There
+is no separate heap buffer per room. `pop_front`, `clear_channel` and
+`clear` retain capacity. Payloads such as `String` still have their own
+allocation costs. [Campfire](kitchen-sink.md#chat) uses fixed-size UTF-8
+payloads and maps the visible window directly to a history iterator.
+
+A history in memory is independent of transport backpressure and
+durability. To retain all events after exit, send each event to
+[the SQLite writer](#browse-persistent-chat-history) as it arrives.
+Use [a bounded inbox](#stream-large-collections) between producers and
+the reducer.
+
 ## Stream large collections
 
 The [data flow example](../crates/rstui/examples/data_flow.rs) applies one

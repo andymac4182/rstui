@@ -15,6 +15,32 @@ struct Expected {
     unread: u32,
 }
 
+// Check the first insertions as well as evictions from the full rings.
+// Only the long test prints startup counters so terminal playback still
+// begins on a clean screen.
+pub(super) fn filled(report: bool) -> Chat {
+    use rstui_devtools::alloc::HeapCounters;
+
+    let before = HeapCounters::read();
+    let mut chat = Chat::new(CHANNELS);
+    let setup = HeapCounters::read();
+    chat.ingest(CHANNELS * (HISTORY + 1));
+    assert_eq!(HeapCounters::read().delta(&setup), HeapCounters::default());
+    assert!((0..chat.history.channels()).all(|id| chat.history.channel(id).len() == HISTORY));
+    let reserved = setup.delta(&before);
+    assert!(
+        reserved.allocs <= 10 && reserved.reallocs == 0,
+        "{reserved:?}"
+    );
+    if report {
+        println!(
+            "Chat setup {reserved:?}, first {} messages used zero heap calls",
+            chat.received
+        );
+    }
+    chat
+}
+
 pub(super) fn run(mut chat: Chat, hot: bool, advance: fn(&mut Chat, u32)) {
     use rstui_devtools::alloc::HeapCounters;
 
@@ -64,11 +90,11 @@ pub(super) fn run(mut chat: Chat, hot: bool, advance: fn(&mut Chat, u32)) {
             }
             let body = if forced { step as usize } else { n };
             let back = usize::from(hot && channel == active && !forced);
-            let posts = &chat.channels[channel].posts;
+            let posts = chat.history.channel(channel);
             assert_eq!(posts.len(), HISTORY);
             let actual = &posts[HISTORY - 1 - back];
             let id = (HISTORY + n + 1) as u64;
-            assert_eq!(actual.id, id);
+            assert_eq!(actual.id.get(), id);
             assert_eq!(usize::from(actual.author), body % 7);
             assert_eq!(actual.text(), POSTS[body % POSTS.len()]);
             let room = &mut expected[channel];
@@ -89,10 +115,11 @@ pub(super) fn run(mut chat: Chat, hot: bool, advance: fn(&mut Chat, u32)) {
             history.count as u32
         };
         assert_eq!(channel.unread, history.unread + added);
-        assert_eq!(channel.posts.len(), HISTORY);
+        let posts = chat.history.channel(index);
+        assert_eq!(posts.len(), HISTORY);
         min = min.min(history.count);
-        for (i, post) in channel.posts.iter().enumerate() {
-            assert_eq!(post.id, history.ids[(history.count + i) % HISTORY]);
+        for (i, post) in posts.iter().enumerate() {
+            assert_eq!(post.id.get(), history.ids[(history.count + i) % HISTORY]);
         }
     }
     assert!(min >= 3 * HISTORY);

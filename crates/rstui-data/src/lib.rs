@@ -8,6 +8,7 @@
 //! File storage is included. Enable `sqlite` for transactional documents and history
 //! and `http` for a reusable, bounded blocking client for worker commands.
 
+pub mod channel_history;
 pub mod collection;
 pub mod delta;
 pub mod document;
@@ -37,6 +38,7 @@ pub mod store;
 pub mod subscription;
 pub mod sync_queue;
 
+pub use channel_history::{ChannelEntries, ChannelHistory};
 pub use collection::{
     Change, Collection, EditJournal, GroupTotals, JoinByKey, Projection, SecondaryIndex, Totals,
     WriteBatch,

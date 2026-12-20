@@ -55,11 +55,16 @@ on the right while you write or scroll on the left. Narrowing the window
 hides the second pane until there is space again.
 
 The [reducer](../crates/rstui-kitchen-sink/examples/chat/main.rs) indexes
-channels by ID. Each channel keeps 128 recent messages in a preallocated
-ring. Posts contain up to 110 UTF-8 bytes. On a 64-bit build the 1,280,000
-post slots take about 146 MiB, plus channel names and indexes. When full,
-each ring evicts its oldest post. At 400×120 a pane displays 113 posts. The clock carries fractional messages
-across ticks and limits each update to 4,096 messages after a stall.
+channels by ID. [`ChannelHistory`](building-apps.md#keep-a-separate-history-per-channel)
+retains 128 recent messages independently for each room. Posts contain
+up to 110 UTF-8 bytes. A 64-bit build reserves about 146 MiB for
+1,280,000 posts and 4.9 MiB for their slot indexes. It writes the
+payloads in arrival order. Evenly distributed activity can now fill the
+first few posts in every room without touching a page for each one.
+At 400×120 a pane displays 113 messages. A normal 1 ms tick delivers
+50. Catch-up is limited to 256 messages per tick so a delayed producer
+leaves time for input. The reducer carries fractional and outstanding
+messages into the next tick.
 Search runs when the query changes. The [view](../crates/rstui-kitchen-sink/examples/chat/view.rs)
 draws only the visible channels and messages. When the preview, latest
 post and scroll offset are unchanged, it reuses the transcript from the
