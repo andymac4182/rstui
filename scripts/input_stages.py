@@ -29,7 +29,29 @@ def frame_phases(sent, batches):
     return phases
 
 
+def record_event(results, action, batch, index, sent):
+    """Charge each report only for work that happened after its own write."""
+    done = batch["event_updates_ns"][index]
+
+    def sample(key, value):
+        results.setdefault(f"{action}_event_{key}", []).append(value)
+
+    sample("update", max(0, done - sent))
+    if "event_starts_ns" not in batch or "previous_end_ns" not in batch:
+        return
+    # A later report can arrive part-way through a paint or the
+    # previous handler. Boundaries are clamped to its write time.
+    idle = max(sent, batch["previous_end_ns"])
+    previous = max(idle, batch["event_updates_ns"][index - 1]) if index else idle
+    start = max(sent, batch["event_starts_ns"][index])
+    sample("busy", idle - sent)
+    sample("earlier", previous - idle)
+    sample("pickup", start - previous)
+    sample("handle", max(0, done - start))
+
+
 def parse_batch(row):
+    starts = row.pop("event_starts_ns", None)
     tags = row.pop("event_kinds", None)
     stamps = row.pop("event_updates_ns", None)
     batch = {key: int(value) for key, value in row.items()}
@@ -42,6 +64,16 @@ def parse_batch(row):
                 or values[0] < batch["received_ns"] or values[-1] != batch["updated_ns"]):
             raise RuntimeError(f"Invalid handler times at frame {batch['frame']}")
         batch["event_updates_ns"] = values
+    if starts is not None:
+        try:
+            decoded = [int(stamp) for stamp in starts.split()]
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid handler start at frame {batch['frame']}") from exc
+        if (stamps is None or len(decoded) != len(values) or decoded[0] != batch["received_ns"]
+                or any(start < prior or start > end for prior, start, end in
+                       zip([batch["received_ns"], *values[:-1]], decoded, values))):
+            raise RuntimeError(f"Invalid handler starts at frame {batch['frame']}")
+        batch["event_starts_ns"] = decoded
     if tags is not None:
         kinds = tags.split()
         if stamps is None or len(kinds) != batch["events"]:
@@ -156,14 +188,14 @@ class InputStages:
             # A burst is one PTY write. Keep all handler observations,
             # including the ones preceding the final shared repaint.
             if "event_updates_ns" in last:
-                timings = results.setdefault(f"{stage}_event_update", [])
                 if resize_event is not None:
                     stamp = last["event_updates_ns"][resize_event]
-                    timings.append(max(0, stamp - sent))
+                    record_event(results, stage, last, resize_event, sent)
                     results.setdefault(f"{stage}_reflow_lead", []).append(max(0, stamp - arrived))
                 else:
                     for b in batches[first:end]:
-                        timings.extend(max(0, t - sent) for t in b["event_updates_ns"])
+                        for j in range(b["events"]):
+                            record_event(results, stage, b, j, sent)
             phases = frame_phases(sent, batches[first:end])
             if "view" in phases:
                 # _decoded already records this interval.

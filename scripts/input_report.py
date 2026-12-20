@@ -23,6 +23,26 @@ def percentile_index(times):
     return sorted(range(len(times)), key=times.__getitem__)[ceil(len(times) * .99) - 1]
 
 
+def event_tail(samples, action):
+    """Follow one real event at p99, including a superseded move."""
+    names = ("busy", "earlier", "pickup", "handle")
+    keys = [action + "_event_" + name for name in names]
+    if not any(k in samples for k in keys):
+        return None
+    phases = [samples.get(k, []) for k in keys]
+    times = samples.get(action + "_event_update", [])
+    if not times or any(len(part) != len(times) for part in phases):
+        raise ValueError(f"Missing event phases for {action}")
+    if any(sum(parts) != duration or min(parts) < 0 for duration, *parts in zip(times, *phases)):
+        raise ValueError(f"Inconsistent event phases for {action}")
+    at = percentile_index(times)
+    busy, earlier, pickup, handle = (part[at] / 1e3 for part in phases)
+    details = (f"{action} event {at + 1} reached p99 at {times[at]/1e3:.1f} µs. "
+               f"Prior work {busy:.1f}, earlier input {earlier:.1f}, "
+               f"pickup {pickup:.1f}, handler {handle:.1f} µs.")
+    return times[at], details
+
+
 def summary(samples):
     actions = [k for k in samples if k + "_update" in samples]
     if not actions:
@@ -33,7 +53,10 @@ def summary(samples):
         f"{'PTY n':>7} {'PTY p50':>10} {'p99':>10} {'PTY >1ms':>9}",
     ]
     slow = []
+    tails = []
     for action in actions:
+        if tail := event_tail(samples, action):
+            tails.append(tail)
         batch = samples[action + "_update"]
         observed = samples[action]
         events = samples.get(action + "_event_update")
@@ -77,6 +100,8 @@ def summary(samples):
         lines.append(f"{action} sample {at + 1} had the highest discrete batch p99 at "
                      f"{duration/1e3:.1f} µs. Prior work {busy/1e3:.1f}, pickup {pickup/1e3:.1f}, "
                      f"handlers {handle/1e3:.1f}, other {rest/1e3:.1f} µs.")
+    if tails:
+        lines.append(max(tails)[1])
     return "\n".join(lines)
 
 

@@ -5,10 +5,37 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from input_report import read_samples, summary
+from input_report import event_tail, read_samples, summary
+from input_stages import parse_batch, record_event
 
 
 class InputReportTests(unittest.TestCase):
+    def test_overlapping_input_phases_are_clipped_at_each_write(self):
+        raw = dict(frame="12", events="4", previous_end_ns="300000", received_ns="400000",
+                   updated_ns="800000", event_starts_ns="400000 510000 650000 775000",
+                   event_updates_ns="500000 600000 700000 800000")
+        batch = parse_batch(dict(raw))
+        samples = {"pin_stream": [900000] * 4, "pin_stream_update": [800000, 550000, 300000, 40000]}
+        for i, sent in enumerate((0, 250000, 500000, 760000)):
+            record_event(samples, "pin_stream", batch, i, sent)
+        def phase(key):
+            return [value // 1000 for value in samples["pin_stream_event_" + key]]
+        self.assertEqual(phase("busy"), [300, 50, 0, 0])
+        self.assertEqual(phase("earlier"), [0, 200, 100, 0])
+        self.assertEqual(phase("pickup"), [100, 10, 50, 15])
+        self.assertEqual(phase("handle"), [100, 90, 50, 25])
+        self.assertEqual(phase("update"), [500, 350, 200, 40])
+        self.assertIn("pin_stream event 1 reached p99 at 500.0", summary(samples))
+        samples["pin_stream_event_busy"][0] += 1
+        with self.assertRaisesRegex(ValueError, "Inconsistent"):
+            event_tail(samples, "pin_stream")
+        del samples["pin_stream_event_pickup"]
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            event_tail(samples, "pin_stream")
+        for invalid in ("500000", "400000 490000 620000 780000", "400000 520000 600000 810000"):
+            with self.assertRaisesRegex(RuntimeError, "handler starts"):
+                parse_batch(dict(raw, event_starts_ns=invalid))
+
     def test_burst_uses_each_event_and_pairs_the_nearest_rank_with_its_phases(self):
         obs = list(range(100, 0, -1))
         samples = {

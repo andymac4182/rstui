@@ -50,6 +50,7 @@ pub struct InputTrace<'a> {
     samples: Vec<InputBatch>,
     missed: usize,
     event_times: Option<Vec<Duration>>,
+    event_starts: Option<Vec<Duration>>,
     event_kinds: Option<Vec<InputKind>>,
     event_limit: usize,
     missed_events: usize,
@@ -70,6 +71,7 @@ impl<'a> InputTrace<'a> {
             samples: Vec::with_capacity(limit),
             missed: 0,
             event_times: None,
+            event_starts: None,
             event_kinds: None,
             event_limit: 0,
             missed_events: 0,
@@ -86,6 +88,7 @@ impl<'a> InputTrace<'a> {
     /// each burst. Recording needs no clock calls or heap growth.
     #[must_use]
     pub fn with_event_times(mut self, limit: usize) -> Self {
+        self.event_starts = None;
         self.event_kinds = None;
         self.event_times = Some(Vec::with_capacity(limit));
         self.event_limit = limit;
@@ -95,12 +98,23 @@ impl<'a> InputTrace<'a> {
 
     /// Record event classes alongside per-event times. Use this instead
     /// of [`Self::with_event_times`] to distinguish motion, releases and
-    /// terminal resizes. No keys, mouse positions or pasted text are stored.
+    /// terminal resizes. Also measure each handler's start. Only the
+    /// second and later events in a batch require an extra clock read.
+    /// No keys, mouse positions or pasted text are stored.
     #[must_use]
     pub fn with_classified_events(self, limit: usize) -> Self {
         let mut trace = self.with_event_times(limit);
+        trace.event_starts = Some(Vec::with_capacity(limit));
         trace.event_kinds = Some(Vec::with_capacity(limit));
         trace
+    }
+
+    /// Start offsets for each handler since the first event in its
+    /// batch, recorded by [`Self::with_classified_events`]. The end of
+    /// one handler and the start of the next bound polling and decoding.
+    #[must_use]
+    pub fn event_starts(&self) -> Option<&[Duration]> {
+        self.event_starts.as_deref()
     }
 
     /// One class per recorded event, in the same order as [`Self::event_times`].
@@ -194,8 +208,11 @@ impl<'a> InputTrace<'a> {
             {
                 return Err(io::Error::other("incomplete per-event input trace"));
             }
-            if self.event_kinds.is_some() {
-                ",event_kinds,event_updates_ns"
+            if let Some(starts) = &self.event_starts {
+                if times.len() != starts.len() {
+                    return Err(io::Error::other("incomplete input start times"));
+                }
+                ",event_starts_ns,event_kinds,event_updates_ns"
             } else {
                 ",event_updates_ns"
             }
@@ -242,6 +259,9 @@ impl<'a> InputTrace<'a> {
             }
             if let Some(times) = &self.event_times {
                 let end = offset + b.events as usize;
+                if let Some(starts) = &self.event_starts {
+                    write_times(&mut out, b.received_ns, &starts[offset..end])?;
+                }
                 if let Some(kinds) = &self.event_kinds {
                     for (i, kind) in kinds[offset..end].iter().enumerate() {
                         let sep = if i == 0 { ',' } else { ' ' };
@@ -263,10 +283,7 @@ impl<'a> InputTrace<'a> {
                         write!(out, "{sep}{tag}")?;
                     }
                 }
-                for (i, t) in times[offset..end].iter().enumerate() {
-                    let sep = if i == 0 { ',' } else { ' ' };
-                    write!(out, "{sep}{}", b.received_ns + t.as_nanos())?;
-                }
+                write_times(&mut out, b.received_ns, &times[offset..end])?;
                 offset = end;
             }
             writeln!(out)?;
@@ -323,6 +340,14 @@ impl<'a> InputTrace<'a> {
     }
 }
 
+fn write_times(out: &mut impl Write, received_ns: u128, times: &[Duration]) -> io::Result<()> {
+    for (i, t) in times.iter().enumerate() {
+        let sep = if i == 0 { ',' } else { ' ' };
+        write!(out, "{sep}{}", received_ns + t.as_nanos())?;
+    }
+    Ok(())
+}
+
 impl FrameObserver for InputTrace<'_> {
     fn on_initial_frame(&mut self) {
         if let Some(observer) = self.observer.as_deref_mut() {
@@ -343,6 +368,21 @@ impl FrameObserver for InputTrace<'_> {
             observer.on_batch(cause, metrics);
         }
         self.advance();
+    }
+
+    fn on_input_start(&mut self, report: u32, received: Instant) {
+        if let Some(starts) = &mut self.event_starts {
+            if starts.len() < self.event_limit {
+                starts.push(if report == 1 {
+                    Duration::ZERO
+                } else {
+                    received.elapsed()
+                });
+            }
+        }
+        if let Some(observer) = self.observer.as_deref_mut() {
+            observer.on_input_start(report, received);
+        }
     }
 
     fn on_input_update(&mut self, report: u32, handled: Duration) {
@@ -473,6 +513,19 @@ mod tests {
             ]
         );
         assert_eq!(trace.event_times().unwrap().len(), 6);
+        let starts = trace.event_starts().unwrap();
+        assert_eq!(starts.len(), 6);
+        let mut offset = 0;
+        for batch in trace.samples() {
+            let mut last = Duration::ZERO;
+            assert_eq!(starts[offset], last);
+            for _ in 0..batch.events {
+                let end = trace.event_times().unwrap()[offset];
+                assert!(last <= starts[offset] && starts[offset] <= end);
+                last = end;
+                offset += 1;
+            }
+        }
         let mut csv = Vec::new();
         trace.write_csv(&mut csv).unwrap();
         let text = String::from_utf8(csv).unwrap();

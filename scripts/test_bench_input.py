@@ -189,6 +189,16 @@ class InputTests(unittest.TestCase):
         typed = [stamped[1] | {"event_kinds": ["drag", "drag"]},
                  stamped[2] | {"event_kinds": ["drag", "release"]}]
         self.assertEqual(verify("board", typed, sent, iter(frames), prior, final), timed)
+        detailed = [
+            typed[0] | {"event_starts_ns": [10400, 11350], "previous_end_ns": 10300, "view_ns": 250},
+            typed[1] | {"event_starts_ns": [12400, 13200], "previous_end_ns": 12300, "view_ns": 80},
+        ]
+        metrics = verify("board", detailed, sent, iter(frames), prior, final)
+        self.assertEqual(metrics["board_stream_event_busy"], [300, 0, 300])
+        self.assertEqual(metrics["board_stream_event_handle"], [100, 50, 300])
+        self.assertEqual(metrics["board_stream_drop_event_busy"], [0])
+        self.assertEqual(metrics["board_stream_drop_event_pickup"], [200])
+        self.assertEqual(metrics["board_stream_drop_event_handle"], [200])
         typed[-1]["event_kinds"] = ["release", "drag"]
         with self.assertRaisesRegex(RuntimeError, "Unexpected board event"):
             verify("board", typed, sent, iter(frames), prior, final)

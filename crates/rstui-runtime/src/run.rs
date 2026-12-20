@@ -665,6 +665,15 @@ pub trait FrameObserver {
         self.on_frame(metrics);
     }
 
+    /// Called after a report is decoded and before its handler runs.
+    /// `report` starts at one. `received` is the start of the **batch**,
+    /// shared with [`Self::on_input_batch`]. The first event starts at
+    /// offset zero. Use `received.elapsed()` here for later events when
+    /// measuring waiting time separately from the work of the handler.
+    fn on_input_start(&mut self, report: u32, received: Instant) {
+        let _ = (report, received);
+    }
+
     /// Called once per decoded event, immediately after its handler and
     /// immediate commands. `report` starts at one for each input batch.
     /// `handled` is elapsed since the **first** event in that batch. It
@@ -718,8 +727,9 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
     // The runtime needs the resize bit even without an observer. Only
     // classify the other events when collecting input timings.
     #[inline]
-    fn is_resize(&mut self, event: &rstui_core::Event) -> bool {
-        if self.observer.is_some() {
+    fn begin_input(&mut self, event: &rstui_core::Event, start: Instant, report: usize) -> bool {
+        if let Some(observer) = self.observer.as_deref_mut() {
+            observer.on_input_start(report as u32, start);
             self.kind = InputKind::from(event);
         }
         matches!(event, rstui_core::Event::Resize(_))
@@ -1314,7 +1324,7 @@ where
                     // A resize repaints even with no modeled message
                     // (`view` re-reads `frame.area()`); a no-op flood does
                     // not — see the sync loop for the full rationale.
-                    let mut changed = frames.is_resize(&event);
+                    let mut changed = frames.begin_input(&event, batch_start, 1);
                     let (mut outcome, produced) = handle_input(&mut app, event, &mut exec);
                     changed |= produced;
                     // Coalesce a burst the same way the sync loop does.
@@ -1339,7 +1349,7 @@ where
                             biased;
                             more = events.next_event() => match more {
                                 Ok(Some(next)) => {
-                                    changed |= frames.is_resize(&next);
+                                    changed |= frames.begin_input(&next, batch_start, coalesced + 2);
                                     let (next_outcome, next_produced) =
                                         handle_input(&mut app, next, &mut exec);
                                     outcome = next_outcome;
@@ -1560,7 +1570,7 @@ where
                 // A resize must repaint even if the app models no message for
                 // it (`view` re-reads `frame.area()`), so it counts as a
                 // change independently of whether it produced a message.
-                let mut changed = frames.is_resize(&event);
+                let mut changed = frames.begin_input(&event, batch_start, 1);
                 let (mut outcome, produced) = handle_input(&mut app, event, exec);
                 changed |= produced;
                 // Coalesce a burst (fast resize-drag / scroll-wheel spin / a
@@ -1577,7 +1587,7 @@ where
                         .map_err(RunError::Input)?
                     {
                         Some(next) => {
-                            changed |= frames.is_resize(&next);
+                            changed |= frames.begin_input(&next, batch_start, coalesced + 2);
                             let (next_outcome, next_produced) = handle_input(&mut app, next, exec);
                             outcome = next_outcome;
                             changed |= next_produced;

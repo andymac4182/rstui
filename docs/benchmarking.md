@@ -279,6 +279,27 @@ for a staged board replay. Use `--p99-update-ms` for a per-action limit
 through individual handlers and the last handler of a batch, including
 transport, queueing and decode.
 
+#### Where a single report waited
+
+For each sampled write the sum of these four columns equals
+`_event_update`, including for a report superseded before repaint.
+The summary identifies the individual report at p99 and prints its
+four durations together. Adding four independent p99 values would
+combine unrelated inputs.
+
+| Suffix | Time charged after this report was written |
+|---|---|
+| `_event_busy` | Outstanding work through the previous frame observer |
+| `_event_earlier` | Time from that boundary through the preceding handler within the same batch, zero for the first report |
+| `_event_pickup` | Remaining interval before dispatch, including scheduling, polling and decoding |
+| `_event_handle` | Dispatch, reducer and immediate commands through this report's own completion |
+
+For a mouse release in a shared draw, inspect
+`drawer_stream_drop_event_handle` and the other three release columns.
+An earlier motion can account for most of the wait. The raw
+[handler times](devtools.md#match-state-changes-to-external-input)
+share a single monotonic clock calibration for the entire batch.
+
 In the app, the [Events tab](devtools.md#explore-a-long-history)
 reports handler, ready and flush times relative to the first decoded
 event. The Frames inspector shows those timings for one batch. For

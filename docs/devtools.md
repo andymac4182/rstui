@@ -391,6 +391,15 @@ The in-memory `event_kinds()` slice has the same order as `event_times()`.
 If you wrap an observer, forward `on_input_kind` to preserve this detail.
 The default hook forwards the timing to `on_input_update` once.
 
+The classified trace also records when each report has been decoded,
+just before dispatch. Forward `on_input_start(report, received)` if you
+wrap this observer. The `received` instant is shared across the batch.
+The first report starts at offset zero, and each additional report
+costs one clock read. The `event_starts()` offsets align with
+`event_times()`. The CSV column `event_starts_ns` holds the corresponding
+absolute times. Subtract each start time from the matching completion
+time to separate handler work from polling between events.
+
 For just the timings, `.with_event_times(limit)` reserves one
 slot per **report**. Each `event_updates_ns` field lists absolute
 handler completion times, separated by spaces, in input order.

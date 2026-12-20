@@ -1,6 +1,6 @@
 """Drive a continuous gesture with a known position for each SGR report."""
 
-from input_stages import frame_phases, monotonic_ns
+from input_stages import frame_phases, monotonic_ns, record_event
 from pty_session import run_session
 
 
@@ -102,13 +102,13 @@ def verify(name, batches, sent, frames, previous, destination):
                 raise RuntimeError(f"Invalid {name} event completion time at frame {batch['frame']}")
         for i in range(first, end - int(dropping)):
             if updates is not None:
-                results.setdefault(name + "_stream_event_update", []).append(max(0, updates[i-first] - sent[i]))
+                record_event(results, name + "_stream", batch, i - first, sent[i])
             results[name + "_stream_update"].append(max(0, batch["updated_ns"] - sent[i]))
             results[name + "_stream_flush"].append(max(0, batch["finished_ns"] - sent[i]))
             delay.append(arrival - sent[i])
         if dropping:
             if updates is not None:
-                results[name + "_stream_drop_event_update"] = [max(0, updates[-1] - sent[-1])]
+                record_event(results, name + "_stream_drop", batch, end - first - 1, sent[-1])
             results[name + "_stream_drop_update"].append(max(0, batch["updated_ns"] - sent[-1]))
             results[name + "_stream_drop"].append(arrival - sent[-1])
             if not latest:
