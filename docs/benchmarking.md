@@ -348,6 +348,42 @@ idle wakeups, JSON messages with owned fields and app updates have
 separate costs. Use the new reader and writer together for the paired
 publication and wakeup checks.
 
+### Input to a plugin reply
+
+```sh
+cargo run --release -p rstui-acp-client --example plugin_latency
+cargo run --release -p rstui-acp-client --example plugin_latency -- --pressure
+```
+
+The [echo plugin](../crates/rstui-acp-client/examples/plugin_latency.rs)
+receives a prompt and sends it back as a log action. The timer starts
+before the app broadcasts and stops when the host delivers the correct
+action. This includes both queues, process scheduling and JSON. It ends
+before the app paints. The pressure check sends 256 ordered 48 KiB prompts
+without waiting between sends. The [host](../crates/rstui-acp-client/src/plugin/host.rs)
+retries a full ring after draining replies, with a maximum of 64 events
+per direction per turn.
+
+Each run includes 500 warmup, 10,000 active and 400 idle exchanges. Idle
+samples start after a 6–8 ms pause, outside the active window. The table
+gives medians of six M1 Pro runs per driver with the order rotated across
+all permutations. The comparison harness used the same host source,
+local echo plugin and release profile for all three drivers. CPU seconds
+cover both processes from launch through termination, including the pauses.
+
+| Host driver | Active p50 / p99 (µs) | After idle p50 / p99 (µs) | CPU seconds |
+|---|---:|---:|---:|
+| Previous 1 ms poll | 16 / 252 | 878 / 1,808 | 2.35 |
+| App wakes host, replies polled | 12 / 131 | 75 / 802 | 2.17 |
+| App and plugin both wake host | 15 / 116 | 89 / 808 | 0.72 |
+
+The last option also wakes for unsolicited or slow replies. Both sources
+signal the same semaphore, so a command arriving between the empty check
+and the wait leaves a wake token. The host spins for 200 µs after activity,
+down from 4 ms. While parked it checks for an exited child about four
+times a second. These are latency distributions on a shared machine.
+Scheduling can push individual messages above a millisecond.
+
 ### Scrolling inside one pane
 
 ```sh

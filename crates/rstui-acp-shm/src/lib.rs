@@ -22,7 +22,9 @@ use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::io::AsRawFd;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::task::{Wake, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -102,7 +104,51 @@ fn sem_names(path: &str) -> (CString, CString) {
     )
 }
 
-fn sem_open(name: &CString) -> io::Result<*mut libc::sem_t> {
+// Keep an open POSIX semaphore alive for the channel, watchdog and
+// optional app waker. A delayed wake can outlive both the mapping and
+// the file name. This handle has no access to either one.
+struct Signal {
+    handle: *mut libc::sem_t,
+    probe: AtomicBool,
+}
+
+// SAFETY: POSIX named semaphore handles support concurrent waits and
+// posts from different threads. No code dereferences this pointer. The
+// shared owner closes it exactly once, after all users have released it.
+unsafe impl Send for Signal {}
+// SAFETY: the only operations shared between threads are sem_post,
+// sem_wait, sem_trywait and access to an atomic flag. All are thread-safe.
+unsafe impl Sync for Signal {}
+
+impl Drop for Signal {
+    fn drop(&mut self) {
+        // SAFETY: this instance owns one successful sem_open. No other
+        // reference to the instance can survive the last Arc.
+        unsafe {
+            libc::sem_close(self.handle);
+        }
+    }
+}
+
+impl Signal {
+    fn post(&self) {
+        // SAFETY: the handle stays open while the signal is borrowed.
+        unsafe {
+            libc::sem_post(self.handle);
+        }
+    }
+}
+
+impl Wake for Signal {
+    fn wake(self: Arc<Self>) {
+        self.post();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.post();
+    }
+}
+
+fn sem_open(name: &CString) -> io::Result<Arc<Signal>> {
     // SAFETY: `name` is a valid NUL-terminated C string for the call's
     // duration; O_CREAT is idempotent (both peers open the same named
     // semaphore), initial value 0.
@@ -117,7 +163,10 @@ fn sem_open(name: &CString) -> io::Result<*mut libc::sem_t> {
     if s == libc::SEM_FAILED {
         return Err(io::Error::last_os_error());
     }
-    Ok(s)
+    Ok(Arc::new(Signal {
+        handle: s,
+        probe: AtomicBool::new(false),
+    }))
 }
 
 /// One end of a bidirectional shared-memory message channel.
@@ -133,9 +182,9 @@ pub struct ShmChannel {
     name_a: CString,
     name_b: CString,
     /// Semaphore the *peer reading our TX ring* parks on (we post it).
-    sem_tx: *mut libc::sem_t,
+    sem_tx: Arc<Signal>,
     /// Semaphore we park on, waiting on our RX ring (peer posts it).
-    sem_rx: *mut libc::sem_t,
+    sem_rx: Arc<Signal>,
     tx: Ring,
     rx: Ring,
     _file: File,
@@ -283,7 +332,7 @@ impl ShmChannel {
             // SAFETY: getppid is always safe.
             unsafe { libc::getppid() }
         };
-        let (na, nb) = (self.name_a.clone(), self.name_b.clone());
+        let (tx, rx) = (self.sem_tx.clone(), self.sem_rx.clone());
         self.watchdog = Some(std::thread::spawn(move || {
             let mut tick: u32 = 0;
             loop {
@@ -294,6 +343,11 @@ impl ShmChannel {
                 let closed = unsafe { &*(closed_addr as *const AtomicU64) };
                 if closed.load(Ordering::Acquire) != 0 {
                     break;
+                }
+                // Let a duplex host check an exited child even if a crash
+                // left the closed flag unset. Ordinary recv never opts in.
+                if tick % ORPHAN_TICKS == 0 && rx.probe.load(Ordering::Relaxed) {
+                    rx.post();
                 }
                 // Plugin orphaned (host died → reparented): tear down.
                 // Coarse — only every ORPHAN_TICKS ticks.
@@ -307,17 +361,10 @@ impl ShmChannel {
                     }
                 }
             }
-            // Unblock a peer/self parked in sem_wait so recv() can
-            // observe `closed`. Reopen by name (idempotent).
-            for n in [&na, &nb] {
-                if let Ok(s) = sem_open(n) {
-                    // SAFETY: `s` is a valid open semaphore handle.
-                    unsafe {
-                        libc::sem_post(s);
-                        libc::sem_close(s);
-                    }
-                }
-            }
+            // Use the original handles. Reopening an unlinked name
+            // during teardown could create a different semaphore.
+            tx.post();
+            rx.post();
         }));
     }
 
@@ -414,10 +461,7 @@ impl ShmChannel {
         self.at(self.tx.head)
             .store(head.wrapping_add(need as u64), Ordering::SeqCst);
         if self.at(self.tx.park).load(Ordering::SeqCst) == 1 {
-            // SAFETY: `sem_tx` is a valid open semaphore handle.
-            unsafe {
-                libc::sem_post(self.sem_tx);
-            }
+            self.sem_tx.post();
         }
         Ok(true)
     }
@@ -527,36 +571,62 @@ impl ShmChannel {
             if !hot {
                 continue;
             }
-            // Park: arm flag, re-check (lost-wakeup guard), then block.
-            // If our recheck precedes publication, the sender's later
-            // check must observe this arm and post the semaphore.
-            self.at(self.rx.park).store(1, Ordering::SeqCst);
-            if self
-                .at(self.rx.head)
-                .load(Ordering::SeqCst)
-                .wrapping_sub(tail)
-                >= 4
-                || self.closed()
-            {
-                self.at(self.rx.park).store(0, Ordering::Release);
-                continue;
-            }
-            // SAFETY: `sem_rx` is a valid open semaphore handle; a peer
-            // `sem_post` (on send) or the watchdog (on close/orphan)
-            // wakes us. EINTR just re-loops.
-            let result = unsafe { libc::sem_wait(self.sem_rx) };
+            self.park(tail)?;
+        }
+    }
+
+    /// Get a token that wakes [`Self::wait_for_activity`] from a local
+    /// thread. Register it with a second input source, then wait only
+    /// when that source is pending. Waking before the wait is safe.
+    /// Multiple notifications can merge. Does not retain the mapping.
+    #[must_use]
+    pub fn activity_waker(&self) -> Waker {
+        Waker::from(self.sem_rx.clone())
+    }
+
+    /// Wait for a message, closure, an [`activity_waker`](Self::activity_waker)
+    /// notification or a periodic watchdog check. Does not consume a frame.
+    /// Recheck both sources after returning, including on a spurious wake.
+    /// Do not interleave blocking [`Self::recv`] calls with this protocol.
+    ///
+    /// # Errors
+    /// Failure of the underlying POSIX semaphore wait.
+    pub fn wait_for_activity(&mut self) -> io::Result<()> {
+        let tail = self.at(self.rx.tail).load(Ordering::Relaxed);
+        self.sem_rx.probe.store(true, Ordering::Relaxed);
+        let result = self.park(tail);
+        self.sem_rx.probe.store(false, Ordering::Relaxed);
+        result
+    }
+
+    fn park(&self, tail: u64) -> io::Result<()> {
+        // Arm, recheck, then block. If our recheck precedes publication,
+        // the sender's later check observes this arm and posts a token.
+        // A local waker posts unconditionally, even before this arm.
+        self.at(self.rx.park).store(1, Ordering::SeqCst);
+        if self
+            .at(self.rx.head)
+            .load(Ordering::SeqCst)
+            .wrapping_sub(tail)
+            >= 4
+            || self.closed()
+        {
             self.at(self.rx.park).store(0, Ordering::Release);
-            if result != 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
+            return Ok(());
+        }
+        // SAFETY: sem_rx keeps the semaphore open for this entire call.
+        let result = unsafe { libc::sem_wait(self.sem_rx.handle) };
+        self.at(self.rx.park).store(0, Ordering::Release);
+        if result != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
                 return Err(error);
             }
-            // SAFETY: drain any coalesced posts so a stale token cannot
-            // mask a future empty-wait.
-            unsafe { while libc::sem_trywait(self.sem_rx) == 0 {} }
         }
+        // SAFETY: coalesce pending tokens on this open handle. The
+        // caller always rechecks its queues after the drain.
+        unsafe { while libc::sem_trywait(self.sem_rx.handle) == 0 {} }
+        Ok(())
     }
 }
 
@@ -565,22 +635,17 @@ impl Drop for ShmChannel {
         // Signal close, wake a peer parked in sem_wait, stop+join the
         // watchdog *before* unmapping (it reads the `closed` address).
         self.at(O_CLOSED).store(1, Ordering::Release);
-        // SAFETY: both semaphore handles are valid and open.
-        unsafe {
-            libc::sem_post(self.sem_tx);
-            libc::sem_post(self.sem_rx);
-        }
+        self.sem_tx.post();
+        self.sem_rx.post();
         if let Some(h) = self.watchdog.take() {
             let _ = h.join();
         }
         // SAFETY: `base` is the live mapping of length SIZE returned by
         // `mmap`; no `&AtomicU64` derived from it outlives this call
-        // (watchdog joined; `self` is being dropped). Handles are closed
-        // once; the creator unlinks the named objects last.
+        // (watchdog joined; `self` is being dropped). Named handles are
+        // reference counted and remain valid after unlink.
         unsafe {
             libc::munmap(self.base.cast::<libc::c_void>(), SIZE);
-            libc::sem_close(self.sem_tx);
-            libc::sem_close(self.sem_rx);
             if self.creator {
                 libc::sem_unlink(self.name_a.as_ptr());
                 libc::sem_unlink(self.name_b.as_ptr());
@@ -668,6 +733,38 @@ mod tests {
         }
         reader.join().unwrap();
         assert!(host.recv().unwrap().is_none());
+    }
+
+    #[test]
+    fn local_wakes_and_peer_frames_can_arrive_before_or_during_the_wait() {
+        let path = format!("/tmp/rstui-shm-wake-{}.bin", std::process::id());
+        let mut host = ShmChannel::create(&path).unwrap();
+        let wake = host.activity_waker();
+        wake.wake_by_ref();
+        host.wait_for_activity().unwrap();
+        let thread_wake = wake.clone();
+        let worker = std::thread::spawn(move || {
+            let mut peer = ShmChannel::open(&path).unwrap();
+            for i in 0..512u32 {
+                assert_eq!(peer.recv().unwrap().unwrap(), i.to_le_bytes());
+                thread_wake.wake_by_ref();
+                peer.send(&i.to_le_bytes()).unwrap();
+            }
+        });
+        let mut bytes = Vec::new();
+        for i in 0..512u32 {
+            host.send(&i.to_le_bytes()).unwrap();
+            while !host.try_recv_into(&mut bytes) {
+                host.wait_for_activity().unwrap();
+            }
+            assert_eq!(bytes, i.to_le_bytes());
+        }
+        worker.join().unwrap();
+        host.wait_for_activity().unwrap();
+        assert!(host.is_closed());
+        drop(host);
+        // The token can be held by a sender after the host returns.
+        wake.wake();
     }
 
     #[test]

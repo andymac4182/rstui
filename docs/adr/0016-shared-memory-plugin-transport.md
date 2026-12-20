@@ -153,9 +153,10 @@ Rust plugin — interactive/streaming plugins that would feel pipe jitter.
    stdio); `examples/rtt.rs` has a shm row.
 4. ✅ Client host: a `--shm` token in a plugin's launch command opts it
    in — the host owns the segment (creator) and drives it on a dedicated
-   thread (adaptive: hot during an exchange, 1 ms idle poll); the
-   default stdio path is byte-for-byte unchanged. Docs: SDK README +
-   OPTIMISATION.md.
+   thread. The original 1 ms idle poll was replaced by a shared wake
+   signal for app events and plugin replies. See the [host latency
+   comparison](../benchmarking.md#input-to-a-plugin-reply). The default
+   transport remains stdio.
 
 **Measured end-to-end through the full SDK JSON-RPC stack** (M1 Pro,
 50 k iters, single in-flight): shm **p50 ≈ 1.3 µs, p95 ≈ 3.3 µs** vs

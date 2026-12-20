@@ -218,8 +218,8 @@ fn spawn_plugin(
 /// SDK's `serve_auto` understands. A dedicated OS thread drives the
 /// synchronous [`ShmChannel`](rstui_acp_plugin_sdk::ShmChannel): it polls
 /// hot (busy, sub-µs pickup) for a short window after any activity and
-/// falls to a 1 ms poll when fully idle (≈0 % CPU). The transport itself
-/// is sub-µs; this only bounds the idle→active edge. Rust plugins only.
+/// parks when idle. Both app events and plugin replies signal the same
+/// semaphore so neither direction waits on a polling timer.
 fn spawn_plugin_shm(
     name: String,
     command: String,
@@ -227,7 +227,6 @@ fn spawn_plugin_shm(
     ev_tx: std::sync::mpsc::Sender<PluginEvent>,
 ) -> tokio::sync::mpsc::UnboundedSender<HostEvent> {
     use rstui_acp_plugin_sdk::ShmChannel;
-    use tokio::sync::mpsc::error::TryRecvError;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<HostEvent>();
     std::thread::spawn(move || {
         let mut parts = command.split_whitespace();
@@ -281,72 +280,202 @@ fn spawn_plugin_shm(
             }
         };
 
-        let stay_hot = std::time::Duration::from_millis(4);
-        let mut hot_until = std::time::Instant::now();
-        let mut shutting = false;
-        loop {
-            let mut did = false;
-            loop {
-                match rx.try_recv() {
-                    Ok(ev) => {
-                        did = true;
-                        let is_shutdown = matches!(ev, HostEvent::Shutdown);
-                        if chan.send(encode_event(&ev).as_bytes()).is_err() {
-                            shutting = true;
-                        }
-                        if is_shutdown {
-                            shutting = true;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        shutting = true;
-                        break;
-                    }
-                }
-            }
-            loop {
-                match chan.try_recv() {
-                    Ok(Some(bytes)) => {
-                        did = true;
-                        match std::str::from_utf8(&bytes)
-                            .ok()
-                            .and_then(|s| Message::decode_line(s).ok())
-                        {
-                            Some(msg) => {
-                                if let Some(action) = message_to_plugin_action(&msg)
-                                    && ev_tx
-                                        .send(PluginEvent {
-                                            plugin: name.clone(),
-                                            action,
-                                        })
-                                        .is_err()
-                                {
-                                    shutting = true;
-                                }
-                            }
-                            // Fail-closed (ADR 0007): malformed ends influence.
-                            None => shutting = true,
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(_) => break,
-                }
-            }
-            if chan.is_closed() || shutting {
-                break;
-            }
-            if did {
-                hot_until = std::time::Instant::now() + stay_hot;
-            } else if std::time::Instant::now() < hot_until {
-                std::hint::spin_loop();
-            } else {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        }
+        drive_shm(&mut chan, &mut rx, &name, &ev_tx, &mut child);
         let _ = child.kill();
         let _ = child.wait();
         drop(chan); // unmaps + unlinks the segment and semaphores
     });
     tx
+}
+
+/// Encode once per event. If the TX ring fills, keep the complete
+/// unsent frame here while freeing space for the peer on the RX ring.
+#[derive(Default)]
+struct Outgoing {
+    bytes: Vec<u8>,
+    shutdown: bool,
+}
+
+impl Outgoing {
+    fn prepare(&mut self, event: &HostEvent) -> serde_json::Result<()> {
+        self.bytes.clear();
+        self.shutdown = matches!(event, HostEvent::Shutdown);
+        let message = rstui_acp_plugin_sdk::proto::host_event_to_message(event, 1);
+        serde_json::to_writer(&mut self.bytes, &message)?;
+        self.bytes.push(b'\n');
+        Ok(())
+    }
+}
+
+fn drive_shm(
+    chan: &mut rstui_acp_plugin_sdk::ShmChannel,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<HostEvent>,
+    name: &str,
+    ev_tx: &std::sync::mpsc::Sender<PluginEvent>,
+    child: &mut std::process::Child,
+) {
+    use std::task::{Context, Poll};
+    use std::time::{Duration, Instant};
+    use tokio::sync::mpsc::error::TryRecvError;
+
+    const BATCH: usize = 64;
+    const HOT: Duration = Duration::from_micros(200);
+    let wake = chan.activity_waker();
+    let mut incoming = Vec::new();
+    let mut outgoing = Outgoing::default();
+    let mut hot_until = Instant::now();
+    let mut probe = hot_until;
+    let mut exited = false;
+    loop {
+        let mut did = false;
+        let mut closed = exited || chan.is_closed();
+        for _ in 0..BATCH {
+            if closed {
+                break;
+            }
+            if outgoing.bytes.is_empty() {
+                match rx.try_recv() {
+                    Ok(event) => {
+                        if outgoing.prepare(&event).is_err() {
+                            return;
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+            match chan.try_send(&outgoing.bytes) {
+                Ok(true) => {
+                    did = true;
+                    outgoing.bytes.clear();
+                    if outgoing.shutdown {
+                        return;
+                    }
+                }
+                Ok(false) => break,
+                Err(_) if chan.is_closed() => {
+                    closed = true;
+                    break;
+                }
+                Err(_) => return,
+            }
+        }
+        for _ in 0..BATCH {
+            if !chan.try_recv_into(&mut incoming) {
+                // Only exit on an empty read *after* observing close.
+                // A peer may have published an entire final burst.
+                if closed {
+                    return;
+                }
+                break;
+            }
+            did = true;
+            let Ok(msg) = serde_json::from_slice::<Message>(&incoming) else {
+                // A malformed frame ends the plugin's influence (ADR 0007).
+                return;
+            };
+            if let Some(action) = message_to_plugin_action(&msg)
+                && ev_tx
+                    .send(PluginEvent {
+                        plugin: name.to_owned(),
+                        action,
+                    })
+                    .is_err()
+            {
+                return;
+            }
+        }
+        let now = Instant::now();
+        if did {
+            hot_until = now + HOT;
+        } else if now < hot_until {
+            std::hint::spin_loop();
+        } else {
+            // Detect a process that exited without closing its mapping.
+            if now >= probe {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    // Recheck the RX ring after learning of the exit.
+                    exited = true;
+                    continue;
+                }
+                probe = now + Duration::from_millis(250);
+            }
+            if outgoing.bytes.is_empty() {
+                match rx.poll_recv(&mut Context::from_waker(&wake)) {
+                    Poll::Ready(Some(event)) => {
+                        if outgoing.prepare(&event).is_err() {
+                            return;
+                        }
+                    }
+                    Poll::Ready(None) => return,
+                    Poll::Pending => {
+                        if chan.wait_for_activity().is_err() {
+                            return;
+                        }
+                    }
+                }
+            } else {
+                // Ring space is a separate signal from app events.
+                std::thread::park_timeout(Duration::from_micros(50));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Context, Poll};
+
+    #[test]
+    fn preparing_frames_preserves_wire_format_and_capacity() {
+        let mut frame = Outgoing::default();
+        let prompt = HostEvent::UserPrompt {
+            text: "a\n☃".repeat(300),
+        };
+        frame.prepare(&prompt).unwrap();
+        assert_eq!(frame.bytes, encode_event(&prompt).as_bytes());
+        let storage = frame.bytes.as_ptr();
+        for event in [HostEvent::Shutdown, HostEvent::Refresh] {
+            frame.prepare(&event).unwrap();
+            assert_eq!(frame.shutdown, matches!(event, HostEvent::Shutdown));
+            assert_eq!(frame.bytes, encode_event(&event).as_bytes());
+            assert_eq!(frame.bytes.as_ptr(), storage);
+        }
+    }
+
+    #[test]
+    fn idle_delivery_wakes_on_a_report_and_on_disconnect() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (armed, ready) = std::sync::mpsc::channel();
+        let (done, signal) = std::sync::mpsc::channel();
+        let join = std::thread::spawn(move || {
+            let path = format!("/tmp/rstui-acp-idle-{}.bin", std::process::id());
+            let mut chan = rstui_acp_plugin_sdk::ShmChannel::create(&path).unwrap();
+            let waker = chan.activity_waker();
+            let mut cx = Context::from_waker(&waker);
+            for n in 0..=128 {
+                assert!(rx.poll_recv(&mut cx).is_pending());
+                armed.send(()).unwrap();
+                loop {
+                    chan.wait_for_activity().unwrap();
+                    if let Poll::Ready(value) = rx.poll_recv(&mut cx) {
+                        assert_eq!(value, (n < 128).then_some(n));
+                        done.send(()).unwrap();
+                        break;
+                    }
+                }
+            }
+        });
+        let wait = std::time::Duration::from_secs(5);
+        for n in 0..128 {
+            ready.recv_timeout(wait).unwrap();
+            tx.send(n).unwrap();
+            signal.recv_timeout(wait).unwrap();
+        }
+        ready.recv_timeout(wait).unwrap();
+        drop(tx);
+        signal.recv_timeout(wait).unwrap();
+        join.join().unwrap();
+    }
 }
