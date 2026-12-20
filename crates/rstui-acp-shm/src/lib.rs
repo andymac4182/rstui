@@ -394,10 +394,13 @@ impl ShmChannel {
         let len = u32::try_from(msg.len()).expect("checked ≤ CAP");
         self.ring_put(self.tx.data, head, &len.to_le_bytes());
         self.ring_put(self.tx.data, head + 4, msg);
-        // Publish the bytes, then wake the reader if it parked.
+        // Publish, then check the reader's intent to sleep. These two
+        // operations and the reader's arm/recheck form one SeqCst order.
+        // With just Release/Acquire on *different* words, both sides
+        // could read the old value, leaving a complete message asleep.
         self.at(self.tx.head)
-            .store(head + need as u64, Ordering::Release);
-        if self.at(self.tx.park).load(Ordering::Acquire) == 1 {
+            .store(head + need as u64, Ordering::SeqCst);
+        if self.at(self.tx.park).load(Ordering::SeqCst) == 1 {
             // SAFETY: `sem_tx` is a valid open semaphore handle.
             unsafe {
                 libc::sem_post(self.sem_tx);
@@ -455,18 +458,24 @@ impl ShmChannel {
     /// # Errors
     /// Never returns `Err` for normal close — that is `Ok(None)`.
     pub fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
+        self.recv_with_spin(STAY_HOT)
+    }
+
+    fn recv_with_spin(&mut self, stay_hot: Duration) -> io::Result<Option<Vec<u8>>> {
         loop {
             if let Some(body) = self.poll_frame() {
                 return Ok(Some(body));
             }
             if self.closed() {
-                return Ok(None);
+                // The peer may have published a final message between
+                // the empty read and our acquire of its close flag.
+                return Ok(self.poll_frame());
             }
             let tail = self.at(self.rx.tail).load(Ordering::Relaxed);
             // Scoped hot-spin window.
             let spin = Instant::now();
             let mut hot = true;
-            while spin.elapsed() < STAY_HOT {
+            while spin.elapsed() < stay_hot {
                 if self
                     .at(self.rx.head)
                     .load(Ordering::Acquire)
@@ -482,10 +491,12 @@ impl ShmChannel {
                 continue;
             }
             // Park: arm flag, re-check (lost-wakeup guard), then block.
-            self.at(self.rx.park).store(1, Ordering::Release);
+            // If our recheck precedes publication, the sender's later
+            // check must observe this arm and post the semaphore.
+            self.at(self.rx.park).store(1, Ordering::SeqCst);
             if self
                 .at(self.rx.head)
-                .load(Ordering::Acquire)
+                .load(Ordering::SeqCst)
                 .wrapping_sub(tail)
                 >= 4
                 || self.closed()
@@ -574,6 +585,46 @@ mod tests {
         }
         drop(host); // sets closed → plugin recv returns None → thread ends
         plug.join().expect("plugin thread");
+    }
+
+    #[test]
+    fn publication_racing_with_parking_cannot_strand_a_message() {
+        let path = format!("/tmp/rstui-shm-park-{}.bin", std::process::id());
+        let mut host = ShmChannel::create(&path).unwrap();
+        const N: u32 = 4096;
+        let reader = std::thread::spawn(move || {
+            let mut peer = ShmChannel::open(&path).unwrap();
+            for i in 0..N {
+                let msg = peer.recv_with_spin(Duration::ZERO).unwrap().unwrap();
+                assert_eq!(msg, i.to_le_bytes());
+                peer.send(&msg).unwrap();
+            }
+        });
+        for i in 0..N {
+            let start = Instant::now();
+            // Mix a send to a reader committed to parking with sends
+            // racing the transition. A deadline bounds failures.
+            if i % 32 == 0 {
+                while host.at(host.tx.park).load(Ordering::Acquire) == 0 {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(5),
+                        "reader did not arm at {i}"
+                    );
+                    std::thread::yield_now();
+                }
+            }
+            host.send(&i.to_le_bytes()).unwrap();
+            loop {
+                if let Some(reply) = host.try_recv().unwrap() {
+                    assert_eq!(reply, i.to_le_bytes());
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5), "lost wake at {i}");
+                std::thread::yield_now();
+            }
+        }
+        reader.join().unwrap();
+        assert!(host.recv().unwrap().is_none());
     }
 
     #[test]
