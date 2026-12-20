@@ -20,8 +20,8 @@ use crate::ci::cargo_bin;
 /// compile chatter so the first thing printed is the benchmark header.
 pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
     let cargo = cargo_bin();
-    if extra == ["--check-input"] {
-        return check_input(root);
+    if extra == ["--check-input"] || extra == ["--check-input", "--output-thread"] {
+        return check_input(root, extra.len() == 2);
     }
     if extra == ["--check-allocations"] {
         // Keep deterministic allocation limits separate from wall-time
@@ -206,14 +206,14 @@ fn pointer(root: &Path, timed: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn check_input(root: &Path) -> ExitCode {
+fn check_input(root: &Path, threaded: bool) -> ExitCode {
     if !cfg!(unix) {
         eprintln!("The input replay requires a POSIX pseudo-terminal and Python 3.");
         return ExitCode::FAILURE;
     }
     let dir = root
         .join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
-        .join("input");
+        .join(if threaded { "input-threaded" } else { "input" });
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("Failed to prepare {} for input traces: {e}", dir.display());
         return ExitCode::FAILURE;
@@ -247,6 +247,10 @@ fn check_input(root: &Path) -> ExitCode {
         for (file, options) in [
             ("actions.csv", &["--count", "420", "--check-resize"][..]),
             ("events.csv", &["--only", "events"][..]),
+            (
+                "backpressure.csv",
+                &["--count", "200", "--hold-output-ms", "4"][..],
+            ),
             ("motion.csv", &["--count", "2000", "--drag-hz", "1000"][..]),
             (
                 "table.csv",
@@ -277,6 +281,11 @@ fn check_input(root: &Path) -> ExitCode {
                 ][..],
             ),
         ] {
+            // The direct backend deliberately waits for a complete
+            // terminal write, so a forced 4 ms stall exceeds its target.
+            if !threaded && file == "backpressure.csv" {
+                continue;
+            }
             // Worker delivery uses the async driver only.
             if driver.is_empty() && file.starts_with("inbox") {
                 continue;
@@ -299,6 +308,7 @@ fn check_input(root: &Path) -> ExitCode {
                         "--csv",
                     ])
                     .arg(path)
+                    .args(threaded.then_some("--output-thread"))
                     .args(driver)
                     .args(options),
             ) != ExitCode::SUCCESS

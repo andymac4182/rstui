@@ -15,6 +15,32 @@ DRIVER = runpy.run_path(str(Path(__file__).with_name("bench-input.py")))
 
 
 class InputTests(unittest.TestCase):
+    def test_backpressure_reads_only_the_frame_start_before_new_input(self):
+        child = r"""
+import os, tty
+tty.setraw(0)
+os.write(1, b"\033[?2026h\033[1;1Hstart\033[0m\033[?2026l")
+assert os.read(0, 1) == b"d"
+os.write(1, b"\033[?20")
+os.write(1, b"26h")
+assert os.read(0, 1) == b"p"
+os.write(1, b"\033[1;1Hafter\033[0m\033[?2026l")
+assert os.read(0, 1) == b"q"
+os.write(1, b"\033[?1049l")
+"""
+
+        def drive(screen, wait_for, send, begin_frame):
+            wait_for("start")
+            send(b"d")
+            begin_frame()
+            self.assertTrue(screen.line(0).startswith("start"))
+            pressed = send(b"p")
+            self.assertGreaterEqual(wait_for("after"), pressed)
+            send(b"q")
+
+        frames = run_session(Path(sys.executable), ["-c", child], drive, with_frame_start=True)
+        self.assertEqual(frames, 2)
+
     def test_first_frame_stops_at_end_of_first_sync_update(self):
         child = r"""
 import os, tty, time

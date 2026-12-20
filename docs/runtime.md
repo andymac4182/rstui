@@ -197,6 +197,36 @@ where
   See the [delivery and shutdown tests](../crates/rstui-runtime/tests/inbox.rs)
   and the [simultaneous input test](../crates/rstui-runtime/src/run/observation.rs).
 
+### Overlap input with terminal output
+
+By default the application thread writes each update to the terminal.
+On Unix with a terminal on stdout, set `RSTUI_OUTPUT_THREAD=1` to
+let a separate worker finish the previous write while the application
+handles another event. For example, try it with two live rooms.
+
+```sh
+RSTUI_OUTPUT_THREAD=1 cargo run --release -p rstui-kitchen-sink --features async --example chat -- --inbox
+```
+
+Use this when profiling shows that previous writes delay input.
+It adds a thread, a handoff per batch and two 128 KiB byte buffers
+at startup. Larger frames can grow either buffer. Only one frame
+can be in flight. The next submission waits for it, preserving the
+order of every terminal diff and bounding the backlog. A sustained
+slow reader can still stall the app. The shell waits for terminal
+setup, drains restoration on exit and propagates a late device error
+if the application loop otherwise succeeded.
+
+The same mechanism is available as
+[`rstui::terminal::OutputThread`](../crates/rstui-crossterm/src/output.rs)
+over your own `Write + Send + 'static` destination. A flush submits a
+batch to this queue. Use `drain` to wait for the physical writer and
+`finish` to join the worker and recover the writer.
+[Observer measurements](#observe-input-worker-results-and-ticks) through
+the backend flush end at submission when this option is active. Use
+the [overlapping input test](benchmarking.md#input-while-the-terminal-is-blocked)
+to measure arrival at a PTY under backpressure.
+
 ### Observe input, worker results and ticks
 
 The async loop gives the first tie to terminal input. When several

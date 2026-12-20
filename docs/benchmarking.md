@@ -585,6 +585,53 @@ chat and eight drag gestures put the largest instruction increase at
 Use [the live drag test](#dragging-while-a-worker-delivers-chat-messages)
 to include incoming posts and scheduler delays.
 
+#### Input while the terminal is blocked
+
+```sh
+python3 scripts/bench-input.py --hold-output-ms 4 --count 100 --check-allocations --summary
+python3 scripts/bench-input.py --hold-output-ms 4 --count 100 --check-allocations --summary --output-thread
+python3 scripts/bench-input.py --inbox --drag-hz 1000 --count 2000 --summary --output-thread
+```
+
+Add `--output-thread` to `cargo xtask bench --check-input` to rerun
+the full set of PTY checks in this mode. The command adds two
+200-sample checks at a requested 4 ms pause, one per runtime. The
+1 ms p99 limit applies to state updates. Files go to
+`target/input-threaded/` so the direct results remain available.
+
+The [overlapping press test](../scripts/press_during_drop.py) pauses
+message delivery, pins a channel and reads only the synchronized-update
+marker at the start of the drop frame. It immediately presses a different
+room. The reader then pauses for the requested number of milliseconds
+(0 to 50) before it resumes draining the PTY. The driver requires both
+the pinned room and the new drag instruction on screen. The CSV includes
+the measured pause as `pin_reader_hold`. The OS can extend a sleep and
+some devices can buffer the whole frame.
+
+The [optional output thread](runtime.md#overlap-input-with-terminal-output)
+allows input handling to proceed while one frame is being written.
+`--output-thread` reports `_submit` in place of `_flush`. Every update
+sample still ends at the handler and every PTY sample still ends at the
+read with the matching state. Without the flag, the driver clears
+`RSTUI_OUTPUT_THREAD` for a direct comparison.
+
+In 100 presses per mode on the M1 Pro with a 400×120 PTY, a requested
+4 ms pause held reads for a median 6.016 ms. A requested 16 ms pause
+held them for 24.020 ms. No heap calls were recorded during input.
+
+| Requested hold | Direct update p99 | Worker update p99 | Direct PTY p99 | Worker PTY p99 |
+|---|---:|---:|---:|---:|
+| 0 ms | 405 µs | 30 µs | 811 µs | 911 µs |
+| 4 ms | 6,532 µs | 19 µs | 6,976 µs | 6,937 µs |
+| 16 ms | 24,647 µs | 42 µs | 25,081 µs | 25,043 µs |
+
+The worker helps input that overlaps a slow write. Direct delivery
+can be faster for an uncongested terminal. In a separate 1,000 Hz drag
+while a worker supplied messages, both modes painted all 2,000
+positions. Median time through the PTY was 56 µs with direct writes
+and 62 µs with the output worker. The terminal still needs time to
+parse and display those bytes.
+
 #### Resizing during a drag
 
 A timer can draw at the new size before the resize signal reaches the

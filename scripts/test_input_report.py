@@ -10,6 +10,15 @@ from input_stages import parse_batch, record_event
 
 
 class InputReportTests(unittest.TestCase):
+    def test_worker_submission_and_matching_frame_are_distinct(self):
+        from input_report import summary
+        row = {"pin_after_drop": [2_100_000], "pin_after_drop_update": [10_000]}
+        self.assertNotIn("Output thread", summary(row))
+        row["pin_after_drop_submit"] = [20_000]
+        report = summary(row)
+        self.assertIn("Submit ends at handoff", report)
+        self.assertIn("2100.0", report)
+
     def test_prior_phases_explain_only_the_overlap_with_this_report(self):
         raw = dict(frame="12", events="3", previous_end_ns="300000", received_ns="400000",
                    updated_ns="700000", event_starts_ns="400000 510000 650000",

@@ -18,6 +18,7 @@ from drag_stream import CARD, continuous_drag, locate, pointer
 from input_stages import InputStages, monotonic_ns
 from input_report import summary
 from first_drag import first_drags
+from press_during_drop import press_during_drop
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -321,6 +322,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=300, help="measured samples per action")
     parser.add_argument("--csv", type=Path, help="write every sample in nanoseconds")
+    parser.add_argument("--output-thread", action="store_true",
+                        help="let a worker write one frame while handling new input")
+    parser.add_argument("--hold-output-ms", type=int,
+                        help="press another room when a drop starts writing and pause PTY reads for 0-50 ms")
     parser.add_argument("--repeat-chars", action="store_true", help="model support for CSI Ps b (REP)")
     parser.add_argument("--column-scroll", action="store_true", help="enable left/right margins")
     parser.add_argument("--only", choices=["board", "events", "chat", "markdown", "wheel", "pin", *GESTURES, *GROUPS], help="limit the workload")
@@ -347,6 +352,19 @@ def main():
     parser.add_argument("--observe-ms", type=int, default=0,
                         help="observe chat until this long after startup, after the first drag")
     args = parser.parse_args()
+    if args.hold_output_ms is not None:
+        if (args.only not in (None, "pin") or args.first_drag or args.split_mouse is not None
+                or args.check_resize or args.drag_hz is not None or args.inbox or args.repeat_chars
+                or not 0 <= args.hold_output_ms <= 50):
+            parser.error("--hold-output-ms needs 0 to 50 ms, uncompressed discrete pin gestures and no worker traffic")
+        args.only = "pin"
+        args.stages = True
+    if args.output_thread:
+        args.stages = True
+        os.environ["RSTUI_OUTPUT_THREAD"] = "1"
+        print("One frame can be in flight. Submit times end at worker handoff. PTY times include delivery.")
+    else:
+        os.environ.pop("RSTUI_OUTPUT_THREAD", None)
     if args.first_drag:
         args.only = args.only or "pin"
         if (args.only not in ("board", "pin", *GESTURES, *GROUPS) or args.drag_hz is not None
@@ -454,6 +472,8 @@ def main():
                 results[name] = markdown(exe, Path(d), args.count, args.column_scroll, stages, wheel=name == "wheel")
             elif name == "chat":
                 results[name] = chat(exe, args.count, args.column_scroll, stages)
+            elif args.hold_output_ms is not None:
+                results.update(press_during_drop(exe, stages, args.count, args.hold_output_ms, session_options(stages)))
             elif name == "pin":
                 results.update(pin(exe, args.count, args.column_scroll, stages, split=args.split_mouse))
             else:
@@ -471,6 +491,11 @@ def main():
                         print("0 heap calls across all live chat batches, including worker-only frames")
                     if args.csv:
                         args.csv.with_suffix(".traffic.json").write_text(json.dumps(delivery, indent=2) + "\n")
+    if args.output_thread:
+        results = {name.removesuffix("_flush") + "_submit" if name.endswith("_flush") else name: values
+                   for name, values in results.items()}
+    if args.hold_output_ms is not None:
+        print(f"Median actual PTY hold {statistics.median(results['pin_reader_hold']) / 1e6:.3f} ms")
     failed = []
     for name, times in results.items():
         ordered = sorted(times)

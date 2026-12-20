@@ -16,7 +16,8 @@ from pty_screen import Screen
 
 
 def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=False, child_env=None,
-                clock=time.perf_counter_ns, with_resize=False, with_stream=False, launch=None):
+                clock=time.perf_counter_ns, with_resize=False, with_stream=False, launch=None,
+                with_frame_start=False):
     """Drive receives the screen, wait_for(text, row=None, column=None), and send(bytes).
 
     A callable marker checks a *new* synchronized frame, including cell
@@ -30,6 +31,8 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     A callable marker tests the released screen and needs no coordinates.
     This sends scheduled reports while draining output, returning write
     timestamps and an iterator over received frames for offline checks.
+    With with_frame_start, begin_frame() reads only the synchronization
+    marker of the next frame. The driver can then withhold further reads.
     When supplied, launch is a fresh dict populated with the first
     synchronized output, first input write and peak memory use. The
     two timestamps are relative to the start of the launch.
@@ -63,7 +66,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     # Record when the final bytes arrive, before decoding the screen.
     received = 0
 
-    def read(timeout=None, *, writing=False):
+    def read(timeout=None, *, writing=False, limit=65536):
         nonlocal received
         remaining = deadline - time.monotonic()
         watch = [fd] if server is None else [fd, server]
@@ -78,7 +81,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
             if fd not in ready:
                 return True
         try:
-            data = os.read(fd, 65536)
+            data = os.read(fd, limit)
             received = clock()
         except BlockingIOError:
             return True
@@ -142,6 +145,15 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
         if launch is not None and "first_input_ns" not in launch:
             launch["first_input_ns"] = start - started
         return start
+
+    def begin_frame():
+        start = len(capture)
+        end = start + len(screen.start)
+        while len(capture) < end:
+            if not read(limit=end - len(capture)):
+                raise RuntimeError("Application closed before the drop frame")
+        if not capture.startswith(screen.start, start):
+            raise RuntimeError("Missing synchronized frame after drop")
 
     def resize(cols, rows):
         # A resize invalidates the whole viewport. Ignore in-flight old
@@ -235,6 +247,8 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     try:
         os.set_blocking(fd, False)
         options = ([resize] if with_resize else []) + ([stream] if with_stream else [])
+        if with_frame_start:
+            options.append(begin_frame)
         drive(screen, wait_for, send, *options)
         while read():
             pass

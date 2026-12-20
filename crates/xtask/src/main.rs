@@ -65,6 +65,8 @@ Tasks:
                without timing gates (requires Python 3).
                --check-input checks 1 ms p99 from PTY write to update
                and zero heap operations at 400x120 (Unix and Python 3).
+               Append --output-thread to include slow-reader checks
+               and store the results in target/input-threaded.
   perf [F] [--save|--check]
                Repeatable perf review (ADR 0018): run the benches in
                release and diff vs docs/perf-baseline.json. --save

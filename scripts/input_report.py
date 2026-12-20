@@ -77,6 +77,8 @@ def summary(samples):
         f"{'Action':<25} {'Events':>7} {'Event p50':>10} {'p99':>10} {'Evt >1ms':>9} {'Batch p99':>10} "
         f"{'PTY n':>7} {'PTY p50':>10} {'p99':>10} {'PTY >1ms':>9}",
     ]
+    if any(k.endswith("_submit") for k in samples):
+        lines.insert(0, "Output thread on. Submit ends at handoff. PTY includes the matching output.")
     slow = []
     tails = []
     for action in actions:

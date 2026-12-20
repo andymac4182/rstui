@@ -172,6 +172,7 @@ pub mod event_source;
 #[cfg(feature = "async")]
 pub mod event_source_async;
 pub mod lifecycle;
+pub mod output;
 mod scroll;
 mod scroll_pane;
 pub mod shell;
@@ -183,6 +184,7 @@ pub use backend::{CrosstermBackend, print_snapshot};
 pub use event::from_crossterm;
 pub use event_source::CrosstermEventSource;
 pub use lifecycle::{LifecycleOptions, TerminalGuard};
+pub use output::OutputThread;
 pub use shell::{
     CrosstermRunError, restore_terminal, run_app, run_app_pooled, run_app_pooled_with_observer,
     run_app_with, run_app_with_observer,

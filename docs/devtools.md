@@ -389,6 +389,12 @@ on the same clock as a driver. Pass a function returning monotonic
 nanoseconds. The [gallery example](../crates/rstui-kitchen-sink/examples/board_input.rs)
 uses `rustix` on Unix and forwards to the existing performance meter.
 
+With [threaded output](runtime.md#overlap-input-with-terminal-output)
+the backend flush ends when it submits the frame. The driver uses
+`_submit` in the CSV for this endpoint. The matching PTY measurement
+still includes delivery. A delay in the previous frame's output can
+include waiting for the one available worker slot.
+
 ```rust,ignore
 let mut trace = rstui_devtools::InputTrace::new(4096, || {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);

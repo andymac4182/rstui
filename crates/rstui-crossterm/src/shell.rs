@@ -193,14 +193,75 @@ where
     run_app_with(app, LifecycleOptions::default())
 }
 
-fn stdout_backend(options: LifecycleOptions) -> CrosstermBackend<io::Stdout> {
+// Borrow the selected output through the entire terminal guard. Once its
+// teardown is submitted we can report a late write error to the caller.
+enum LiveOutput {
+    Direct(io::Stdout),
+    Threaded(crate::OutputThread<io::Stdout>),
+}
+
+impl LiveOutput {
+    fn open() -> Result<Self, CrosstermRunError> {
+        use std::io::IsTerminal;
+        let stdout = io::stdout();
+        if cfg!(unix)
+            && stdout.is_terminal()
+            && std::env::var("RSTUI_OUTPUT_THREAD").is_ok_and(|v| v == "1")
+        {
+            crate::OutputThread::new(stdout, 128 * 1024)
+                .map(Self::Threaded)
+                .map_err(RunError::Backend)
+        } else {
+            Ok(Self::Direct(stdout))
+        }
+    }
+
+    fn finish<A>(self, result: Result<A, CrosstermRunError>) -> Result<A, CrosstermRunError> {
+        if let Self::Threaded(output) = self {
+            let written = output.finish();
+            let app = result?;
+            written.map_err(RunError::Backend)?;
+            Ok(app)
+        } else {
+            result
+        }
+    }
+}
+
+impl Write for LiveOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Direct(w) => w.write(bytes),
+            Self::Threaded(w) => w.write(bytes),
+        }
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Direct(w) => w.write_all(bytes),
+            Self::Threaded(w) => w.write_all(bytes),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Direct(w) => w.flush(),
+            Self::Threaded(w) => w.flush(),
+        }
+    }
+}
+
+fn stdout_backend(
+    options: LifecycleOptions,
+    output: &mut LiveOutput,
+) -> CrosstermBackend<&mut LiveOutput> {
     use std::io::IsTerminal;
     let scroll = cfg!(unix)
         && options.alternate_screen
         && io::stdout().is_terminal()
         && std::env::var_os("RSTUI_NO_SCROLL").is_none()
         && std::env::var("TERM").is_ok_and(|term| crate::scroll::supported(&term));
-    CrosstermBackend::new(io::stdout())
+    CrosstermBackend::new(output)
         .with_color_level(CrosstermBackend::<io::Stdout>::detect_color_level())
         .with_scroll_regions(scroll)
         .with_repeat_chars(scroll && std::env::var("RSTUI_REPEAT").is_ok_and(|v| v == "1"))
@@ -222,8 +283,10 @@ pub fn run_app_with<A: App>(app: A, options: LifecycleOptions) -> Result<A, Cros
 where
     A::Message: Send + 'static,
 {
-    let guard = enter(options)?;
-    run_threaded(app, guard, &mut sync_input()?)
+    let mut output = LiveOutput::open()?;
+    let guard = enter(options, &mut output)?;
+    let result = run_threaded(app, guard, &mut sync_input()?);
+    output.finish(result)
 }
 
 /// Run a full-screen app with up to `workers` concurrent commands.
@@ -241,8 +304,10 @@ pub fn run_app_pooled<A: App>(
 where
     A::Message: Send + 'static,
 {
-    let guard = enter(options)?;
-    rstui_runtime::run_pooled(app, guard, &mut sync_input()?, workers)
+    let mut output = LiveOutput::open()?;
+    let guard = enter(options, &mut output)?;
+    let result = rstui_runtime::run_pooled(app, guard, &mut sync_input()?, workers);
+    output.finish(result)
 }
 
 /// Run with the same worker pool and terminal lifecycle as
@@ -259,8 +324,11 @@ pub fn run_app_pooled_with_observer<A: App>(
 where
     A::Message: Send + 'static,
 {
-    let guard = enter(options)?;
-    rstui_runtime::run_pooled_with_observer(app, guard, &mut sync_input()?, workers, observer)
+    let mut output = LiveOutput::open()?;
+    let guard = enter(options, &mut output)?;
+    let result =
+        rstui_runtime::run_pooled_with_observer(app, guard, &mut sync_input()?, workers, observer);
+    output.finish(result)
 }
 
 // crossterm creates its poller on first use. Move that work before
@@ -271,7 +339,10 @@ fn sync_input() -> Result<CrosstermEventSource, CrosstermRunError> {
     Ok(events)
 }
 
-fn enter(options: LifecycleOptions) -> Result<TerminalGuard<io::Stdout>, CrosstermRunError> {
+fn enter(
+    options: LifecycleOptions,
+    output: &mut LiveOutput,
+) -> Result<TerminalGuard<&mut LiveOutput>, CrosstermRunError> {
     install_panic_restore_hook();
     // Closes the last restore gap the guard's `Drop` cannot: a termination
     // signal (`kill`, closed window) ends the process without unwinding, so no
@@ -282,11 +353,15 @@ fn enter(options: LifecycleOptions) -> Result<TerminalGuard<io::Stdout>, Crosste
 
     // Detect the real terminal's colour fidelity so a truecolor theme
     // degrades to 256/16/none instead of emitting escapes it cannot parse.
-    let backend = stdout_backend(options);
+    let backend = stdout_backend(options, output);
     // One panic-safe ownership chain: Terminal -> TerminalGuard ->
     // CrosstermBackend -> Stdout. The guard enters the modes here and restores
     // them when `run` drops the terminal, on success or panic.
-    TerminalGuard::with_options(backend, options).map_err(RunError::Backend)
+    let mut guard = TerminalGuard::with_options(backend, options).map_err(RunError::Backend)?;
+    if let LiveOutput::Threaded(queue) = guard.backend_mut().writer_mut() {
+        queue.drain().map_err(RunError::Backend)?;
+    }
+    Ok(guard)
 }
 
 /// [`run_app`] with an ADR-0018 [`FrameObserver`] installed: the observer
@@ -316,10 +391,12 @@ pub fn run_app_with_observer<A: App>(
 where
     A::Message: Send + 'static,
 {
-    let guard = enter(LifecycleOptions::default())?;
+    let mut output = LiveOutput::open()?;
+    let guard = enter(LifecycleOptions::default(), &mut output)?;
     let mut events = sync_input()?;
 
-    run_threaded_with_observer(app, guard, &mut events, observer)
+    let result = run_threaded_with_observer(app, guard, &mut events, observer);
+    output.finish(result)
 }
 
 /// Like [`run_app`], but drives the **async event loop**
@@ -363,13 +440,15 @@ pub async fn run_app_async_with<A: App>(
 where
     A::Message: Send + 'static,
 {
-    let guard = enter(options)?;
+    let mut output = LiveOutput::open()?;
+    let guard = enter(options, &mut output)?;
     let mut events = crate::event_source_async::CrosstermAsyncEventSource::new();
     events.prepare().await;
 
     // The `tokio::select!` loop: input/results/ticks, no poll interval. Same
     // reducer as the sync paths and the headless `Harness`.
-    rstui_runtime::run_async(app, guard, &mut events).await
+    let result = rstui_runtime::run_async(app, guard, &mut events).await;
+    output.finish(result)
 }
 
 /// Run [`run_app_async_with`] with a borrowed frame and input observer.
@@ -388,10 +467,12 @@ pub async fn run_app_async_with_observer<A: App, O: FrameObserver + ?Sized>(
 where
     A::Message: Send + 'static,
 {
-    let guard = enter(options)?;
+    let mut output = LiveOutput::open()?;
+    let guard = enter(options, &mut output)?;
     let mut events = crate::event_source_async::CrosstermAsyncEventSource::new();
     events.prepare().await;
-    rstui_runtime::run_async_with_observer(app, guard, &mut events, observer).await
+    let result = rstui_runtime::run_async_with_observer(app, guard, &mut events, observer).await;
+    output.finish(result)
 }
 
 /// Like [`run_app_async_with`] with an additional live message source.
@@ -411,10 +492,12 @@ pub async fn run_app_async_with_inbox<A: App>(
 where
     A::Message: Send + 'static,
 {
-    let guard = enter(options)?;
+    let mut output = LiveOutput::open()?;
+    let guard = enter(options, &mut output)?;
     let mut events = crate::event_source_async::CrosstermAsyncEventSource::new();
     events.prepare().await;
-    rstui_runtime::run_async_with_inbox(app, guard, &mut events, inbox).await
+    let result = rstui_runtime::run_async_with_inbox(app, guard, &mut events, inbox).await;
+    output.finish(result)
 }
 
 /// Observe [`run_app_async_with_inbox`] without taking ownership of
@@ -434,10 +517,14 @@ pub async fn run_app_async_with_inbox_and_observer<A: App, O: FrameObserver + ?S
 where
     A::Message: Send + 'static,
 {
-    let guard = enter(options)?;
+    let mut output = LiveOutput::open()?;
+    let guard = enter(options, &mut output)?;
     let mut events = crate::event_source_async::CrosstermAsyncEventSource::new();
     events.prepare().await;
-    rstui_runtime::run_async_with_inbox_and_observer(app, guard, &mut events, inbox, observer).await
+    let result =
+        rstui_runtime::run_async_with_inbox_and_observer(app, guard, &mut events, inbox, observer)
+            .await;
+    output.finish(result)
 }
 
 #[cfg(test)]
