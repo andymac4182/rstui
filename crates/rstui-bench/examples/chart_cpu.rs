@@ -56,6 +56,23 @@ impl rstui_widgets::canvas::Shape for PixelLayer {
     }
 }
 
+// Match the two 400×120 additional-states fixtures, with 96,000
+// independent scalar writes in raster order.
+struct Raster {
+    width: usize,
+    height: usize,
+}
+impl rstui_widgets::canvas::Shape for Raster {
+    fn draw(&self, painter: &mut rstui_widgets::canvas::Painter) {
+        for y in 0..self.height {
+            for x in 0..self.width {
+                painter.paint_pixel(x, 2 * y, Color::Indexed(x as u8));
+                painter.paint_pixel(x, 2 * y + 1, Color::Indexed(y as u8));
+            }
+        }
+    }
+}
+
 struct PixelRows {
     width: usize,
     colors: Vec<Color>,
@@ -401,6 +418,10 @@ fn run() {
             .map(|i| Color::Rgb(i as u8, (i >> 4) as u8, (i >> 7) as u8))
             .collect(),
     };
+    let raster = Raster {
+        width: usize::from(area.width),
+        height: usize::from(area.height),
+    };
     let mut draw = || {
         buf.reset();
         match mode.as_str() {
@@ -420,14 +441,30 @@ fn run() {
                     buf.set_style(area, black_box(style));
                 }
             }
+            "mono_dense" | "mixed_dense" => {
+                let canvas = rstui_widgets::canvas::Canvas::default();
+                let canvas = if mode == "mono_dense" {
+                    canvas.single_ink(Color::Blue)
+                } else {
+                    canvas.marker(Marker::HalfBlock)
+                };
+                canvas
+                    .paint(|ctx| ctx.draw(black_box(&raster)))
+                    .render(area, &mut buf);
+            }
             "rows" | "pixels" => rstui_widgets::canvas::Canvas::default()
                 .marker(Marker::HalfBlock)
                 .paint(|ctx| ctx.draw(black_box(&image)))
                 .render(area, &mut buf),
-            "layered" | "solid" => {
-                let sparse = mode == "layered";
-                rstui_widgets::canvas::Canvas::default()
-                    .marker(Marker::HalfBlock)
+            "layered" | "solid" | "mono_layers" => {
+                let sparse = mode != "solid";
+                let canvas = rstui_widgets::canvas::Canvas::default();
+                let canvas = if mode == "mono_layers" {
+                    canvas.single_ink(Color::Blue)
+                } else {
+                    canvas.marker(Marker::HalfBlock)
+                };
+                canvas
                     .paint(|ctx| {
                         let mut layer = PixelLayer {
                             width: usize::from(area.width),

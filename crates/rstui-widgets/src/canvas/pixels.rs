@@ -18,14 +18,14 @@ use rstui_core::{Buffer, Color, Rect, Style};
 /// ```
 #[derive(Default)]
 pub struct CanvasPixels {
-    bits: Vec<u64>,
+    bits: Vec<[u64; 2]>,
     halves: Vec<[Color; 2]>,
 }
 impl std::fmt::Debug for CanvasPixels {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("CanvasPixels")
-            .field("words", &self.bits.capacity())
+            .field("mask_pairs", &self.bits.capacity())
             .field("colors", &self.halves.capacity())
             .finish()
     }
@@ -36,13 +36,13 @@ impl CanvasPixels {
     #[must_use]
     pub fn with_capacity(cells: usize) -> Self {
         Self {
-            bits: Vec::with_capacity(2 * cells.div_ceil(64)),
+            bits: Vec::with_capacity(cells.div_ceil(64)),
             halves: Vec::with_capacity(cells),
         }
     }
 
     pub(super) fn limit_retained_size(&mut self) {
-        if self.halves.capacity() > 1_048_576 || self.bits.capacity() > 32_768 {
+        if self.halves.capacity() > 1_048_576 || self.bits.capacity() > 16_384 {
             *self = Self::default();
         }
     }
@@ -51,10 +51,10 @@ impl CanvasPixels {
         &mut self,
         words: usize,
         count: usize,
-        render: impl FnOnce(&mut [u64], &mut [[Color; 2]]),
+        render: impl FnOnce(&mut [[u64; 2]], &mut [[Color; 2]]),
     ) {
         self.bits.clear();
-        self.bits.resize(words, 0);
+        self.bits.resize(words, [0; 2]);
         // Colors outside this layer's coverage are never read.
         if self.halves.len() < count {
             self.halves.resize(count, [Color::Reset; 2]);
@@ -134,19 +134,19 @@ pub(super) fn resolve_mono(buf: &mut Buffer, rect: Rect, coverage: &[u64], ink: 
 pub(super) fn resolve(
     buf: &mut Buffer,
     rect: Rect,
-    coverage: &[u64],
+    coverage: &[[u64; 2]],
     halves: &[[Color; 2]],
     background: Option<Color>,
 ) {
     let width = usize::from(rect.width);
     // Each layer shares the canvas modifiers. A fresh stroke can
     // restore an explicit background over a two-color layer.
-    let pair = |cell: &mut rstui_core::Cell, [top, bottom]: [Color; 2]| {
-        cell.fg = top;
-        let solid = top == bottom;
+    let pair = |cell: &mut rstui_core::Cell, colors: &[Color; 2]| {
+        cell.fg = colors[0];
+        let solid = colors[0] == colors[1];
         cell.symbol = if solid { '█' } else { '▀' };
-        if !solid && bottom != Color::Reset {
-            cell.bg = bottom;
+        if !solid && colors[1] != Color::Reset {
+            cell.bg = colors[1];
         } else if let Some(color) = background {
             cell.bg = color;
         }
@@ -154,13 +154,13 @@ pub(super) fn resolve(
     // Only called with a nonempty mixed layer. A complete pair of
     // masks means the row can be copied without testing each pixel.
     let n = halves.len();
-    let end = 2 * (n / 64);
+    let end = n / 64;
     let tail_mask = u64::MAX >> ((64 - n % 64) % 64);
-    if coverage[..end].iter().all(|&v| v == u64::MAX)
-        && coverage[end..].iter().all(|&v| v == tail_mask)
+    if coverage[..end].iter().all(|&v| v == [u64::MAX; 2])
+        && coverage[end..].iter().all(|&v| v == [tail_mask; 2])
     {
         for (y, row) in (rect.top()..rect.bottom()).zip(halves.chunks_exact(width)) {
-            for (cell, &colors) in buf
+            for (cell, colors) in buf
                 .row_slice_mut(y, rect.x..rect.right())
                 .iter_mut()
                 .zip(row)
@@ -170,7 +170,7 @@ pub(super) fn resolve(
         }
         return;
     }
-    for (word, masks) in coverage.chunks_exact(2).enumerate() {
+    for (word, masks) in coverage.iter().enumerate() {
         let (top, bottom) = (masks[0], masks[1]);
         let mut bits = top | bottom;
         while bits != 0 {
@@ -186,14 +186,14 @@ pub(super) fn resolve(
             bits &= !mask;
             if top & bottom & mask == mask {
                 for (j, cell) in row.iter_mut().enumerate() {
-                    pair(cell, halves[i + j]);
+                    pair(cell, &halves[i + j]);
                 }
                 continue;
             }
             while selected != 0 {
                 let bit = selected & selected.wrapping_neg();
                 let j = bit.trailing_zeros() as usize;
-                let colors = halves[word * 64 + j];
+                let colors = &halves[word * 64 + j];
                 let cell = &mut row[j - offset];
                 if top & bottom & bit != 0 {
                     pair(cell, colors);

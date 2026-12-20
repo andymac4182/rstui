@@ -260,7 +260,7 @@ pub struct Painter<'a> {
     // layers interleave them. Mixed layers use independent masks for the
     // top and bottom halves of each 64 cells so a pair of pixel writes
     // can update both words in parallel.
-    touched: &'a mut [u64],
+    touched: &'a mut [[u64; 2]],
     // Only mixed-color half blocks need to remember pixel colors.
     halves: &'a mut [[Color; 2]],
     x_bounds: [f64; 2],
@@ -321,12 +321,11 @@ impl Painter<'_> {
             if x < width && y < usize::from(self.visible.height) {
                 let index = y * width + x;
                 if self.ink.is_none() {
-                    // One bounds check covers the two neighboring masks.
-                    let start = 2 * (index / 64);
-                    self.touched[start..start + 2][py % 2] |= 1u64 << (index % 64);
+                    self.touched[index / 64][py % 2] |= 1u64 << (index % 64);
                     self.halves[index][py % 2] = color;
                 } else {
-                    self.touched[index / 32] |= 1u64 << ((index % 32) * 2 + py % 2);
+                    self.touched.as_flattened_mut()[index / 32] |=
+                        1u64 << ((index % 32) * 2 + py % 2);
                 }
             }
             return;
@@ -364,7 +363,7 @@ impl Painter<'_> {
                 let mut i = start;
                 while i <= last {
                     let n = (64 - i % 64).min(last - i + 1);
-                    self.touched[2 * (i / 64) + py % 2] |= (u64::MAX >> (64 - n)) << (i % 64);
+                    self.touched[i / 64][py % 2] |= (u64::MAX >> (64 - n)) << (i % 64);
                     i += n;
                 }
                 for (pair, &color) in self.halves[start..=last].iter_mut().zip(visible) {
@@ -381,18 +380,19 @@ impl Painter<'_> {
     // Both endpoints are inclusive and already clipped to the visible grid.
     #[inline]
     fn mark_half(&mut self, a: usize, b: usize, half: usize) {
+        let words = self.touched.as_flattened_mut();
         let mask = 0x5555_5555_5555_5555u64 << half;
         let first = mask & (u64::MAX << ((a % 32) * 2));
         let last = mask & (u64::MAX >> (62 - (b % 32) * 2));
         let (i, j) = (a / 32, b / 32);
         if i == j {
-            self.touched[i] |= first & last;
+            words[i] |= first & last;
         } else {
-            self.touched[i] |= first;
-            for word in &mut self.touched[i + 1..j] {
+            words[i] |= first;
+            for word in &mut words[i + 1..j] {
                 *word |= mask;
             }
-            self.touched[j] |= last;
+            words[j] |= last;
         }
     }
 
@@ -465,7 +465,7 @@ impl Painter<'_> {
         };
         let index = usize::from(pos.y - self.visible.y) * usize::from(self.visible.width)
             + usize::from(pos.x - self.visible.x);
-        let touched = &mut self.touched[index / 64];
+        let touched = &mut self.touched.as_flattened_mut()[index / 64];
         let bit = 1u64 << (index % 64);
         let old = if *touched & bit == 0 {
             *touched |= bit;
@@ -508,7 +508,7 @@ impl Painter<'_> {
 
     fn commit(&mut self) {
         if let Some(ink) = self.ink {
-            resolve_mono(self.buf, self.visible, self.touched, ink);
+            resolve_mono(self.buf, self.visible, self.touched.as_flattened(), ink);
         } else if !self.halves.is_empty() {
             resolve(
                 self.buf,
@@ -570,7 +570,7 @@ impl Context<'_> {
     /// without blending its dots or colours with earlier shapes.
     pub fn layer(&mut self) {
         self.painter.commit();
-        self.painter.touched.fill(0);
+        self.painter.touched.fill([0; 2]);
     }
 
     /// Anchors a rich line at data coordinates. Use [`Self::print_str`]
@@ -836,9 +836,8 @@ where
         let visible = inner.intersection(buf.area());
         let cells = usize::from(visible.width) * usize::from(visible.height);
         let words = match marker {
-            Marker::HalfBlock if ink.is_none() => 2 * cells.div_ceil(64),
-            Marker::HalfBlock => cells.div_ceil(32),
-            Marker::Braille => cells.div_ceil(64),
+            Marker::HalfBlock => cells.div_ceil(64),
+            Marker::Braille => cells.div_ceil(128),
             _ => 0,
         };
         let halves_len = if ink.is_none() && marker == Marker::HalfBlock {
@@ -846,7 +845,7 @@ where
         } else {
             0
         };
-        let render = |touched: &mut [u64], halves: &mut [[Color; 2]]| {
+        let render = |touched: &mut [[u64; 2]], halves: &mut [[Color; 2]]| {
             let mut ctx = Context {
                 painter: Painter {
                     buf,
@@ -871,8 +870,8 @@ where
             ctx.labels.paint(ctx.painter.buf);
         };
         const LOCAL: usize = 1024;
-        if words <= 2 * LOCAL && halves_len <= LOCAL {
-            let mut bits = [0u64; 2 * LOCAL];
+        if words <= LOCAL && halves_len <= LOCAL {
+            let mut bits = [[0u64; 2]; LOCAL];
             let mut colors = [[Color::Reset; 2]; LOCAL];
             render(&mut bits[..words], &mut colors[..halves_len]);
         } else if let Some(pixels) = pixels {

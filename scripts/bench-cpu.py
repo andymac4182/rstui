@@ -152,7 +152,7 @@ def main():
         if args.calendar:
             workloads = [("chart_cpu", [case]) for case in ("day", "week", "month", "overlaps", "bookings", "trips")]
         if args.pixels:
-            workloads = [("chart_cpu", [case]) for case in ("layered", "solid", "scatter", "sankey", "pixels", "rows")]
+            workloads = [("chart_cpu", [case]) for case in ("layered", "solid", "scatter", "sankey", "pixels", "rows", "mono_dense", "mixed_dense", "mono_layers")]
         if args.shapes:
             workloads = [("chart_cpu", [case]) for case in ("funnel", "bars", "bars_h", "stacked", "stacked_h",
                           "grouped", "grouped_h", "waterfall", "waterfall_h",

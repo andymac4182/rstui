@@ -1070,6 +1070,22 @@ uses 96,000 color slots and 1,500 mask words. Reuse
 [`CanvasPixels`](widgets/charts.md#canvas) or a render cache. Single-color
 drawing at this size only needs the mask and fits inline.
 
+A second comparison on the same machine pairs the two coverage words
+for each 64 cells and borrows both colors while resolving a cell. These
+are medians from five runs against the previous implementation. The new
+`mixed_dense` case matches the component suite, including its scalar pixel
+writes. The twelve sparse layers cost 2.6% more instructions in this
+version. The dense paths saw the largest reductions.
+
+| 400×120 workload | Instructions before | Instructions after | Cycles before | Cycles after |
+|---|---:|---:|---:|---:|
+| Twelve sparse layers | 729,186 | 747,858 | 169,952 | 190,733 |
+| Dense layer | 2,947,894 | 2,624,143 | 541,059 | 497,842 |
+| Mixed dense | 2,757,920 | 2,372,608 | 564,260 | 511,929 |
+| Single color, dense | 1,009,881 | 1,014,684 | 406,715 | 416,205 |
+| Prepared RGB pixels | 3,878,318 | 3,488,954 | 940,019 | 876,564 |
+| Prepared RGB rows | 2,119,883 | 1,830,906 | 360,955 | 293,350 |
+
 ### Filled plots and overlays
 
 ```sh
