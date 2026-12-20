@@ -37,7 +37,8 @@ pub struct TableModel {
     pub columns: Columns,
     count: usize,
     revision: u64,
-    identity: bool,
+    window: std::ops::Range<usize>,
+    implicit: bool,
     order: Vec<usize>,
     ranks: Vec<u32>,
     sort: Vec<SortKey>,
@@ -56,7 +57,8 @@ impl TableModel {
             columns: Columns::new(columns)?,
             count: source.row_count(),
             revision: source.revision(),
-            identity: true,
+            window: 0..source.row_count(),
+            implicit: true,
             order: Vec::new(),
             ranks: Vec::new(),
             sort: Vec::new(),
@@ -84,31 +86,53 @@ impl TableModel {
         query: TableQuery<'_>,
         mode: super::SearchMode,
     ) {
-        self.order.clear();
+        self.project_window(source, 0..source.row_count(), query, mode);
+    }
+
+    /// Restrict a projection to a contiguous set of source rows. The range
+    /// is half-open, clipped to the current source and applied before all
+    /// predicates, ranking and sorting. A reversed range is empty.
+    ///
+    /// With a default query this stores just the bounds. If a filter or
+    /// sort is active, only the window needs row indices and rank storage.
+    /// Stable selection keys still refer to original source records.
+    /// [`RowScope::Source`] continues to refer to the whole source.
+    /// Use [`SortKey::sorted_rows`] to find bounds in a sorted data set.
+    pub fn project_window(
+        &mut self,
+        source: &dyn CellSource,
+        rows: std::ops::Range<usize>,
+        query: TableQuery<'_>,
+        mode: super::SearchMode,
+    ) {
         self.count = source.row_count();
+        let start = rows.start.min(self.count);
+        self.window = start..rows.end.clamp(start, self.count);
+
+        self.order.clear();
         self.revision = source.revision();
         self.sort.clear();
         self.sort.extend_from_slice(query.sort);
-        self.identity =
+        self.implicit =
             query.search.is_empty() && query.filters.is_empty() && query.sort.is_empty();
-        if !self.identity {
+        if !self.implicit {
             let ranked = mode == super::SearchMode::Ranked && !query.search.is_empty();
             if ranked {
-                self.ranks.resize(self.count, 0);
+                self.ranks.resize(self.window.len(), 0);
             }
-            for i in 0..self.count {
+            for i in self.window.clone() {
                 if let Some(score) = query.score(source, i, self.columns.visible_ids(), None, mode)
                 {
                     self.order.push(i);
                     if ranked {
-                        self.ranks[i] = score;
+                        self.ranks[i - self.window.start] = score;
                     }
                 }
             }
             if ranked {
                 self.order.sort_unstable_by(|&a, &b| {
-                    self.ranks[a]
-                        .cmp(&self.ranks[b])
+                    self.ranks[a - self.window.start]
+                        .cmp(&self.ranks[b - self.window.start])
                         .then_with(|| query.compare(source, a, b))
                 });
             } else if !self.sort.is_empty() {
@@ -118,16 +142,22 @@ impl TableModel {
         }
         self.resolve_rows(source);
     }
+    /// Original source bounds used before filtering and sorting.
+    #[must_use]
+    pub fn source_window(&self) -> std::ops::Range<usize> {
+        self.window.clone()
+    }
+
     /// Whether projected rows use direct indexing with no per-row order vector.
     #[must_use]
     pub fn order_is_implicit(&self) -> bool {
-        self.identity
+        self.implicit
     }
     /// Number of rows after local processing.
     #[must_use]
     pub fn len(&self) -> usize {
-        if self.identity {
-            self.count
+        if self.implicit {
+            self.window.len()
         } else {
             self.order.len()
         }
@@ -140,8 +170,8 @@ impl TableModel {
     /// Map a projected index to the original source row.
     #[must_use]
     pub fn source_row(&self, index: usize) -> Option<usize> {
-        if self.identity {
-            (index < self.count).then_some(index)
+        if self.implicit {
+            self.window.clone().nth(index)
         } else {
             self.order.get(index).copied()
         }
@@ -153,8 +183,10 @@ impl TableModel {
             return None;
         }
         let index = source.row_index(id)?;
-        if self.identity {
-            (index < self.count).then_some(index)
+        if self.implicit {
+            self.window
+                .contains(&index)
+                .then(|| index - self.window.start)
         } else {
             self.order.iter().position(|&i| i == index)
         }
@@ -369,8 +401,10 @@ impl RowScope {
     }
 
     fn source_index(self, model: &TableModel, index: usize) -> usize {
-        if self == Self::Source || model.identity {
+        if self == Self::Source {
             index
+        } else if model.implicit {
+            model.window.start + index
         } else {
             model.order[index]
         }

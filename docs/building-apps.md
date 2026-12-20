@@ -37,7 +37,7 @@ Private notes stay in the reading pane and editor.
 
 ## Start a new application
 
-Run `cargo xtask new --list` to see all 17 project templates. Choose
+Run `cargo xtask new --list` to see all 18 project templates. Choose
 a new directory in an existing parent. The generator refuses to overwrite
 an existing path.
 
@@ -63,6 +63,7 @@ cargo run --release
 | `questionnaire` | `cargo xtask new ../my-form questionnaire` | Schema-driven questions and reviewed JSON or SQLite answers |
 | `reader` | `cargo xtask new ../my-reader reader` | Markdown links, outline, history and optional session file |
 | `shortcuts` | `cargo xtask new ../my-keys shortcuts` | Record shortcuts, switch profiles and save preferences |
+| `activity` | `cargo xtask new ../events activity` | Date ranges over a billion generated events |
 | `telemetry` | `cargo xtask new ../monitor telemetry` | Live linked plot, legend and table |
 | `network` | `cargo xtask new ../service-map network` | Drag, pin and inspect service dependencies |
 | `data_flow` | `cargo xtask new ../worker data_flow` | Headless stream, sort, prefetch, save and replay |
@@ -1141,6 +1142,54 @@ The interval includes both endpoints. A start of 21:00 and an end of
 09:00 require a later end day. Each time must be a multiple of the
 minute step since midnight. Convert local times to service timestamps
 in your app so you can resolve daylight-saving transitions there.
+
+## Filter a sorted event log
+
+Run `cargo run --release -p rstui --example activity`. The
+[activity viewer](../crates/rstui/examples/activity.rs) generates
+1,036,800,000 events across February and March 2028. It stores date
+and clock labels, 24 histogram bars and the month information. Row
+numbers determine event IDs, times and channels. No event list is built.
+
+Press End to go to the last event. Press **h** for the selected hour
+or click an hourly bar on a wide screen. Press **r** to restore every
+row. Press **f** to edit a date range, Page Down to change month,
+Enter to apply, and Escape to leave the filter. Arrows navigate events
+again. All times are local and minute boundaries are inclusive.
+
+If your underlying `CellSource` already follows a `SortKey`, use two
+binary searches to locate the matching rows. This example assumes
+`CellValue::Date` uses an integer minute on a common time axis.
+
+```rust
+use rstui::prelude::*;
+
+fn filter_time(source: &dyn CellSource, table: &mut TableModel, from: i64, through: i64) {
+    let time = SortKey::new(3, SortDirection::Ascending);
+    let rows = time.sorted_rows(source, CellValue::Date(from, ""), CellValue::Date(through, ""));
+    table.project_window(source, rows, TableQuery::default(), SearchMode::Substring);
+}
+```
+
+The endpoints use natural order even on a descending source. Both
+duplicates at the boundaries and all values between them are included.
+Use `Predicate::Between` for unsorted records. Sorting a display column
+leaves the original source order alone. If a source defines its own
+collation or missing-value order, the key must match it.
+
+With no further operations, `TableModel` stores just the range.
+Additional predicates, fuzzy ranking and sorting visit only rows in
+the window. `Facets::rebuild_window` accepts `table.source_window()`
+to count the same candidates while ignoring its own column filter.
+The active cell and row selections keep original IDs. Select-all for
+`RowScope::Results` honors the window, while `RowScope::Source` still
+covers every record. For a very large selection, use a cell range to
+avoid storing a separate ID for each selected record.
+
+The example uses direct IDs so resolving selected records is constant
+time. Implement `CellSource::row_index` for custom IDs to keep the same
+property. See [table measurements](benchmarking.md#ordered-table-windows)
+for the scan comparison and the allocation check.
 
 ## Group and save a table
 

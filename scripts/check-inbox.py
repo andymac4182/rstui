@@ -74,7 +74,7 @@ def main():
     options = parser.parse_args()
     build = subprocess.check_output(
         ["cargo", "build", "--release", "-p", "rstui", "--example", "inbox",
-         "--example", "tally", "--example", "traffic", "--message-format=json-render-diagnostics",
+         "--example", "activity", "--example", "tally", "--example", "traffic", "--message-format=json-render-diagnostics",
          *(["--features", "sqlite", "--example", "history"] if options.sqlite else []),
          *(["--features", "http"] if options.http else [])],
         cwd=ROOT, text=True,
@@ -157,6 +157,17 @@ def main():
             (b"Row 1 / 10024", b"q"),
         ])
         print(f"PASS traffic 400×120, fold, resize, move, pin and sort ({first} frames), reopen and reset ({second} frames)")
+
+        frames = play(binaries["activity"], [], [
+            (b"1036800000 matches", b"\x1b[F"),
+            (b"Event 1036800000 / 1036800000", b"h"),
+            (b"420000 matches", b"r"),
+            (b"1036800000 matches", b"f"),
+            (b"February 2028", b"\x1b[6~"),
+            (b"Preview", b"\r"),
+            (b"535680000 matches    Event 1036800000 / 1036800000", b"q"),
+        ], minimum=7)
+        print(f"PASS activity 400×120, jump to end, hour drill-down, restore, edit and apply dates ({frames} frames)")
 
         state = Path(tmp) / "tally.json"
         frames = play(binaries["tally"], [state], [(b"adjust", b"+" * 120 + b"--q")])

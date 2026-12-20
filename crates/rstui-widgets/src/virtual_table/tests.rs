@@ -516,3 +516,150 @@ fn projected_columns_match_streaming_draws_with_pins_and_partial_clips() {
         }
     }
 }
+
+#[test]
+fn sorted_row_bounds_agree_with_inclusive_scans_in_both_directions() {
+    use crate::SortDirection::{Ascending, Descending};
+    use CellValue::{Date, Empty, Integer};
+    struct Values(Vec<CellValue<'static>>);
+    impl CellSource for Values {
+        fn row_count(&self) -> usize {
+            self.0.len()
+        }
+        fn cell(&self, i: usize, _: u64) -> CellValue<'_> {
+            self.0[i]
+        }
+    }
+    for direction in [Ascending, Descending] {
+        for missing_last in [true, false] {
+            let key = SortKey {
+                column: 1,
+                direction,
+                missing_last,
+            };
+            let mut source = Values(
+                (-5..=7)
+                    .flat_map(|v| [Date(v, "a"), Date(v, "b"), Date(v, "c")])
+                    .collect(),
+            );
+            if direction == Descending {
+                source.0.reverse();
+            }
+            for _ in 0..4 {
+                if missing_last {
+                    source.0.push(Empty)
+                } else {
+                    source.0.insert(0, Empty)
+                }
+            }
+            for lo in -8..=10 {
+                for hi in -8..=10 {
+                    let a = Date(lo, "lower");
+                    let b = Date(hi, "upper");
+                    let expected = (0..source.row_count())
+                        .filter(|&i| Predicate::Between(a, b).accepts(source.0[i]))
+                        .collect::<Vec<_>>();
+                    assert_eq!(key.sorted_rows(&source, a, b).collect::<Vec<_>>(), expected);
+                }
+            }
+            assert_eq!(key.sorted_rows(&source, Empty, Empty).len(), 4);
+            assert!(key.sorted_rows(&source, Integer(0), Date(3, "")).is_empty());
+            assert!(
+                key.sorted_rows(&Values(vec![]), Integer(0), Integer(9))
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_billion_row_interval_keeps_its_ids_and_touches_only_logarithmically_many_cells() {
+    use crate::SortDirection::Ascending;
+    struct Billion(Cell<usize>);
+    impl CellSource for Billion {
+        fn row_count(&self) -> usize {
+            1_000_000_000
+        }
+        fn cell(&self, i: usize, column: u64) -> CellValue<'_> {
+            self.0.set(self.0.get() + 1);
+            assert!(i < self.row_count());
+            match column {
+                1 => CellValue::Integer(i as i64),
+                _ => CellValue::Text(if i % 2 == 0 { "alpha" } else { "beta" }),
+            }
+        }
+    }
+    let src = Billion(Cell::new(0));
+    let a = 779_000_000;
+    let b = a + 99;
+    let key = SortKey::new(1, Ascending);
+    let rows = key.sorted_rows(
+        &src,
+        CellValue::Integer(a as i64),
+        CellValue::Integer(b as i64),
+    );
+    assert_eq!(rows, a..b + 1);
+    let mut model = TableModel::new(
+        &src,
+        [Column::new(1, "ID", 14), Column::new(2, "Category", 15)],
+    )
+    .unwrap();
+    model.project_window(
+        &src,
+        rows.clone(),
+        TableQuery::default(),
+        SearchMode::Substring,
+    );
+    assert_eq!(model.source_window(), rows);
+    assert!(model.order_is_implicit());
+    assert_eq!(model.source_row(usize::MAX), None);
+    assert_eq!(model.source_row(99), Some(b));
+    assert_eq!(model.source_row(100), None);
+    assert_eq!(model.position(&src, (a - 1) as u64), None);
+    assert!(model.select(&src, 4, 1, false));
+    assert_eq!(model.selection().unwrap().active.row, (a + 4) as u64);
+    assert!(src.0.replace(0) <= 60);
+    assert_eq!(model.set_rows(&src, RowScope::Results, true), Some(100));
+    assert!(model.selected_rows().contains(&(a as u64)));
+    assert!(!model.selected_rows().contains(&0));
+    let mut page = crate::PageState::new(NonZeroUsize::new(10).unwrap(), Some(model.len()));
+    assert!(page.go_to(1));
+    assert_eq!(model.set_rows(&src, RowScope::Page(page), false), Some(10));
+    assert!(!model.selected_rows().contains(&((a + 10) as u64)));
+    let query = TableQuery {
+        search: "bt",
+        search_columns: &[2],
+        ..TableQuery::default()
+    };
+    model.project_window(&src, rows.clone(), query, SearchMode::Ranked);
+    assert!(!model.order_is_implicit());
+    assert_eq!(model.len(), 50);
+    assert_eq!(model.source_row(0), Some(a + 1));
+    assert!(model.active().is_none());
+    assert_eq!(src.0.replace(0), 100); // one search per row in the window
+    let mut facets = Facets::default();
+    facets.rebuild_window(
+        &src,
+        model.source_window(),
+        2,
+        &[2],
+        query,
+        SearchMode::Ranked,
+    );
+    assert_eq!(facets.counts.get("beta"), Some(&50));
+    assert_eq!(facets.counts.len(), 1);
+    model.project_window(
+        &src,
+        a + 2..usize::MAX,
+        TableQuery::default(),
+        SearchMode::Substring,
+    );
+    assert_eq!(model.len(), src.row_count() - a - 2);
+    assert_eq!(model.active(), Some((2, 1)));
+    model.project_window(&src, b..a, TableQuery::default(), SearchMode::Substring);
+    assert!(model.is_empty());
+    model.project(&src, TableQuery::default());
+    assert_eq!(model.active(), Some((a + 4, 1)));
+    // A second search, then fetch the displayed label for each match.
+    assert_eq!(src.0.get(), 100 + 50);
+}

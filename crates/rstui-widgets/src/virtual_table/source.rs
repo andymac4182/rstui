@@ -118,6 +118,80 @@ impl SortKey {
             missing_last: true,
         }
     }
+    fn order(self, source: &dyn CellSource, left: CellValue<'_>, right: CellValue<'_>) -> Ordering {
+        use CellValue::Empty;
+        match (left, right) {
+            (Empty, Empty) => Ordering::Equal,
+            (Empty, _) => {
+                if self.missing_last {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }
+            }
+            (_, Empty) => {
+                if self.missing_last {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
+            _ => {
+                let ord = source.compare(self.column, left, right);
+                if self.direction == SortDirection::Descending {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            }
+        }
+    }
+
+    /// Find the contiguous source rows between two inclusive values with
+    /// two binary searches. Give lower and upper in natural order, even
+    /// for descending data. Duplicate endpoints are included.
+    ///
+    /// The **source itself** must already follow this sort key, including
+    /// missing-value placement and [`CellSource::compare`]. A display sort
+    /// alone does not change source order. Unordered input can give an
+    /// incorrect subset. Use [`Predicate::Between`] for unsorted sources.
+    /// Different endpoint types and reversed bounds produce an empty range.
+    /// Pass the result to [`super::TableModel::project_window`].
+    #[must_use]
+    pub fn sorted_rows(
+        self,
+        source: &dyn CellSource,
+        lower: CellValue<'_>,
+        upper: CellValue<'_>,
+    ) -> std::ops::Range<usize> {
+        if lower.rank() != upper.rank() {
+            return 0..0;
+        }
+        let (first, last) = if self.direction == SortDirection::Descending {
+            (upper, lower)
+        } else {
+            (lower, upper)
+        };
+        if self.order(source, first, last).is_gt() {
+            return 0..0;
+        }
+        let len = source.row_count();
+        let partition = |mut lo: usize, pivot: CellValue<'_>, include_equal: bool| {
+            let mut hi = len;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let ord = self.order(source, source.cell(mid, self.column), pivot);
+                if ord.is_lt() || (include_equal && ord.is_eq()) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        let start = partition(0, first, false);
+        start..partition(start, last, true)
+    }
 }
 
 /// Borrowed predicate for a single column.
@@ -268,35 +342,8 @@ impl TableQuery<'_> {
         score
     }
     pub(super) fn compare(self, src: &dyn CellSource, a: usize, b: usize) -> Ordering {
-        use CellValue::Empty;
         for sort in self.sort {
-            let id = sort.column;
-            let pair = (src.cell(a, id), src.cell(b, id));
-            let ord = match pair {
-                (Empty, Empty) => Ordering::Equal,
-                (Empty, _) => {
-                    if sort.missing_last {
-                        Ordering::Greater
-                    } else {
-                        Ordering::Less
-                    }
-                }
-                (_, Empty) => {
-                    if sort.missing_last {
-                        Ordering::Less
-                    } else {
-                        Ordering::Greater
-                    }
-                }
-                (left, right) => {
-                    let ord = src.compare(id, left, right);
-                    if sort.direction == SortDirection::Descending {
-                        ord.reverse()
-                    } else {
-                        ord
-                    }
-                }
-            };
+            let ord = sort.order(src, src.cell(a, sort.column), src.cell(b, sort.column));
             if !ord.is_eq() {
                 return ord;
             }
@@ -343,6 +390,21 @@ impl<'a> Facets<'a> {
         query: TableQuery<'_>,
         mode: SearchMode,
     ) {
+        self.rebuild_window(source, 0..source.row_count(), column, columns, query, mode);
+    }
+
+    /// Rebuild from the same initial bounds as a table. The window always
+    /// applies. Only the facet column's own query predicates are excluded.
+    /// See [`super::TableModel::source_window`].
+    pub fn rebuild_window(
+        &mut self,
+        source: &'a dyn CellSource,
+        rows: std::ops::Range<usize>,
+        column: u64,
+        columns: &[u64],
+        query: TableQuery<'_>,
+        mode: SearchMode,
+    ) {
         let out = self;
         out.min = None;
         out.max = None;
@@ -350,7 +412,7 @@ impl<'a> Facets<'a> {
         for count in out.counts.values_mut() {
             *count = 0;
         }
-        for i in 0..source.row_count() {
+        for i in rows.start..rows.end.min(source.row_count()) {
             if query
                 .score(source, i, columns, Some(column), mode)
                 .is_none()

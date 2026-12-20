@@ -512,6 +512,8 @@ Paint the visible cells of a borrowed source with pinned columns, pinned rows an
 ```rust
 TableModel::new(&dyn CellSource, impl IntoIterator<Item = Column>) -> Result<TableModel, DuplicateColumn>
 .project(&dyn CellSource, TableQuery<'_>)
+.project_window(&dyn CellSource, Range<usize>, TableQuery<'_>, SearchMode)
+.source_window() -> Range<usize>
 .select(&dyn CellSource, row: usize, column: usize, extend: bool) -> bool
 .step(&dyn CellSource, rows: isize, cols: isize, extend: bool) -> bool
 .write_tsv(&dyn CellSource, &mut impl fmt::Write) -> Result<usize, fmt::Error>
@@ -521,6 +523,13 @@ VirtualTable::new(&dyn CellSource, &TableModel)
 .hit(area: Rect, pos: Position) -> Option<TableHit>
 .reveal(area: Rect) -> Option<(usize, usize)>
 ```
+
+For data stored in key order, `SortKey::sorted_rows(source, lo, hi)`
+returns the half-open row range containing both endpoints and their
+duplicates. Pass it to `project_window`. Further searches, filters
+and local sorts visit only that interval. See the
+[activity log](../building-apps.md#filter-a-sorted-event-log) for date
+filters and the matching `Facets::rebuild_window` call.
 
 For nested summaries, pass the filtered model to
 [`TableGroups::project`](../../crates/rstui-widgets/src/virtual_table/groups.rs).

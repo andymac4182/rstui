@@ -67,6 +67,11 @@ const TEMPLATES: &[(&str, &str, &str)] = &[
         "Use arrows to move, Enter to fold a region or team, +/- to resize, s to sort, p to pin and q to save the layout and quit.",
     ),
     (
+        "activity",
+        "Filter a billion generated events with a date and time range",
+        "Use f to edit dates, Enter to apply, Esc to leave the filter, h for one hour, r to reset and q to quit.",
+    ),
+    (
         "telemetry",
         "A live chart and linked virtual table",
         "Use arrows to inspect samples, p to pause and q to quit. The readings are generated locally.",

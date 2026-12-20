@@ -2,6 +2,9 @@
 //! Run `cargo bench -p rstui --bench apps --features sqlite`.
 
 #[allow(dead_code)]
+#[path = "../examples/activity.rs"]
+mod activity;
+#[allow(dead_code)]
 #[path = "../examples/data_flow.rs"]
 mod data_flow;
 #[allow(dead_code)]
@@ -81,6 +84,16 @@ fn archive_queries() {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(stage) =
+        std::env::args().find_map(|a| a.strip_prefix("--window-").map(str::to_owned))
+    {
+        window_benchmark(&stage, true);
+        return Ok(());
+    }
+    if std::env::args().any(|a| a == "--activity") {
+        activity_check();
+        return Ok(());
+    }
+    if let Some(stage) =
         std::env::args().find_map(|a| a.strip_prefix("--query-").map(str::to_owned))
     {
         query_benchmark(&stage, true);
@@ -95,6 +108,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         network_checks();
         return Ok(());
     }
+    activity_check();
+    window_benchmark("billion", false);
     archive_queries();
     for stage in [
         "read", "fixed", "watch", "hit", "active", "focus", "replace",
@@ -905,6 +920,120 @@ fn query_benchmark(stage: &str, counters: bool) {
     assert_eq!((delta.allocs, delta.bytes), (0, 0));
     if stage == "replace" {
         assert_eq!(results.stats().evictions, 1000);
+    }
+}
+
+// Each lookup has 4,096 results, with four rows per distinct timestamp.
+// The first and last timestamps both have duplicates. Only the sorted
+// version can handle a billion rows without an expensive full scan.
+fn window_benchmark(stage: &str, counters: bool) {
+    use std::{hint::black_box, time::Instant};
+    struct Records(usize);
+    impl CellSource for Records {
+        fn row_count(&self) -> usize {
+            self.0
+        }
+        fn cell(&self, row: usize, _: u64) -> CellValue<'_> {
+            CellValue::Date((row / 4) as i64, "")
+        }
+    }
+    let n = match stage {
+        "scan" | "ordered" => 100_000,
+        "billion" => 1_000_000_000,
+        _ => panic!("unknown table window workload"),
+    };
+    let records = Records(n);
+    let mut model = TableModel::new(&records, [Column::new(0, "Created", 16)]).unwrap();
+    let key = SortKey::new(0, SortDirection::Ascending);
+    let mut scan = |i: usize| {
+        let first = i * 997 % (n / 4 - 1024);
+        let lo = CellValue::Date(first as i64, "");
+        let hi = CellValue::Date(first as i64 + 1023, "");
+        if stage == "scan" {
+            let filters = [(0, Predicate::Between(lo, hi))];
+            model.project(
+                &records,
+                TableQuery {
+                    filters: &filters,
+                    ..TableQuery::default()
+                },
+            );
+        } else {
+            let rows = key.sorted_rows(&records, lo, hi);
+            model.project_window(&records, rows, TableQuery::default(), SearchMode::Substring);
+        }
+        let result = black_box(&model);
+        assert_eq!(result.len(), 4096);
+        assert_eq!(result.source_row(0), Some(first * 4));
+        assert_eq!(result.source_row(4095), Some(first * 4 + 4095));
+    };
+    for i in 0..16 {
+        scan(i);
+    }
+    cpu_checkpoint(counters, "start");
+    let before = snapshot();
+    let timer = Instant::now();
+    for i in 0..1000 {
+        scan(i);
+    }
+    let elapsed = timer.elapsed();
+    let delta = snapshot().delta(&before);
+    cpu_checkpoint(counters, "finish");
+    println!(
+        "1000 batches in {elapsed:?} ({stage}, {n} rows, {} allocations, {} bytes)",
+        delta.allocs, delta.bytes
+    );
+    assert_eq!((delta.allocs, delta.bytes), (0, 0));
+}
+
+fn activity_check() {
+    use rstui::core::{Terminal, TestBackend};
+    use std::time::Instant;
+    let mut term = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    let mut app = activity::Archive::new(Size::new(400, 120));
+    use KeyCode::*;
+    let keys = [
+        End,
+        Char('h'),
+        Home,
+        Char('r'),
+        Char('f'),
+        Right,
+        Esc,
+        Esc,
+        Home,
+        Char('h'),
+        Down,
+        Char('r'),
+        Char('f'),
+        Tab,
+        Down,
+        Enter,
+        Esc,
+    ];
+    let mut times = [0u64; 1700];
+    measure(
+        "1,700 date edits, hour filters and jumps over a billion events at 400x120",
+        &mut || {
+            for (i, t) in times.iter_mut().enumerate() {
+                let start = Instant::now();
+                let _ = app.update(Event::Key(keys[i % keys.len()].into()));
+                term.draw(|frame| app.view(frame)).unwrap();
+                *t = start.elapsed().as_nanos() as u64;
+            }
+        },
+    );
+    times.sort_unstable();
+    let mean = times.iter().sum::<u64>() as f64 / times.len() as f64;
+    let p99 = times[(times.len() * 99).div_ceil(100) - 1];
+    println!(
+        "Activity log {:.1} fps, mean {:.2} us, p99 {:.2} us",
+        1e9 / mean,
+        mean / 1e3,
+        p99 as f64 / 1e3
+    );
+    if std::env::var_os("RSTUI_CHECK_FRAMES").is_some() {
+        assert!(mean < 1e6 && p99 <= 1_000_000);
     }
 }
 

@@ -916,6 +916,36 @@ one to eight days. The booking test uses 512 meetings with long titles.
 | Day with 1,024 overlaps | 1,674,635 | 1,185,180 | 29.2% |
 | Month with five events | 180,758 | 171,757 | 5.0% |
 
+### Ordered table windows
+
+```sh
+python3 scripts/bench-cpu.py --windows --runs 5
+RSTUI_CHECK_FRAMES=1 cargo bench -p rstui --bench apps -- --activity
+```
+
+Each of 1,000 queries returns 4,096 rows with four records per
+timestamp. The benchmark checks the length and the original row numbers at
+both ends. All three workloads allocate zero bytes after warmup. Median
+macOS counters per lookup across five runs on an M1 Pro were
+
+| Method | Source rows | Instructions | Cycles |
+|---|---:|---:|---:|
+| `Predicate::Between` scan | 100,000 | 14,375,876 | 2,215,786 |
+| `SortKey::sorted_rows` and `project_window` | 100,000 | 2,030 | 693 |
+| Same ordered lookup | 1,000,000,000 | 3,473 | 1,119 |
+
+A scan works in any order. The two binary searches require a source
+already ordered by the key. They skip rows outside the requested range
+and the implicit projection keeps just the endpoints. These counters
+exclude rendering, creating the source, indexing it and reading from disk.
+
+The [activity example](building-apps.md#filter-a-sorted-event-log) also
+tests the complete input, update and draw path on a 400×120 memory
+terminal. Across 1,700 keyboard actions including the first draw, hour
+filters, date edits and jumps to either end of the log, it averaged
+68.50 µs (14,599 FPS) with a p99 of 215.83 µs and zero allocations.
+Application setup and terminal construction precede the measurement.
+
 ### Virtual table instructions on a full screen
 
 ```sh

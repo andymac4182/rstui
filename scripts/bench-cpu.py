@@ -37,7 +37,7 @@ def trial(binary, mode, grid):
             process.stdin.write(b"\n")
             process.stdin.flush()
         output, _ = process.communicate(timeout=30)
-        batched = binary.name.startswith("input_cpu") or mode[0].startswith("--query-")
+        batched = binary.name.startswith("input_cpu") or mode[0].startswith(("--query-", "--window-"))
         expected = b"1000 batches in " if batched else b"1000 frames in "
         if process.returncode or not output.startswith(expected):
             raise RuntimeError(f"Playback failed for {binary}")
@@ -55,6 +55,7 @@ def main():
     parser.add_argument("--basic", action="store_true", help="skip --hot and --split for older comparison builds")
     suite = parser.add_mutually_exclusive_group()
     suite.add_argument("--input", action="store_true", help="count keyboard dispatch, form edits and request completion without drawing")
+    suite.add_argument("--windows", action="store_true", help="compare ordered table windows with full scans")
     suite.add_argument("--queries", action="store_true", help="measure cache reads, hits and evictions at 100,000 keys")
     suite.add_argument("--telemetry", action="store_true", help="measure ingestion, live sampling and the linked plot/table")
     suite.add_argument("--source", action="store_true", help="count full editor, highlighted code and A2UI preview draws")
@@ -74,7 +75,7 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
-    batched = args.input or args.queries
+    batched = args.input or args.queries or args.windows
     specialized = any((batched, args.documents, args.source, args.strips, args.text, args.telemetry,
                        args.plots, args.tables, args.calendar, args.draw, args.charts, args.shapes, args.pixels))
     if specialized and (args.basic or args.terminal):
@@ -90,7 +91,7 @@ def main():
         "-p", "rstui-kitchen-sink", "--examples"]
     if args.draw or args.text or args.source or args.documents:
         targets = ["-p", "rstui-kitchen-sink", "--example", "draw_cpu"]
-    if args.telemetry or args.queries:
+    if args.telemetry or args.queries or args.windows:
         targets = ["-p", "rstui", "--bench", "apps"]
     if batched:
         grids = ["n/a"]
@@ -116,6 +117,8 @@ def main():
     records = []
     for grid in grids:
         heading = "Input batches" if args.input else "Query batches"
+        if args.windows:
+            heading = "Date filters"
         print(heading if batched else f"Grid {grid}", flush=True)
         workloads = [("chat", ["--bench"]), ("frame_rate", ["--headless"])]
         if not args.basic:
@@ -156,11 +159,13 @@ def main():
             workloads = [("input_cpu", [case]) for case in ("quit", "arrow", "unbound", "sequence", "inactive", "reply", "groups", "edits", "submit")]
         if args.queries:
             workloads = [("apps", ["--query-" + stage]) for stage in ("read", "fixed", "watch", "hit", "active", "focus", "replace")]
+        if args.windows:
+            workloads = [("apps", ["--window-" + stage]) for stage in ("scan", "ordered", "billion")]
         unit = "batch" if batched else "frame"
         for name, flags in workloads:
             label = " ".join(flags if specialized else [name, *flags[1:]])
-            if args.telemetry or args.queries:
-                label = flags[0].removeprefix("--query-" if args.queries else "--cpu-")
+            if args.telemetry or args.queries or args.windows:
+                label = flags[0].split("-", 3)[-1]
             results = [measure(binaries[name], flags, grid) for _ in range(args.runs)]
             for index, result in enumerate(results, 1):
                 records.append([grid, label, index, 1000, *result])
