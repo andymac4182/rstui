@@ -1,5 +1,6 @@
 """Drive an interactive 400×120 app and verify that it restores the terminal."""
 
+from bisect import bisect_left
 import errno
 import fcntl
 import os
@@ -14,13 +15,16 @@ from pty_screen import Screen
 
 
 def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=False, child_env=None,
-                clock=time.perf_counter_ns, with_resize=False):
+                clock=time.perf_counter_ns, with_resize=False, with_stream=False):
     """Drive receives the screen, wait_for(text, row=None, column=None), and send(bytes).
 
     Each call to wait_for returns the timestamp of the read completing
     the last processed batch. Send timestamps immediately before writing.
     With with_resize, drive receives an additional resize(cols, rows) that
     waits for the full redraw following a real PTY window-size change.
+    With with_stream, it receives stream(reports, hz, final_marker, y, x).
+    This sends scheduled reports while draining output, returning write
+    timestamps and an iterator over received frames for offline checks.
     """
     pid, fd = pty.fork()
     if pid == 0:
@@ -48,11 +52,14 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     # Record when the final bytes arrive, before decoding the screen.
     received = 0
 
-    def read():
+    def read(timeout=None):
         nonlocal received
         remaining = deadline - time.monotonic()
         watch = [fd] if server is None else [fd, server]
-        ready = select.select(watch, [], [], max(0, remaining))[0]
+        duration = remaining if timeout is None else min(timeout, remaining)
+        ready = select.select(watch, [], [], max(0, duration))[0]
+        if not ready and time.monotonic() < deadline:
+            return True
         if remaining <= 0 or not ready:
             raise TimeoutError(f"{binary.name} timed out after {len(capture)} bytes")
         if server in ready:
@@ -108,11 +115,63 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
             if not read():
                 raise RuntimeError(f"Missing repaint after resize to {cols}x{rows}")
 
+    def stream(reports, hz, marker, row, column):
+        # Keep parsing, fixture checks and file I/O out of the measured
+        # loop. Allow small scheduling errors to average out. If the
+        # sender was descheduled, resume from the last real write instead
+        # of flooding the app with motion that never happened on time.
+        offsets, arrivals = [len(capture)], [received]
+        sent = []
+        nonlocal deadline
+        deadline += len(reports) / hz
+        start = clock()
+
+        def pump(until, precise=True):
+            while (remaining := until - clock()) > 0:
+                old = len(capture)
+                # Timed waits on macOS can overshoot a whole polling
+                # interval. Only the external driver polls actively.
+                delay = max(0, remaining - 1_000_000) if precise else remaining
+                if not read(delay / 1e9):
+                    raise RuntimeError("Unexpected exit during pointer stream")
+                if len(capture) > old:
+                    offsets.append(len(capture))
+                    arrivals.append(received)
+
+        interval = round(1_000_000_000 / hz)
+        due = start
+        for report in reports:
+            pump(due)
+            sent.append(send(report))
+            if sent[-1] - due > interval // 3:
+                due = sent[-1]
+            due += interval
+        # Drain the release too. Slow releases beyond this window are
+        # still timed by their actual final read below.
+        pump(sent[-1] + 20_000_000, False)
+        while True:
+            for _ in screen.frames(capture):
+                pass
+            if screen.line(row).startswith(marker, column):
+                break
+            if not read():
+                raise RuntimeError("No matching release after pointer stream")
+            offsets.append(len(capture))
+            arrivals.append(received)
+
+        def frames():
+            replay = Screen(400, 120)
+            for state in replay.frames(capture):
+                i = bisect_left(offsets, state.offset)
+                if i == len(offsets):
+                    break
+                yield state, arrivals[i]
+
+        return sent, frames()
+
     try:
-        if with_resize:
-            drive(screen, wait_for, send, resize)
-        else:
-            drive(screen, wait_for, send)
+        options = ([resize] if with_resize else []) + ([stream] if with_stream else [])
+        drive(screen, wait_for, send, *options)
         while read():
             pass
     except BaseException:

@@ -242,6 +242,51 @@ event. The Frames inspector shows those timings for one batch. For
 a burst over multiple batches use the external trace to measure from
 the first write through the final visible response.
 
+#### Continuous pointer motion
+
+```sh
+python3 scripts/bench-input.py --drag-hz 1000 --count 2000 --csv target/motion.csv
+python3 scripts/bench-input.py --drag-hz 8000 --only pin --count 8000 --csv target/pin.csv
+```
+
+The [streaming driver](../scripts/drag_stream.py) holds a board card or
+chat channel and sends unique SGR motion reports, then a release.
+It continues writing on schedule even if the application is still
+rendering. The sender actively polls during the last millisecond of
+each interval and drains output while it waits. A late sender resumes
+from the actual write if more than a third of an interval elapsed.
+Use the reported rate and gaps to check how closely the host matched
+the requested frequency. The driver itself can occupy one core.
+
+The driver timestamps each write and read. Once the gesture ends it
+matches the app's ordered event counts to the reports and checks the
+last pointer position of each batch against the decoded terminal grid.
+It verifies that the old preview clears and that the release commits
+the card or pinned room. Chat continues receiving messages.
+
+| Metric suffix | Time from the report's actual write |
+|---|---|
+| `_stream_update` | Through the last handler in its batch, an upper bound for an earlier report in the batch |
+| `_stream_flush` | Through completion of that batch's draw |
+| `_stream` | Through receipt of the new position or drop that superseded it |
+| `_stream_latest` | Through receipt, counting only the final move visible in each painted batch |
+| `_stream_drop_update`, `_stream_drop` | The single release through its handler and verified presentation |
+
+The first three metrics include every motion report, even those sharing
+a redraw. The script prints the number of distinct positions that were
+painted. For a distribution across many releases, use the ordinary
+`--only board` or `--only pin` test instead. Both tests end at the PTY
+reader and exclude a graphical terminal's display refresh.
+
+At `f720092`, one 400×120 M1 Pro run at 1,000 Hz delivered 2,000
+motions per app. The board painted 1,997 positions and chat painted
+2,000. Input through update had p99s of 52 and 56 µs. Through receipt
+of the newest position the p99s were 180 and 202 µs. Requesting 8,000 Hz
+produced 7,951 and 7,782 actual writes per second. The two apps painted
+7,869 and 5,232 positions from 8,000 reports. Chat's update p99 rose
+to 1.96 ms. Both committed the release correctly. Compare actual
+write rates, combined counts and tail latency together.
+
 #### Live terminal size and cursor
 
 ```sh

@@ -88,7 +88,9 @@ jobs:
         env:
           CARGO_TARGET_DIR: target/components/build
           CARGO_NET_OFFLINE: "true"
-        run: python3 scripts/bench-input.py --stages --check-resize --count 100
+        run: |
+          python3 scripts/bench-input.py --stages --check-resize --count 100
+          python3 scripts/bench-input.py --drag-hz 125 --count 100
 
   # ADR 0003 §8 / Phase 3: the MSRV compatibility leg. Separate job, *not*
   # part of the 5-gate fast loop (`cargo xtask ci`) — its only job is to

@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from pty_session import run_session
+from drag_stream import CARD, continuous_drag, locate, pointer
 from input_stages import InputStages, monotonic_ns
 
 
@@ -112,22 +113,7 @@ def chat(binary, count, column_scroll=False, stages=None):
     return samples
 
 
-CARD = "Audit widget catalog"
 BURST = 32
-
-
-def pointer(x, y, phase):
-    """SGR mouse reports use one-based coordinates and bit 32 for motion."""
-    code, end = {"press": (0, "M"), "move": (32, "M"), "drop": (0, "m")}[phase]
-    return f"\x1b[<{code};{x + 1};{y + 1}{end}".encode()
-
-
-def locate(screen, text):
-    for y in range(screen.height):
-        x = screen.line(y).find(text)
-        if x >= 0:
-            return x, y
-    raise RuntimeError(f"Could not locate {text!r}")
 
 
 def board(binary, count, column_scroll=False, stages=None):
@@ -275,14 +261,21 @@ def main():
     parser.add_argument("--column-scroll", action="store_true", help="enable left/right margins")
     parser.add_argument("--only", choices=["board", "chat", "markdown", "pin"], help="limit the workload")
     parser.add_argument("--check-resize", action="store_true", help="exercise live resizes during a drag")
+    parser.add_argument("--drag-hz", type=int,
+                        help="send continuous board and pin motion at 125 to 8000 Hz and measure every report")
     parser.add_argument("--stages", action="store_true",
                         help="also measure PTY write to decoded input, handler completion, ready state and flush")
     parser.add_argument("--p99-update-ms", type=float, help="enable stages and enforce p99 through the last handler")
     parser.add_argument("--p99-ms", type=float, help="fail if any action exceeds this p99 in ms")
     parser.add_argument("--bin-dir", type=Path, help="use a directory with prebuilt binaries")
     args = parser.parse_args()
-    if not 100 <= args.count <= 2000:
-        parser.error("--count must be between 100 and 2000")
+    if args.drag_hz is not None:
+        if not 125 <= args.drag_hz <= 8000 or args.only not in (None, "board", "pin"):
+            parser.error("--drag-hz needs 125 to 8000 Hz and supports only board and pin")
+        args.stages = True
+    limit = min(10000, 10 * args.drag_hz) if args.drag_hz else 2000
+    if not 100 <= args.count <= limit:
+        parser.error(f"--count must be between 100 and {limit}")
     if args.p99_ms is not None and (not math.isfinite(args.p99_ms) or args.p99_ms <= 0):
         parser.error("--p99-ms needs a positive finite number")
 
@@ -296,10 +289,10 @@ def main():
 
     if args.check_resize:
         resize_board(binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
-    reader = binary("rstui", "reader") if args.only in (None, "markdown") else None
+    reader = binary("rstui", "reader") if not args.drag_hz and args.only in (None, "markdown") else None
     campfire = binary("rstui-kitchen-sink", "chat") if args.only in (None, "chat", "pin") else None
     pins = campfire if args.only in (None, "pin") else None
-    if args.only == "pin":
+    if args.only == "pin" or args.drag_hz:
         campfire = None
     gallery = None
     if args.only in (None, "board"):
@@ -311,6 +304,9 @@ def main():
             if exe is None:
                 continue
             stages = InputStages(Path(d) / (name + ".csv")) if args.stages else None
+            if args.drag_hz:
+                results.update(continuous_drag(exe, name, args.count, args.drag_hz, args.column_scroll, stages))
+                continue
             if name == "markdown":
                 results[name] = markdown(exe, Path(d), args.count, args.column_scroll, stages)
             elif name == "chat":

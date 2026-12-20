@@ -18,13 +18,18 @@ class InputStages:
     def record(self, action, sent, arrived, reports=1):
         self.steps.append((action, sent, arrived, reports))
 
-    def totals(self):
+    def batches(self):
         with self.path.open(newline="") as trace:
             batches = [{key: int(value) for key, value in row.items()}
                        for row in csv.DictReader(trace)]
         times = [b["received_ns"] for b in batches]
         if times != sorted(times):
             raise RuntimeError("Input trace is out of order")
+        return batches
+
+    def totals(self):
+        batches = self.batches()
+        times = [b["received_ns"] for b in batches]
         # The Mac's CLOCK_MONOTONIC has microsecond resolution. Reject
         # wide calibration brackets and offsets outside this uncertainty.
         resolution = round(time.clock_getres(time.CLOCK_MONOTONIC) * 1e9)

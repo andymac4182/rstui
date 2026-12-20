@@ -66,6 +66,69 @@ class InputTests(unittest.TestCase):
                 with self.subTest(row=row), self.assertRaises(RuntimeError):
                     stages.totals()
 
+    def test_stream_keeps_superseded_reports_and_drop_separate(self):
+        from drag_stream import preview, verify
+        from pty_screen import Screen, DEFAULT
+
+        def painted(*targets):
+            screen = Screen(400, 120)
+            for label, y, x in targets:
+                screen.rows[y][x:x + len(label)] = [(c, DEFAULT) for c in label]
+            return screen
+
+        def batch(frame, events, received, updated):
+            return dict(frame=frame, events=events, produced=1, bracket_ns=0,
+                        received_ns=received, updated_ns=updated,
+                        ready_ns=updated + 100, finished_ns=updated + 2200)
+
+        prior = ("pickup", 10, 20)
+        final = ("placed", 2, 6)
+        middle = preview("board", 1)
+        sent = [10_000, 11_000, 12_000, 13_000]
+        batches = [batch(2, 1, 4000, 4500), batch(4, 2, 10400, 11400), batch(5, 2, 12400, 13400)]
+        frames = [(painted(prior), 10700), (painted(middle), 11800), (painted(final), 13700)]
+        measured = verify("board", batches, sent, iter(frames), prior, final)
+        self.assertEqual(measured["board_stream_update"], [1400, 400, 1400])
+        self.assertEqual(measured["board_stream_flush"], [3600, 2600, 3600])
+        self.assertEqual(measured["board_stream"], [1800, 800, 1700])
+        self.assertEqual(measured["board_stream_latest"], [800])
+        self.assertEqual(measured["board_stream_drop_update"], [400])
+        self.assertEqual(measured["board_stream_drop"], [700])
+
+        for bad in (frames[:2], frames[2:], [(painted(middle, prior), 11800)],
+                    [(painted(preview("board", 0)), 11800), frames[2]]):
+            with self.assertRaises(RuntimeError):
+                verify("board", batches, sent, iter(bad), prior, final)
+        for invalid in (batches[:2], [batch(0, 3, 10800, 11000)], [batch(1, 5, 10400, 15000)],
+                        [batch(1, 2, 10400, 11900) | {"produced": 0}]):
+            with self.assertRaises(RuntimeError):
+                verify("board", invalid, sent, iter(frames), prior, final)
+
+    def test_stream_replays_the_exact_last_byte_of_a_frame(self):
+        child = r"""
+import os, tty
+tty.setraw(0)
+def frame(column):
+    os.write(1, f"\033[?2026h\033[3;{column}Hx\033[0m".encode())
+    os.write(1, b"\033[?2026l")
+for i in range(4):
+    frame(i + 1)
+    assert os.read(0, 1) == bytes([97 + i])
+os.write(1, b"\033[?1049l")
+"""
+        def drive(screen, wait_for, send, stream):
+            before = wait_for("x", 2, column=0)
+            sent, frames = stream([b"a", b"b", b"c"], 1000, "x", 2, 3)
+            self.assertEqual(len(sent), 3)
+            received = [(frame.line(2).strip(), arrival) for frame, arrival in frames]
+            self.assertEqual([text for text, _ in received], ["x", "xx", "xxx", "xxxx"])
+            self.assertEqual(received[0][1], before)
+            for ((_, arrived), wrote) in zip(received[1:], sent):
+                self.assertGreaterEqual(arrived, wrote)
+            send(b"d")
+
+        self.assertEqual(run_session(Path(sys.executable), ["-c", child], drive, with_stream=True), 4)
+
     def test_title_in_the_wrong_column_cannot_acknowledge_a_move(self):
         # Keep the source title visible on the destination row, just
         # like a real drag. Only a later synchronized frame has both.
