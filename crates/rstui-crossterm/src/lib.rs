@@ -180,7 +180,7 @@ pub mod signal;
 #[cfg(unix)]
 mod unix_input;
 
-pub use backend::{CrosstermBackend, print_snapshot};
+pub use backend::{CrosstermBackend, RepeatMode, print_snapshot};
 pub use event::from_crossterm;
 pub use event_source::CrosstermEventSource;
 pub use lifecycle::{LifecycleOptions, TerminalGuard};

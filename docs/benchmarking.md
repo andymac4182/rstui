@@ -1415,7 +1415,7 @@ and every intermediate multiplexer support it. The shell leaves it
 off by default and requires a supported Unix alternate screen with
 truecolor and scrolling enabled. Custom backends can opt in via
 `CrosstermBackend::with_repeat_chars(true)`. Runs stay within one
-style and row and use printable ASCII exclusively. Short runs stay
+style and row. This setting uses printable ASCII exclusively. Short runs stay
 literal. The separate replay model checks positions, glyphs, and
 styles after each update, including scroll corrections.
 
@@ -1432,6 +1432,47 @@ diff is two bytes per cell rounded up to a power of two, capped at
 128 KiB. For a known worst case, set `with_frame_capacity(bytes)`.
 The backend retains the buffer and can grow it if an update needs
 more space.
+
+#### Repeated box and block characters
+
+```sh
+RSTUI_REPEAT=graphics cargo run --release -p rstui-kitchen-sink --example chat
+python3 scripts/bench-input.py --only day --drag-hz 1000 --count 2000 --repeat-graphics --check-allocations --summary
+python3 scripts/bench-pty.py --size 400x120 --column-scroll --repeat-graphics --verify-screen
+```
+
+Only enable this mode on a terminal path that can repeat a UTF-8
+character. [Ghostty's REP reference](https://ghostty.org/docs/vt/csi/rep)
+explains why the mode can work in Ghostty and fail in xterm, which
+limits REP to single-byte characters. Test every hop when using a
+multiplexer. Use `RSTUI_REPEAT=1` for ASCII-only support and leave it
+unset for the default literal output.
+
+The matching backend setting is
+`with_repeat_mode(rstui::terminal::RepeatMode::Graphics)`. It adds
+box drawing and block elements (U+2500–U+259F) to ASCII support.
+The writer encodes at least three adjacent identical one-cell glyphs,
+all on one row and in one style, with one literal and an extra-character
+count. It stops at unchanged cells. The PTY tests use an independent
+screen model and reject graphics repeats unless requested.
+
+On the M1 Pro, five interleaved runs per setting moved a day appointment
+2,000 times at 1 kHz and released it. All used the Tokio loop at 400×120
+with `--cpu`. Each column shows a median across runs. The traffic and
+instruction counts include the release. Latencies are motion p99 in µs.
+
+| Repetition and writer | Bytes/report | Instructions/report | Update | PTY |
+|---|---:|---:|---:|---:|
+| Off, direct | 4,526 | 541,178 | 54.5 | 276 |
+| ASCII, direct | 3,064 | 514,533 | 49.3 | 222 |
+| Graphics, direct | 778 | 468,830 | 53.4 | 136 |
+| Graphics, one slot with coalescing | 778 | 485,730 | 51.4 | 130 |
+
+The graphics setting reduced bytes by 83% and instructions by 13%
+in the direct comparison. Timing still depends on scheduling. One
+direct graphics run reached 498 µs update p99, almost all waiting to
+receive input, with 13 reports over 1 ms. In a separate run during a
+build, p99 reached 5.1 ms. Treat this option as a way to reduce traffic.
 
 ### Headless checks
 

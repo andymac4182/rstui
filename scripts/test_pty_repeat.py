@@ -40,6 +40,23 @@ class RepeatedCharacters(unittest.TestCase):
             with self.subTest(tail=tail), self.assertRaises(ValueError):
                 screen.draw("\x1b[1;1H" + tail)
 
+    def test_graphic_repeats_require_support_and_keep_coordinates_and_style(self):
+        for glyph in ("─", "━", "▀", "▟"):
+            with self.subTest(glyph=glyph):
+                start, end = "\x1b[1;1H\x1b[38;5;5m", "\x1b[0mx\x1b[0m"
+                encoded = start + glyph + "\x1b[18b" + end
+                with self.assertRaises(ValueError):
+                    Screen(20, 1).draw(encoded)
+                plain = Screen(20, 1)
+                plain.draw(start + glyph * 19 + end)
+                compact = Screen(20, 1, graphics=True)
+                compact.draw(encoded)
+                self.assertEqual(compact.graphic_repeats, 1)
+                self.assertEqual(compact.rows, plain.rows)
+        for glyph in ("ü", "中", "🦀", "\u0300"):
+            with self.subTest(glyph=glyph), self.assertRaises(ValueError):
+                Screen(20, 1, graphics=True).draw("\x1b[1;1H" + glyph + "\x1b[8b\x1b[0m")
+
     def test_bad_sources_and_counts(self):
         for source in ("", "ü", "a\x1b[0m", "a\x1b[1;2H"):
             with self.subTest(source=source), self.assertRaises(ValueError):

@@ -88,6 +88,23 @@ const END_SYNC: &[u8] = b"\x1b[?2026l";
 // Query the current writer, even if a caller has replaced it through writer_mut.
 type OutputReady<W> = fn(&W, Option<&std::task::Waker>) -> std::task::Poll<()>;
 
+/// Terminal support for the REP escape sequence (CSI Ps b).
+///
+/// Support for repeating printable ASCII does not imply support for
+/// Unicode. Choose only capabilities available at every hop, including
+/// any terminal multiplexer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RepeatMode {
+    /// Send every character literally.
+    #[default]
+    Disabled,
+    /// Compress runs of printable ASCII.
+    Ascii,
+    /// Also compress repeated box-drawing and block characters (U+2500
+    /// through U+259F) on terminals rendering them as one cell each.
+    Graphics,
+}
+
 /// A [`Backend`] that renders rstui cells to a terminal via crossterm.
 ///
 /// Wraps any [`Write`]: a real terminal handle in production
@@ -111,7 +128,7 @@ pub struct CrosstermBackend<W: Write> {
     /// retained) each frame, so steady state allocates nothing.
     frame: Vec<u8>,
     scroll_regions: bool,
-    repeat_chars: bool,
+    repeat: RepeatMode,
     column_margins: bool,
     fixed_size: Option<Size>,
     output: Option<OutputReady<W>>,
@@ -136,7 +153,7 @@ impl<W: Write> CrosstermBackend<W> {
             color: ColorLevel::TrueColor,
             frame: Vec::new(),
             scroll_regions: false,
-            repeat_chars: false,
+            repeat: RepeatMode::Disabled,
             column_margins: false,
             fixed_size: None,
             output: None,
@@ -188,8 +205,21 @@ impl<W: Write> CrosstermBackend<W> {
     /// Off by default. Enable only if the terminal and every intervening
     /// multiplexer implement REP. The shell accepts `RSTUI_REPEAT=1`.
     #[must_use]
-    pub fn with_repeat_chars(mut self, enabled: bool) -> Self {
-        self.repeat_chars = enabled;
+    pub fn with_repeat_chars(self, enabled: bool) -> Self {
+        self.with_repeat_mode(if enabled {
+            RepeatMode::Ascii
+        } else {
+            RepeatMode::Disabled
+        })
+    }
+
+    /// Set the REP capability used by the Unix truecolor writer. The
+    /// shell accepts `RSTUI_REPEAT=graphics` for terminals supporting
+    /// box drawing as well as ASCII. No escape crosses a row, style
+    /// boundary, or unchanged gap in a run of graphics.
+    #[must_use]
+    pub fn with_repeat_mode(mut self, mode: RepeatMode) -> Self {
+        self.repeat = mode;
         self
     }
 
@@ -292,7 +322,7 @@ impl<W: Write> CrosstermBackend<W> {
         self.frame.clear();
 
         #[cfg(not(windows))]
-        let ordered = !self.repeat_chars && !self.scroll_regions;
+        let ordered = self.repeat == RepeatMode::Disabled && !self.scroll_regions;
         #[cfg(not(windows))]
         let group = (!ordered || surface.is_some() && partial.is_none())
             && direct_colors
@@ -400,9 +430,23 @@ impl<W: Write> CrosstermBackend<W> {
             // to avoid a formatter and command dispatch for every glyph.
             if !text.is_empty() {
                 #[cfg(not(windows))]
-                if self.repeat_chars && text.len() >= 8 && cell.symbol.is_ascii() {
-                    ansi::repeat(&mut self.frame, text);
-                    return Ok(());
+                if self.repeat != RepeatMode::Disabled && text.len() >= 8 {
+                    if cell.symbol.is_ascii() {
+                        ansi::repeat(&mut self.frame, text);
+                        return Ok(());
+                    }
+                    // The row scanner only supplies non-ASCII text for
+                    // identical three-byte glyphs in a single style.
+                    // REP counts additional characters, not bytes.
+                    if self.repeat == RepeatMode::Graphics
+                        && matches!(cell.symbol, '\u{2500}'..='\u{259f}')
+                    {
+                        debug_assert_eq!(text.len(), 3 * (1 + usize::from(last_offset)));
+                        debug_assert!(text.chunks_exact(3).all(|glyph| glyph == &text[..3]));
+                        self.frame.extend_from_slice(&text[..3]);
+                        ansi::repeat_last(&mut self.frame, u32::from(last_offset));
+                        return Ok(());
+                    }
                 }
                 self.frame.extend_from_slice(text);
             } else if cell.symbol.is_ascii() {

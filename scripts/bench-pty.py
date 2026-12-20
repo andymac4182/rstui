@@ -133,14 +133,18 @@ def main():
     parser.add_argument("--paced", action="store_true", help="also measure the 1 ms timer")
     parser.add_argument("--verify-screen", action="store_true",
                         help="compare each frame and style with scroll regions disabled in a separate run")
-    parser.add_argument("--repeat-chars", action="store_true", help="model support for CSI Ps b (REP)")
+    repeat = parser.add_mutually_exclusive_group()
+    repeat.add_argument("--repeat-chars", action="store_const", const="1",
+                        help="model support for repeating ASCII with CSI Ps b (REP)")
+    repeat.add_argument("--repeat-graphics", action="store_const", const="graphics", dest="repeat_chars",
+                        help="also repeat box-drawing and block characters with REP")
     parser.add_argument("--column-scroll", action="store_true",
                         help="model explicit DEC left/right margin support in the PTY")
     parser.add_argument("--only", choices=("chat", "frame_rate"), help="restrict to one example")
     parser.add_argument("--min-fps", type=float, help="fail if any unpaced median is below the threshold")
     args = parser.parse_args()
     if args.repeat_chars:
-        os.environ["RSTUI_REPEAT"] = "1"
+        os.environ["RSTUI_REPEAT"] = args.repeat_chars
         os.environ.pop("RSTUI_NO_SCROLL", None)
     else:
         os.environ.pop("RSTUI_REPEAT", None)
@@ -186,7 +190,8 @@ def main():
                 optimized = trial(*options, verify_scroll=True)
                 if args.column_scroll and "--split" in extra and b"\x1b[?69h" not in optimized:
                     raise RuntimeError("No rectangular pane scrolls in the split replay")
-                repeats = compare_frames(cols, rows, reference, optimized, name == "frame_rate")
+                repeats = compare_frames(cols, rows, reference, optimized, name == "frame_rate",
+                                         graphics=args.repeat_chars == "graphics")
                 if args.repeat_chars and cols >= 400 and rows >= 120 and not repeats:
                     raise RuntimeError("No repeated characters in the full-screen replay")
                 del reference, optimized

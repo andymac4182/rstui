@@ -278,7 +278,11 @@ fn stdout_backend(
     backend
         .with_color_level(CrosstermBackend::<io::Stdout>::detect_color_level())
         .with_scroll_regions(scroll)
-        .with_repeat_chars(scroll && std::env::var("RSTUI_REPEAT").is_ok_and(|v| v == "1"))
+        .with_repeat_mode(match std::env::var("RSTUI_REPEAT").as_deref() {
+            Ok("1") if scroll => crate::RepeatMode::Ascii,
+            Ok("graphics") if scroll => crate::RepeatMode::Graphics,
+            _ => crate::RepeatMode::Disabled,
+        })
         .with_column_margins(scroll && std::env::var("RSTUI_COLUMN_SCROLL").is_ok_and(|v| v == "1"))
 }
 

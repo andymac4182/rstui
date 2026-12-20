@@ -24,6 +24,15 @@ fn number(out: &mut Vec<u8>, n: u32) {
     out.push(b'0' + (n % 10) as u8);
 }
 
+#[cfg(not(windows))]
+#[inline]
+pub(super) fn repeat_last(out: &mut Vec<u8>, additional: u32) {
+    debug_assert!(additional > 0);
+    out.extend_from_slice(b"\x1b[");
+    number(out, additional);
+    out.push(b'b');
+}
+
 /// The run builder supplies only printable ASCII of one style on one row.
 /// Look for equal eight-byte chunks. A short, unaligned repetition may
 /// pass through unchanged. Always emit the first character literally so
@@ -50,9 +59,7 @@ pub(super) fn repeat(out: &mut Vec<u8>, text: &[u8]) {
             i += 1;
         }
         out.extend_from_slice(&text[start..=first]);
-        out.extend_from_slice(b"\x1b[");
-        number(out, (i - first - 1) as u32);
-        out.push(b'b');
+        repeat_last(out, (i - first - 1) as u32);
         start = i;
     }
     out.extend_from_slice(&text[start..]);
@@ -258,6 +265,47 @@ mod tests {
         out.clear();
         repeat(&mut out, &[b' '; 400]);
         assert_eq!(out, b" \x1b[399b");
+    }
+
+    #[test]
+    fn graphic_rep_counts_columns_and_never_joins_styles_or_unchanged_cells() {
+        use super::super::{Backend, Buffer, CrosstermBackend, RepeatMode};
+        use rstui_core::{Rect, Style};
+
+        if crossterm::style::Colored::ansi_color_disabled_memoized() {
+            return;
+        }
+        let area = Rect::new(0, 0, 32, 4);
+        let mut old = Buffer::empty(area);
+        let mut current = Buffer::empty(area);
+        let style = Style::new().fg(Color::Rgb(1, 2, 3));
+        current.paint_region(Rect::new(0, 0, 32, 1), '━', style);
+        current.paint_region(Rect::new(0, 1, 32, 1), '▀', style);
+        current.paint_region(Rect::new(0, 2, 32, 1), 'ü', style);
+        current.paint_region(Rect::new(0, 3, 32, 1), ' ', style);
+        old.set_cell(Position::new(12, 0), '━', style);
+        current.set_style(Rect::new(7, 1, 25, 1), Style::new().fg(Color::Blue));
+        let paint = |repeat| {
+            let mut backend = CrosstermBackend::new(Vec::new()).with_repeat_mode(repeat);
+            backend.draw_diff(&old, &current).unwrap();
+            String::from_utf8(backend.writer().clone()).unwrap()
+        };
+        let ascii = paint(RepeatMode::Ascii);
+        let graphics = paint(RepeatMode::Graphics);
+        assert!(ascii.contains(" \x1b[31b"));
+        assert_eq!(ascii.matches('━').count(), 31);
+        assert_eq!(ascii.matches('▀').count(), 32);
+        assert_eq!(graphics.matches('ü').count(), 32);
+        let mut expanded = graphics;
+        for (symbol, len) in [('━', 12), ('━', 19), ('▀', 7), ('▀', 25)] {
+            let code = format!("{symbol}\x1b[{}b", len - 1);
+            assert!(
+                expanded.contains(&code),
+                "expected {code:?} in {expanded:?}"
+            );
+            expanded = expanded.replace(&code, &symbol.to_string().repeat(len));
+        }
+        assert_eq!(expanded, ascii);
     }
 
     #[test]

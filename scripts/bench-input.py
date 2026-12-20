@@ -327,7 +327,11 @@ def main():
                         help="write terminal updates on a dedicated worker")
     parser.add_argument("--hold-output-ms", type=int,
                         help="press another room when a drop starts writing and pause PTY reads for 0-50 ms")
-    parser.add_argument("--repeat-chars", action="store_true", help="model support for CSI Ps b (REP)")
+    repeat = parser.add_mutually_exclusive_group()
+    repeat.add_argument("--repeat-chars", action="store_const", const="1",
+                        help="model support for repeating ASCII with CSI Ps b (REP)")
+    repeat.add_argument("--repeat-graphics", action="store_const", const="graphics", dest="repeat_chars",
+                        help="also repeat box-drawing and block characters with REP")
     parser.add_argument("--column-scroll", action="store_true", help="enable left/right margins")
     parser.add_argument("--only", choices=["board", "events", "chat", "markdown", "wheel", "pin", *GESTURES, *GROUPS], help="limit the workload")
     parser.add_argument("--check-resize", action="store_true", help="exercise live resizes during a drag")
@@ -416,7 +420,7 @@ def main():
         if args.only not in ("pin", "chat"):
             parser.error("--inbox requires --only chat or --only pin")
     if args.repeat_chars:
-        os.environ["RSTUI_REPEAT"] = "1"
+        os.environ["RSTUI_REPEAT"] = args.repeat_chars
         os.environ.pop("RSTUI_NO_SCROLL", None)
     else:
         os.environ.pop("RSTUI_REPEAT", None)

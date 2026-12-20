@@ -57,7 +57,8 @@ class Screen:
     finish = b"\x1b[?2026l"
     csi = re.compile(r"\x1b\[([?0-9;]*)([a-zA-Z])")
 
-    def __init__(self, width, height):
+    def __init__(self, width, height, *, graphics=False):
+        self.graphics = graphics
         self.reset(width, height, 0)
 
     def reset(self, width, height, offset):
@@ -67,6 +68,7 @@ class Screen:
         self.rows = [[BLANK] * width for _ in range(height)]
         self.scrolls = 0
         self.repeats = 0
+        self.graphic_repeats = 0
 
     def line(self, index):
         return "".join(char for char, _ in self.rows[index])
@@ -125,12 +127,14 @@ class Screen:
             if command == "H":
                 y, x = args[0] - 1, args[1] - 1
             elif command == "b":
-                if (not text or not " " <= text[-1] <= "~" or len(args) != 1
+                graphic = bool(text and self.graphics and "\u2500" <= text[-1] <= "\u259f")
+                if (not text or not (" " <= text[-1] <= "~" or graphic) or len(args) != 1
                         or not 1 <= args[0] <= self.width - x):
                     raise ValueError("Invalid REP source or count")
                 self.rows[y][x:x + args[0]] = [(text[-1], style)] * args[0]
                 x += args[0]
                 self.repeats += 1
+                self.graphic_repeats += int(graphic)
             elif command == "B":
                 if args or not 0 <= back <= min(3, x) or x >= self.width or not 0 <= y < self.height - 1:
                     raise ValueError("Invalid CUD")
@@ -187,9 +191,9 @@ def fixed_header(screen):
     return row
 
 
-def compare_frames(width, height, regular, optimized, markdown):
+def compare_frames(width, height, regular, optimized, markdown, *, graphics=False):
     reference = Screen(width, height)
-    current = Screen(width, height)
+    current = Screen(width, height, graphics=graphics)
     frames = zip_longest(reference.frames(regular), current.frames(optimized))
     count = 0
     for count, (a, b) in enumerate(frames, start=1):
@@ -204,5 +208,6 @@ def compare_frames(width, height, regular, optimized, markdown):
     if count != 1101 or reference.scrolls:
         raise RuntimeError(f"Incomplete comparison or unexpected scrolling ({count=}, {reference.scrolls=})")
     print(f"  PASS {count:,} frames, {count * width * height:,} cells, "
-          f"{current.scrolls:,} scrolls, {current.repeats:,} repeats", flush=True)
+          f"{current.scrolls:,} scrolls, {current.repeats:,} repeats "
+          f"({current.graphic_repeats:,} graphics)", flush=True)
     return current.repeats

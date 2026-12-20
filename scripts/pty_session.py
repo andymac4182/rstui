@@ -99,7 +99,8 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
                 launch["first_frame_ns"] = received - started
         return bool(data)
 
-    screen = Screen(400, 120)
+    graphics = (child_env or {}).get("RSTUI_REPEAT", os.environ.get("RSTUI_REPEAT")) == "graphics"
+    screen = Screen(400, 120, graphics=graphics)
 
     def wait_for(marker, row=None, *, column=None):
         # A partial read cannot change the decoded screen. Scanning the
@@ -241,7 +242,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
                 record_read()
 
         def frames():
-            replay = Screen(400, 120)
+            replay = Screen(400, 120, graphics=graphics)
             for state in replay.frames(capture):
                 i = bisect_left(offsets, state.offset)
                 if i == len(offsets):
@@ -280,4 +281,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     frames = capture.count(b"\x1b[?2026h")
     if status or frames < minimum or capture.count(b"\x1b[?2026l") != frames or b"\x1b[?1049l" not in capture:
         raise RuntimeError(f"Broken terminal session ({status=}, {frames=})")
+    if graphics:
+        print(f"{binary.name} decoded {screen.graphic_repeats:,} graphics REP sequences "
+              "since the last resize")
     return frames
