@@ -187,15 +187,50 @@ def board(binary, count, column_scroll=False, stages=None):
     return {"board_" + key: values for key, values in timings.items()}
 
 
+def resize_board(binary):
+    """Invalidate a live drag and move the card using the resized geometry."""
+    def drive(screen, wait_for, send, resize):
+        wait_for("Kanban Board")
+        x, y = locate(screen, "Kanban Board")
+        send(pointer(x, y, "press") + pointer(x, y, "drop"))
+        wait_for(CARD)
+        original = locate(screen, "In Progress")
+        for cols, rows in [(240, 80), (400, 120)] * 5:
+            sx, sy = locate(screen, CARD)
+            dx, _ = locate(screen, "In Progress")
+            send(pointer(sx, sy, "press") + pointer(dx + 6, 22, "move"))
+            wait_for(CARD, 23, column=dx + 7)
+            resize(cols, rows)
+            wait_for(CARD)
+            target = locate(screen, "In Progress")
+            if (target == original) != (cols == 400) or target[0] == dx:
+                raise RuntimeError("Column layout did not follow the PTY dimensions")
+            if screen.contains("⤵") or sum(screen.line(i).count(CARD) for i in range(rows)) != 1:
+                raise RuntimeError("Resize left a stale ghost or target")
+            send(pointer(target[0] + 6, 22, "drop"))
+        sx, sy = locate(screen, CARD)
+        dx, _ = original
+        send(pointer(sx, sy, "press") + pointer(dx + 6, 22, "move"))
+        wait_for(CARD, 23, column=dx + 7)
+        send(pointer(dx + 6, 22, "drop"))
+        wait_for(CARD, sy + 6, column=dx)
+        send(b"qy")
+
+    run_session(binary, [], drive, minimum=24, with_resize=True,
+                child_env={"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
+    print("Board survived 10 live resizes and a final drop at 400×120")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=300, help="measured samples per action")
     parser.add_argument("--csv", type=Path, help="write every sample in nanoseconds")
     parser.add_argument("--column-scroll", action="store_true", help="enable left/right margins")
     parser.add_argument("--only", choices=["board", "chat", "markdown"], help="limit the workload")
+    parser.add_argument("--check-resize", action="store_true", help="exercise live resizes during a drag")
     parser.add_argument("--stages", action="store_true",
-                        help="also measure PTY write to decoded input, ready state and flush")
-    parser.add_argument("--p99-update-ms", type=float, help="enable stages and enforce p99 input to state ready")
+                        help="also measure PTY write to decoded input, handler completion, ready state and flush")
+    parser.add_argument("--p99-update-ms", type=float, help="enable stages and enforce p99 through the last handler")
     parser.add_argument("--p99-ms", type=float, help="fail if any action exceeds this p99 in ms")
     parser.add_argument("--bin-dir", type=Path, help="use a directory with prebuilt binaries")
     args = parser.parse_args()
@@ -212,6 +247,8 @@ def main():
     def binary(package, name, kind="--example"):
         return args.bin_dir.resolve() / name if args.bin_dir else build(package, name, kind)
 
+    if args.check_resize:
+        resize_board(binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
     reader = binary("rstui", "reader") if args.only in (None, "markdown") else None
     campfire = binary("rstui-kitchen-sink", "chat") if args.only in (None, "chat") else None
     gallery = None

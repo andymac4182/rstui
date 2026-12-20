@@ -110,6 +110,13 @@ pub struct CrosstermBackend<W: Write> {
     scroll_regions: bool,
     column_margins: bool,
     fixed_size: Option<Size>,
+    // Direct access to the writer invalidates visibility, but a guard
+    // must still restore a cursor previously hidden by this backend.
+    visibility_known: bool,
+    cursor_hidden: bool,
+    // Preserve live resize detection. Only the open file is cached.
+    #[cfg(unix)]
+    tty: std::sync::OnceLock<Option<std::fs::File>>,
 }
 
 impl<W: Write> CrosstermBackend<W> {
@@ -126,6 +133,10 @@ impl<W: Write> CrosstermBackend<W> {
             scroll_regions: false,
             column_margins: false,
             fixed_size: None,
+            visibility_known: false,
+            cursor_hidden: false,
+            #[cfg(unix)]
+            tty: std::sync::OnceLock::new(),
         }
     }
 
@@ -202,11 +213,14 @@ impl<W: Write> CrosstermBackend<W> {
 
     /// The wrapped writer, mutably.
     ///
-    /// The seam the future terminal-lifecycle guard writes its enter/leave
-    /// escape sequences through, since the [`Backend`] trait deliberately has
-    /// no "write raw bytes" method.
+    /// Invalidates cursor visibility because raw writes can change it.
     pub fn writer_mut(&mut self) -> &mut W {
+        self.visibility_known = false;
         &mut self.writer
+    }
+
+    pub(crate) fn cursor_hidden(&self) -> bool {
+        self.cursor_hidden
     }
     fn queue_colors(&mut self, fg: Color, bg: Color) -> io::Result<()> {
         let colors = CtColors::new(to_crossterm_color(fg), to_crossterm_color(bg));
@@ -408,11 +422,23 @@ impl<W: Write> Backend for CrosstermBackend<W> {
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
-        queue!(self.writer, Hide)
+        if !self.visibility_known || !self.cursor_hidden {
+            self.visibility_known = false;
+            self.cursor_hidden = true;
+            queue!(self.writer, Hide)?;
+            self.visibility_known = true;
+        }
+        Ok(())
     }
 
     fn show_cursor(&mut self) -> io::Result<()> {
-        queue!(self.writer, Show)
+        if !self.visibility_known || self.cursor_hidden {
+            self.visibility_known = false;
+            queue!(self.writer, Show)?;
+            self.cursor_hidden = false;
+            self.visibility_known = true;
+        }
+        Ok(())
     }
 
     fn cursor_position(&mut self) -> io::Result<Position> {
@@ -441,14 +467,27 @@ impl<W: Write> Backend for CrosstermBackend<W> {
         if let Some(size) = self.fixed_size {
             return Ok(size);
         }
-        // Like `cursor_position`, this asks the terminal device, not the
-        // writer — the other L4c (PTY) surface.
+        // Query the controlling terminal on every draw, as crossterm
+        // does. Reuse one descriptor for this backend's lifetime. If a
+        // controlling tty is unavailable or becomes unusable, preserve
+        // crossterm's stdout and platform fallbacks.
+        #[cfg(unix)]
+        if let Some(tty) = self
+            .tty
+            .get_or_init(|| std::fs::File::open("/dev/tty").ok())
+        {
+            if let Ok(size) = rustix::termios::tcgetwinsize(tty) {
+                return Ok(Size::new(size.ws_col, size.ws_row));
+            }
+        }
         let (width, height) = crossterm::terminal::size()?;
         Ok(Size::new(width, height))
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.writer.flush()
+        self.writer
+            .flush()
+            .inspect_err(|_| self.visibility_known = false)
     }
 }
 
@@ -896,6 +935,16 @@ mod tests {
             self.flushes += 1;
             Ok(())
         }
+    }
+
+    #[test]
+    fn raw_writer_invalidates_the_last_visibility_request() {
+        let mut backend = CrosstermBackend::new(Vec::new());
+        backend.hide_cursor().unwrap();
+        backend.hide_cursor().unwrap();
+        queue!(backend.writer_mut(), Show).unwrap();
+        backend.hide_cursor().unwrap();
+        assert_eq!(backend.writer(), &encoded(|w| queue!(w, Hide, Show, Hide)));
     }
 
     #[test]

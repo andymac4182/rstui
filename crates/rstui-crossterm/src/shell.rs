@@ -52,10 +52,9 @@
 //! Installing a process-global hook, writing to the real stdout, and toggling
 //! raw mode are inherently process-wide and TTY-bound (ADR 0001 testing layer
 //! L4c) — exactly the surface the rest of this crate already isolates. The
-//! *content* of the restore, however, is single-sourced with the guard's
-//! teardown via [`queue_leave_sequence`](crate::lifecycle) and asserted
-//! byte-for-byte in memory, so the on-panic restore provably cannot drift from
-//! the normal one. The hook is installed exactly once per process (a
+//! hook always shows the cursor, then calls the guard's
+//! [`queue_leave_sequence`](crate::lifecycle) for the full preset. Tests
+//! verify the bytes in memory. The hook is installed once per process (a
 //! [`Once`]), so repeated [`run_app`] calls never nest restore hooks.
 //!
 //! # The other restore gap: termination signals
@@ -117,10 +116,11 @@ pub fn restore_terminal() {
 ///
 /// Split out from [`restore_terminal`] purely so the (deterministic) escape
 /// sequence is assertable against an in-memory writer with no TTY, while
-/// `restore_terminal` itself binds it to the real stdout. The bytes are
-/// produced by the *same* [`queue_leave_sequence`] the guard's [`Drop`] uses,
-/// which is what guarantees the on-panic restore matches the normal one.
+/// `restore_terminal` itself binds it to the real stdout.
 fn emit_leave<W: Write>(w: &mut W) {
+    // A signal or panic can bypass the guard which remembers whether
+    // this app hid the cursor. Restore visibility before leaving.
+    let _ = crossterm::queue!(w, crossterm::cursor::Show);
     let _ = queue_leave_sequence(w, LifecycleOptions::default());
     let _ = w.flush();
 }
@@ -396,9 +396,8 @@ where
 mod tests {
     use super::*;
 
-    /// `emit_leave` must produce *exactly* the guard's documented teardown
-    /// escape sequence for the full preset — the property that makes the
-    /// on-panic restore provably equal to the normal one. Asserted in memory
+    /// Emergency restore shows the cursor then emits the same full-screen
+    /// teardown as the guard. Asserted in memory
     /// with no TTY (the raw-mode toggle is the only PTY-bound part of
     /// `restore_terminal`, and is excluded here by construction).
     #[test]
@@ -417,6 +416,7 @@ mod tests {
         let mut expected = Vec::new();
         queue!(
             expected,
+            crossterm::cursor::Show,
             // The full-screen preset now also negotiates the Kitty keyboard
             // protocol, so its single-sourced leave sequence pops it first
             // (release/repeat/disambiguation — see `lifecycle`).

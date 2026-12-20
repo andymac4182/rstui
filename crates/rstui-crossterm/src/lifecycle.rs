@@ -53,10 +53,9 @@
 //! alternate screen, so that text would be discarded when the guard later
 //! leaves it. That gap is closed one level up by the [`shell`](crate::shell)
 //! module's process-global panic hook, which restores the terminal *before*
-//! the message prints. Restore content is single-sourced here —
-//! `queue_leave_sequence` is the *one* definition of the leave sequence, and
-//! both this guard's [`Drop`] and the shell's panic hook call it — so the
-//! on-panic restore provably cannot drift from normal teardown.
+//! the message prints. The guard shows the cursor if the backend hid
+//! it. The panic hook always shows it. Both then call `queue_leave_sequence`
+//! to exit terminal modes in reverse order.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -407,8 +406,8 @@ pub(crate) fn queue_enter_sequence<W: Write>(w: &mut W, opts: LifecycleOptions) 
 ///
 /// Single-sourced on purpose: both [`TerminalGuard`]'s [`Drop`] and the
 /// process-global panic-restore hook
-/// ([`restore_terminal`](crate::shell::restore_terminal)) emit *exactly* this
-/// sequence, so the on-panic restore can never drift from the normal teardown.
+/// ([`restore_terminal`](crate::shell::restore_terminal)) call this after
+/// restoring cursor visibility.
 /// That property is what makes [`LifecycleOptions::kitty_keyboard`] safe to
 /// own here: the protocol pop is defined *once*, so a panic or SIGTERM tears
 /// the enhancement back down just as cleanly as an ordinary scope exit — the
@@ -446,14 +445,12 @@ impl<W: Write> Drop for TerminalGuard<W> {
             let _ = disable_raw_mode();
         }
 
-        // Then the escape-sequence modes in reverse acquisition order, leaving
-        // the alternate screen last so the user's original screen and
-        // scrollback are what remain visible. The Kitty keyboard pop comes
-        // first here, mirroring `queue_leave_sequence` (the push was acquired
-        // last), so this on-drop teardown — including while unwinding from a
-        // panic — stays byte-identical to that single-sourced sequence.
+        // Restore the cursor before the reverse-order mode teardown.
         // Best-effort: a teardown failure has nowhere to go, and an over-broad
         // disable (if construction half failed) is harmless.
+        if self.backend.cursor_hidden() {
+            let _ = self.backend.show_cursor();
+        }
         let w = self.backend.writer_mut();
         if active.kitty_keyboard {
             let _ = queue!(w, PopKeyboardEnhancementFlags);
@@ -770,6 +767,56 @@ mod tests {
             )
         });
         assert_eq!(shared.bytes(), expected);
+    }
+
+    #[test]
+    fn visibility_is_sent_once_until_it_changes_or_the_writer_is_exposed() {
+        use crossterm::cursor::{Hide, Show};
+        let shared = SharedWriter::default();
+        {
+            let backend = CrosstermBackend::new(shared.clone());
+            let mut guard = TerminalGuard::with_options(backend, LifecycleOptions::NONE).unwrap();
+            guard.hide_cursor().unwrap();
+            guard.hide_cursor().unwrap();
+            guard.show_cursor().unwrap();
+            guard.show_cursor().unwrap();
+            guard.backend_mut().hide_cursor().unwrap();
+            guard.show_cursor().unwrap();
+            guard.hide_cursor().unwrap();
+        }
+        assert_eq!(
+            shared.bytes(),
+            encoded(|w| queue!(w, Hide, Show, Hide, Show, Hide, Show))
+        );
+    }
+
+    #[test]
+    fn hiding_through_the_wrapped_backend_is_restored_too() {
+        use crossterm::cursor::{Hide, Show};
+        let shared = SharedWriter::default();
+        let backend = CrosstermBackend::new(shared.clone());
+        let mut guard = TerminalGuard::with_options(backend, LifecycleOptions::NONE).unwrap();
+        guard.backend_mut().hide_cursor().unwrap();
+        drop(guard);
+        assert_eq!(shared.bytes(), encoded(|w| queue!(w, Hide, Show)));
+    }
+
+    #[test]
+    fn unwinding_with_a_hidden_cursor_restores_visibility() {
+        use crossterm::cursor::{Hide, Show};
+        let shared = SharedWriter::default();
+        let writer = shared.clone();
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let backend = CrosstermBackend::new(writer);
+                let mut guard =
+                    TerminalGuard::with_options(backend, LifecycleOptions::NONE).unwrap();
+                guard.hide_cursor().unwrap();
+                panic!("closed during drag");
+            }))
+            .is_err()
+        );
+        assert_eq!(shared.bytes(), encoded(|w| queue!(w, Hide, Show)));
     }
 
     #[test]

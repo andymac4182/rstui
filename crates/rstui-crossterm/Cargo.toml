@@ -54,6 +54,11 @@ signal-hook = "0.3"
 # `Stream` adapters (no executor/io); the caller's tokio runtime drives it.
 futures-util = { version = "0.3", optional = true, default-features = false }
 
+# Already used on Unix by crossterm. Query the same terminal descriptor
+# across draws instead of opening /dev/tty for each size check.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "termios"] }
+
 [dev-dependencies]
 # Example-only (the `data_table_e2e` real-terminal VHS fixture). A
 # dev-dependency never enters this crate's *published* dependency graph, so

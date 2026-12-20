@@ -46,9 +46,12 @@ class Screen:
     csi = re.compile(r"\x1b\[([?0-9;]*)([a-zA-Z])")
 
     def __init__(self, width, height):
+        self.reset(width, height, 0)
+
+    def reset(self, width, height, offset):
         self.width = width
         self.height = height
-        self.offset = 0
+        self.offset = offset
         self.rows = [[BLANK] * width for _ in range(height)]
         self.scrolls = 0
 

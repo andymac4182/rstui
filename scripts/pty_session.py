@@ -14,11 +14,13 @@ from pty_screen import Screen
 
 
 def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=False, child_env=None,
-                clock=time.perf_counter_ns):
+                clock=time.perf_counter_ns, with_resize=False):
     """Drive receives the screen, wait_for(text, row=None, column=None), and send(bytes).
 
     Each call to wait_for returns the timestamp of the read completing
     the last processed batch. Send timestamps immediately before writing.
+    With with_resize, drive receives an additional resize(cols, rows) that
+    waits for the full redraw following a real PTY window-size change.
     """
     pid, fd = pty.fork()
     if pid == 0:
@@ -92,8 +94,25 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
             raise RuntimeError(f"Partial input to {binary.name}")
         return start
 
+    def resize(cols, rows):
+        # A resize invalidates the whole viewport. Ignore in-flight old
+        # frames until the terminal clears for the new dimensions.
+        start = len(capture)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        clear = b"\x1b[2J"
+        while (boundary := capture.find(clear, start)) < 0:
+            if not read():
+                raise RuntimeError(f"Exited during resize to {cols}x{rows}")
+        screen.reset(cols, rows, boundary + len(clear))
+        while not any(screen.frames(capture)):
+            if not read():
+                raise RuntimeError(f"Missing repaint after resize to {cols}x{rows}")
+
     try:
-        drive(screen, wait_for, send)
+        if with_resize:
+            drive(screen, wait_for, send, resize)
+        else:
+            drive(screen, wait_for, send)
         while read():
             pass
     except BaseException:
@@ -105,6 +124,8 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     finally:
         os.close(fd)
         _, status = os.waitpid(pid, 0)
+    if with_resize and capture.rfind(b"\x1b[?25l") > capture.rfind(b"\x1b[?25h"):
+        raise RuntimeError(f"{binary.name} left the cursor hidden")
     frames = capture.count(b"\x1b[?2026h")
     if status or frames < minimum or capture.count(b"\x1b[?2026l") != frames or b"\x1b[?1049l" not in capture:
         raise RuntimeError(f"Broken terminal session ({status=}, {frames=})")

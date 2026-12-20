@@ -226,6 +226,27 @@ occurs after the measured draw. With `--bin-dir`, supply `board_input`
 for a staged board replay. Use `--p99-update-ms` for a per-action limit
 through the last handler, including transport, queueing and decode.
 
+#### Live terminal size and cursor
+
+```sh
+python3 scripts/bench-input.py --only board --stages --check-resize --count 500
+```
+
+On Unix the default backend keeps a handle to the controlling terminal
+and still reads its current size each draw. It remembers cursor visibility
+until a raw writer access or failed flush. The guard restores a hidden
+cursor when the app exits. The resize probe changes the real PTY between
+240×80 and 400×120 ten times during drags, checks cancellation and target
+geometry, completes another drop and verifies cursor restoration.
+
+In six alternating pairs of 500 actions per case on the M1 Pro, the
+median of the per-run draw and flush medians fell from 123 to 97 µs for
+Markdown, 102 to 88 µs for chat, 118 to 105 µs for board movement and
+161 to 150 µs for a drop. These intervals use each sample's flush time
+minus its ready time. Reader p99 varied with scheduling. For example,
+movement fell from 1.49 to 1.43 ms and Markdown rose from 1.03 to
+1.43 ms. Check the individual stages when diagnosing long frames.
+
 ### Pointer latency inside the runtime
 
 ```sh
