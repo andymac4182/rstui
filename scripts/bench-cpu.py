@@ -5,13 +5,14 @@ import argparse
 import csv
 import ctypes
 import json
-import re
 import os
 from pathlib import Path
 import runpy
 import statistics
 import subprocess
 import sys
+
+from bench_grid import add_size_option, grids as selected_grids
 
 
 def counters(pid):
@@ -51,7 +52,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--bin-dir", type=Path, help="use already built release examples")
-    parser.add_argument("--size", action="append", help="COLSxROWS. Repeat for multiple grids.")
+    add_size_option(parser)
     parser.add_argument("--basic", action="store_true", help="skip --hot and --split for older comparison builds")
     suite = parser.add_mutually_exclusive_group()
     suite.add_argument("--input", action="store_true", help="count keyboard dispatch, form edits and request completion without drawing")
@@ -80,13 +81,10 @@ def main():
                        args.plots, args.tables, args.calendar, args.draw, args.charts, args.shapes, args.pixels))
     if specialized and (args.basic or args.terminal):
         parser.error("use --basic and --terminal only with the default playback suite")
-    grids = args.size or [os.getenv("RSTUI_BENCH_SIZE", "284x92")]
-    for grid in grids:
-        if not re.fullmatch(r"[0-9]{1,5}x[0-9]{1,5}", grid):
-            parser.error("supply a COLSxROWS grid")
-        cols, rows = map(int, grid.split("x"))
-        if not (80 <= cols < 65535 and 24 <= rows < 65535 and cols * rows <= 1000000):
-            parser.error("select a terminal grid of at least 80x24 and at most one million cells")
+    try:
+        grids = [f"{w}x{h}" for w, h in selected_grids(args.size)]
+    except ValueError as err:
+        parser.error(str(err))
     targets = ["-p", "rstui-bench", "--example", "chart_cpu"] if (args.pixels or args.shapes or args.charts or args.calendar or args.tables or args.plots or args.strips) else [
         "-p", "rstui-kitchen-sink", "--examples"]
     if args.draw or args.text or args.source or args.documents:

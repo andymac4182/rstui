@@ -14,12 +14,12 @@ const FRAMES: &[&str] = &[
 
 fn passes(s: &Stats) -> bool {
     // A single allocation or buffer growth fails even across thousands of frames.
-    s.mean_ns <= 1_000_000 && s.p99_ns <= 1_000_000 && s.allocs == 0 && s.bytes == 0
+    s.mean_ns < 1_000_000 && s.p99_ns <= 1_000_000 && s.allocs == 0 && s.bytes == 0
 }
 
 pub(crate) fn check(bench: &Bench) -> ExitCode {
     println!(
-        "{}×{} headless frames, {} samples after {} warmup. Mean and p99 ≤ 1 ms, zero allocation calls after warmup.",
+        "{}×{} headless frames, {} samples after {} warmup. Mean < 1 ms and p99 ≤ 1 ms, zero allocation calls after warmup.",
         crate::screen::size().width,
         crate::screen::size().height,
         bench.iters,
@@ -61,7 +61,7 @@ mod tests {
             samples: 10,
             min_ns: 1,
             median_ns: 1,
-            mean_ns: 1_000_000,
+            mean_ns: 999_999,
             p99_ns: 1_000_000,
             allocs: 0,
             bytes: 0,

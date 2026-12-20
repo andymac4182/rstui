@@ -13,7 +13,7 @@
 //! - `buffer/clear_region` — the opaque-overlay reclaim a modal/popup runs.
 //! - `layout/split/nested` — solving a realistic nested app layout.
 //!
-//! Frame size defaults to 284×92 (26,128 cells), set via RSTUI_BENCH_SIZE,
+//! Frame size defaults to 400×120 (48,000 cells), set via RSTUI_BENCH_SIZE,
 //! so numbers are comparable run to run.
 
 use rstui_core::{

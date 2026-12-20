@@ -62,7 +62,9 @@ jobs:
           workspaces: ". -> target/components/build"
 
       - name: Test component checks
-        run: python3 -m unittest discover -s scripts/components
+        run: |
+          python3 -m unittest discover -s scripts/components
+          python3 -m unittest discover -s scripts
 
       # The instrumented source copy builds offline. Fetch the packages
       # from the original Cargo.lock before making that copy.

@@ -5,7 +5,7 @@ fn prepared() {
     use rstui_core::{Buffer, Rect, Widget, WidgetCache};
     use rstui_widgets::{JsonCanvas, Markdown, MarkdownCache, Mermaid, Structurizr};
 
-    let area = Rect::new(0, 0, 284, 92);
+    let area = Rect::new(0, 0, 400, 120);
     let mut screen = Buffer::empty(area);
     let mut reference = Buffer::empty(area);
     macro_rules! replay {

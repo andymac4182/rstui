@@ -5,8 +5,8 @@ use rstui_core::KeyEvent;
 fn incremental_frames_match_complete_redraws() {
     use rstui_core::{Terminal, TestBackend};
     let mut app = Chat::new(100);
-    let mut fast = Terminal::new(TestBackend::new(284, 92)).unwrap();
-    let mut oracle = Terminal::new(TestBackend::new(284, 92)).unwrap();
+    let mut fast = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    let mut oracle = Terminal::new(TestBackend::new(400, 120)).unwrap();
     for step in 0..125 {
         app.ingest(50);
         match step {
@@ -26,10 +26,14 @@ fn incremental_frames_match_complete_redraws() {
             16 => {
                 let _ = app.key(KeyCode::Esc);
             }
-            30 | 60 => {
-                let w = if step == 30 { 60 } else { 284 };
-                fast.backend_mut().resize(w, 92);
-                oracle.backend_mut().resize(w, 92);
+            30 | 60 | 90 => {
+                let (w, h) = match step {
+                    30 => (60, 24),
+                    60 => (284, 92),
+                    _ => (400, 120),
+                };
+                fast.backend_mut().resize(w, h);
+                oracle.backend_mut().resize(w, h);
             }
             _ => {}
         }

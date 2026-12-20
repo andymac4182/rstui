@@ -20,10 +20,10 @@ cargo xtask bench --alloc runtime/
 cargo xtask bench --alloc --json runtime/
 ```
 
-`--check-frames` exits nonzero if a workload exceeds **1 ms mean or p99**
-or records **any allocation calls or allocated bytes** in its measurement
+`--check-frames` fails on a mean of **1 ms or more**, a p99 above **1 ms**
+or **any allocation calls or allocated bytes** in its measurement
 window. It runs four runtime workloads and two applications in separate
-benchmark binaries using a **284×92** in-memory terminal (26,128 cells).
+benchmark binaries using a **400×120** in-memory terminal (48,000 cells).
 Chat runs in three configurations on grids at least 180 columns wide.
 Each workload defaults to
 100 warmup frames and 1,000 measured frames. A millisecond per frame
@@ -56,10 +56,14 @@ The other CSV files keep their usual names.
 
 The live apps follow the terminal on entry and resize. Launch in full
 screen and use `--size current` to measure the actual grid. For repeatable
-comparisons use an explicit number of columns and rows.
+comparisons, the headless, PTY and CPU drivers default to 400 columns
+and 120 rows. Use `RSTUI_BENCH_SIZE=284x92` to compare with earlier
+runs. Each Python driver's `--size` option takes precedence over this
+environment variable. Use `current` only with the Python drivers.
 
 ```sh
 python3 scripts/bench-pty.py --size current --paced
+python3 scripts/bench-cpu.py --size current
 python3 scripts/bench-pty.py --size 400x120 --only frame_rate --runs 5 --min-fps 1000
 python3 scripts/bench-pty.py --size 250x89 --size 284x92 --size 400x120 --paced --csv runs.csv
 python3 scripts/bench-cpu.py --size 250x89 --size 284x92 --size 400x120 --csv cpu.csv
@@ -1298,7 +1302,7 @@ examples always use 100 warmup and 1,000 measured frames.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `RSTUI_BENCH_SIZE` | `284x92` | Headless grid in columns × rows, minimum 80×24 and at most a million cells |
+| `RSTUI_BENCH_SIZE` | `400x120` | Headless grid in columns × rows, minimum 80×24 and at most a million cells |
 | `RSTUI_BENCH_ITERS` | `1000` | Measured iterations per scenario |
 | `RSTUI_BENCH_WARMUP` | `100` | Untimed warmup iterations before measuring |
 
@@ -1407,7 +1411,7 @@ and update it as its own one-line slice.
 ## The scenarios
 
 The following eight core scenarios use the benchmark grid, by default
-**284×92** (26,128 cells). Run `cargo xtask bench --list` for the full list.
+**400×120** (48,000 cells). Run `cargo xtask bench --list` for the full list.
 
 | Scenario | What it measures |
 |---|---|

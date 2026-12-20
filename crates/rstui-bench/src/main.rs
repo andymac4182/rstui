@@ -39,7 +39,7 @@ whose name contains it as a substring (e.g. `buffer/diff`).
 Environment:
   RSTUI_BENCH_ITERS    measured iterations per scenario (default 1000)
   RSTUI_BENCH_WARMUP   untimed warmup iterations       (default 100)
-  RSTUI_BENCH_SIZE     terminal columns x rows         (default 284x92)
+  RSTUI_BENCH_SIZE     terminal columns x rows         (default 400x120)
 
 Options:
   --list   print scenario names and exit

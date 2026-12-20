@@ -176,7 +176,7 @@ pub(super) fn run<A: App>(
     }
     if check {
         if frames != FRAMES
-            || meter.elapsed > FRAME_BUDGET * frames
+            || meter.elapsed >= FRAME_BUDGET * frames
             || p99 > FRAME_BUDGET
             || meter.calls != 0
             || meter.bytes != 0

@@ -19,6 +19,8 @@ import subprocess
 import termios
 import time
 
+from bench_grid import add_size_option, grids as selected_grids
+
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -117,8 +119,7 @@ def trial(binary, flags, cols, rows, *, verify_scroll=None, counters=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--size", action="append",
-                        help="COLSxROWS or 'current' for the invoking terminal. Repeat for multiple grids.")
+    add_size_option(parser)
     parser.add_argument("--csv", type=Path, help="write all measured runs to this CSV file")
     parser.add_argument("--paced", action="store_true", help="also measure the 1 ms timer")
     parser.add_argument("--verify-screen", action="store_true",
@@ -135,16 +136,10 @@ def main():
         parser.error("--min-fps must be positive and finite")
     if args.runs < 1:
         parser.error("--runs must be positive")
-    grids = []
-    for size in args.size or [os.getenv("RSTUI_BENCH_SIZE", "284x92")]:
-        try:
-            cols, rows = (os.get_terminal_size() if size == "current"
-                          else map(int, size.split("x")))
-        except (OSError, ValueError):
-            parser.error("supply COLSxROWS or run --size current from a terminal")
-        if not (80 <= cols < 65535 and 24 <= rows < 65535 and cols * rows <= 1000000):
-            parser.error("select a terminal grid of at least 80x24 and at most one million cells")
-        grids.append((cols, rows))
+    try:
+        grids = selected_grids(args.size)
+    except ValueError as err:
+        parser.error(str(err))
     # Ask Cargo for the executable paths, including custom target directories.
     build = subprocess.check_output(
         ["cargo", "build", "--release", "-p", "rstui-kitchen-sink",

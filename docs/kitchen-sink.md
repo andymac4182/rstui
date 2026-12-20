@@ -56,7 +56,7 @@ draws only the visible channels and messages. When the preview, latest
 post and scroll offset are unchanged, it reuses the transcript from the
 last frame. The channel list, input and counters still update.
 
-Run the same app with `-- --bench` for a 284×92 memory benchmark,
+Run the same app with `-- --bench` for a 400×120 memory benchmark,
 `-- --unpaced` for terminal throughput or `-- --paced` for a 1 ms
 terminal timer. The finite runs use 50 messages per update with every
 channel full. Add `--hot` after the mode to deliver a post to the open
@@ -93,7 +93,7 @@ The first two modes and the interactive examples use all available cells
 in your terminal and respond to resizing. On macOS, enter full screen in
 your terminal and use `python3 scripts/bench-pty.py --size current` to
 reproduce its grid. Headless [frame checks](benchmarking.md#frame-budgets)
-default to 284×92. Set `RSTUI_BENCH_SIZE=400x120` for a denser grid.
+default to 400×120. Use `RSTUI_BENCH_SIZE=284x92` for the older grid.
 
 ## It is just an `App`
 

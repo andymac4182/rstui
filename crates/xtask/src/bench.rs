@@ -93,7 +93,7 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
     let wide = std::env::var("RSTUI_BENCH_SIZE")
         .ok()
         .and_then(|size| size.split_once('x')?.0.parse::<u16>().ok())
-        .unwrap_or(284)
+        .unwrap_or(400)
         >= 180;
     for (example, mode) in [
         ("frame_rate", None),
