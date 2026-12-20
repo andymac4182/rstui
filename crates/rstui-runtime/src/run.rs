@@ -2421,8 +2421,8 @@ mod tests {
     }
 
     /// Records every resize width it is told about and quits on `q` — the
-    /// fixture for asserting a fast resize/scroll *burst* folds every event
-    /// (state is exact) but repaints only once (no render backlog → no lag).
+    /// fixture for asserting that every resize reaches the model but only
+    /// the most recent width in each batch needs a repaint.
     #[derive(Default)]
     struct WidthLog {
         widths: Vec<u16>,
@@ -2468,25 +2468,62 @@ mod tests {
         Event::Resize(Size::new(w, 4))
     }
 
+    // Pausing Tokio controls timers. The input budget uses std::time,
+    // so even a fully buffered script can be interrupted by scheduling.
+    // Require a single repaint unless the measured batch hit that budget.
+    #[derive(Default)]
+    struct ResizeBatches {
+        events: u32,
+        repaints: u32,
+    }
+
+    impl FrameObserver for ResizeBatches {
+        fn on_frame(&mut self, _: &FrameMetrics) {
+            panic!("unexpected non-input frame in a buffered resize burst");
+        }
+
+        fn on_input_batch(&mut self, _: Instant, handled: Duration, metrics: &FrameMetrics) {
+            assert!(metrics.produced);
+            assert!(metrics.events_coalesced > 0);
+            self.events += metrics.events_coalesced;
+            self.repaints += 1;
+            if self.events < 4 {
+                assert!(
+                    handled >= COALESCE_TIME_BUDGET,
+                    "split a buffered burst after {handled:?} at report {}",
+                    self.events
+                );
+            }
+        }
+    }
+
+    impl ResizeBatches {
+        fn check(&self, app: &WidthLog, draws: usize) {
+            assert_eq!(app.widths, [10, 20, 30]);
+            assert_eq!(self.events, 4);
+            assert_eq!(
+                draws,
+                1 + self.repaints as usize,
+                "initial frame plus one repaint per batch"
+            );
+        }
+    }
+
     #[test]
-    fn sync_loop_coalesces_a_resize_burst_into_one_repaint() {
+    fn sync_loop_coalesces_buffered_resizes_until_the_budget() {
         let draws = Rc::new(std::cell::Cell::new(0));
         let backend = RenderCountingBackend {
             inner: Rc::new(RefCell::new(TestBackend::new(8, 4))),
             draws: Rc::clone(&draws),
         };
         // Three resizes then quit, all buffered: `TestEventSource` yields them
-        // back-to-back, so the ZERO-poll drain folds the whole burst.
+        // back-to-back, so only the elapsed-time budget can split them.
         let mut input =
             TestEventSource::with_events([resize(10), resize(20), resize(30), key('q')]);
 
-        let app = run(WidthLog::default(), backend, &mut input).unwrap();
-
-        // Every resize was folded in order (state is exact, never skipped)…
-        assert_eq!(app.widths, vec![10, 20, 30]);
-        // …but the burst produced exactly one repaint after the initial frame
-        // (init render + one coalesced batch), not one-per-event.
-        assert_eq!(draws.get(), 2, "burst must coalesce to a single repaint");
+        let mut trace = ResizeBatches::default();
+        let app = run_with_observer(WidthLog::default(), backend, &mut input, &mut trace).unwrap();
+        trace.check(&app, draws.get());
     }
 
     /// A no-op pointer-move event (any-motion mouse capture emits one per
@@ -2564,7 +2601,7 @@ mod tests {
 
     #[cfg(feature = "async")]
     #[tokio::test(start_paused = true)]
-    async fn async_loop_coalesces_a_resize_burst_into_one_repaint() {
+    async fn async_loop_coalesces_buffered_resizes_until_the_budget() {
         let draws = Rc::new(std::cell::Cell::new(0));
         let backend = RenderCountingBackend {
             inner: Rc::new(RefCell::new(TestBackend::new(8, 4))),
@@ -2576,17 +2613,12 @@ mod tests {
         }
         let mut source = ScriptedAsyncSource { rx };
 
-        let app = run_async(WidthLog::default(), backend, &mut source)
+        let mut trace = ResizeBatches::default();
+        let app = run_async_with_observer(WidthLog::default(), backend, &mut source, &mut trace)
             .await
             .unwrap();
         drop(tx); // held until the loop quit, so no premature end-of-input.
-
-        assert_eq!(app.widths, vec![10, 20, 30]);
-        assert_eq!(
-            draws.get(),
-            2,
-            "the async select! drain coalesces the burst to one repaint"
-        );
+        trace.check(&app, draws.get());
     }
 
     /// A fan-out of `BURST` off-loop `perform`s all complete and queue on the
