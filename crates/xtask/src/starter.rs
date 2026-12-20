@@ -39,7 +39,7 @@ const TEMPLATES: &[(&str, &str, &str)] = &[
     (
         "chat",
         "Simulated live chat with 10,000 channels and pinned panes",
-        "Press / to search, Enter to open a channel or compose, p to pin, Space to pause and q to quit. Click a room to open it. At 180 columns or wider, drag a room into the right half of the conversation area to pin it. The feed is generated locally.\n\nRun `RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check` for the headless performance check. Append `--hot` for one busy room or `--split` for two visible rooms. Use `--soak` in place of `--check` to verify five million deliveries and all retained message IDs. Run `--check --pin` to replay pointer gestures during delivery. The example uses the checkout's rstui-devtools allocator to count allocations.",
+        "Press / to search, Enter to open a channel or compose, p to pin, Space to pause and q to quit. Click a room to open it. At 180 columns or wider, drag a room into the right half of the conversation area to pin it. The feed is generated locally. Use `cargo run --release --features async -- --inbox` to receive each post from a background worker.\n\nRun `RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check` for the headless performance check. Append `--hot` for one busy room or `--split` for two visible rooms. Use `--soak` in place of `--check` to verify five million deliveries and all retained message IDs. Run `--check --pin` to replay pointer gestures during delivery. The example uses the checkout's rstui-devtools allocator to count allocations.",
     ),
     (
         "routes",
@@ -189,7 +189,11 @@ fn manifest(root: &Path, dir: &Path, name: &str, template: &str) -> io::Result<S
     if template == "live" {
         cargo.push_str("tokio = { version = \"1\", default-features = false, features = [\"rt\", \"macros\", \"time\", \"sync\"] }\n");
     }
+    const ASYNC_RUNTIME: &str = "tokio = { version = \"1\", optional = true, default-features = false, features = [\"rt\", \"time\"] }\n";
     if template == "chat" {
+        // The optional producer runs on every platform, independently
+        // of the Unix-only PTY driver.
+        cargo.push_str(ASYNC_RUNTIME);
         let tools = dependency_path(dir, &deps.join("rstui-devtools"))?;
         cargo.push_str(&format!("rstui-devtools = {{ path = \"{tools}\" }}\n"));
     }
@@ -217,7 +221,9 @@ fn manifest(root: &Path, dir: &Path, name: &str, template: &str) -> io::Result<S
     if matches!(template, "reader" | "chat") {
         cargo.push_str("\n[features]\nasync = [\"rstui/async\", \"dep:tokio\"]\n");
         cargo.push_str("\n[target.'cfg(unix)'.dependencies]\n");
-        cargo.push_str("tokio = { version = \"1\", optional = true, default-features = false, features = [\"rt\", \"time\"] }\n");
+        if template == "reader" {
+            cargo.push_str(ASYNC_RUNTIME);
+        }
         cargo.push_str(
             "rustix = { version = \"1.1.6\", default-features = false, features = [\"time\"] }\n",
         );
@@ -235,13 +241,8 @@ fn sources(root: &Path, template: &str) -> io::Result<Vec<(PathBuf, String)>> {
         // The live app and its driver share files with other workspace
         // benchmarks. Put them in normal modules in the generated package
         // and use the facade's re-exports for the low-level crates.
-        let mut files = Vec::new();
+        let mut files = modules(&root.join("crates/rstui-kitchen-sink/examples/chat"))?;
         for (source, dest) in [
-            ("rstui-kitchen-sink/examples/chat/main.rs", "main.rs"),
-            ("rstui-kitchen-sink/examples/chat/view.rs", "view.rs"),
-            ("rstui-kitchen-sink/examples/chat/pointer.rs", "pointer.rs"),
-            ("rstui-kitchen-sink/examples/chat/tests.rs", "tests.rs"),
-            ("rstui-kitchen-sink/examples/chat/soak.rs", "soak.rs"),
             (
                 "rstui-kitchen-sink/examples/measurement/input.rs",
                 "input.rs",
@@ -252,7 +253,13 @@ fn sources(root: &Path, template: &str) -> io::Result<Vec<(PathBuf, String)>> {
             ),
             ("rstui-bench/src/screen.rs", "measurement/screen.rs"),
         ] {
-            let text = fs::read_to_string(root.join("crates").join(source))?
+            files.push((
+                PathBuf::from(dest),
+                fs::read_to_string(root.join("crates").join(source))?,
+            ));
+        }
+        for (_, text) in &mut files {
+            *text = text
                 .replace("\r\n", "\n")
                 .replace("#[path = \"../measurement/input.rs\"]\n", "")
                 .replace("#[path = \"../measurement/mod.rs\"]\n", "")
@@ -261,7 +268,6 @@ fn sources(root: &Path, template: &str) -> io::Result<Vec<(PathBuf, String)>> {
                 .replace("rstui_widgets::", "rstui::widgets::")
                 .replace("rstui_runtime::", "rstui::runtime::")
                 .replace("rstui_crossterm::", "rstui::terminal::");
-            files.push((PathBuf::from(dest), text));
         }
         return Ok(files);
     }
@@ -271,8 +277,13 @@ fn sources(root: &Path, template: &str) -> io::Result<Vec<(PathBuf, String)>> {
             fs::read_to_string(single)?.replace(&format!(" -p rstui --example {template}"), "");
         return Ok(vec![(PathBuf::from("main.rs"), text)]);
     }
+    modules(&examples.join(template))
+}
+
+// Include new sibling modules even if their feature is off by default.
+fn modules(directory: &Path) -> io::Result<Vec<(PathBuf, String)>> {
     let mut files = Vec::new();
-    for entry in fs::read_dir(examples.join(template))? {
+    for entry in fs::read_dir(directory)? {
         let entry = entry?;
         if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|e| e == "rs") {
             files.push((
@@ -386,10 +397,19 @@ mod tests {
                 assert!(manifest.contains("rustix = "));
             }
             if kind == "chat" {
+                assert!(
+                    manifest
+                        .split("[features]")
+                        .next()
+                        .unwrap()
+                        .contains("tokio = ")
+                );
+                assert!(readme.contains("--features async -- --inbox"));
                 assert!(target.join("src/measurement/screen.rs").is_file());
                 for file in [
                     "main.rs",
                     "input.rs",
+                    "inbox.rs",
                     "view.rs",
                     "pointer.rs",
                     "soak.rs",

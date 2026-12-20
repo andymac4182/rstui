@@ -103,6 +103,11 @@ RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check --pin
 RSTUI_BENCH_SIZE=400x120 cargo run --release -- --soak --split
 ```
 
+In the generated chat project, run
+`cargo run --release --features async -- --inbox` for a
+[background worker](benchmarking.md#dragging-while-a-worker-delivers-chat-messages)
+that delivers posts independently of drawing.
+
 Add `--soak` as the first argument in place of `--check` for
 [five million verified deliveries](benchmarking.md#sustained-chat-delivery)
 over 100,000 frames. Run `cargo run --release` without options for the
