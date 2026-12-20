@@ -40,6 +40,8 @@
 //! rectangles with a text tag, not shaded SVG containers. This is an honest
 //! legible subset, not a pixel-faithful Mermaid engine.
 
+use super::lifeline::{Cols, FRAG_PAD, PAD};
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -84,8 +86,8 @@ impl ArrowKind {
 }
 
 /// A single parsed sequence statement, in source order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Stmt {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Stmt<'a> {
     /// A message `from → to` with its arrow style and (already trimmed) text.
     Message {
         /// Index of the source participant.
@@ -95,7 +97,7 @@ enum Stmt {
         /// The arrow operator's drawn style.
         kind: ArrowKind,
         /// The message label (may be empty).
-        text: String,
+        text: &'a str,
     },
     /// A note box anchored to one or two participants.
     Note {
@@ -106,23 +108,24 @@ enum Stmt {
         /// Index of the second anchored participant for `over A,B`.
         b: usize,
         /// The note text.
-        text: String,
+        text: &'a str,
     },
     /// The opening of a combined fragment (`loop` / `alt` / …).
     FragStart {
         /// The keyword tag shown in the corner (e.g. `loop`).
-        tag: String,
+        tag: &'a str,
         /// The fragment's title (the text after the keyword).
-        label: String,
+        label: &'a str,
     },
     /// A fragment divider (`else` / `and` / `option`).
     FragElse {
         /// The divider keyword.
-        tag: String,
+        tag: &'a str,
         /// The divider's label.
-        label: String,
+        label: &'a str,
     },
     /// The `end` that closes the innermost open fragment.
+    #[default]
     FragEnd,
     /// `activate P` — open an activation bar on participant `P`.
     Activate(usize),
@@ -145,31 +148,31 @@ enum NotePlace {
 /// labels, the optional title, the statement stream and whether `autonumber`
 /// is active.
 #[derive(Debug, Default)]
-struct Seq {
+struct Seq<'a> {
     /// Stable participant ids in first-seen order.
-    ids: Vec<String>,
+    ids: InlineVec<&'a str, 24>,
     /// Display label per participant (the `as` alias, or the id).
-    labels: Vec<String>,
+    labels: InlineVec<&'a str, 24>,
     /// The diagram title, if any.
-    title: Option<String>,
+    title: Option<&'a str>,
     /// The ordered statement stream.
-    stmts: Vec<Stmt>,
+    stmts: InlineVec<Stmt<'a>, 48>,
     /// Whether messages are prefixed with sequence numbers.
     autonumber: bool,
 }
 
-impl Seq {
+impl<'a> Seq<'a> {
     /// Returns the index of participant `id`, declaring it (with `label`, or
     /// the id when `label` is `None`) in source order on first use.
-    fn participant(&mut self, id: &str, label: Option<&str>) -> usize {
-        if let Some(i) = self.ids.iter().position(|p| p == id) {
+    fn participant(&mut self, id: &'a str, label: Option<&'a str>) -> usize {
+        if let Some(i) = self.ids.iter().position(|&p| p == id) {
             if let Some(l) = label {
-                self.labels[i] = l.to_owned();
+                self.labels[i] = l;
             }
             return i;
         }
-        self.ids.push(id.to_owned());
-        self.labels.push(label.unwrap_or(id).to_owned());
+        self.ids.push(id);
+        self.labels.push(label.unwrap_or(id));
         self.ids.len() - 1
     }
 }
@@ -177,15 +180,12 @@ impl Seq {
 /// Splits a participant token off the front of `s`, returning
 /// `(id, label, rest)`. Handles `A as Alice` (label = `Alice`) and a leading
 /// `+`/`-` activation marker, which is stripped from the id.
-fn take_actor(decl: &str) -> (String, Option<String>) {
+fn take_actor(decl: &str) -> (&str, Option<&str>) {
     let decl = decl.trim();
     if let Some((id, alias)) = decl.split_once(" as ") {
-        (
-            id.trim().trim_start_matches(['+', '-']).to_owned(),
-            Some(alias.trim().to_owned()),
-        )
+        (id.trim().trim_start_matches(['+', '-']), Some(alias.trim()))
     } else {
-        (decl.trim_start_matches(['+', '-']).to_owned(), None)
+        (decl.trim_start_matches(['+', '-']), None)
     }
 }
 
@@ -211,7 +211,7 @@ fn split_arrow(line: &str) -> Option<(&str, ArrowKind, &str)> {
 }
 
 /// Parses one `Note …` line into a [`Stmt::Note`], or `None` if malformed.
-fn parse_note(rest: &str, seq: &mut Seq) -> Option<Stmt> {
+fn parse_note<'a>(rest: &'a str, seq: &mut Seq<'a>) -> Option<Stmt<'a>> {
     let (place, body) = if let Some(b) = rest.strip_prefix("right of ") {
         (NotePlace::RightOf, b)
     } else if let Some(b) = rest.strip_prefix("left of ") {
@@ -231,7 +231,7 @@ fn parse_note(rest: &str, seq: &mut Seq) -> Option<Stmt> {
         place,
         a,
         b,
-        text: text.trim().to_owned(),
+        text: text.trim(),
     })
 }
 
@@ -241,17 +241,9 @@ const FRAG_ELSE: &[&str] = &["else", "and", "option"];
 
 /// Parses the whole source into a [`Seq`]. Lenient: an unrecognised line is
 /// skipped, never an error.
-fn parse(src: &str) -> Seq {
+fn parse(src: &str) -> Seq<'_> {
     let mut seq = Seq::default();
-    let mut lines = src
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .map(str::trim);
-
-    // Drop a leading `--- … ---` frontmatter block, harvesting `title:`.
-    let mut pending: Vec<String> = Vec::new();
-    let collected: Vec<&str> = lines.by_ref().collect();
-    let mut it = collected.iter().copied().peekable();
+    let mut it = src.lines().map(str::trim).peekable();
     // Skip blank/comment lines to find the first significant line.
     while matches!(it.peek(), Some(l) if l.is_empty() || l.starts_with("%%")) {
         it.next();
@@ -263,17 +255,12 @@ fn parse(src: &str) -> Seq {
                 break;
             }
             if let Some(t) = l.trim().strip_prefix("title:") {
-                seq.title = Some(t.trim().trim_matches(['"', '\'']).to_owned());
+                seq.title = Some(t.trim().trim_matches(['"', '\'']));
             }
         }
     }
-    for l in it {
-        pending.push(l.to_owned());
-    }
-
     let mut header_seen = false;
-    for raw in &pending {
-        let line = raw.trim();
+    for line in it {
         if line.is_empty() || line.starts_with("%%") {
             continue;
         }
@@ -287,7 +274,7 @@ fn parse(src: &str) -> Seq {
         }
 
         if let Some(t) = line.strip_prefix("title ") {
-            seq.title = Some(t.trim().to_owned());
+            seq.title = Some(t.trim());
             continue;
         }
         if line == "autonumber" {
@@ -296,12 +283,12 @@ fn parse(src: &str) -> Seq {
         }
         if let Some(rest) = line.strip_prefix("participant ") {
             let (id, label) = take_actor(rest);
-            seq.participant(&id, label.as_deref());
+            seq.participant(id, label);
             continue;
         }
         if let Some(rest) = line.strip_prefix("actor ") {
             let (id, label) = take_actor(rest);
-            seq.participant(&id, label.as_deref());
+            seq.participant(id, label);
             continue;
         }
         if let Some(rest) = line.strip_prefix("activate ") {
@@ -330,26 +317,20 @@ fn parse(src: &str) -> Seq {
         // Fragment open / divider keywords (first word).
         let kw = line.split_whitespace().next().unwrap_or("");
         if FRAG_OPEN.contains(&kw) {
-            let label = line[kw.len()..].trim().to_owned();
-            seq.stmts.push(Stmt::FragStart {
-                tag: kw.to_owned(),
-                label,
-            });
+            let label = line[kw.len()..].trim();
+            seq.stmts.push(Stmt::FragStart { tag: kw, label });
             continue;
         }
         if FRAG_ELSE.contains(&kw) {
-            let label = line[kw.len()..].trim().to_owned();
-            seq.stmts.push(Stmt::FragElse {
-                tag: kw.to_owned(),
-                label,
-            });
+            let label = line[kw.len()..].trim();
+            seq.stmts.push(Stmt::FragElse { tag: kw, label });
             continue;
         }
         // Otherwise: a message `A op B : text`.
         if let Some((lhs, kind, rhs)) = split_arrow(line) {
             let (rhs_actor, text) = match rhs.split_once(':') {
-                Some((a, t)) => (a.trim(), t.trim().to_owned()),
-                None => (rhs.trim(), String::new()),
+                Some((a, t)) => (a.trim(), t.trim()),
+                None => (rhs.trim(), ""),
             };
             // Strip activation markers (`+`/`-`) from both endpoints.
             let from_id = lhs.trim().trim_end_matches(['+', '-']).trim();
@@ -371,89 +352,17 @@ fn parse(src: &str) -> Seq {
     seq
 }
 
-/// Per-participant horizontal geometry resolved before drawing.
-struct Cols {
-    /// The centre `x` of each participant's lifeline.
-    center: Vec<i32>,
-    /// Each participant box's left `x`.
-    left: Vec<i32>,
-    /// Each participant box's width.
-    box_w: Vec<i32>,
-    /// The whole surface width.
-    width: i32,
-}
-
-/// The minimum number of cells between two adjacent lifelines (room for a
-/// short label centred over an arrow plus its head).
-const MIN_GAP: i32 = 8;
-/// Inner horizontal padding inside a participant / note box.
-const PAD: i32 = 1;
-/// How far a self-message loop extends to the right of its lifeline.
+/// Width of the horizontal section of a self-message.
 const SELF_W: i32 = 4;
-/// How far a fragment border / divider extends beyond the outermost
-/// participant lifeline it spans.
-const FRAG_PAD: i32 = 4;
 
-/// Computes the column geometry for `seq`.
-///
-/// Each participant box is sized to its label; the centre-to-centre spacing of
-/// adjacent lifelines is widened so the longest message label between them
-/// fits over the arrow. The layout is fully determined by the source (no area
-/// dependence), so the surface is content-sized and the blit centres/clips it.
 fn columns(seq: &Seq) -> Cols {
-    let n = seq.ids.len().max(1);
-    let mut box_w = Vec::with_capacity(seq.labels.len());
-    for l in &seq.labels {
-        let w = l.chars().count() as i32 + 2 * PAD + 2;
-        box_w.push(w.max(5));
-    }
-    if box_w.is_empty() {
-        box_w.push(5);
-    }
-    // The widest label that has to span between columns `i` and `i+1`
-    // (any message whose endpoints straddle that boundary).
-    let mut gap_need = vec![MIN_GAP; n.saturating_sub(1).max(1)];
-    for st in &seq.stmts {
-        let (lo, hi, tw) = match st {
-            Stmt::Message { from, to, text, .. } if from != to => (
-                (*from).min(*to),
-                (*from).max(*to),
-                text.chars().count() as i32,
-            ),
-            _ => continue,
-        };
-        let spans = (hi - lo).max(1) as i32;
-        for b in lo..hi {
-            if b < gap_need.len() {
-                // The label sits over the whole span; give every crossed gap
-                // a fair share of its width so the centred label always fits.
-                let share = (tw + 4) / spans + MIN_GAP;
-                gap_need[b] = gap_need[b].max(share);
-            }
-        }
-    }
-    let mut center = Vec::with_capacity(box_w.len());
-    let mut left = Vec::with_capacity(box_w.len());
-    // First box's left edge is column 0.
-    let mut cx = box_w[0] / 2;
-    for i in 0..box_w.len() {
-        center.push(cx);
-        left.push(cx - box_w[i] / 2);
-        if i + 1 < box_w.len() {
-            let need_gap = gap_need.get(i).copied().unwrap_or(MIN_GAP).max(MIN_GAP);
-            // Spacing must clear both half-boxes plus the required gap.
-            let step = box_w[i] / 2 + need_gap + box_w[i + 1] / 2;
-            cx += step;
-        }
-    }
-    let last_w = *box_w.last().unwrap();
-    let width = *center.last().unwrap_or(&0) + last_w / 2 + (last_w % 2);
-    Cols {
-        center,
-        left,
-        box_w,
-        width,
-    }
+    Cols::new(
+        &seq.labels,
+        seq.stmts.iter().filter_map(|s| match s {
+            Stmt::Message { from, to, text, .. } => Some((*from, *to, *text)),
+            _ => None,
+        }),
+    )
 }
 
 /// Renders a `sequenceDiagram` from `src` into `area`.
@@ -479,26 +388,14 @@ pub(crate) fn render(
     // lifelines so nothing is clipped: self-loops to the right of their
     // lifeline, fragment borders `±FRAG_PAD` beyond the outermost involved
     // lifelines, and `right of` / `left of` / wide `over` notes.
-    let last = cols.center.len() - 1;
     let mut left_margin = 0;
     let mut right_margin = 0;
-    let widest_self = seq
-        .stmts
-        .iter()
-        .filter_map(|s| match s {
-            Stmt::Message { from, to, text, .. } if from == to => {
-                Some((*from, text.chars().count() as i32))
+    for stmt in &seq.stmts {
+        if let Stmt::Message { from, to, text, .. } = stmt {
+            if from == to {
+                let reach = SELF_W + 2 + text.chars().count() as i32;
+                right_margin = right_margin.max(cols.center[*from] + reach - cols.width + 1);
             }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    for (p, tw) in &widest_self {
-        // Self-loop reaches cx+SELF_W; its label reaches further right still.
-        let reach = SELF_W + 2 + tw;
-        let over = cols.center[*p] + reach - cols.width + 1;
-        right_margin = right_margin.max(over);
-        if *p == last {
-            right_margin = right_margin.max(over);
         }
     }
     // Any fragment overhangs the outer involved lifelines by FRAG_PAD; with no
@@ -539,10 +436,10 @@ pub(crate) fn render(
     }
     let left_margin = left_margin.max(0);
     let right_margin = right_margin.max(0);
-    for c in &mut cols.center {
+    for c in cols.center.iter_mut() {
         *c += left_margin;
     }
-    for l in &mut cols.left {
+    for l in cols.left.iter_mut() {
         *l += left_margin;
     }
     cols.width += left_margin + right_margin;
@@ -565,12 +462,12 @@ pub(crate) fn render(
 
     // A row plan so the surface can be sized before drawing.
     #[derive(Clone)]
-    enum Row {
+    enum Row<'a> {
         Msg {
             from: usize,
             to: usize,
             kind: ArrowKind,
-            text: String,
+            text: &'a str,
             num: Option<usize>,
             y: i32,
             self_msg: bool,
@@ -579,19 +476,19 @@ pub(crate) fn render(
             place: NotePlace,
             a: usize,
             b: usize,
-            text: String,
+            text: &'a str,
             y: i32,
             h: i32,
         },
         FragOpen {
-            tag: String,
-            label: String,
+            tag: &'a str,
+            label: &'a str,
             y: i32,
             depth: usize,
         },
         FragDiv {
-            tag: String,
-            label: String,
+            tag: &'a str,
+            label: &'a str,
             y: i32,
         },
         FragClose {
@@ -608,10 +505,21 @@ pub(crate) fn render(
         },
     }
 
-    let mut rows: Vec<Row> = Vec::new();
+    impl Default for Row<'_> {
+        fn default() -> Self {
+            Self::FragClose {
+                y: 0,
+                open_y: 0,
+                lo: 0,
+                hi: 0,
+                depth: 0,
+            }
+        }
+    }
+    let mut rows: InlineVec<Row<'_>, 64> = InlineVec::default();
     let mut number = 1usize;
     // Track open fragments: (open_row_index, min_part, max_part).
-    let mut frag_stack: Vec<(usize, usize, usize)> = Vec::new();
+    let mut frag_stack: InlineVec<(usize, usize, usize), 16> = InlineVec::default();
 
     for st in &seq.stmts {
         match st {
@@ -640,13 +548,13 @@ pub(crate) fn render(
                     from: *from,
                     to: *to,
                     kind: *kind,
-                    text: text.clone(),
+                    text,
                     num,
                     y: row_y,
                     self_msg,
                 });
                 // Widen any open fragment to include both endpoints.
-                for f in &mut frag_stack {
+                for f in frag_stack.iter_mut() {
                     f.1 = f.1.min(*from).min(*to);
                     f.2 = f.2.max(*from).max(*to);
                 }
@@ -659,11 +567,11 @@ pub(crate) fn render(
                     place: *place,
                     a: *a,
                     b: *b,
-                    text: text.clone(),
+                    text,
                     y: row_y,
                     h,
                 });
-                for f in &mut frag_stack {
+                for f in frag_stack.iter_mut() {
                     f.1 = f.1.min(*a).min(*b);
                     f.2 = f.2.max(*a).max(*b);
                 }
@@ -672,8 +580,8 @@ pub(crate) fn render(
                 y += 1;
                 let idx = rows.len();
                 rows.push(Row::FragOpen {
-                    tag: tag.clone(),
-                    label: label.clone(),
+                    tag,
+                    label,
                     y,
                     depth: frag_stack.len(),
                 });
@@ -682,11 +590,7 @@ pub(crate) fn render(
             }
             Stmt::FragElse { tag, label } => {
                 y += 1;
-                rows.push(Row::FragDiv {
-                    tag: tag.clone(),
-                    label: label.clone(),
-                    y,
-                });
+                rows.push(Row::FragDiv { tag, label, y });
                 y += 1;
             }
             Stmt::FragEnd => {
@@ -749,166 +653,170 @@ pub(crate) fn render(
     // Content-sized surface: the blit centres it in (and clips it to) `area`,
     // exactly like `diagram_placeholder`.
     let surf_w = cols.width.max(2);
-    Surface::with(surf_w, total_h.max(1), |mut s| {
-        // --- title -------------------------------------------------------------
-        if let Some(t) = &seq.title {
-            s.text_centered(0, 0, surf_w, t, label_st);
-        }
-
-        // --- lifelines + participant boxes ------------------------------------
-        for i in 0..seq.ids.len() {
-            let cx = cols.center[i];
-            // Dashed lifeline first (boxes overpaint their slice).
-            for ly in lifeline_top..lifeline_bottom {
-                s.set(cx, ly, '┊', edge);
+    Surface::with(
+        surf_w.min(i32::from(area.width)),
+        total_h.max(1).min(i32::from(area.height)),
+        |mut s| {
+            // --- title -------------------------------------------------------------
+            if let Some(t) = &seq.title {
+                s.text_centered(0, 0, surf_w, t, label_st);
             }
-            let lx = cols.left[i];
-            let bw = cols.box_w[i];
-            s.labeled_box(
-                lx,
-                header_top,
-                bw,
-                header_h,
-                BoxStyle::Round,
-                &seq.labels[i],
-                border,
-                label_st,
-            );
-        }
 
-        // --- activation bars ---------------------------------------------------
-        // Pair activate/deactivate per participant in row order; an unmatched
-        // open runs to the bottom.
-        {
-            let mut open: Vec<Option<i32>> = vec![None; seq.ids.len()];
-            let mut bars: Vec<(usize, i32, i32)> = Vec::new();
-            for r in &rows {
-                if let Row::Act { p, y, on } = r {
-                    if *on {
-                        open[*p] = Some(*y);
-                    } else if let Some(sy) = open[*p].take() {
-                        bars.push((*p, sy, *y));
+            // --- lifelines + participant boxes ------------------------------------
+            for i in 0..seq.ids.len() {
+                let cx = cols.center[i];
+                // Dashed lifeline first (boxes overpaint their slice).
+                for ly in lifeline_top..lifeline_bottom {
+                    s.set(cx, ly, '┊', edge);
+                }
+                let lx = cols.left[i];
+                let bw = cols.box_w[i];
+                s.labeled_box(
+                    lx,
+                    header_top,
+                    bw,
+                    header_h,
+                    BoxStyle::Round,
+                    seq.labels[i],
+                    border,
+                    label_st,
+                );
+            }
+
+            // --- activation bars ---------------------------------------------------
+            // Pair activate/deactivate per participant in row order; an unmatched
+            // open runs to the bottom.
+            {
+                let mut open = InlineVec::<Option<i32>, 24>::filled(None, seq.ids.len());
+                let mut bars: InlineVec<(usize, i32, i32), 32> = InlineVec::default();
+                for r in &rows {
+                    if let Row::Act { p, y, on } = r {
+                        if *on {
+                            open[*p] = Some(*y);
+                        } else if let Some(sy) = open[*p].take() {
+                            bars.push((*p, sy, *y));
+                        }
+                    }
+                }
+                for (p, sy) in open.iter().enumerate() {
+                    if let Some(sy) = sy {
+                        bars.push((p, *sy, lifeline_bottom - 1));
+                    }
+                }
+                for &(p, sy, ey) in &bars {
+                    let cx = cols.center[p];
+                    for by in sy..=ey.max(sy) {
+                        s.set(cx, by, '┃', edge);
                     }
                 }
             }
-            for (p, sy) in open.iter().enumerate() {
-                if let Some(sy) = sy {
-                    bars.push((p, *sy, lifeline_bottom - 1));
-                }
-            }
-            for (p, sy, ey) in bars {
-                let cx = cols.center[p];
-                for by in sy..=ey.max(sy) {
-                    s.set(cx, by, '┃', edge);
-                }
-            }
-        }
 
-        // --- statement rows ----------------------------------------------------
-        for r in &rows {
-            match r {
-                Row::Msg {
-                    from,
-                    to,
-                    kind,
-                    text,
-                    num,
-                    y,
-                    self_msg,
-                } => {
-                    let label = match num {
-                        Some(n) => {
-                            if text.is_empty() {
-                                format!("{n}.")
+            // --- statement rows ----------------------------------------------------
+            for r in &rows {
+                match r {
+                    Row::Msg {
+                        from,
+                        to,
+                        kind,
+                        text,
+                        num,
+                        y,
+                        self_msg,
+                    } => {
+                        let numbered;
+                        let label = if let Some(n) = num {
+                            numbered = if text.is_empty() {
+                                rstui_core::format_inline!("{n}.")
                             } else {
-                                format!("{n}. {text}")
-                            }
+                                rstui_core::format_inline!("{n}. {text}")
+                            };
+                            numbered.as_str()
+                        } else {
+                            *text
+                        };
+                        if *self_msg {
+                            draw_self(&mut s, cols.center[*from], *y, *kind, label, edge, msg_st);
+                        } else {
+                            draw_arrow(
+                                &mut s,
+                                cols.center[*from],
+                                cols.center[*to],
+                                *y,
+                                *kind,
+                                label,
+                                edge,
+                                msg_st,
+                            );
                         }
-                        None => text.clone(),
-                    };
-                    if *self_msg {
-                        draw_self(&mut s, cols.center[*from], *y, *kind, &label, edge, msg_st);
-                    } else {
-                        draw_arrow(
+                    }
+                    Row::Note {
+                        place,
+                        a,
+                        b,
+                        text,
+                        y,
+                        h,
+                    } => {
+                        draw_note(&mut s, &cols, *place, *a, *b, text, *y, *h, border, msg_st);
+                    }
+                    Row::FragOpen { .. }
+                    | Row::FragDiv { .. }
+                    | Row::FragClose { .. }
+                    | Row::Act { .. } => {}
+                }
+            }
+
+            // --- fragment regions (drawn last so borders sit over lifelines) -------
+            // Match each open with its close by scanning; nesting handled by depth.
+            let mut open_for_depth: InlineVec<Option<(&str, &str, i32)>, 16> = InlineVec::default();
+            for r in &rows {
+                match r {
+                    Row::FragOpen {
+                        tag,
+                        label,
+                        y,
+                        depth,
+                    } => {
+                        while open_for_depth.len() <= *depth {
+                            open_for_depth.push(None);
+                        }
+                        open_for_depth[*depth] = Some((tag, label, *y));
+                    }
+                    Row::FragClose {
+                        y,
+                        open_y,
+                        lo,
+                        hi,
+                        depth,
+                    } => {
+                        let (tag, label) = match open_for_depth.get(*depth).copied().flatten() {
+                            Some((t, l, _)) => (t, l),
+                            None => ("frag", ""),
+                        };
+                        draw_fragment(
+                            &mut s, &cols, *lo, *hi, *open_y, *y, tag, label, frag_st, msg_st,
+                        );
+                    }
+                    Row::FragDiv { tag, label, y } => {
+                        // A divider line across the innermost open fragment.
+                        draw_divider(
                             &mut s,
-                            cols.center[*from],
-                            cols.center[*to],
+                            &cols,
+                            &open_for_depth,
+                            tag,
+                            label,
                             *y,
-                            *kind,
-                            &label,
-                            edge,
+                            frag_st,
                             msg_st,
                         );
                     }
+                    _ => {}
                 }
-                Row::Note {
-                    place,
-                    a,
-                    b,
-                    text,
-                    y,
-                    h,
-                } => {
-                    draw_note(&mut s, &cols, *place, *a, *b, text, *y, *h, border, msg_st);
-                }
-                Row::FragOpen { .. }
-                | Row::FragDiv { .. }
-                | Row::FragClose { .. }
-                | Row::Act { .. } => {}
             }
-        }
 
-        // --- fragment regions (drawn last so borders sit over lifelines) -------
-        // Match each open with its close by scanning; nesting handled by depth.
-        let mut open_for_depth: Vec<Option<(String, String, i32)>> = Vec::new();
-        for r in &rows {
-            match r {
-                Row::FragOpen {
-                    tag,
-                    label,
-                    y,
-                    depth,
-                } => {
-                    if open_for_depth.len() <= *depth {
-                        open_for_depth.resize(*depth + 1, None);
-                    }
-                    open_for_depth[*depth] = Some((tag.clone(), label.clone(), *y));
-                }
-                Row::FragClose {
-                    y,
-                    open_y,
-                    lo,
-                    hi,
-                    depth,
-                } => {
-                    let (tag, label) = match open_for_depth.get(*depth).and_then(|o| o.clone()) {
-                        Some((t, l, _)) => (t, l),
-                        None => (String::from("frag"), String::new()),
-                    };
-                    draw_fragment(
-                        &mut s, &cols, *lo, *hi, *open_y, *y, &tag, &label, frag_st, msg_st,
-                    );
-                    let _ = open_y;
-                }
-                Row::FragDiv { tag, label, y } => {
-                    // A divider line across the innermost open fragment.
-                    draw_divider(
-                        &mut s,
-                        &cols,
-                        &open_for_depth,
-                        tag,
-                        label,
-                        *y,
-                        frag_st,
-                        msg_st,
-                    );
-                }
-                _ => {}
-            }
-        }
-
-        s.blit(area, buf, base);
-    });
+            s.blit(area, buf, base);
+        },
+    );
 }
 
 /// Draws a horizontal message arrow between lifelines `cx_from` and `cx_to`
@@ -1036,9 +944,9 @@ fn draw_fragment(
     s.rect(x0, open_y, w, h, BoxStyle::Square, border);
     // The keyword tag in the top-left corner, then its bracketed label.
     let tagtext = if label.is_empty() {
-        format!("[{tag}]")
+        rstui_core::format_inline!("[{tag}]")
     } else {
-        format!("[{tag}] {label}")
+        rstui_core::format_inline!("[{tag}] {label}")
     };
     s.text_clipped(x0 + 2, open_y, &tagtext, w - 3, text);
 }
@@ -1049,7 +957,7 @@ fn draw_fragment(
 fn draw_divider(
     s: &mut Surface,
     cols: &Cols,
-    open_for_depth: &[Option<(String, String, i32)>],
+    open_for_depth: &[Option<(&str, &str, i32)>],
     tag: &str,
     label: &str,
     y: i32,
@@ -1066,9 +974,9 @@ fn draw_divider(
         s.hline(x0 + 1, y, x1 - x0 - 1, '┄', border);
     }
     let tagtext = if label.is_empty() {
-        format!("[{tag}]")
+        rstui_core::format_inline!("[{tag}]")
     } else {
-        format!("[{tag}] {label}")
+        rstui_core::format_inline!("[{tag}] {label}")
     };
     s.text_clipped(x0 + 2, y, &tagtext, x1 - x0 - 3, text);
 }
@@ -1156,29 +1064,44 @@ mod tests {
     // --- parser unit tests -------------------------------------------------
 
     #[test]
+    fn long_call_chain_spills_without_losing_labels_or_fragments() {
+        use std::fmt::Write;
+        let mut text = String::from("sequenceDiagram\nautonumber\n");
+        for i in 0..70 {
+            writeln!(text, "loop step{i}\nActor{i}->>Actor{}: message {i}", i + 1).unwrap();
+        }
+        text.push_str(&"end\n".repeat(70));
+        let seq = parse(&text);
+        assert_eq!(seq.ids.len(), 71);
+        assert_eq!(seq.labels[70], "Actor70");
+        assert_eq!(seq.stmts.len(), 210);
+        let _ = lines(&text, 400, 120);
+    }
+
+    #[test]
     fn participants_declared_in_source_order() {
         let q = parse("sequenceDiagram\nparticipant Alice\nparticipant Bob");
-        assert_eq!(q.ids, ["Alice", "Bob"]);
-        assert_eq!(q.labels, ["Alice", "Bob"]);
+        assert_eq!(*q.ids, ["Alice", "Bob"]);
+        assert_eq!(*q.labels, ["Alice", "Bob"]);
     }
 
     #[test]
     fn participant_alias_sets_label_not_id() {
         let q = parse("sequenceDiagram\nparticipant A as Alice\nA->>A: hi");
-        assert_eq!(q.ids, ["A"]);
-        assert_eq!(q.labels, ["Alice"]);
+        assert_eq!(*q.ids, ["A"]);
+        assert_eq!(*q.labels, ["Alice"]);
     }
 
     #[test]
     fn actor_keyword_declares_participant() {
         let q = parse("sequenceDiagram\nactor Bob");
-        assert_eq!(q.ids, ["Bob"]);
+        assert_eq!(*q.ids, ["Bob"]);
     }
 
     #[test]
     fn message_auto_declares_in_source_order() {
         let q = parse("sequenceDiagram\nAlice->>Bob: Hi\nBob-->>Alice: Yo");
-        assert_eq!(q.ids, ["Alice", "Bob"]);
+        assert_eq!(*q.ids, ["Alice", "Bob"]);
         assert_eq!(q.stmts.len(), 2);
         match &q.stmts[0] {
             Stmt::Message {
@@ -1189,7 +1112,7 @@ mod tests {
             } => {
                 assert_eq!((*from, *to), (0, 1));
                 assert_eq!(*kind, ArrowKind::Solid);
-                assert_eq!(text, "Hi");
+                assert_eq!(*text, "Hi");
             }
             _ => panic!("expected message"),
         }
@@ -1210,7 +1133,8 @@ mod tests {
             ("A--)B: x", ArrowKind::DashedAsync),
         ];
         for (line, want) in cases {
-            let q = parse(&format!("sequenceDiagram\n{line}"));
+            let src = format!("sequenceDiagram\n{line}");
+            let q = parse(&src);
             match &q.stmts[0] {
                 Stmt::Message { kind, .. } => assert_eq!(*kind, want, "{line}"),
                 _ => panic!("expected message for {line}"),
@@ -1221,7 +1145,7 @@ mod tests {
     #[test]
     fn activation_markers_stripped_from_endpoints() {
         let q = parse("sequenceDiagram\nA->>+B: go\nB-->>-A: back");
-        assert_eq!(q.ids, ["A", "B"]);
+        assert_eq!(*q.ids, ["A", "B"]);
         match &q.stmts[0] {
             Stmt::Message { from, to, .. } => assert_eq!((*from, *to), (0, 1)),
             _ => panic!(),
@@ -1235,7 +1159,7 @@ mod tests {
             Stmt::Note { place, a, b, text } => {
                 assert_eq!(*place, NotePlace::Over);
                 assert_eq!((*a, *b), (0, 1));
-                assert_eq!(text, "shared");
+                assert_eq!(*text, "shared");
             }
             _ => panic!("expected note"),
         }
@@ -1277,15 +1201,15 @@ mod tests {
         assert_eq!(kinds, ["start", "msg", "else", "msg", "end"]);
         match &q.stmts[0] {
             Stmt::FragStart { tag, label } => {
-                assert_eq!(tag, "alt");
-                assert_eq!(label, "ok");
+                assert_eq!(*tag, "alt");
+                assert_eq!(*label, "ok");
             }
             _ => panic!("expected FragStart"),
         }
         match &q.stmts[2] {
             Stmt::FragElse { tag, label } => {
-                assert_eq!(tag, "else");
-                assert_eq!(label, "no");
+                assert_eq!(*tag, "else");
+                assert_eq!(*label, "no");
             }
             _ => panic!("expected FragElse"),
         }
@@ -1300,22 +1224,22 @@ mod tests {
     #[test]
     fn title_keyword_and_frontmatter_title() {
         let q = parse("sequenceDiagram\ntitle My Flow\nA->>B: x");
-        assert_eq!(q.title.as_deref(), Some("My Flow"));
+        assert_eq!(q.title, Some("My Flow"));
         let q2 = parse("---\ntitle: Front\n---\nsequenceDiagram\nA->>B: x");
-        assert_eq!(q2.title.as_deref(), Some("Front"));
+        assert_eq!(q2.title, Some("Front"));
     }
 
     #[test]
     fn comments_and_blank_lines_skipped() {
         let q = parse("sequenceDiagram\n\n%% a comment\nA->>B: x\n");
-        assert_eq!(q.ids, ["A", "B"]);
+        assert_eq!(*q.ids, ["A", "B"]);
         assert_eq!(q.stmts.len(), 1);
     }
 
     #[test]
     fn unparseable_lines_are_skipped_not_panic() {
         let q = parse("sequenceDiagram\nthis is gibberish\nA->>B: ok\n???");
-        assert_eq!(q.ids, ["A", "B"]);
+        assert_eq!(*q.ids, ["A", "B"]);
         assert_eq!(q.stmts.len(), 1);
     }
 

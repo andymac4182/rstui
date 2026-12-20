@@ -34,6 +34,8 @@
 //! source-order and content-sized; the blit centres/clips it like every
 //! other diagram.
 
+use super::lifeline::{Cols, FRAG_PAD};
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -41,8 +43,8 @@ use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
 
 /// A parsed ZenUML statement in source order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Stmt {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Stmt<'a> {
     /// A call `from → to` labelled `text`; `ret` marks a dashed return.
     Message {
         /// The sending participant index.
@@ -50,42 +52,43 @@ enum Stmt {
         /// The receiving participant index.
         to: usize,
         /// The message / method label.
-        text: String,
+        text: &'a str,
         /// Whether this is a dashed return arrow.
         ret: bool,
     },
     /// The opening of a block fragment (`if` / `while` / `opt` / …).
     BlockStart {
         /// The keyword tag (e.g. `if`).
-        tag: String,
+        tag: &'a str,
         /// The condition / label in parentheses, if any.
-        label: String,
+        label: &'a str,
     },
     /// The `}` that closes the innermost open block.
+    #[default]
     BlockEnd,
 }
 
 /// The parsed diagram: participants in declaration/first-use order, their
 /// labels and the statement stream.
 #[derive(Debug, Default)]
-struct Zen {
+struct Zen<'a> {
     /// Stable participant ids, first-seen order.
-    ids: Vec<String>,
+    ids: InlineVec<&'a str, 24>,
     /// Display label per participant (currently the id).
-    labels: Vec<String>,
+    labels: InlineVec<&'a str, 24>,
     /// The ordered statement stream.
-    stmts: Vec<Stmt>,
+    stmts: InlineVec<Stmt<'a>, 48>,
 }
 
-impl Zen {
+impl<'a> Zen<'a> {
     /// Index of participant `id`, declaring it in source order on first use.
-    fn participant(&mut self, id: &str) -> usize {
+    fn participant(&mut self, id: &'a str) -> usize {
         let id = id.trim();
-        if let Some(i) = self.ids.iter().position(|p| p == id) {
+        if let Some(i) = self.ids.iter().position(|&p| p == id) {
             return i;
         }
-        self.ids.push(id.to_owned());
-        self.labels.push(id.to_owned());
+        self.ids.push(id);
+        self.labels.push(id);
         self.ids.len() - 1
     }
 }
@@ -118,12 +121,12 @@ fn split_open_brace(line: &str) -> (&str, bool) {
 
 /// Parses the whole source into a [`Zen`]. Lenient: an unrecognised line is
 /// skipped, never an error.
-fn parse(src: &str) -> Zen {
+fn parse(src: &str) -> Zen<'_> {
     let mut zen = Zen::default();
     // The implicit current sender; ZenUML threads calls from it.
     let mut sender: Option<usize> = None;
     // The stack of senders so a closing `}` / `return` can pop back.
-    let mut sender_stack: Vec<Option<usize>> = Vec::new();
+    let mut sender_stack: InlineVec<Option<usize>, 16> = InlineVec::default();
 
     let mut header_seen = false;
     let mut frontmatter = false;
@@ -201,7 +204,7 @@ fn parse(src: &str) -> Zen {
                 zen.stmts.push(Stmt::Message {
                     from: cur,
                     to: target,
-                    text: rest.trim().trim_end_matches(';').trim().to_owned(),
+                    text: rest.trim().trim_end_matches(';').trim(),
                     ret: true,
                 });
             }
@@ -248,15 +251,11 @@ fn parse(src: &str) -> Zen {
                         .map(|(c, _)| c)
                         .unwrap_or(inner)
                         .trim()
-                        .to_owned()
                 } else {
-                    String::new()
+                    ""
                 }
             };
-            zen.stmts.push(Stmt::BlockStart {
-                tag: kw.to_owned(),
-                label,
-            });
+            zen.stmts.push(Stmt::BlockStart { tag: kw, label });
             sender_stack.push(sender);
             continue;
         }
@@ -270,7 +269,7 @@ fn parse(src: &str) -> Zen {
         if let Some((lhs, rhs)) = body.split_once("->") {
             let from = zen.participant(lhs.trim());
             let (to, label) = parse_target(rhs.trim());
-            let to_i = zen.participant(&to);
+            let to_i = zen.participant(to);
             zen.stmts.push(Stmt::Message {
                 from,
                 to: to_i,
@@ -280,8 +279,8 @@ fn parse(src: &str) -> Zen {
             sender = Some(to_i);
             if msg_opens {
                 zen.stmts.push(Stmt::BlockStart {
-                    tag: "alt".to_owned(),
-                    label: String::new(),
+                    tag: "alt",
+                    label: "",
                 });
                 sender_stack.push(Some(from));
             }
@@ -304,8 +303,8 @@ fn parse(src: &str) -> Zen {
                 sender = Some(to_i);
                 if msg_opens {
                     zen.stmts.push(Stmt::BlockStart {
-                        tag: "alt".to_owned(),
-                        label: String::new(),
+                        tag: "alt",
+                        label: "",
                     });
                     sender_stack.push(Some(from));
                 }
@@ -319,88 +318,31 @@ fn parse(src: &str) -> Zen {
 
 /// Parses an arrow target `B.method()` / `B: text` / `B` into
 /// `(participant, label)`.
-fn parse_target(rhs: &str) -> (String, String) {
+fn parse_target(rhs: &str) -> (&str, &str) {
     if let Some((p, t)) = rhs.split_once(':') {
-        return (p.trim().to_owned(), t.trim().to_owned());
+        return (p.trim(), t.trim());
     }
     if let Some(dot) = rhs.find('.') {
-        let p = rhs[..dot].trim().to_owned();
+        let p = rhs[..dot].trim();
         return (p, clean_call(&rhs[dot + 1..]));
     }
-    (rhs.trim().to_owned(), String::new())
+    (rhs.trim(), "")
 }
 
 /// Normalises a method call body `method(args);` to a compact `method(args)`
 /// label (drops a trailing `;` and surrounding whitespace).
-fn clean_call(s: &str) -> String {
-    s.trim().trim_end_matches(';').trim().to_owned()
+fn clean_call(s: &str) -> &str {
+    s.trim().trim_end_matches(';').trim()
 }
 
-/// Per-participant horizontal geometry.
-struct Cols {
-    /// Centre `x` of each lifeline.
-    center: Vec<i32>,
-    /// Left `x` of each participant box.
-    left: Vec<i32>,
-    /// Width of each participant box.
-    box_w: Vec<i32>,
-    /// Total surface width.
-    width: i32,
-}
-
-/// Minimum centre-to-centre lifeline gap (room for a short label + head).
-const MIN_GAP: i32 = 8;
-/// Inner box padding.
-const PAD: i32 = 1;
-/// Fragment border overhang beyond the outer involved lifeline.
-const FRAG_PAD: i32 = 4;
-
-/// Computes column geometry, widening any gap a message label has to span.
 fn columns(zen: &Zen) -> Cols {
-    let mut box_w: Vec<i32> = zen
-        .labels
-        .iter()
-        .map(|l| (l.chars().count() as i32 + 2 * PAD + 2).max(5))
-        .collect();
-    if box_w.is_empty() {
-        box_w.push(5);
-    }
-    let n = box_w.len();
-    let mut gap_need = vec![MIN_GAP; n.saturating_sub(1).max(1)];
-    for st in &zen.stmts {
-        if let Stmt::Message { from, to, text, .. } = st {
-            if from == to {
-                continue;
-            }
-            let (lo, hi) = ((*from).min(*to), (*from).max(*to));
-            let spans = (hi - lo).max(1) as i32;
-            for b in lo..hi {
-                if b < gap_need.len() {
-                    let share = (text.chars().count() as i32 + 4) / spans + MIN_GAP;
-                    gap_need[b] = gap_need[b].max(share);
-                }
-            }
-        }
-    }
-    let mut center = Vec::with_capacity(n);
-    let mut left = Vec::with_capacity(n);
-    let mut cx = box_w[0] / 2;
-    for i in 0..n {
-        center.push(cx);
-        left.push(cx - box_w[i] / 2);
-        if i + 1 < n {
-            let g = gap_need.get(i).copied().unwrap_or(MIN_GAP).max(MIN_GAP);
-            cx += box_w[i] / 2 + g + box_w[i + 1] / 2;
-        }
-    }
-    let last_w = *box_w.last().unwrap();
-    let width = *center.last().unwrap_or(&0) + last_w / 2 + (last_w % 2);
-    Cols {
-        center,
-        left,
-        box_w,
-        width,
-    }
+    Cols::new(
+        &zen.labels,
+        zen.stmts.iter().filter_map(|s| match s {
+            Stmt::Message { from, to, text, .. } => Some((*from, *to, *text)),
+            _ => None,
+        }),
+    )
 }
 
 /// Renders a `zenuml` diagram from `src` into `area`.
@@ -442,10 +384,10 @@ pub(crate) fn render(
             }
         }
     }
-    for c in &mut cols.center {
+    for c in cols.center.iter_mut() {
         *c += margin;
     }
-    for l in &mut cols.left {
+    for l in cols.left.iter_mut() {
         *l += margin;
     }
     cols.width += margin + right_margin.max(margin);
@@ -462,17 +404,17 @@ pub(crate) fn render(
 
     // Plan a row per statement so the surface can be sized first.
     #[derive(Clone)]
-    enum Row {
+    enum Row<'a> {
         Msg {
             from: usize,
             to: usize,
-            text: String,
+            text: &'a str,
             ret: bool,
             y: i32,
         },
         Open {
-            tag: String,
-            label: String,
+            tag: &'a str,
+            label: &'a str,
             y: i32,
             depth: usize,
         },
@@ -485,10 +427,21 @@ pub(crate) fn render(
         },
     }
 
-    let mut rows: Vec<Row> = Vec::new();
+    impl Default for Row<'_> {
+        fn default() -> Self {
+            Self::Close {
+                y: 0,
+                open_y: 0,
+                lo: 0,
+                hi: 0,
+                depth: 0,
+            }
+        }
+    }
+    let mut rows: InlineVec<Row<'_>, 64> = InlineVec::default();
     let mut y = lifeline_top;
     // (open_row_index, min_part, max_part) per open block.
-    let mut stack: Vec<(usize, usize, usize)> = Vec::new();
+    let mut stack: InlineVec<(usize, usize, usize), 16> = InlineVec::default();
 
     for st in &zen.stmts {
         match st {
@@ -508,11 +461,11 @@ pub(crate) fn render(
                 rows.push(Row::Msg {
                     from: *from,
                     to: *to,
-                    text: text.clone(),
+                    text,
                     ret: *ret,
                     y: row_y,
                 });
-                for f in &mut stack {
+                for f in stack.iter_mut() {
                     f.1 = f.1.min(*from).min(*to);
                     f.2 = f.2.max(*from).max(*to);
                 }
@@ -521,8 +474,8 @@ pub(crate) fn render(
                 y += 1;
                 let idx = rows.len();
                 rows.push(Row::Open {
-                    tag: tag.clone(),
-                    label: label.clone(),
+                    tag,
+                    label,
                     y,
                     depth: stack.len(),
                 });
@@ -575,85 +528,90 @@ pub(crate) fn render(
 
     let lifeline_bottom = y.max(lifeline_top + 1);
     let surf_w = cols.width.max(2);
-    Surface::with(surf_w, lifeline_bottom.max(1), |mut s| {
-        // Lifelines then participant boxes (boxes overpaint their slice).
-        for i in 0..zen.ids.len() {
-            let cx = cols.center[i];
-            for ly in lifeline_top..lifeline_bottom {
-                s.set(cx, ly, '┊', edge);
-            }
-            s.labeled_box(
-                cols.left[i],
-                header_top,
-                cols.box_w[i],
-                header_h,
-                BoxStyle::Round,
-                &zen.labels[i],
-                border,
-                label_st,
-            );
-        }
-
-        // Messages.
-        for r in &rows {
-            if let Row::Msg {
-                from,
-                to,
-                text,
-                ret,
-                y,
-            } = r
-            {
-                if from == to {
-                    draw_self(&mut s, cols.center[*from], *y, *ret, text, edge, msg_st);
-                } else {
-                    draw_arrow(
-                        &mut s,
-                        cols.center[*from],
-                        cols.center[*to],
-                        *y,
-                        *ret,
-                        text,
-                        edge,
-                        msg_st,
-                    );
+    Surface::with(
+        surf_w.min(i32::from(area.width)),
+        lifeline_bottom.max(1).min(i32::from(area.height)),
+        |mut s| {
+            // Lifelines then participant boxes (boxes overpaint their slice).
+            for i in 0..zen.ids.len() {
+                let cx = cols.center[i];
+                for ly in lifeline_top..lifeline_bottom {
+                    s.set(cx, ly, '┊', edge);
                 }
+                s.labeled_box(
+                    cols.left[i],
+                    header_top,
+                    cols.box_w[i],
+                    header_h,
+                    BoxStyle::Round,
+                    zen.labels[i],
+                    border,
+                    label_st,
+                );
             }
-        }
 
-        // Fragment regions last so their borders sit over the lifelines.
-        let mut open_for_depth: Vec<Option<(String, String)>> = Vec::new();
-        for r in &rows {
-            match r {
-                Row::Open {
-                    tag, label, depth, ..
-                } => {
-                    if open_for_depth.len() <= *depth {
-                        open_for_depth.resize(*depth + 1, None);
-                    }
-                    open_for_depth[*depth] = Some((tag.clone(), label.clone()));
-                }
-                Row::Close {
+            // Messages.
+            for r in &rows {
+                if let Row::Msg {
+                    from,
+                    to,
+                    text,
+                    ret,
                     y,
-                    open_y,
-                    lo,
-                    hi,
-                    depth,
-                } => {
-                    let (tag, label) = open_for_depth
-                        .get(*depth)
-                        .and_then(|o| o.clone())
-                        .unwrap_or_else(|| (String::from("block"), String::new()));
-                    draw_fragment(
-                        &mut s, &cols, *lo, *hi, *open_y, *y, &tag, &label, frag_st, msg_st,
-                    );
+                } = r
+                {
+                    if from == to {
+                        draw_self(&mut s, cols.center[*from], *y, *ret, text, edge, msg_st);
+                    } else {
+                        draw_arrow(
+                            &mut s,
+                            cols.center[*from],
+                            cols.center[*to],
+                            *y,
+                            *ret,
+                            text,
+                            edge,
+                            msg_st,
+                        );
+                    }
                 }
-                Row::Msg { .. } => {}
             }
-        }
 
-        s.blit(area, buf, base);
-    });
+            // Fragment regions last so their borders sit over the lifelines.
+            let mut open_for_depth: InlineVec<Option<(&str, &str)>, 16> = InlineVec::default();
+            for r in &rows {
+                match r {
+                    Row::Open {
+                        tag, label, depth, ..
+                    } => {
+                        while open_for_depth.len() <= *depth {
+                            open_for_depth.push(None);
+                        }
+                        open_for_depth[*depth] = Some((tag, label));
+                    }
+                    Row::Close {
+                        y,
+                        open_y,
+                        lo,
+                        hi,
+                        depth,
+                    } => {
+                        let (tag, label) = open_for_depth
+                            .get(*depth)
+                            .copied()
+                            .flatten()
+                            .unwrap_or(("block", ""));
+                        draw_fragment(
+                            &mut s, &cols, *lo, *hi, *open_y, *y, tag, label, frag_st, msg_st,
+                        );
+                    }
+                    Row::Msg { .. } => {}
+                }
+            }
+
+            s.blit(area, buf, base);
+        },
+    );
 }
 
 /// Draws a horizontal call/return arrow between two lifelines on row `y`,
@@ -732,9 +690,9 @@ fn draw_fragment(
     let h = (close_y - open_y + 1).max(2);
     s.rect(x0, open_y, w, h, BoxStyle::Square, border);
     let tagtext = if label.is_empty() {
-        format!("[{tag}]")
+        rstui_core::format_inline!("[{tag}]")
     } else {
-        format!("[{tag}] {label}")
+        rstui_core::format_inline!("[{tag}] {label}")
     };
     s.text_clipped(x0 + 2, open_y, &tagtext, w - 3, text);
 }
@@ -819,18 +777,18 @@ mod tests {
     #[test]
     fn at_declaration_registers_participant() {
         let z = parse("zenuml\n@Actor User\n@Database DB");
-        assert_eq!(z.ids, ["User", "DB"]);
+        assert_eq!(*z.ids, ["User", "DB"]);
     }
 
     #[test]
     fn starter_sets_initiating_sender() {
         let z = parse("zenuml\n@Starter(User)\nA.run()");
         // User is declared first, then A; the call is User -> A.
-        assert_eq!(z.ids, ["User", "A"]);
+        assert_eq!(*z.ids, ["User", "A"]);
         match &z.stmts[0] {
             Stmt::Message { from, to, text, .. } => {
                 assert_eq!((*from, *to), (0, 1));
-                assert_eq!(text, "run()");
+                assert_eq!(*text, "run()");
             }
             _ => panic!("expected message"),
         }
@@ -840,7 +798,7 @@ mod tests {
     fn dot_call_threads_from_previous_sender() {
         let z = parse("zenuml\n@Starter(U)\nA.first()\nB.second()");
         // U->A, then A->B (A became the sender after the first call).
-        assert_eq!(z.ids, ["U", "A", "B"]);
+        assert_eq!(*z.ids, ["U", "A", "B"]);
         match (&z.stmts[0], &z.stmts[1]) {
             (
                 Stmt::Message {
@@ -860,7 +818,7 @@ mod tests {
     #[test]
     fn explicit_arrow_with_method() {
         let z = parse("zenuml\nA->B.process()");
-        assert_eq!(z.ids, ["A", "B"]);
+        assert_eq!(*z.ids, ["A", "B"]);
         match &z.stmts[0] {
             Stmt::Message {
                 from,
@@ -869,7 +827,7 @@ mod tests {
                 ret,
             } => {
                 assert_eq!((*from, *to), (0, 1));
-                assert_eq!(text, "process()");
+                assert_eq!(*text, "process()");
                 assert!(!ret);
             }
             _ => panic!("expected message"),
@@ -882,7 +840,7 @@ mod tests {
         match &z.stmts[0] {
             Stmt::Message { from, to, text, .. } => {
                 assert_eq!((*from, *to), (0, 1));
-                assert_eq!(text, "hello there");
+                assert_eq!(*text, "hello there");
             }
             _ => panic!("expected message"),
         }
@@ -901,7 +859,7 @@ mod tests {
                     from,
                     to,
                     text,
-                } => Some((*from, *to, text.clone())),
+                } => Some((*from, *to, *text)),
                 _ => None,
             })
             .expect("a return message");
@@ -925,8 +883,8 @@ mod tests {
         assert_eq!(kinds, ["open", "msg", "close"]);
         match &z.stmts[0] {
             Stmt::BlockStart { tag, label } => {
-                assert_eq!(tag, "if");
-                assert_eq!(label, "ok");
+                assert_eq!(*tag, "if");
+                assert_eq!(*label, "ok");
             }
             _ => panic!("expected BlockStart"),
         }
@@ -935,11 +893,11 @@ mod tests {
     #[test]
     fn while_and_opt_blocks_recognised() {
         let z = parse("zenuml\nwhile(more) {\nA.tick()\n}\nopt {\nA.maybe()\n}");
-        let tags: Vec<String> = z
+        let tags: Vec<&str> = z
             .stmts
             .iter()
             .filter_map(|s| match s {
-                Stmt::BlockStart { tag, .. } => Some(tag.clone()),
+                Stmt::BlockStart { tag, .. } => Some(*tag),
                 _ => None,
             })
             .collect();
@@ -965,21 +923,21 @@ mod tests {
     #[test]
     fn comments_and_blanks_skipped() {
         let z = parse("zenuml\n\n// a comment\nA.run() // trailing\n");
-        assert_eq!(z.ids, ["A"]);
+        assert_eq!(*z.ids, ["A"]);
         assert_eq!(z.stmts.len(), 1);
     }
 
     #[test]
     fn unparseable_lines_skipped_not_panic() {
         let z = parse("zenuml\n!!! junk ???\nA->B: ok\n@@@");
-        assert_eq!(z.ids, ["A", "B"]);
+        assert_eq!(*z.ids, ["A", "B"]);
         assert_eq!(z.stmts.len(), 1);
     }
 
     #[test]
     fn frontmatter_block_is_dropped() {
         let z = parse("---\ntitle: T\n---\nzenuml\nA->B: hi");
-        assert_eq!(z.ids, ["A", "B"]);
+        assert_eq!(*z.ids, ["A", "B"]);
         assert_eq!(z.stmts.len(), 1);
     }
 

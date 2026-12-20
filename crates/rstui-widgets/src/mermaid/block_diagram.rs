@@ -25,8 +25,7 @@
 //! [`super::diagram_placeholder`]. Layout is integer-only and follows source
 //! order so the rendered image is a stable snapshot.
 
-use std::collections::HashMap;
-
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -34,9 +33,10 @@ use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
 
 /// The shape a block declaration asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Shape {
     /// `A` / `A["x"]` — a square box.
+    #[default]
     Square,
     /// `A(("x"))` — rounded corners.
     Round,
@@ -45,12 +45,12 @@ enum Shape {
 }
 
 /// One laid-out leaf block.
-#[derive(Debug, Clone)]
-struct Block {
+#[derive(Debug, Clone, Default)]
+struct Block<'a> {
     /// The id used by arrow endpoints.
-    id: String,
+    id: &'a str,
     /// The display label (defaults to the id).
-    label: String,
+    label: &'a str,
     /// The requested shape.
     shape: Shape,
     /// Column span in grid cells (`>= 1`).
@@ -63,10 +63,10 @@ struct Block {
 
 /// A nested `block:id:span ... end` group: its own grid of child blocks drawn
 /// in a titled bordered region.
-#[derive(Debug, Clone)]
-struct Group {
+#[derive(Debug, Clone, Default)]
+struct Group<'a> {
     /// The group title (its id).
-    title: String,
+    title: &'a str,
     /// Column span of the group in the *outer* grid.
     span: i32,
     /// Grid column of the group's left edge in the outer grid.
@@ -76,98 +76,51 @@ struct Group {
     /// The group's own inner column count.
     inner_columns: i32,
     /// Leaf blocks placed inside the group's inner grid.
-    children: Vec<Block>,
+    children: InlineVec<Block<'a>, 12>,
 }
 
 /// An arrow between two block ids with an optional mid-label.
-#[derive(Debug, Clone)]
-struct Arrow {
+#[derive(Debug, Clone, Default)]
+struct Arrow<'a> {
     /// Source block id.
-    from: String,
+    from: &'a str,
     /// Target block id.
-    to: String,
+    to: &'a str,
     /// Optional label drawn at the arrow's midpoint.
-    label: Option<String>,
+    label: Option<&'a str>,
 }
 
 /// The whole parsed diagram.
 #[derive(Debug, Default)]
-struct Diagram {
+struct Diagram<'a> {
     /// Top-level leaf blocks (placed in the outer grid).
-    blocks: Vec<Block>,
+    blocks: InlineVec<Block<'a>, 32>,
     /// Top-level groups (placed in the outer grid).
-    groups: Vec<Group>,
+    groups: InlineVec<Group<'a>, 8>,
     /// Arrows between any two ids.
-    arrows: Vec<Arrow>,
+    arrows: InlineVec<Arrow<'a>, 32>,
     /// Outer grid width in columns.
     columns: i32,
-}
-
-/// Strips a Mermaid preamble from `src`, yielding the significant body lines
-/// (trimmed, `\r` removed, no frontmatter / `%%` comments / header).
-fn body_lines(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_front = false;
-    let mut seen_header = false;
-    for raw in src.split('\n') {
-        let line = raw.trim_end_matches('\r').trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line == "---" {
-            in_front = !in_front;
-            continue;
-        }
-        if in_front {
-            continue;
-        }
-        if line.starts_with("%%") {
-            continue;
-        }
-        if !seen_header {
-            // The `block-beta` / `block` keyword line (possibly with trailing
-            // tokens we ignore).
-            seen_header = true;
-            let word: String = line.chars().take_while(|c| !c.is_whitespace()).collect();
-            if word == "block-beta" || word == "block" {
-                continue;
-            }
-            // No recognised header — treat this as a body line anyway.
-        }
-        out.push(line.to_string());
-    }
-    out
 }
 
 /// Splits a body line into block-declaration tokens, keeping `["..."]`,
 /// `("...")`, `{"..."}` and `(("..."))` groups intact (whitespace inside a
 /// bracket does not split). Arrow operators come back as their own tokens.
-fn tokenize(line: &str) -> Vec<String> {
-    let mut toks = Vec::new();
-    let mut cur = String::new();
+fn tokenize(line: &str) -> InlineVec<&str, 16> {
     let mut depth = 0i32;
-    for c in line.chars() {
-        match c {
-            '[' | '(' | '{' => {
-                depth += 1;
-                cur.push(c);
-            }
-            ']' | ')' | '}' => {
-                depth -= 1;
-                cur.push(c);
-            }
-            c if c.is_whitespace() && depth == 0 => {
-                if !cur.is_empty() {
-                    toks.push(std::mem::take(&mut cur));
-                }
-            }
-            _ => cur.push(c),
+    line.split(|ch: char| match ch {
+        '[' | '(' | '{' => {
+            depth += 1;
+            false
         }
-    }
-    if !cur.is_empty() {
-        toks.push(cur);
-    }
-    toks
+        ']' | ')' | '}' => {
+            depth -= 1;
+            false
+        }
+        _ => depth == 0 && ch.is_whitespace(),
+    })
+    .filter(|s| !s.is_empty())
+    .collect()
 }
 
 /// Returns `true` if `tok` is an arrow operator (`-->`, `---`, `-.->`, `==>`,
@@ -186,36 +139,23 @@ fn is_arrow(tok: &str) -> bool {
 ///
 /// Recognises `id`, `id["label"]`, `id(("label"))`, `id{"label"}` and a
 /// trailing `:N` span (`A:2`, `B["x"]:3`). Quotes around a label are stripped.
-fn parse_block_token(tok: &str) -> Option<(String, String, Shape, i32)> {
+fn parse_block_token(tok: &str) -> Option<(&str, &str, Shape, i32)> {
     let tok = tok.trim();
     if tok.is_empty() {
         return None;
     }
-    let chars: Vec<char> = tok.chars().collect();
-    let open = chars.iter().position(|&c| matches!(c, '[' | '(' | '{'));
-    match open {
+    match tok.find(['[', '(', '{']) {
         None => {
-            // `id` or `id:span`.
-            let id: String = chars.iter().collect();
-            if let Some((base, n)) = split_span(&id) {
-                Some((base.clone(), base, Shape::Square, n))
-            } else {
-                Some((id.clone(), id, Shape::Square, 1))
-            }
+            let (id, n) = split_span(tok).unwrap_or((tok, 1));
+            Some((id, id, Shape::Square, n))
         }
         Some(o) => {
-            let id: String = chars[..o].iter().collect();
-            let id = id.trim().to_string();
+            let id = tok[..o].trim();
             if id.is_empty() {
                 return None;
             }
-            let rest: String = chars[o..].iter().collect();
-            let (inner, shape, after) = strip_shape(&rest)?;
-            let label = if inner.is_empty() {
-                id.clone()
-            } else {
-                unquote(&inner)
-            };
+            let (inner, shape, after) = strip_shape(&tok[o..])?;
+            let label = if inner.is_empty() { id } else { unquote(inner) };
             let span = after
                 .trim()
                 .strip_prefix(':')
@@ -229,20 +169,19 @@ fn parse_block_token(tok: &str) -> Option<(String, String, Shape, i32)> {
 
 /// Splits a trailing `:N` off `id`, returning `(id, n)` when present and a
 /// positive integer.
-fn split_span(id: &str) -> Option<(String, i32)> {
+fn split_span(id: &str) -> Option<(&str, i32)> {
     let (lhs, rhs) = id.rsplit_once(':')?;
     let n: i32 = rhs.trim().parse().ok()?;
     if n < 1 || lhs.is_empty() {
         return None;
     }
-    Some((lhs.to_string(), n))
+    Some((lhs, n))
 }
 
 /// Given the bracketed remainder (starting at the opener), returns the inner
 /// text, the [`Shape`] and any text after the matching close (e.g. `:2`).
-fn strip_shape(rest: &str) -> Option<(String, Shape, String)> {
-    let chars: Vec<char> = rest.chars().collect();
-    let first = *chars.first()?;
+fn strip_shape(rest: &str) -> Option<(&str, Shape, &str)> {
+    let first = rest.chars().next()?;
     let (shape, want_close) = match first {
         '[' => (Shape::Square, ']'),
         '(' => (Shape::Round, ')'),
@@ -250,43 +189,39 @@ fn strip_shape(rest: &str) -> Option<(String, Shape, String)> {
         _ => return None,
     };
     // The last matching close keeps `(("x"))`'s inner quotes intact.
-    let close_idx = chars.iter().rposition(|&c| c == want_close)?;
+    let close_idx = rest.rfind(want_close)?;
     if close_idx == 0 {
         return None;
     }
-    let inner: String = chars[1..close_idx].iter().collect();
-    let after: String = chars[close_idx + 1..].iter().collect();
+    let inner = &rest[1..close_idx];
+    let after = &rest[close_idx + 1..];
     // Trim a doubled bracket layer: `("x")` inside `(("x"))`.
     let inner = inner
         .trim()
         .trim_start_matches(['(', '[', '{'])
-        .trim_end_matches([')', ']', '}'])
-        .to_string();
+        .trim_end_matches([')', ']', '}']);
     Some((inner, shape, after))
 }
 
 /// Removes one layer of surrounding single/double quotes (and trims).
-fn unquote(s: &str) -> String {
+fn unquote(s: &str) -> &str {
     let t = s.trim();
     let t = t
         .strip_prefix('"')
         .and_then(|x| x.strip_suffix('"'))
         .or_else(|| t.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
         .unwrap_or(t);
-    t.trim().to_string()
+    t.trim()
 }
 
 /// Parses `block-beta` body lines into a [`Diagram`].
-fn parse(src: &str) -> Diagram {
+fn parse(src: &str) -> Diagram<'_> {
     let mut d = Diagram {
         columns: 1,
         ..Diagram::default()
     };
-    let lines = body_lines(src);
-    let mut i = 0;
-    while i < lines.len() {
-        let line = &lines[i];
-        i += 1;
+    let mut lines = super::source::body(src, &["block-beta", "block"]).map(str::trim);
+    while let Some(line) = lines.next() {
         let toks = tokenize(line);
         if toks.is_empty() {
             continue;
@@ -304,28 +239,25 @@ fn parse(src: &str) -> Diagram {
             // `block:groupId:span` — collect until a matching `end`.
             let (gid, gspan) = match spec.rsplit_once(':') {
                 Some((a, b)) if b.parse::<i32>().is_ok() && !a.is_empty() => {
-                    (a.to_string(), b.parse::<i32>().unwrap_or(1).max(1))
+                    (a, b.parse::<i32>().unwrap_or(1).max(1))
                 }
-                _ => (spec.to_string(), 1),
+                _ => (spec, 1),
             };
-            let mut inner_lines: Vec<String> = Vec::new();
-            let mut inner_cols = 1i32;
-            while i < lines.len() {
-                let l = &lines[i];
-                i += 1;
+            let mut children = InlineVec::default();
+            let mut inner_cols = 1;
+            for l in lines.by_ref() {
                 let lt = tokenize(l);
-                if lt.first().map(String::as_str) == Some("end") {
+                if lt.first().copied() == Some("end") {
                     break;
                 }
-                if lt.first().map(String::as_str) == Some("columns") {
+                if lt.first().copied() == Some("columns") {
                     if let Some(n) = lt.get(1).and_then(|s| s.parse::<i32>().ok()) {
                         inner_cols = n.max(1);
                     }
                     continue;
                 }
-                inner_lines.push(l.clone());
+                parse_blocks(&lt, &mut children);
             }
-            let children = parse_blocks(&inner_lines);
             d.groups.push(Group {
                 title: gid,
                 span: gspan.max(1),
@@ -342,68 +274,64 @@ fn parse(src: &str) -> Diagram {
             continue;
         }
         // Otherwise: a row of block declarations.
-        d.blocks.extend(parse_blocks(std::slice::from_ref(line)));
+        parse_blocks(&toks, &mut d.blocks);
     }
     place(&mut d);
     d
 }
 
-/// Parses every block token across `lines` into ordered [`Block`]s, treating
-/// `space` / `space:N` as that many blank cells (span carried, empty id).
-fn parse_blocks(lines: &[String]) -> Vec<Block> {
-    let mut out = Vec::new();
-    for line in lines {
-        for tok in tokenize(line) {
-            if is_arrow(&tok) {
-                continue;
-            }
-            if tok == "space" || tok.starts_with("space:") {
-                let n = tok
-                    .strip_prefix("space:")
-                    .and_then(|s| s.parse::<i32>().ok())
-                    .unwrap_or(1)
-                    .max(1);
-                out.push(Block {
-                    id: String::new(),
-                    label: String::new(),
-                    shape: Shape::Square,
-                    span: n,
-                    col: 0,
-                    row: 0,
-                });
-                continue;
-            }
-            if let Some((id, label, shape, span)) = parse_block_token(&tok) {
-                out.push(Block {
-                    id,
-                    label,
-                    shape,
-                    span: span.max(1),
-                    col: 0,
-                    row: 0,
-                });
-            }
+/// Append a row to a top-level diagram or a group. Blank spaces
+/// participate in layout even though they have no id.
+fn parse_blocks<'a, const N: usize>(tokens: &[&'a str], out: &mut InlineVec<Block<'a>, N>) {
+    for &tok in tokens {
+        if is_arrow(tok) {
+            continue;
+        }
+        if tok == "space" || tok.starts_with("space:") {
+            let n = tok
+                .strip_prefix("space:")
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(1)
+                .max(1);
+            out.push(Block {
+                id: "",
+                label: "",
+                shape: Shape::Square,
+                span: n,
+                col: 0,
+                row: 0,
+            });
+            continue;
+        }
+        if let Some((id, label, shape, span)) = parse_block_token(tok) {
+            out.push(Block {
+                id,
+                label,
+                shape,
+                span: span.max(1),
+                col: 0,
+                row: 0,
+            });
         }
     }
-    out
 }
 
 /// Pulls `A -- "label" --> B` (and bare `A --> B`) endpoints out of a token
 /// row, appending the arrow.
-fn collect_arrows(toks: &[String], d: &mut Diagram) {
+fn collect_arrows<'a>(toks: &[&'a str], d: &mut Diagram<'a>) {
     let mut idx = 0;
     while idx < toks.len() {
-        if is_arrow(&toks[idx]) {
+        if is_arrow(toks[idx]) {
             idx += 1;
             continue;
         }
-        if idx + 1 < toks.len() && is_arrow(&toks[idx + 1]) {
-            let from = bare_id(&toks[idx]);
+        if idx + 1 < toks.len() && is_arrow(toks[idx + 1]) {
+            let from = bare_id(toks[idx]);
             let mut j = idx + 1;
             let mut label = None;
             // `A -- "x" --> B`: label sits between two arrow tokens.
-            if j + 2 < toks.len() && is_arrow(&toks[j]) && is_arrow(&toks[j + 2]) {
-                label = Some(unquote(&toks[j + 1]));
+            if j + 2 < toks.len() && is_arrow(toks[j]) && is_arrow(toks[j + 2]) {
+                label = Some(unquote(toks[j + 1]));
                 j += 3;
             } else {
                 j += 1;
@@ -425,7 +353,7 @@ fn collect_arrows(toks: &[String], d: &mut Diagram) {
 
 /// The id portion of a token (drops any `["label"]` / span so an arrow
 /// endpoint matches a declared block).
-fn bare_id(tok: &str) -> String {
+fn bare_id(tok: &str) -> &str {
     parse_block_token(tok)
         .map(|(id, ..)| id)
         .unwrap_or_default()
@@ -439,7 +367,7 @@ fn place(d: &mut Diagram) {
     let mut row = 0i32;
     let mut step = |span: i32, slot: &mut (i32, i32)| {
         let span = span.clamp(1, cols);
-        if col + span > cols {
+        if span > cols - col {
             col = 0;
             row += 1;
         }
@@ -450,13 +378,13 @@ fn place(d: &mut Diagram) {
             row += 1;
         }
     };
-    for b in &mut d.blocks {
+    for b in d.blocks.iter_mut() {
         let mut slot = (0, 0);
         step(b.span, &mut slot);
         b.col = slot.0;
         b.row = slot.1;
     }
-    for g in &mut d.groups {
+    for g in d.groups.iter_mut() {
         let mut slot = (0, 0);
         step(g.span, &mut slot);
         g.col = slot.0;
@@ -474,20 +402,20 @@ const GAP_X: i32 = 2;
 const GAP_Y: i32 = 1;
 
 /// The pixel `x` of grid column `col`.
-const fn col_x(col: i32) -> i32 {
-    col * (CELL_W + GAP_X)
+fn col_x(col: i32) -> i32 {
+    col.saturating_mul(CELL_W + GAP_X).min(i32::MAX / 4)
 }
 
 /// The pixel width spanned by `span` grid columns.
-const fn span_w(span: i32) -> i32 {
-    span * CELL_W + (span - 1) * GAP_X
+fn span_w(span: i32) -> i32 {
+    col_x(span) - GAP_X
 }
 
 /// The number of inner grid rows a group's children occupy.
 fn group_rows(g: &Group) -> i32 {
     let n = g.children.len() as i32;
     let ic = g.inner_columns.max(1);
-    (n + ic - 1) / ic
+    n / ic + i32::from(n % ic != 0)
 }
 
 /// Renders a `block-beta` Mermaid diagram from `src` into `area`.
@@ -516,25 +444,21 @@ pub(crate) fn render(
         .unwrap_or(0);
     let cols = d.columns.max(1);
 
-    // A group row needs extra height for its inner grid + title border.
-    let row_extra: Vec<i32> = (0..=max_row)
-        .map(|r| {
-            d.groups
-                .iter()
-                .filter(|g| g.row == r)
-                .map(|g| (group_rows(g) * (CELL_H + GAP_Y) + 1 - CELL_H).max(0))
-                .max()
-                .unwrap_or(0)
-        })
-        .collect();
-
-    let grid_w = cols * CELL_W + (cols - 1) * GAP_X;
-    let grid_h: i32 = (0..=max_row)
-        .map(|r| CELL_H + GAP_Y + row_extra[r as usize])
-        .sum::<i32>()
-        - GAP_Y;
-    let w = grid_w.max(2);
-    let h = grid_h.max(2);
+    // One pass to find the tallest group in each row, then reuse
+    // the same storage for the row offsets.
+    let mut row_y = InlineVec::<i32, 32>::filled(CELL_H + GAP_Y, max_row as usize + 1);
+    for g in &d.groups {
+        let slot = &mut row_y[g.row as usize];
+        *slot = (*slot).max(group_rows(g) * (CELL_H + GAP_Y) + 1 + GAP_Y);
+    }
+    let mut height = 0;
+    for offset in row_y.iter_mut() {
+        let next = height + *offset;
+        *offset = height;
+        height = next;
+    }
+    let w = span_w(cols).max(2).min(i32::from(area.width));
+    let h = (height - GAP_Y).max(2).min(i32::from(area.height));
     Surface::with(w, h, |mut s| {
         let border = base.patch(theme.node_border);
         let label = base.patch(theme.node_label);
@@ -542,19 +466,9 @@ pub(crate) fn render(
         let edge = base.patch(theme.edge);
         let elabel = base.patch(theme.edge_label);
 
-        // Y offset for each grid row, accounting for tall group rows.
-        let row_y: Vec<i32> = {
-            let mut ys = Vec::with_capacity((max_row + 1) as usize);
-            let mut y = 0;
-            for r in 0..=max_row {
-                ys.push(y);
-                y += CELL_H + GAP_Y + row_extra[r as usize];
-            }
-            ys
-        };
-
-        // Each block id's centre, for arrow routing.
-        let mut centers: HashMap<String, (i32, i32)> = HashMap::new();
+        // Index endpoints once, preserving the last declaration of an
+        // id. A drawing without arrows needs no lookup table.
+        let mut centers = InlineVec::<(&str, usize, (i32, i32)), 48>::default();
 
         for b in &d.blocks {
             let x = col_x(b.col);
@@ -564,14 +478,16 @@ pub(crate) fn render(
                 Shape::Square | Shape::Diamond => BoxStyle::Square,
                 Shape::Round => BoxStyle::Round,
             };
+            let diamond;
             let text = if b.shape == Shape::Diamond {
-                format!("◇ {}", b.label)
+                diamond = rstui_core::format_inline!("◇ {}", b.label);
+                diamond.as_str()
             } else {
-                b.label.clone()
+                b.label
             };
-            s.labeled_box(x, y, bw, CELL_H, kind, &text, border, label);
-            if !b.id.is_empty() {
-                centers.insert(b.id.clone(), (x + bw / 2, y + CELL_H / 2));
+            s.labeled_box(x, y, bw, CELL_H, kind, text, border, label);
+            if !d.arrows.is_empty() && !b.id.is_empty() {
+                centers.push((b.id, centers.len(), (x + bw / 2, y + CELL_H / 2)));
             }
         }
 
@@ -581,7 +497,7 @@ pub(crate) fn render(
             let gw = span_w(g.span.clamp(1, cols));
             let gh = (group_rows(g) * (CELL_H + GAP_Y) - GAP_Y + 2).max(CELL_H + 2);
             s.rect(x, y, gw, gh, BoxStyle::Round, cluster);
-            s.text_clipped(x + 2, y, &g.title, gw - 4, cluster);
+            s.text_clipped(x + 2, y, g.title, gw - 4, cluster);
             let ic = g.inner_columns.max(1);
             let inner_cell_w = ((gw - 4) / ic).max(2);
             for (k, c) in g.children.iter().enumerate() {
@@ -594,16 +510,21 @@ pub(crate) fn render(
                     _ => BoxStyle::Square,
                 };
                 let bw = (inner_cell_w - 1).max(2);
-                s.labeled_box(cx, cy, bw, CELL_H, kind, &c.label, border, label);
-                if !c.id.is_empty() {
-                    centers.insert(c.id.clone(), (cx + bw / 2, cy + CELL_H / 2));
+                s.labeled_box(cx, cy, bw, CELL_H, kind, c.label, border, label);
+                if !d.arrows.is_empty() && !c.id.is_empty() {
+                    centers.push((c.id, centers.len(), (cx + bw / 2, cy + CELL_H / 2)));
                 }
             }
         }
 
+        centers.sort_unstable_by_key(|&(key, order, _)| (key, order));
+        let center = |name: &str| {
+            let end = centers.partition_point(|(key, _, _)| *key <= name);
+            let &(key, _, pos) = centers[..end].last()?;
+            (key == name).then_some(pos)
+        };
         for a in &d.arrows {
-            let (Some(&(fx, fy)), Some(&(tx, ty))) = (centers.get(&a.from), centers.get(&a.to))
-            else {
+            let (Some((fx, fy)), Some((tx, ty))) = (center(a.from), center(a.to)) else {
                 continue;
             };
             draw_arrow(&mut s, fx, fy, tx, ty, edge);
@@ -626,13 +547,13 @@ fn draw_arrow(s: &mut Surface, fx: i32, fy: i32, tx: i32, ty: i32, style: Style)
         return;
     }
     let (x0, x1) = (fx.min(tx), fx.max(tx));
-    for x in x0..=x1 {
+    for x in x0..=x1.min(s.width() - 1) {
         if s.glyph(x, fy) == ' ' {
             s.set(x, fy, '─', style);
         }
     }
     let (y0, y1) = (fy.min(ty), fy.max(ty));
-    for y in y0..=y1 {
+    for y in y0..=y1.min(s.height() - 1) {
         let g = s.glyph(tx, y);
         if g == ' ' {
             s.set(tx, y, '│', style);
@@ -678,6 +599,15 @@ mod tests {
     }
 
     // --- Parser -----------------------------------------------------------
+
+    #[test]
+    fn unbounded_column_specs_only_visit_the_visible_width() {
+        let src = "block-beta\ncolumns 2147483647\nA:2147483647 B\nB --> A";
+        let diagram = parse(src);
+        assert_eq!(diagram.blocks[1].row, 1);
+        let output = lines(Mermaid::new(src), 50, 12);
+        assert!(output.contains('B'));
+    }
 
     #[test]
     fn parses_columns_and_simple_blocks() {
@@ -736,7 +666,7 @@ mod tests {
         assert_eq!(d.arrows[0].from, "A");
         assert_eq!(d.arrows[0].to, "B");
         assert_eq!(d.arrows[0].label, None);
-        assert_eq!(d.arrows[1].label.as_deref(), Some("yes"));
+        assert_eq!(d.arrows[1].label, Some("yes"));
     }
 
     #[test]
