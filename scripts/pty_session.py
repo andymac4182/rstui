@@ -13,7 +13,8 @@ import time
 from pty_screen import Screen
 
 
-def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=False, child_env=None):
+def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=False, child_env=None,
+                clock=time.perf_counter_ns):
     """Drive receives the screen, wait_for(text, row=None, column=None), and send(bytes).
 
     Each call to wait_for returns the timestamp of the read completing
@@ -24,6 +25,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
         try:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 120, 400, 0, 0))
             os.environ.pop("NO_COLOR", None)
+            os.environ.pop("RSTUI_INPUT_TRACE", None)
             os.environ.pop("RSTUI_NO_SCROLL", None)
             if column_scroll:
                 os.environ["RSTUI_COLUMN_SCROLL"] = "1"
@@ -57,7 +59,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
                 return True
         try:
             data = os.read(fd, 65536)
-            received = time.perf_counter_ns()
+            received = clock()
         except OSError as error:
             if error.errno == errno.EIO:
                 return False
@@ -85,7 +87,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
                 raise TimeoutError(f"{binary.name} did not display {marker!r}, status {status!r}") from exc
 
     def send(keys):
-        start = time.perf_counter_ns()
+        start = clock()
         if os.write(fd, keys) != len(keys):
             raise RuntimeError(f"Partial input to {binary.name}")
         return start

@@ -1,10 +1,12 @@
 """Input timing checks, independent of machine speed."""
 
 import runpy
+import tempfile
 import sys
 import unittest
 from pathlib import Path
 
+from input_stages import InputStages
 from pty_session import run_session
 
 
@@ -27,6 +29,42 @@ class InputTests(unittest.TestCase):
             DRIVER["measure"](Screen(), lambda *args: 21, lambda keys: 22, 0, [(b"x", "new")])
         with self.assertRaisesRegex(RuntimeError, "already saw"):
             DRIVER["measure"](Screen(), None, None, 0, [(b"x", "old")])
+
+    def test_split_burst_tracks_first_report_and_last_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "batches.csv"
+            path.write_text(
+                "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns\n"
+                "0,1,1,100,200,300,400,10\n"
+                "2,12,1,12000,13000,14000,15000,40\n"
+                "3,20,1,16000,17000,18000,21000,40\n"
+            )
+            stages = InputStages(path)
+            stages.record("burst", 10000, 20000, 32)
+            self.assertEqual(stages.totals(), {
+                "burst_decoded": [2000], "burst_update": [7000],
+                "burst_ready": [8000], "burst_flush": [11000],
+            })
+            for count in (31, 33):
+                stages = InputStages(path)
+                stages.record("burst", 10000, 20000, count)
+                with self.assertRaises(RuntimeError):
+                    stages.totals()
+
+    def test_rejects_clock_skew_skipped_frames_and_stale_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "batches.csv"
+            for row in ["1,1,1000,2000,3000,4000,50", "1,0,14000,14000,14000,14000,10",
+                        "1,1,12000,11000,13000,14000,50", "1,1,12000,13000,14000,15000,4500",
+                        "1,1,12000,20000,26000,27000,10"]:
+                path.write_text(
+                    "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns\n"
+                    f"0,{row}\n"
+                )
+                stages = InputStages(path)
+                stages.record("drop", 10000, 20000)
+                with self.subTest(row=row), self.assertRaises(RuntimeError):
+                    stages.totals()
 
     def test_title_in_the_wrong_column_cannot_acknowledge_a_move(self):
         # Keep the source title visible on the destination row, just

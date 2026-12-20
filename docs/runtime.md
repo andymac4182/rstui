@@ -251,6 +251,20 @@ decoded event. Immediate commands and any due tick folded into this
 batch count toward update time. Terminal size checks, layout, drawing,
 diffing and output count toward the final flush time.
 
+For a precise end to input processing, implement
+[`FrameObserver::on_input_batch`](../crates/rstui-runtime/src/run.rs).
+Its `received` argument is the monotonic start. Add `handled` for the
+instant the last event and its immediate commands finished. The gap
+between `handled` and `m.logic` includes the final empty poll and any
+due tick. This uses the runtime's existing coalescing clock. The hook
+receives the batch after the draw and forwards to `on_batch` by default.
+A custom implementation takes over just the input callbacks.
+
+The [SDK](../crates/rstui/src/lib.rs) provides `rstui::run_with_observer`.
+It uses the same caches and four-worker pool as `rstui::run`. Use
+`rstui_crossterm::run_app_pooled_with_observer` for custom terminal
+options or a different worker limit.
+
 The [Events tab](devtools.md#explore-a-long-history) shows both
 distributions. To include input transport and decoding, run the
 [interactive PTY checks](benchmarking.md#input-to-matching-screen-update).

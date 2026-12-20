@@ -98,3 +98,7 @@ required-features = ["data"]
 [[example]]
 name = "live"
 required-features = ["async"]
+
+# Read the driver's monotonic clock in opt-in PTY input traces.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", default-features = false, features = ["time"] }

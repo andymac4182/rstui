@@ -244,6 +244,30 @@ where
     rstui_runtime::run_pooled(app, guard, &mut CrosstermEventSource::new(), workers)
 }
 
+/// Run with the same worker pool and terminal lifecycle as
+/// [`run_app_pooled`], reporting input, worker completions and ticks.
+///
+/// # Errors
+/// Identical to [`run_app`].
+pub fn run_app_pooled_with_observer<A: App>(
+    app: A,
+    options: LifecycleOptions,
+    workers: NonZeroUsize,
+    observer: &mut dyn FrameObserver,
+) -> Result<A, CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    let guard = enter(options)?;
+    rstui_runtime::run_pooled_with_observer(
+        app,
+        guard,
+        &mut CrosstermEventSource::new(),
+        workers,
+        observer,
+    )
+}
+
 fn enter(options: LifecycleOptions) -> Result<TerminalGuard<io::Stdout>, CrosstermRunError> {
     install_panic_restore_hook();
     // Closes the last restore gap the guard's `Drop` cannot: a termination

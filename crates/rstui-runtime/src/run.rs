@@ -609,6 +609,18 @@ pub trait FrameObserver {
         let _ = cause;
         self.on_frame(metrics);
     }
+
+    /// Called after each input batch instead of [`Self::on_batch`].
+    /// `received` is the first decoded report. `handled` measures the
+    /// interval from there through the final event and its immediate
+    /// commands, before checking for more input or folding in a tick.
+    /// [`FrameMetrics::logic`] includes those last two steps as well.
+    /// No event contents are retained. The default forwards to
+    /// [`Self::on_batch`], preserving the cause and report count.
+    fn on_input_batch(&mut self, received: Instant, handled: Duration, metrics: &FrameMetrics) {
+        let _ = (received, handled);
+        self.on_batch(FrameCause::Input(metrics.events_coalesced), metrics);
+    }
 }
 
 /// Keep observer state on the stack. The ordinary async path specializes
@@ -616,11 +628,28 @@ pub trait FrameObserver {
 struct Frames<'a, O: ?Sized> {
     observer: Option<&'a mut O>,
     next: u64,
+    handled: Duration,
 }
 
 impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
     fn new(observer: Option<&'a mut O>) -> Self {
-        Self { observer, next: 0 }
+        Self {
+            observer,
+            next: 0,
+            handled: Duration::ZERO,
+        }
+    }
+
+    // Reuse the existing coalescing budget clock. After a failed
+    // nonblocking poll this still marks the last actual update.
+    #[inline]
+    fn more_input(&mut self, start: Instant, outcome: Settled, count: usize) -> bool {
+        let more = outcome == Settled::Running && count < COALESCE_LIMIT;
+        if !more && self.observer.is_none() {
+            return false;
+        }
+        self.handled = start.elapsed();
+        more && self.handled < COALESCE_TIME_BUDGET
     }
 
     fn finish<A: App, B: Backend>(
@@ -658,19 +687,21 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
             FrameCause::Input(n) => (n, total),
             _ => (0, Duration::ZERO),
         };
-        observer.on_batch(
-            cause,
-            &FrameMetrics {
-                frame: self.next,
-                logic,
-                view,
-                flush,
-                total,
-                produced,
-                events_coalesced,
-                input_latency,
-            },
-        );
+        let metrics = FrameMetrics {
+            frame: self.next,
+            logic,
+            view,
+            flush,
+            total,
+            produced,
+            events_coalesced,
+            input_latency,
+        };
+        if matches!(cause, FrameCause::Input(_)) {
+            observer.on_input_batch(start, self.handled, &metrics);
+        } else {
+            observer.on_batch(cause, &metrics);
+        }
         self.next = self.next.wrapping_add(1);
         Ok(())
     }
@@ -1193,11 +1224,9 @@ where
                     // event.
                     let mut coalesced = 0usize;
                     let mut at_limit = false;
-                    while outcome == Settled::Running {
-                        if coalesced + 1 >= COALESCE_LIMIT
-                            || batch_start.elapsed() >= COALESCE_TIME_BUDGET
-                        {
-                            at_limit = true;
+                    loop {
+                        if !frames.more_input(batch_start, outcome, coalesced + 1) {
+                            at_limit = outcome == Settled::Running;
                             break;
                         }
                         tokio::select! {
@@ -1426,10 +1455,7 @@ where
                 // a *never-ending* flood so the tick deadline and repaint
                 // cadence are never starved (the freeze-while-moving bug).
                 let mut coalesced = 0usize;
-                while outcome == Settled::Running
-                    && coalesced + 1 < COALESCE_LIMIT
-                    && batch_start.elapsed() < COALESCE_TIME_BUDGET
-                {
+                while frames.more_input(batch_start, outcome, coalesced + 1) {
                     match events
                         .poll_event(Some(Duration::ZERO))
                         .map_err(RunError::Input)?

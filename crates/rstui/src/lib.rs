@@ -153,6 +153,26 @@ where
     run_with(app, terminal::LifecycleOptions::default())
 }
 
+/// Run with the same workers, terminal settings and caches as [`run`].
+/// The observer receives state-ready and frame timings for each input
+/// batch. See [`runtime::FrameMetrics::input_to_update`].
+pub fn run_with_observer<A: runtime::App>(
+    app: A,
+    observer: &mut dyn runtime::FrameObserver,
+) -> Result<A, terminal::CrosstermRunError>
+where
+    A::Message: Send + 'static,
+{
+    widgets::RenderCache::new().scope(|| {
+        terminal::run_app_pooled_with_observer(
+            app,
+            terminal::LifecycleOptions::default(),
+            std::num::NonZeroUsize::new(4).unwrap(),
+            observer,
+        )
+    })
+}
+
 /// Run with explicit terminal options and the default worker limit.
 pub fn run_with<A: runtime::App>(
     app: A,

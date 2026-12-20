@@ -399,6 +399,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let period = match mode.as_deref() {
         None => {
+            #[cfg(unix)]
+            if let Some(path) = std::env::var_os("RSTUI_INPUT_TRACE") {
+                let out = std::fs::File::create_new(path)?;
+                let mut trace = rstui_devtools::InputTrace::new(4096, || {
+                    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+                    now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128
+                });
+                rstui_crossterm::run_app_with_observer(Chat::new(CHANNELS), &mut trace)?;
+                trace.write_csv(std::io::BufWriter::new(out))?;
+                return Ok(());
+            }
             rstui_crossterm::run_app(Chat::new(CHANNELS))?;
             return Ok(());
         }

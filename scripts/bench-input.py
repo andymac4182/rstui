@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from pty_session import run_session
+from input_stages import InputStages, monotonic_ns
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,7 +28,15 @@ def build(package, name, kind="--example"):
                      if obj.get("executable") and obj["target"]["name"] == name))
 
 
-def measure(screen, wait_for, send, row, steps):
+def session_options(stages, env=None):
+    options = {"child_env": dict(env or {})}
+    if stages:
+        options["clock"] = monotonic_ns
+        options["child_env"]["RSTUI_INPUT_TRACE"] = str(stages.path)
+    return options
+
+
+def measure(screen, wait_for, send, row, steps, stages=None, action=None):
     samples = []
     for i, (keys, marker) in enumerate(steps):
         if marker in screen.line(row):
@@ -38,10 +47,12 @@ def measure(screen, wait_for, send, row, steps):
             raise RuntimeError("Input received a stale frame")
         if i >= WARMUP:
             samples.append(arrived - sent)
+            if stages:
+                stages.record(action, sent, arrived)
     return samples
 
 
-def markdown(binary, directory, count, column_scroll=False):
+def markdown(binary, directory, count, column_scroll=False, stages=None):
     source = directory / "manual.md"
     source.write_text("".join(
         f"- **Task-{i:05}** Verify [build {i}](#build) and review `src/lib.rs` before release.\n"
@@ -59,14 +70,15 @@ def markdown(binary, directory, count, column_scroll=False):
                 top += 1 if down else -1
                 yield b"\x1b[B" if down else b"\x1b[A", f"Task-{top:05}"
 
-        samples.extend(measure(screen, wait_for, send, 0, steps()))
+        samples.extend(measure(screen, wait_for, send, 0, steps(), stages, "markdown"))
         send(b"q")
 
-    run_session(binary, [source], drive, minimum=1 + WARMUP + count, column_scroll=column_scroll)
+    run_session(binary, [source], drive, minimum=1 + WARMUP + count,
+                column_scroll=column_scroll, **session_options(stages))
     return samples
 
 
-def chat(binary, count, column_scroll=False):
+def chat(binary, count, column_scroll=False, stages=None):
     samples = []
 
     def drive(screen, wait_for, send):
@@ -84,7 +96,7 @@ def chat(binary, count, column_scroll=False):
         start = screen.line(0)
         steps = ((b"\x7f", "You  input-tes▏") if i % 2 == 0 else (b"t", "You  input-test▏")
                  for i in range(WARMUP + count))
-        samples.extend(measure(screen, wait_for, send, -2, steps))
+        samples.extend(measure(screen, wait_for, send, -2, steps, stages, "chat"))
         if "LIVE" not in screen.line(0) or start == screen.line(0):
             raise RuntimeError("Chat traffic stalled during input")
         send(b"\r")
@@ -95,7 +107,8 @@ def chat(binary, count, column_scroll=False):
             raise RuntimeError("Missing submitted message in the transcript")
         send(b"q")
 
-    run_session(binary, [], drive, minimum=1 + WARMUP + count, column_scroll=column_scroll)
+    run_session(binary, [], drive, minimum=1 + WARMUP + count,
+                column_scroll=column_scroll, **session_options(stages))
     return samples
 
 
@@ -117,7 +130,7 @@ def locate(screen, text):
     raise RuntimeError(f"Could not locate {text!r}")
 
 
-def board(binary, count, column_scroll=False):
+def board(binary, count, column_scroll=False, stages=None):
     """Carry a real card between columns. Verify the ghost, target and drop."""
     timings = {stage: [] for stage in ("press", "move", "cross", "burst", "drop")}
 
@@ -144,6 +157,8 @@ def board(binary, count, column_scroll=False):
                     raise RuntimeError(f"Stale {stage} frame")
                 if i >= WARMUP:
                     timings[stage].append(arrived - sent)
+                    if stages:
+                        stages.record("board_" + stage, sent, arrived, BURST if stage == "burst" else 1)
 
             source, dest = i % 2, (i + 1) % 2
             sx, dx = origins[source][0], origins[dest][0]
@@ -168,7 +183,7 @@ def board(binary, count, column_scroll=False):
 
     run_session(binary, [], drive, minimum=2 + (WARMUP + count) * len(timings),
                 column_scroll=column_scroll,
-                child_env={"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
+                **session_options(stages, {"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"}))
     return {"board_" + key: values for key, values in timings.items()}
 
 
@@ -178,6 +193,9 @@ def main():
     parser.add_argument("--csv", type=Path, help="write every sample in nanoseconds")
     parser.add_argument("--column-scroll", action="store_true", help="enable left/right margins")
     parser.add_argument("--only", choices=["board", "chat", "markdown"], help="limit the workload")
+    parser.add_argument("--stages", action="store_true",
+                        help="also measure PTY write to decoded input, ready state and flush")
+    parser.add_argument("--p99-update-ms", type=float, help="enable stages and enforce p99 input to state ready")
     parser.add_argument("--p99-ms", type=float, help="fail if any action exceeds this p99 in ms")
     parser.add_argument("--bin-dir", type=Path, help="use a directory with prebuilt binaries")
     args = parser.parse_args()
@@ -186,27 +204,44 @@ def main():
     if args.p99_ms is not None and (not math.isfinite(args.p99_ms) or args.p99_ms <= 0):
         parser.error("--p99-ms needs a positive finite number")
 
+    if args.p99_update_ms is not None:
+        if not math.isfinite(args.p99_update_ms) or args.p99_update_ms <= 0:
+            parser.error("--p99-update-ms needs a positive finite number")
+        args.stages = True
+
     def binary(package, name, kind="--example"):
         return args.bin_dir.resolve() / name if args.bin_dir else build(package, name, kind)
 
     reader = binary("rstui", "reader") if args.only in (None, "markdown") else None
     campfire = binary("rstui-kitchen-sink", "chat") if args.only in (None, "chat") else None
-    gallery = binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin") if args.only in (None, "board") else None
+    gallery = None
+    if args.only in (None, "board"):
+        gallery = (binary("rstui-kitchen-sink", "board_input") if args.stages
+                   else binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
     results = {}
-    if reader:
-        with tempfile.TemporaryDirectory() as d:
-            results["markdown"] = markdown(reader, Path(d), args.count, args.column_scroll)
-    if campfire:
-        results["chat"] = chat(campfire, args.count, args.column_scroll)
-    if gallery:
-        results.update(board(gallery, args.count, args.column_scroll))
+    with tempfile.TemporaryDirectory() as d:
+        for name, exe in (("markdown", reader), ("chat", campfire), ("board", gallery)):
+            if exe is None:
+                continue
+            stages = InputStages(Path(d) / (name + ".csv")) if args.stages else None
+            if name == "markdown":
+                results[name] = markdown(exe, Path(d), args.count, args.column_scroll, stages)
+            elif name == "chat":
+                results[name] = chat(exe, args.count, args.column_scroll, stages)
+            else:
+                results.update(board(exe, args.count, args.column_scroll, stages))
+            if stages:
+                results.update(stages.totals())
     failed = []
     for name, times in results.items():
         ordered = sorted(times)
         p95 = ordered[math.ceil(len(times) * .95) - 1]
         p99 = ordered[math.ceil(len(times) * .99) - 1]
-        if args.p99_ms and p99 > args.p99_ms * 1e6:
-            failed.append(name)
+        limit = args.p99_ms
+        if name.endswith("_update") and args.p99_update_ms:
+            limit = args.p99_update_ms
+        if limit and p99 > limit * 1e6:
+            failed.append(f"{name} ({limit:g} ms)")
         print(f"{name} 400×120, {len(times)} samples, median {statistics.median(times) / 1e6:.3f} ms,"
               f" p95 {p95 / 1e6:.3f} ms, p99 {p99 / 1e6:.3f} ms, max {max(times) / 1e6:.3f} ms")
     if args.csv:
@@ -216,7 +251,7 @@ def main():
             for name, times in results.items():
                 writer.writerows((name, i, ns) for i, ns in enumerate(times, 1))
     if failed:
-        raise SystemExit(f"Missed {args.p99_ms:g} ms p99 for " + ", ".join(failed))
+        raise SystemExit("Missed p99 for " + ", ".join(failed))
 
 
 if __name__ == "__main__":

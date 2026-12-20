@@ -68,12 +68,14 @@
 //! except that single line.
 
 pub mod alloc;
+mod input_trace;
 pub mod inspector;
 mod observer;
 pub mod overlay;
 pub mod panels;
 mod session;
 
+pub use input_trace::{InputBatch, InputTrace};
 pub use inspector::{
     Diagnostic, EventLog, Inspector, InspectorAction, InspectorFields, InspectorHit,
     InspectorLayout, InspectorPanel, InspectorRow, InspectorSelection, InspectorSettings,

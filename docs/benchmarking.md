@@ -196,6 +196,36 @@ for Markdown, 0.244 ms median and 1.710 ms p99 for chat. Memory pressure
 can increase individual delays to tens of milliseconds. Check the
 distribution alongside [frame budgets](#frame-budgets).
 
+#### Input batch timing
+
+```sh
+python3 scripts/bench-input.py --stages --count 500 --csv target/input-stages.csv
+python3 scripts/bench-input.py --only board --p99-update-ms 1 --count 500
+```
+
+The optional [trace](devtools.md#match-state-changes-to-external-input)
+aligns the Rust app with the Python driver on Unix `CLOCK_MONOTONIC`.
+Each time starts immediately before writing input to the PTY. Match the
+same action and sample number across these CSV rows.
+
+| Example row | End of measurement |
+|---|---|
+| `board_move_decoded` | The runtime receives the first decoded report. |
+| `board_move_update` | The last input handler and its immediate commands finish. |
+| `board_move_ready` | The batch is ready to paint after the final poll and any due tick. |
+| `board_move_flush` | The app finishes drawing and flushing the backend. |
+| `board_move` | The reader receives the synchronized frame with the card at the requested position. |
+
+The two processes can complete the last two operations in either order.
+The [matcher](../scripts/input_stages.py) counts all 32 reports in a
+burst, even across multiple draws. It rejects a missing update, skipped
+final frame, bad count or clock read bracket wider than 2 µs. On the
+tested Mac the shared clock has 1 µs resolution. Use in-process timings
+for sub-microsecond work. The emission and storage cost of the trace
+occurs after the measured draw. With `--bin-dir`, supply `board_input`
+for a staged board replay. Use `--p99-update-ms` for a per-action limit
+through the last handler, including transport, queueing and decode.
+
 ### Pointer latency inside the runtime
 
 ```sh

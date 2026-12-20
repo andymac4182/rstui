@@ -185,8 +185,8 @@ pub use event::from_crossterm;
 pub use event_source::CrosstermEventSource;
 pub use lifecycle::{LifecycleOptions, TerminalGuard};
 pub use shell::{
-    CrosstermRunError, restore_terminal, run_app, run_app_pooled, run_app_with,
-    run_app_with_observer,
+    CrosstermRunError, restore_terminal, run_app, run_app_pooled, run_app_pooled_with_observer,
+    run_app_with, run_app_with_observer,
 };
 pub use signal::install_signal_restore_hook;
 

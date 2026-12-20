@@ -255,7 +255,22 @@ fn open(
 fn main() -> Result<(), Box<dyn Error>> {
     let (session, file) = open(std::env::args_os().skip(1))?;
     let size = rstui::terminal::CrosstermBackend::new(std::io::stdout()).size()?;
-    let mut app = rstui::run(Reader::new(session, size))?;
+    let reader = Reader::new(session, size);
+    #[cfg(unix)]
+    let mut app = if let Some(path) = std::env::var_os("RSTUI_INPUT_TRACE") {
+        let out = std::fs::File::create_new(path)?;
+        let mut trace = rstui_devtools::InputTrace::new(4096, || {
+            let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+            now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128
+        });
+        let app = rstui::run_with_observer(reader, &mut trace)?;
+        trace.write_csv(std::io::BufWriter::new(out))?;
+        app
+    } else {
+        rstui::run(reader)?
+    };
+    #[cfg(not(unix))]
+    let mut app = rstui::run(reader)?;
     if let Some(file) = file {
         app.session.remember(&app.cursor);
         file.save(&app.session)?;

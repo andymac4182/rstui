@@ -326,6 +326,30 @@ times presses, moves, crossings and drops separately. A
 [PTY trace](benchmarking.md#input-to-matching-screen-update) also covers
 time spent waiting for the process to receive the input.
 
+#### Match state changes to external input
+
+[`InputTrace`](../crates/rstui-devtools/src/input_trace.rs) captures
+the decoded input, last handler, paint-ready state and flush boundaries
+on the same clock as a driver. Pass a function returning monotonic
+nanoseconds. The [gallery example](../crates/rstui-kitchen-sink/examples/board_input.rs)
+uses `rustix` on Unix and forwards to the existing performance meter.
+
+```rust,ignore
+let mut trace = rstui_devtools::InputTrace::new(4096, || {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    t.tv_sec as u128 * 1_000_000_000 + t.tv_nsec as u128
+});
+rstui::run_with_observer(app, &mut trace)?;
+trace.write_csv(std::fs::File::create_new("input.csv")?)?;
+```
+
+Allocate for the entire run, including warmup. Each record describes
+one input batch, even when no repaint occurred. The trace stores counts
+and times only. It stops at the reserved limit, increments `missed()`
+for each later batch and rejects incomplete exports. CSV writing happens
+after terminal teardown. Use the [paired PTY driver](benchmarking.md#input-batch-timing)
+to check which visible change each batch produced.
+
 The active FPS value includes skipped paints and excludes idle waits, so it describes loop
 throughput. Count `totals().produced` over wall time to measure paints.
 The Inspect tab also distinguishes input events, worker replies, queued messages and

@@ -1517,6 +1517,7 @@ dependencies = [
  "rstui-runtime",
  "rstui-theme",
  "rstui-widgets",
+ "rustix",
  "serde",
  "tempfile",
  "tokio",
@@ -1705,6 +1706,7 @@ dependencies = [
  "rstui-runtime",
  "rstui-theme",
  "rstui-widgets",
+ "rustix",
  "serde_json",
 ]
 

@@ -56,3 +56,7 @@ harness = false
 [[bench]]
 name = "pointer"
 harness = false
+
+# Read the driver's monotonic clock in opt-in PTY input traces.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", default-features = false, features = ["time"] }
