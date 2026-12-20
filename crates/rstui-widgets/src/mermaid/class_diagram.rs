@@ -42,14 +42,17 @@
 //! overflow is clipped with `…` exactly like every other shared-surface
 //! renderer, never wrapped and never panicking.
 
+use super::layered::{self, Placed};
+use crate::inline_vec::InlineVec;
 use rstui_core::Color;
 
 use super::draw::{BoxStyle, Surface};
 
 /// How a relation's parent end is drawn and whether its stem is dashed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum RelKind {
     /// `<|--` — generalization/inheritance (hollow triangle `▷`).
+    #[default]
     Inheritance,
     /// `..|>` — realization (hollow triangle `▷`, dashed stem).
     Realization,
@@ -86,18 +89,18 @@ impl RelKind {
 /// One parsed class: its display `name`, its `attrs` and `methods`
 /// compartments (member text kept verbatim, including the visibility prefix).
 #[derive(Debug, Default, Clone)]
-struct Class {
+struct Class<'a> {
     /// The class name as displayed (generics folded to `Name<T>`).
-    name: String,
+    name: rstui_core::InlineText,
     /// Attribute members (no `(` in the member text).
-    attrs: Vec<String>,
+    attrs: InlineVec<&'a str, 8>,
     /// Method members (the member text contains `(`).
-    methods: Vec<String>,
+    methods: InlineVec<&'a str, 8>,
 }
 
 /// One parsed relation between two class names.
-#[derive(Debug, Clone)]
-struct Relation {
+#[derive(Debug, Clone, Default)]
+struct Relation<'a> {
     /// Index into [`Model::classes`] of the parent (arrow-head) class.
     parent: usize,
     /// Index into [`Model::classes`] of the child class.
@@ -105,31 +108,35 @@ struct Relation {
     /// The relation kind / head glyph.
     kind: RelKind,
     /// The optional relation label (`A --> B : owns`).
-    label: String,
+    label: &'a str,
     /// The parent-side multiplicity (`"1"`), empty when absent.
-    mult_parent: String,
+    mult_parent: &'a str,
     /// The child-side multiplicity (`"*"`), empty when absent.
-    mult_child: String,
+    mult_child: &'a str,
 }
 
 /// The whole parsed diagram: classes in declaration order plus relations.
 #[derive(Debug, Default)]
-struct Model {
+struct Model<'a> {
     /// Classes in first-seen order; the index is the layout id.
-    classes: Vec<Class>,
+    classes: InlineVec<Class<'a>, 16>,
     /// Relations between classes, declaration order.
-    relations: Vec<Relation>,
+    relations: InlineVec<Relation<'a>, 32>,
 }
 
-impl Model {
+impl<'a> Model<'a> {
     /// Index of `name`, inserting an empty class if first seen — keeps a
     /// relation that names a class before its body still resolvable.
-    fn class_id(&mut self, name: &str) -> usize {
-        if let Some(i) = self.classes.iter().position(|c| c.name == name) {
+    fn class_id(&mut self, name: rstui_core::InlineText) -> usize {
+        if let Some(i) = self
+            .classes
+            .iter()
+            .position(|c| c.name.as_str() == name.as_str())
+        {
             return i;
         }
         self.classes.push(Class {
-            name: name.to_string(),
+            name,
             ..Class::default()
         });
         self.classes.len() - 1
@@ -139,28 +146,33 @@ impl Model {
 /// Folds a raw class token into its displayed name: `List~T~` → `List<T>`,
 /// and a trailing/leading whitespace trimmed. A bare `~` with no closer is
 /// left as written (lenient).
-fn display_name(raw: &str) -> String {
+fn display_name(raw: &str) -> rstui_core::InlineText {
     let t = raw.trim();
     if let Some(open) = t.find('~') {
         if let Some(close_rel) = t[open + 1..].find('~') {
             let close = open + 1 + close_rel;
-            return format!("{}<{}>{}", &t[..open], &t[open + 1..close], &t[close + 1..]);
+            return rstui_core::format_inline!(
+                "{}<{}>{}",
+                &t[..open],
+                &t[open + 1..close],
+                &t[close + 1..]
+            );
         }
     }
-    t.to_string()
+    t.into()
 }
 
 /// Sorts a member into its compartment: a `(` anywhere marks a method (so
 /// `+run()` and `+get(x) int` are methods), everything else an attribute.
-fn add_member(class: &mut Class, member: &str) {
+fn add_member<'a>(class: &mut Class<'a>, member: &'a str) {
     let m = member.trim();
     if m.is_empty() {
         return;
     }
     if m.contains('(') {
-        class.methods.push(m.to_string());
+        class.methods.push(m);
     } else {
-        class.attrs.push(m.to_string());
+        class.attrs.push(m);
     }
 }
 
@@ -186,32 +198,32 @@ const ARROWS: &[(&str, RelKind, bool)] = &[
 
 /// Splits `"1"` style multiplicity quotes off an operand, returning
 /// `(class_token, multiplicity)` with the quotes stripped.
-fn split_mult(operand: &str) -> (String, String) {
+fn split_mult(operand: &str) -> (&str, &str) {
     let t = operand.trim();
     if let Some(rest) = t.strip_prefix('"') {
         if let Some(end) = rest.find('"') {
-            let mult = rest[..end].to_string();
-            let class = rest[end + 1..].trim().to_string();
+            let mult = &rest[..end];
+            let class = rest[end + 1..].trim();
             return (class, mult);
         }
     }
     if let Some(stripped) = t.strip_suffix('"') {
         if let Some(start) = stripped.rfind('"') {
-            let mult = stripped[start + 1..].to_string();
-            let class = stripped[..start].trim().to_string();
+            let mult = &stripped[start + 1..];
+            let class = stripped[..start].trim();
             return (class, mult);
         }
     }
-    (t.to_string(), String::new())
+    (t, "")
 }
 
 /// Parses one relation line of the form `LEFT <arrow> RIGHT [: label]`.
 /// Returns `None` when no arrow token is present so the caller can fall back
 /// to a member declaration.
-fn parse_relation(model: &mut Model, line: &str) -> Option<()> {
+fn parse_relation<'a>(model: &mut Model<'a>, line: &'a str) -> Option<()> {
     let (body, label) = match line.split_once(':') {
-        Some((b, l)) => (b.trim(), l.trim().to_string()),
-        None => (line.trim(), String::new()),
+        Some((b, l)) => (b.trim(), l.trim()),
+        None => (line.trim(), ""),
     };
     for &(tok, kind, head_left) in ARROWS {
         if let Some(pos) = body.find(tok) {
@@ -222,8 +234,8 @@ fn parse_relation(model: &mut Model, line: &str) -> Option<()> {
             }
             let (lc, lm) = split_mult(left);
             let (rc, rm) = split_mult(right);
-            let li = model.class_id(&display_name(&lc));
-            let ri = model.class_id(&display_name(&rc));
+            let li = model.class_id(display_name(lc));
+            let ri = model.class_id(display_name(rc));
             // `head_left` means the arrow head (the "parent"/general end)
             // sits on the left operand.
             let (parent, child, mult_parent, mult_child) = if head_left {
@@ -247,65 +259,24 @@ fn parse_relation(model: &mut Model, line: &str) -> Option<()> {
 
 /// Parses the whole source into a [`Model`], lenient: a line that is neither
 /// a class block, a member, nor a relation is skipped.
-fn parse(src: &str) -> Model {
+fn parse(src: &str) -> Model<'_> {
     let mut model = Model::default();
-    let raw: Vec<&str> = src
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .map(super::strip_comment)
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-
-    // Optional leading `--- … ---` frontmatter block.
-    let body: Vec<&str> = if raw.first() == Some(&"---") {
-        let end = raw
-            .iter()
-            .skip(1)
-            .position(|l| *l == "---")
-            .map_or(raw.len(), |p| p + 2);
-        raw[end..].to_vec()
-    } else {
-        raw
-    };
-
-    let mut idx = 0;
-    // Skip the header line (`classDiagram` / `classDiagram-v2`).
-    if let Some(first) = body.first() {
-        if first.starts_with("classDiagram") {
-            idx = 1;
-        }
-    }
-
-    while idx < body.len() {
-        let line = body[idx];
-        idx += 1;
-        if line.is_empty() {
-            continue;
-        }
-
+    let mut body = super::source::declarations(src, "classDiagram");
+    while let Some(line) = body.next() {
         // `class Name { ... }` — possibly the body spans following lines.
         if let Some(rest) = line.strip_prefix("class ") {
             let rest = rest.trim();
             if let Some(open) = rest.find('{') {
                 let head = display_name(&rest[..open]);
-                let id = model.class_id(&head);
-                let mut inner = rest[open + 1..].to_string();
-                // Pull in following lines until the closing brace.
-                while !inner.contains('}') && idx < body.len() {
-                    inner.push('\n');
-                    inner.push_str(body[idx]);
-                    idx += 1;
-                }
-                let inner = inner.split('}').next().unwrap_or("");
-                for raw in inner.split('\n') {
-                    for member in raw.split(';') {
+                let id = model.class_id(head);
+                super::source::members(&rest[open + 1..], &mut body, |row| {
+                    for member in row.split(';') {
                         add_member(&mut model.classes[id], member);
                     }
-                }
+                });
             } else {
                 // Bare `class Name` declaration (registers it, no members).
-                model.class_id(&display_name(rest));
+                model.class_id(display_name(rest));
             }
             continue;
         }
@@ -318,7 +289,7 @@ fn parse(src: &str) -> Model {
 
         // `Name : member` one-liner.
         if let Some((name, member)) = line.split_once(':') {
-            let id = model.class_id(&display_name(name));
+            let id = model.class_id(display_name(name));
             add_member(&mut model.classes[id], member);
             continue;
         }
@@ -327,7 +298,7 @@ fn parse(src: &str) -> Model {
         // real class-name token qualifies, so stray punctuation
         // (`!!garbage!!`) is skipped rather than turned into a phantom class.
         if is_class_token(line) {
-            model.class_id(&display_name(line));
+            model.class_id(display_name(line));
         }
     }
 
@@ -351,49 +322,11 @@ fn is_class_token(tok: &str) -> bool {
 /// predecessor. Mirrors the flowchart [`super::rank_nodes`] longest-path
 /// fixpoint but over the local [`Model`]; self relations are ignored and a
 /// cycle is bounded by the class count so it always terminates.
-fn rank_classes(model: &Model) -> Vec<usize> {
-    let n = model.classes.len();
-    let mut rank = vec![0usize; n];
-    if n == 0 {
-        return rank;
-    }
-    let mut has_incoming = vec![false; n];
-    for r in &model.relations {
-        if r.parent != r.child {
-            has_incoming[r.child] = true;
-        }
-    }
-    let any_root = has_incoming.iter().any(|&v| !v);
-    for _ in 0..n {
-        let mut changed = false;
-        for r in &model.relations {
-            if r.parent == r.child {
-                continue;
-            }
-            let cand = rank[r.parent] + 1;
-            if cand > rank[r.child] && (any_root || r.child != 0) {
-                rank[r.child] = cand;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    rank
-}
-
-/// A placed class box: grid origin and computed size.
-#[derive(Debug, Clone, Copy)]
-struct Placed {
-    /// Left edge on the grid.
-    x: i32,
-    /// Top edge on the grid.
-    y: i32,
-    /// Box width in cells.
-    w: i32,
-    /// Box height in cells.
-    h: i32,
+fn rank_classes(model: &Model) -> InlineVec<usize, 32> {
+    layered::rank(
+        model.classes.len(),
+        model.relations.iter().map(|r| (r.parent, r.child)),
+    )
 }
 
 /// The natural (unclipped) width a class needs: the widest of its name and
@@ -503,7 +436,7 @@ fn draw_relation(
     // Label centred vertically beside the stem.
     if !rel.label.is_empty() {
         let my = ((y0 + y1) / 2).clamp(y0, y1);
-        s.text(tx + 1, my, &rel.label, edge_label);
+        s.text(tx + 1, my, rel.label, edge_label);
     }
     // Multiplicities sit next to their own box's stem end.
     let (pm_x, pm_y, cm_x, cm_y) = if parent_on_top {
@@ -512,10 +445,10 @@ fn draw_relation(
         (bx + 1, y1, tx + 1, y0)
     };
     if !rel.mult_parent.is_empty() {
-        s.text(pm_x, pm_y, &rel.mult_parent, edge_label);
+        s.text(pm_x, pm_y, rel.mult_parent, edge_label);
     }
     if !rel.mult_child.is_empty() {
-        s.text(cm_x, cm_y, &rel.mult_child, edge_label);
+        s.text(cm_x, cm_y, rel.mult_child, edge_label);
     }
 }
 
@@ -534,17 +467,10 @@ pub(crate) fn render(
     }
 
     let rank = rank_classes(&model);
-    let max_rank = *rank.iter().max().unwrap_or(&0);
-    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); max_rank + 1];
-    for (i, &r) in rank.iter().enumerate() {
-        rows[r].push(i);
-    }
-
     // Geometry: 3 cols of inter-box gutter, 2 rows between ranks. A right
     // margin wide enough for the longest relation label keeps a connector
     // label/head (drawn one cell right of a box's centre) on the surface.
     const HGAP: i32 = 3;
-    const VGAP: i32 = 2;
     let widest_label = model
         .relations
         .iter()
@@ -564,62 +490,43 @@ pub(crate) fn render(
     } else {
         widest_label as i32 + 1
     };
-    let mut placed: Vec<Placed> = vec![
-        Placed {
-            x: 0,
-            y: 0,
-            w: 0,
-            h: 0
-        };
-        model.classes.len()
-    ];
-
-    let mut row_y = 0;
-    let mut content_w = 0;
-    for row in &rows {
-        let mut x = 0;
-        let mut row_h = 0;
-        for &ci in row {
-            let c = &model.classes[ci];
-            let w = class_width(c);
-            let h = class_height(c);
-            placed[ci] = Placed { x, y: row_y, w, h };
-            x += w + HGAP;
-            row_h = row_h.max(h);
-        }
-        content_w = content_w.max(x - HGAP);
-        row_y += row_h + VGAP;
-    }
-    let total_h = (row_y - VGAP).max(1);
+    let (placed, content_w, total_h) = layered::place(&rank, HGAP, |i| {
+        let item = &model.classes[i];
+        (class_width(item), class_height(item))
+    });
     let total_w = (content_w + label_margin).max(1);
 
-    Surface::with(total_w, total_h, |mut s| {
-        let border = base.patch(theme.node_border);
-        let text = base.patch(theme.node_label);
-        let edge = base.patch(theme.edge);
-        let edge_label = base.patch(theme.edge_label);
+    Surface::with(
+        total_w.min(i32::from(area.width)),
+        total_h.min(i32::from(area.height)),
+        |mut s| {
+            let border = base.patch(theme.node_border);
+            let text = base.patch(theme.node_label);
+            let edge = base.patch(theme.edge);
+            let edge_label = base.patch(theme.edge_label);
 
-        // Boxes first; connectors then fill the blank inter-rank gap so a head
-        // glyph adjacent to a box is never clobbered by a border.
-        for (i, c) in model.classes.iter().enumerate() {
-            draw_class(&mut s, placed[i], c, border, text);
-        }
-        for rel in &model.relations {
-            if rel.parent == rel.child {
-                continue;
+            // Boxes first; connectors then fill the blank inter-rank gap so a head
+            // glyph adjacent to a box is never clobbered by a border.
+            for (i, c) in model.classes.iter().enumerate() {
+                draw_class(&mut s, placed[i], c, border, text);
             }
-            draw_relation(
-                &mut s,
-                rel,
-                placed[rel.parent],
-                placed[rel.child],
-                edge,
-                edge_label,
-            );
-        }
+            for rel in &model.relations {
+                if rel.parent == rel.child {
+                    continue;
+                }
+                draw_relation(
+                    &mut s,
+                    rel,
+                    placed[rel.parent],
+                    placed[rel.child],
+                    edge,
+                    edge_label,
+                );
+            }
 
-        s.blit(area, buf, base);
-    });
+            s.blit(area, buf, base);
+        },
+    );
 }
 
 /// `classDef`/`style` colour parsing is shared with the flowchart path; this
@@ -660,22 +567,40 @@ mod tests {
     // --- parser ------------------------------------------------------------
 
     #[test]
+    fn class_and_member_spills_keep_generic_names_and_order() {
+        use std::fmt::Write;
+        let mut src = String::from("classDiagram\n");
+        for i in 0..40 {
+            writeln!(&mut src, "class Model{i}~T~ {{").unwrap();
+            for n in 0..16 {
+                writeln!(&mut src, "+i32 value{n}; -read{n}()").unwrap();
+            }
+            src.push_str("}\n");
+        }
+        let model = parse(&src);
+        let last = &model.classes[39];
+        assert_eq!(last.name, "Model39<T>");
+        assert_eq!(last.attrs[15], "+i32 value15");
+        assert_eq!(last.methods[15], "-read15()");
+    }
+
+    #[test]
     fn parses_block_members_into_compartments() {
         let m = parse(
             "classDiagram\nclass Animal {\n+int age\n+String name\n+isMammal()\n#protected()\n}",
         );
         assert_eq!(m.classes.len(), 1);
         assert_eq!(m.classes[0].name, "Animal");
-        assert_eq!(m.classes[0].attrs, vec!["+int age", "+String name"]);
-        assert_eq!(m.classes[0].methods, vec!["+isMammal()", "#protected()"]);
+        assert_eq!(*m.classes[0].attrs, ["+int age", "+String name"]);
+        assert_eq!(*m.classes[0].methods, ["+isMammal()", "#protected()"]);
     }
 
     #[test]
     fn parses_one_liner_members() {
         let m = parse("classDiagram\nAnimal : +int age\nAnimal : +run()");
         assert_eq!(m.classes.len(), 1);
-        assert_eq!(m.classes[0].attrs, vec!["+int age"]);
-        assert_eq!(m.classes[0].methods, vec!["+run()"]);
+        assert_eq!(*m.classes[0].attrs, ["+int age"]);
+        assert_eq!(*m.classes[0].methods, ["+run()"]);
     }
 
     #[test]
@@ -687,7 +612,7 @@ mod tests {
     #[test]
     fn parses_inline_brace_body() {
         let m = parse("classDiagram\nclass Point { +int x ; +int y }");
-        assert_eq!(m.classes[0].attrs, vec!["+int x", "+int y"]);
+        assert_eq!(*m.classes[0].attrs, ["+int x", "+int y"]);
     }
 
     #[test]
@@ -748,7 +673,7 @@ mod tests {
     fn self_relation_does_not_panic_or_rank() {
         let m = parse("classDiagram\nNode --> Node : next");
         let r = rank_classes(&m);
-        assert_eq!(r, vec![0]);
+        assert_eq!(*r, [0]);
     }
 
     // --- render snapshots --------------------------------------------------

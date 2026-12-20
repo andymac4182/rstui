@@ -41,11 +41,14 @@
 //! clipped with `…`; a bad line is skipped; nothing panics.
 
 use super::draw::{BoxStyle, Surface};
+use super::layered::{self, Placed};
+use crate::inline_vec::InlineVec;
 
 /// What kind of node a state vertex is — drives its glyph/box shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Kind {
     /// A normal (or composite) state — a rounded box.
+    #[default]
     Normal,
     /// The `[*]` start pseudo-state — a filled `●`.
     Start,
@@ -58,65 +61,65 @@ enum Kind {
 }
 
 /// One parsed state vertex.
-#[derive(Debug, Clone)]
-struct State {
+#[derive(Debug, Clone, Default)]
+struct State<'a> {
     /// The transition key (`s2` in `state "..." as s2`, else the raw id).
-    id: String,
+    id: rstui_core::InlineText,
     /// The displayed label (the alias description, or the id).
-    label: String,
+    label: &'a str,
     /// The node kind / shape.
     kind: Kind,
     /// Child state ids when this is a composite (`state S { ... }`).
-    children: Vec<usize>,
+    children: InlineVec<usize, 8>,
     /// The id this composite's parent is, if nested (else `None`).
     parent: Option<usize>,
 }
 
 /// One parsed transition between two state ids (already resolved to indices).
-#[derive(Debug, Clone)]
-struct Transition {
+#[derive(Debug, Clone, Default)]
+struct Transition<'a> {
     /// Source state index.
     from: usize,
     /// Target state index.
     to: usize,
     /// The optional `: event` label.
-    label: String,
+    label: &'a str,
 }
 
 /// A free-floating note attached beside a state.
-#[derive(Debug, Clone)]
-struct Note {
+#[derive(Debug, Clone, Default)]
+struct Note<'a> {
     /// `true` for `note right of`, `false` for `note left of`.
     right: bool,
     /// The note text.
-    text: String,
+    text: &'a str,
 }
 
 /// The whole parsed diagram.
 #[derive(Debug, Default)]
-struct Model {
+struct Model<'a> {
     /// States in first-seen order; the index is the layout id.
-    states: Vec<State>,
+    states: InlineVec<State<'a>, 32>,
     /// Top-level transitions (composite-internal ones are drawn by recursion
     /// but for the terminal approximation every transition is drawn flat).
-    transitions: Vec<Transition>,
+    transitions: InlineVec<Transition<'a>, 48>,
     /// Notes, declaration order.
-    notes: Vec<Note>,
+    notes: InlineVec<Note<'a>, 16>,
 }
 
-impl Model {
+impl<'a> Model<'a> {
     /// Index of the state with transition-key `id`, inserting a plain state
     /// if first seen. `[*]` is *not* routed here — start/end are synthesised
     /// per transition so two different `[*]` uses never collide.
-    fn state_id(&mut self, id: &str) -> usize {
+    fn state_id(&mut self, id: &'a str) -> usize {
         if let Some(i) = self.states.iter().position(|s| s.id == id) {
             return i;
         }
         self.states.push(State {
-            id: id.to_string(),
-            label: id.to_string(),
+            id: id.into(),
+            label: id,
             kind: Kind::Normal,
-            children: Vec::new(),
+            children: InlineVec::default(),
             parent: None,
         });
         self.states.len() - 1
@@ -126,10 +129,10 @@ impl Model {
     fn pseudo(&mut self, kind: Kind) -> usize {
         let glyph = if kind == Kind::Start { "●" } else { "◉" };
         self.states.push(State {
-            id: format!("\u{0}pseudo{}", self.states.len()),
-            label: glyph.to_string(),
+            id: rstui_core::format_inline!("\u{0}pseudo{}", self.states.len()),
+            label: glyph,
             kind,
-            children: Vec::new(),
+            children: InlineVec::default(),
             parent: None,
         });
         self.states.len() - 1
@@ -146,7 +149,7 @@ fn unquote(s: &str) -> &str {
 
 /// Resolves one operand token to a state index, synthesising a start/end
 /// pseudo-state for `[*]` (its [`Kind`] depends on whether it is the source).
-fn resolve(model: &mut Model, tok: &str, is_source: bool) -> usize {
+fn resolve<'a>(model: &mut Model<'a>, tok: &'a str, is_source: bool) -> usize {
     let t = tok.trim();
     if t == "[*]" {
         let kind = if is_source { Kind::Start } else { Kind::End };
@@ -168,12 +171,16 @@ fn apply_stereotype(state: &mut State, stereo: &str) {
 /// Parses a `state ...` declaration line (alias / composite open / special).
 /// Returns the composite's state index when the line *opens* a `{` block so
 /// the caller can recurse, else `None`.
-fn parse_state_decl(model: &mut Model, line: &str, parent: Option<usize>) -> Option<usize> {
+fn parse_state_decl<'a>(
+    model: &mut Model<'a>,
+    line: &'a str,
+    parent: Option<usize>,
+) -> Option<usize> {
     let rest = line.strip_prefix("state ")?.trim();
     // `state "desc" as s2`
     if let Some((desc, alias)) = rest.split_once(" as ") {
         let id = model.state_id(alias.trim());
-        model.states[id].label = unquote(desc).to_string();
+        model.states[id].label = unquote(desc);
         model.states[id].parent = parent;
         return None;
     }
@@ -199,7 +206,7 @@ fn parse_state_decl(model: &mut Model, line: &str, parent: Option<usize>) -> Opt
 }
 
 /// Parses a `note left of S : text` / `note right of S : text` line.
-fn parse_note(model: &mut Model, line: &str) -> bool {
+fn parse_note<'a>(model: &mut Model<'a>, line: &'a str) -> bool {
     let Some(rest) = line.strip_prefix("note ") else {
         return false;
     };
@@ -210,26 +217,30 @@ fn parse_note(model: &mut Model, line: &str) -> bool {
     } else {
         return false;
     };
-    let text = rest
-        .split_once(':')
-        .map(|(_, t)| t.trim())
-        .unwrap_or("")
-        .to_string();
+    let text = rest.split_once(':').map(|(_, t)| t.trim()).unwrap_or("");
     model.notes.push(Note { right, text });
     true
 }
 
-/// Recursively parses `body[*idx..]` until a `}` (or end) into states /
-/// transitions, attributing every state to `parent`. `*idx` is advanced past
-/// the consumed lines (and past the closing `}`).
-fn parse_block(model: &mut Model, body: &[&str], idx: &mut usize, parent: Option<usize>) {
-    while *idx < body.len() {
-        let line = body[*idx];
-        *idx += 1;
-
+/// Composite blocks use an explicit parent stack. Close any unmatched opens
+/// at the end of the input, including during a live edit.
+fn parse_block<'a>(model: &mut Model<'a>, body: impl Iterator<Item = &'a str>) {
+    let mut parents: InlineVec<usize, 16> = InlineVec::default();
+    let link = |model: &mut Model, cid: usize| {
+        model.states[cid].children = (0..model.states.len())
+            .filter(|&k| model.states[k].parent == Some(cid))
+            .collect();
+    };
+    for line in body {
         if line == "}" {
-            return;
+            if let Some(cid) = parents.pop() {
+                link(model, cid);
+            } else {
+                break;
+            }
+            continue;
         }
+        let parent = parents.last().copied();
         if line == "--" {
             // Concurrency divider — recorded implicitly by the flat layout
             // (a dedicated parallel-region rule is a terminal approximation
@@ -240,12 +251,7 @@ fn parse_block(model: &mut Model, body: &[&str], idx: &mut usize, parent: Option
         // `state ...` declaration (maybe opening a composite block).
         if line.starts_with("state ") {
             if let Some(cid) = parse_state_decl(model, line, parent) {
-                parse_block(model, body, idx, Some(cid));
-                // Re-link children gathered during the recursive parse.
-                let kids: Vec<usize> = (0..model.states.len())
-                    .filter(|&k| model.states[k].parent == Some(cid))
-                    .collect();
-                model.states[cid].children = kids;
+                parents.push(cid);
             }
             continue;
         }
@@ -278,14 +284,17 @@ fn parse_block(model: &mut Model, body: &[&str], idx: &mut usize, parent: Option
             }
         }
     }
+    while let Some(cid) = parents.pop() {
+        link(model, cid);
+    }
 }
 
 /// Splits `A --> B [: label]` into `((A, B), label)`, or `None` when there is
 /// no `-->` arrow.
-fn split_transition(line: &str) -> Option<((&str, &str), String)> {
+fn split_transition(line: &str) -> Option<((&str, &str), &str)> {
     let (body, label) = match line.split_once(':') {
-        Some((b, l)) => (b.trim(), l.trim().to_string()),
-        None => (line.trim(), String::new()),
+        Some((b, l)) => (b.trim(), l.trim()),
+        None => (line.trim(), ""),
     };
     let pos = body.find("-->")?;
     let l = body[..pos].trim();
@@ -309,83 +318,20 @@ fn is_state_token(tok: &str) -> bool {
 
 /// Parses the whole source into a [`Model`], lenient: a line that is neither
 /// a declaration, a note, nor a transition is skipped.
-fn parse(src: &str) -> Model {
+fn parse(src: &str) -> Model<'_> {
     let mut model = Model::default();
-    let raw: Vec<&str> = src
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .map(super::strip_comment)
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-
-    // Optional leading `--- … ---` frontmatter block.
-    let body: Vec<&str> = if raw.first() == Some(&"---") {
-        let end = raw
-            .iter()
-            .skip(1)
-            .position(|l| *l == "---")
-            .map_or(raw.len(), |p| p + 2);
-        raw[end..].to_vec()
-    } else {
-        raw
-    };
-
-    let mut idx = 0;
-    if body.first().is_some_and(|f| f.starts_with("stateDiagram")) {
-        idx = 1;
-    }
-
-    parse_block(&mut model, &body, &mut idx, None);
+    parse_block(&mut model, super::source::declarations(src, "stateDiagram"));
     model
 }
 
 /// Longest-path rank over the top-level transition DAG. Mirrors the flowchart
 /// [`super::rank_nodes`] fixpoint; self transitions are ignored and the
 /// iteration is bounded by the state count so a cycle always terminates.
-fn rank_states(model: &Model) -> Vec<usize> {
-    let n = model.states.len();
-    let mut rank = vec![0usize; n];
-    if n == 0 {
-        return rank;
-    }
-    let mut has_incoming = vec![false; n];
-    for t in &model.transitions {
-        if t.from != t.to {
-            has_incoming[t.to] = true;
-        }
-    }
-    let any_root = has_incoming.iter().any(|&v| !v);
-    for _ in 0..n {
-        let mut changed = false;
-        for t in &model.transitions {
-            if t.from == t.to {
-                continue;
-            }
-            let cand = rank[t.from] + 1;
-            if cand > rank[t.to] && (any_root || t.to != 0) {
-                rank[t.to] = cand;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    rank
-}
-
-/// A placed state box: grid rectangle.
-#[derive(Debug, Clone, Copy, Default)]
-struct Placed {
-    /// Left edge on the grid.
-    x: i32,
-    /// Top edge on the grid.
-    y: i32,
-    /// Box width in cells.
-    w: i32,
-    /// Box height in cells.
-    h: i32,
+fn rank_states(model: &Model) -> InlineVec<usize, 32> {
+    layered::rank(
+        model.states.len(),
+        model.transitions.iter().map(|r| (r.from, r.to)),
+    )
 }
 
 /// The on-grid width a state needs for its shape and label.
@@ -423,7 +369,7 @@ fn draw_state(
             // A heavy bar; the (usually empty) label sits centred on it.
             s.hline(p.x, p.y, p.w, '━', border);
             if !st.label.is_empty() {
-                s.text_centered(p.x, p.y, p.w, &st.label, text);
+                s.text_centered(p.x, p.y, p.w, st.label, text);
             }
         }
         Kind::Normal => {
@@ -434,7 +380,7 @@ fn draw_state(
                 // region even though its children are drawn flat.
                 BoxStyle::Double
             };
-            s.labeled_box(p.x, p.y, p.w, p.h, kind, &st.label, border, text);
+            s.labeled_box(p.x, p.y, p.w, p.h, kind, st.label, border, text);
         }
     }
 }
@@ -477,7 +423,7 @@ fn draw_transition(
     s.set(hx, hy, head, edge);
     if !tr.label.is_empty() {
         let my = ((y0 + y1) / 2).clamp(y0, y1);
-        s.text(tx + 1, my, &tr.label, edge_label);
+        s.text(tx + 1, my, tr.label, edge_label);
     }
 }
 
@@ -496,32 +442,11 @@ pub(crate) fn render(
     }
 
     let rank = rank_states(&model);
-    let max_rank = *rank.iter().max().unwrap_or(&0);
-    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); max_rank + 1];
-    for (i, &r) in rank.iter().enumerate() {
-        rows[r].push(i);
-    }
-
     const HGAP: i32 = 4;
-    const VGAP: i32 = 2;
-    let mut placed: Vec<Placed> = vec![Placed::default(); model.states.len()];
-
-    let mut row_y = 0;
-    let mut content_w = 0;
-    for row in &rows {
-        let mut x = 0;
-        let mut row_h = 0;
-        for &si in row {
-            let st = &model.states[si];
-            let w = state_width(st);
-            let h = state_height(st);
-            placed[si] = Placed { x, y: row_y, w, h };
-            x += w + HGAP;
-            row_h = row_h.max(h);
-        }
-        content_w = content_w.max(x - HGAP);
-        row_y += row_h + VGAP;
-    }
+    let (mut placed, content_w, total_h) = layered::place(&rank, HGAP, |i| {
+        let item = &model.states[i];
+        (state_width(item), state_height(item))
+    });
     let widest_label = model
         .transitions
         .iter()
@@ -540,78 +465,81 @@ pub(crate) fn render(
         .max()
         .unwrap_or(0);
     let total_w = (content_w + label_margin + note_w + 1).max(1);
-    let total_h = (row_y - VGAP).max(1);
 
-    Surface::with(total_w, total_h, |mut s| {
-        let border = base.patch(theme.node_border);
-        let text = base.patch(theme.node_label);
-        let edge = base.patch(theme.edge);
-        let edge_label = base.patch(theme.edge_label);
-        let cluster = base.patch(theme.cluster);
+    Surface::with(
+        total_w.min(i32::from(area.width)),
+        total_h.min(i32::from(area.height)),
+        |mut s| {
+            let border = base.patch(theme.node_border);
+            let text = base.patch(theme.node_label);
+            let edge = base.patch(theme.edge);
+            let edge_label = base.patch(theme.edge_label);
+            let cluster = base.patch(theme.cluster);
 
-        // A composite state's enclosing region: a doubled box around the span of
-        // its placed children, titled with the composite's label.
-        for (i, st) in model.states.iter().enumerate() {
-            if st.children.is_empty() {
-                continue;
-            }
-            let mut x0 = i32::MAX;
-            let mut y0 = i32::MAX;
-            let mut x1 = 0;
-            let mut y1 = 0;
-            for &c in &st.children {
-                let p = placed[c];
-                x0 = x0.min(p.x);
-                y0 = y0.min(p.y);
-                x1 = x1.max(p.x + p.w);
-                y1 = y1.max(p.y + p.h);
-            }
-            if x0 <= x1 && y0 <= y1 {
-                let rx = (x0 - 1).max(0);
-                let ry = (y0 - 1).max(0);
-                let rw = (x1 - rx + 1).min(total_w - rx);
-                let rh = (y1 - ry + 1).min(total_h - ry);
-                s.rect(rx, ry, rw, rh, BoxStyle::Double, cluster);
-                s.text_clipped(rx + 1, ry, &model.states[i].label, rw - 2, cluster);
-            }
-            // Mark this composite so its own box is not drawn again as a leaf.
-            placed[i] = Placed::default();
-        }
-
-        for tr in &model.transitions {
-            if tr.from == tr.to {
-                continue;
-            }
-            draw_transition(&mut s, tr, placed[tr.from], placed[tr.to], edge, edge_label);
-        }
-        for (i, st) in model.states.iter().enumerate() {
-            if !st.children.is_empty() {
-                continue; // drawn as a region above
-            }
-            draw_state(&mut s, placed[i], st, border, text);
-        }
-
-        // Notes: a small dashed box stacked on the right margin.
-        let mut ny = 0;
-        for n in &model.notes {
-            let nw = n.text.chars().count() as i32 + 4;
-            let nx = total_w - nw;
-            if nx >= 0 && ny + 3 <= total_h {
-                s.rect(nx, ny, nw, 3, BoxStyle::Round, cluster);
-                // Dashed top/bottom to read as a note rather than a state.
-                for dx in nx + 1..nx + nw - 1 {
-                    s.set(dx, ny, '┄', cluster);
-                    s.set(dx, ny + 2, '┄', cluster);
+            // A composite state's enclosing region: a doubled box around the span of
+            // its placed children, titled with the composite's label.
+            for (i, st) in model.states.iter().enumerate() {
+                if st.children.is_empty() {
+                    continue;
                 }
-                let side = if n.right { '▸' } else { '◂' };
-                s.set(nx, ny + 1, side, cluster);
-                s.text_clipped(nx + 2, ny + 1, &n.text, nw - 4, text);
-                ny += 3;
+                let mut x0 = i32::MAX;
+                let mut y0 = i32::MAX;
+                let mut x1 = 0;
+                let mut y1 = 0;
+                for &c in &st.children {
+                    let p = placed[c];
+                    x0 = x0.min(p.x);
+                    y0 = y0.min(p.y);
+                    x1 = x1.max(p.x + p.w);
+                    y1 = y1.max(p.y + p.h);
+                }
+                if x0 <= x1 && y0 <= y1 {
+                    let rx = (x0 - 1).max(0);
+                    let ry = (y0 - 1).max(0);
+                    let rw = (x1 - rx + 1).min(total_w - rx);
+                    let rh = (y1 - ry + 1).min(total_h - ry);
+                    s.rect(rx, ry, rw, rh, BoxStyle::Double, cluster);
+                    s.text_clipped(rx + 1, ry, model.states[i].label, rw - 2, cluster);
+                }
+                // Mark this composite so its own box is not drawn again as a leaf.
+                placed[i] = Placed::default();
             }
-        }
 
-        s.blit(area, buf, base);
-    });
+            for tr in &model.transitions {
+                if tr.from == tr.to {
+                    continue;
+                }
+                draw_transition(&mut s, tr, placed[tr.from], placed[tr.to], edge, edge_label);
+            }
+            for (i, st) in model.states.iter().enumerate() {
+                if !st.children.is_empty() {
+                    continue; // drawn as a region above
+                }
+                draw_state(&mut s, placed[i], st, border, text);
+            }
+
+            // Notes: a small dashed box stacked on the right margin.
+            let mut ny = 0;
+            for n in &model.notes {
+                let nw = n.text.chars().count() as i32 + 4;
+                let nx = total_w - nw;
+                if nx >= 0 && ny + 3 <= total_h {
+                    s.rect(nx, ny, nw, 3, BoxStyle::Round, cluster);
+                    // Dashed top/bottom to read as a note rather than a state.
+                    for dx in nx + 1..nx + nw - 1 {
+                        s.set(dx, ny, '┄', cluster);
+                        s.set(dx, ny + 2, '┄', cluster);
+                    }
+                    let side = if n.right { '▸' } else { '◂' };
+                    s.set(nx, ny + 1, side, cluster);
+                    s.text_clipped(nx + 2, ny + 1, n.text, nw - 4, text);
+                    ny += 3;
+                }
+            }
+
+            s.blit(area, buf, base);
+        },
+    );
 }
 
 #[cfg(test)]
@@ -642,6 +570,22 @@ mod tests {
     }
 
     // --- parser ------------------------------------------------------------
+
+    #[test]
+    fn open_nested_blocks_close_at_eof_past_inline_capacity() {
+        use std::fmt::Write;
+        let mut text = String::from("stateDiagram-v2\n");
+        for i in 0..512 {
+            writeln!(text, "state s{i} {{").unwrap();
+        }
+        text.push_str("waiting --> done");
+        let m = parse(&text);
+        assert_eq!(m.states.len(), 514);
+        for i in 0..511 {
+            assert_eq!(*m.states[i].children, [i + 1]);
+        }
+        assert_eq!(*m.states[511].children, [512, 513]);
+    }
 
     #[test]
     fn parses_simple_transition_with_event() {

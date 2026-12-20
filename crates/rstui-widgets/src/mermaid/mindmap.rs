@@ -21,6 +21,7 @@
 //! shape degrades to its raw text, and a source with no nodes at all renders
 //! the shared honest [`super::diagram_placeholder`] rather than panicking.
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -32,7 +33,7 @@ use super::draw::{BoxStyle, Surface};
 /// Mermaid mindmap node syntax wraps the label in a delimiter pair; the
 /// delimiter picks the shape. An undelimited line is [`Bare`](Self::Bare)
 /// text. Unknown/short delimiters fall back to [`Square`](Self::Square).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Shape {
     /// `id[Square]` — a square-cornered box.
     Square,
@@ -47,6 +48,7 @@ enum Shape {
     /// `id)Cloud(` — a cloud, drawn rounded.
     Cloud,
     /// Bare text with no delimiters — drawn as a plain square box.
+    #[default]
     Bare,
 }
 
@@ -65,16 +67,16 @@ impl Shape {
 /// One parsed mindmap node: its indentation `depth` (normalised to a rank),
 /// the display `label`, its [`Shape`], and its `children` indices in source
 /// order.
-#[derive(Debug, Clone)]
-struct MindNode {
+#[derive(Debug, Clone, Default)]
+struct MindNode<'a> {
     /// Normalised indentation rank (0 = root); deeper = descendant.
     depth: usize,
     /// The text drawn inside the node's box.
-    label: String,
+    label: &'a str,
     /// The shape the node was written with.
     shape: Shape,
     /// Indices of this node's children, in source order.
-    children: Vec<usize>,
+    children: InlineVec<usize, 8>,
 }
 
 /// Strips `\r` and a trailing `%%` comment from a raw line **without**
@@ -115,28 +117,28 @@ fn split_decorations(s: &str) -> (&str, Option<&str>) {
 }
 
 /// Drops one matched pair of surrounding ASCII double quotes, if present.
-fn unquote(s: &str) -> String {
+fn unquote(s: &str) -> &str {
     let t = s.trim();
     if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
-        t[1..t.len() - 1].to_owned()
+        &t[1..t.len() - 1]
     } else {
-        t.to_owned()
+        t
     }
 }
 
 /// Parses one node body (already de-indented, decorations stripped) into its
 /// `(label, shape)`. Recognises the delimiter pairs Mermaid mindmap allows;
 /// an unmatched or empty delimiter degrades to the raw text as a bare node.
-fn parse_node_body(body: &str) -> (String, Shape) {
+fn parse_node_body(body: &str) -> (&str, Shape) {
     let b = body.trim();
     if b.is_empty() {
-        return (String::new(), Shape::Bare);
+        return ("", Shape::Bare);
     }
     // An optional leading id precedes the delimiter (`root((X))`, `id[X]`);
     // the id ends at the first opening delimiter. No delimiter ⇒ bare text.
     let delim_starts = ['[', '(', '{', ')', '}'];
     let Some(open) = b.find(|c| delim_starts.contains(&c)) else {
-        return (b.to_owned(), Shape::Bare);
+        return (b, Shape::Bare);
     };
     let inner = &b[open..];
     // Order matters: test the longest/most specific delimiters first.
@@ -162,19 +164,19 @@ fn parse_node_body(body: &str) -> (String, Shape) {
     }
     // A delimiter was present but did not form a known matched pair — keep
     // the whole line as bare text rather than dropping it.
-    (b.to_owned(), Shape::Bare)
+    (b, Shape::Bare)
 }
 
-/// Parses `src` into a flat `Vec<MindNode>` in source order with `children`
+/// Parses `src` into a flat list of nodes in source order with `children`
 /// populated by indentation: a line deeper than the running stack top is a
 /// child of it; an equal/shallower line pops back to the matching ancestor.
 ///
 /// The first significant line is the `mindmap` header and is consumed. The
 /// returned vector is empty when nothing parseable remains.
-fn parse(src: &str) -> Vec<MindNode> {
-    let mut nodes: Vec<MindNode> = Vec::new();
+fn parse(src: &str) -> InlineVec<MindNode<'_>, 32> {
+    let mut nodes: InlineVec<MindNode<'_>, 32> = InlineVec::default();
     // (node_index, indent_columns) of the open ancestors, outermost first.
-    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut stack: InlineVec<(usize, usize), 16> = InlineVec::default();
     let mut seen_header = false;
 
     for raw in src.split('\n') {
@@ -200,11 +202,7 @@ fn parse(src: &str) -> Vec<MindNode> {
 
         let (body, _class) = split_decorations(content);
         let (label, shape) = parse_node_body(body);
-        let label = if label.is_empty() {
-            body.to_owned()
-        } else {
-            label
-        };
+        let label = if label.is_empty() { body } else { label };
 
         // Pop ancestors that are not strictly shallower than this line.
         while let Some(&(_, ind)) = stack.last() {
@@ -223,7 +221,7 @@ fn parse(src: &str) -> Vec<MindNode> {
             depth,
             label,
             shape,
-            children: Vec::new(),
+            children: InlineVec::default(),
         });
         stack.push((idx, indent));
     }
@@ -241,74 +239,44 @@ fn box_w(label: &str) -> i32 {
     label_w(label) + 4
 }
 
-/// A laid-out node box: pixel origin, size, and the source node index.
-#[derive(Debug, Clone, Copy)]
-struct Placed {
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    node: usize,
-}
-
-/// The mutable layout context threaded through the recursive
-/// [`Layouter::place`] pass: the immutable tree + per-depth x columns + the
-/// growing leaf-row cursor and the placed-box accumulator.
-struct Layouter<'a> {
-    /// The parsed nodes (immutable during layout).
-    nodes: &'a [MindNode],
-    /// The fixed left edge of each depth column.
-    col_x: &'a [i32],
-    /// Row slots per leaf (3-row box + 1 blank separator).
-    row_h: i32,
-    /// The next free leaf row; bumped as leaves are placed.
-    next_row: i32,
-    /// Every laid-out box, in post-order.
-    placed: Vec<Placed>,
-}
-
-impl Layouter<'_> {
-    /// Recursively assigns each subtree a vertical band and a box,
-    /// left-rooted: `x` is fixed by `depth` (via `col_x`), every leaf
-    /// consumes one `row_h` slot, and a parent is vertically centred across
-    /// the span of its children. Returns this subtree's
-    /// `(top_mid, bottom_mid)` child mid-rows and records its box.
-    fn place(&mut self, idx: usize, depth: usize) -> (i32, i32) {
-        let x = self.col_x.get(depth).copied().unwrap_or(0);
-        let w = box_w(&self.nodes[idx].label);
-        if self.nodes[idx].children.is_empty() {
-            let y = self.next_row;
-            self.next_row += self.row_h;
-            let mid = y + 1;
-            self.placed.push(Placed {
-                x,
-                y,
-                w,
-                h: 3,
-                node: idx,
-            });
-            return (mid, mid);
+/// Parser output is in pre-order. Position leaves in source order, then
+/// centre parents over their first and last child in one reverse pass.
+/// A child is always after its parent and siblings have disjoint leaf
+/// ranges. This also handles multiple roots and very deep maps.
+fn layout(nodes: &[MindNode<'_>]) -> InlineVec<super::layered::Placed, 32> {
+    use super::layered::Placed;
+    let mut columns = InlineVec::<i32, 16>::default();
+    let mut boxes = InlineVec::default();
+    let mut next = 0;
+    for node in nodes {
+        if columns.len() == node.depth {
+            columns.push(0);
         }
-        let mut first_c = i32::MAX;
-        let mut last_c = 0;
-        // `children` is read here while `self` is borrowed mutably for the
-        // recursive call; clone the small index list to satisfy the borrow.
-        let kids = self.nodes[idx].children.clone();
-        for c in kids {
-            let (cy0, cy1) = self.place(c, depth + 1);
-            first_c = first_c.min(cy0);
-            last_c = last_c.max(cy1);
-        }
-        let mid = (first_c + last_c) / 2;
-        self.placed.push(Placed {
-            x,
-            y: mid - 1,
+        let w = box_w(node.label);
+        columns[node.depth] = columns[node.depth].max(w);
+        boxes.push(Placed {
+            x: 0,
+            y: next,
             w,
             h: 3,
-            node: idx,
         });
-        (mid, mid)
+        if node.children.is_empty() {
+            next += 4;
+        }
     }
+    let mut x = 0;
+    for w in columns.iter_mut() {
+        let width = *w;
+        *w = x;
+        x += width + 3;
+    }
+    for (idx, node) in nodes.iter().enumerate().rev() {
+        boxes[idx].x = columns[node.depth];
+        if let (Some(&a), Some(&b)) = (node.children.first(), node.children.last()) {
+            boxes[idx].y = (boxes[a].y + boxes[b].y) / 2;
+        }
+    }
+    boxes
 }
 
 /// Renders a `mindmap` Mermaid diagram from `src` into `area`.
@@ -330,136 +298,96 @@ pub(crate) fn render(
         return;
     }
 
-    // Column x of each depth = previous column right edge + connector gap.
-    let max_depth = nodes.iter().map(|n| n.depth).max().unwrap_or(0);
-    let mut col_x = Vec::with_capacity(max_depth + 1);
-    let mut x = 0;
-    for d in 0..=max_depth {
-        col_x.push(x);
-        let wmax = nodes
-            .iter()
-            .filter(|n| n.depth == d)
-            .map(|n| box_w(&n.label))
-            .max()
-            .unwrap_or(6);
-        x += wmax + 3; // +3 columns for the connector elbow + a gap.
-    }
-
-    // Roots are every depth-0 node (a well-formed mindmap has exactly one,
-    // but be lenient about a forest).
-    let roots: Vec<usize> = (0..nodes.len()).filter(|&i| nodes[i].depth == 0).collect();
-    let mut layouter = Layouter {
-        nodes: &nodes,
-        col_x: &col_x,
-        row_h: 4, // 3-row box + 1 blank separator row.
-        next_row: 0,
-        placed: Vec::new(),
-    };
-    for &r in &roots {
-        layouter.place(r, 0);
-    }
-    let placed = layouter.placed;
-    if placed.is_empty() {
-        super::diagram_placeholder("mindmap", "no nodes", area, buf, base, theme);
-        return;
-    }
-
+    let placed = layout(&nodes);
     let sw = placed.iter().map(|p| p.x + p.w).max().unwrap_or(1).max(1);
     let sh = placed.iter().map(|p| p.y + p.h).max().unwrap_or(1).max(1);
-    Surface::with(sw, sh, |mut s| {
-        // A degenerate (zero-area) layout cannot draw anything legible — fall
-        // back to the honest placeholder instead of blitting an empty surface.
-        if s.width() == 0 || s.height() == 0 {
-            super::diagram_placeholder("mindmap", "no nodes", area, buf, base, theme);
-            return;
-        }
-
-        let border = base.patch(theme.node_border);
-        let label_st = base.patch(theme.node_label);
-        let edge = base.patch(theme.edge);
-        let root_st = base.patch(theme.cluster);
-
-        // source node index -> its placed box.
-        let mut box_of = vec![None; nodes.len()];
-        for p in &placed {
-            box_of[p.node] = Some(*p);
-        }
-
-        // Connectors first so boxes paint cleanly over any overlap.
-        for p in &placed {
-            let kids = &nodes[p.node].children;
-            if kids.is_empty() {
-                continue;
+    Surface::with(
+        sw.min(i32::from(area.width)),
+        sh.min(i32::from(area.height)),
+        |mut s| {
+            // A degenerate (zero-area) layout cannot draw anything legible — fall
+            // back to the honest placeholder instead of blitting an empty surface.
+            if s.width() == 0 || s.height() == 0 {
+                super::diagram_placeholder("mindmap", "no nodes", area, buf, base, theme);
+                return;
             }
-            let stub_x = p.x + p.w; // one column right of the parent box.
-            let trunk_x = stub_x + 1; // the vertical bus column.
-            let parent_mid = p.y + p.h / 2;
-            let child_boxes: Vec<Placed> = kids.iter().filter_map(|&c| box_of[c]).collect();
-            if child_boxes.is_empty() {
-                continue;
-            }
-            let mids: Vec<i32> = child_boxes.iter().map(|cb| cb.y + cb.h / 2).collect();
-            let top = *mids.iter().min().unwrap();
-            let bot = *mids.iter().max().unwrap();
 
-            // A short stub out of the parent's right side at its mid row.
-            s.set(stub_x, parent_mid, '─', edge);
-            // The vertical trunk spanning the children's mid rows.
-            for y in top..=bot {
-                s.set(trunk_x, y, '│', edge);
-            }
-            // The parent stub joins the trunk with a tee.
-            if (top..=bot).contains(&parent_mid) {
-                s.set(trunk_x, parent_mid, '├', edge);
-            } else {
-                // Parent is above/below every child: extend the trunk to reach
-                // the parent's mid row so the connector is unbroken.
-                let (a, b) = if parent_mid < top {
-                    (parent_mid, top)
-                } else {
-                    (bot, parent_mid)
-                };
-                for y in a..=b {
+            let border = base.patch(theme.node_border);
+            let label_st = base.patch(theme.node_label);
+            let edge = base.patch(theme.edge);
+            let root_st = base.patch(theme.cluster);
+
+            // Connectors first so boxes paint cleanly over any overlap.
+            for (p, node) in placed.iter().zip(&nodes) {
+                let kids = &node.children;
+                if kids.is_empty() {
+                    continue;
+                }
+                let stub_x = p.x + p.w; // one column right of the parent box.
+                let trunk_x = stub_x + 1; // the vertical bus column.
+                let parent_mid = p.y + p.h / 2;
+                let top = placed[kids[0]].y + 1;
+                let bot = placed[kids[kids.len() - 1]].y + 1;
+
+                // A short stub out of the parent's right side at its mid row.
+                s.set(stub_x, parent_mid, '─', edge);
+                // The vertical trunk spanning the children's mid rows.
+                for y in top..=bot {
                     s.set(trunk_x, y, '│', edge);
                 }
-            }
-            // Each child gets an elbow off the trunk and a horizontal lead-in.
-            for cb in &child_boxes {
-                let cy = cb.y + cb.h / 2;
-                let elbow = if cy == top && cy == bot {
-                    '─'
-                } else if cy == top {
-                    '┌'
-                } else if cy == bot {
-                    '└'
+                // The parent stub joins the trunk with a tee.
+                if (top..=bot).contains(&parent_mid) {
+                    s.set(trunk_x, parent_mid, '├', edge);
                 } else {
-                    '├'
-                };
-                let g = if cy == parent_mid && !(cy == top && cy == bot) {
-                    '┼'
-                } else {
-                    elbow
-                };
-                s.set(trunk_x, cy, g, edge);
-                for hx in (trunk_x + 1)..cb.x {
-                    s.set(hx, cy, '─', edge);
+                    // Parent is above/below every child: extend the trunk to reach
+                    // the parent's mid row so the connector is unbroken.
+                    let (a, b) = if parent_mid < top {
+                        (parent_mid, top)
+                    } else {
+                        (bot, parent_mid)
+                    };
+                    for y in a..=b {
+                        s.set(trunk_x, y, '│', edge);
+                    }
+                }
+                // Each child gets an elbow off the trunk and a horizontal lead-in.
+                for &child in kids {
+                    let cb = placed[child];
+                    let cy = cb.y + cb.h / 2;
+                    let elbow = if cy == top && cy == bot {
+                        '─'
+                    } else if cy == top {
+                        '┌'
+                    } else if cy == bot {
+                        '└'
+                    } else {
+                        '├'
+                    };
+                    let g = if cy == parent_mid && !(cy == top && cy == bot) {
+                        '┼'
+                    } else {
+                        elbow
+                    };
+                    s.set(trunk_x, cy, g, edge);
+                    for hx in (trunk_x + 1)..cb.x {
+                        s.set(hx, cy, '─', edge);
+                    }
                 }
             }
-        }
 
-        // Boxes on top.
-        for p in &placed {
-            let n = &nodes[p.node];
-            let (bd, tx) = if n.depth == 0 {
-                (root_st, root_st)
-            } else {
-                (border, label_st)
-            };
-            s.labeled_box(p.x, p.y, p.w, p.h, n.shape.box_style(), &n.label, bd, tx);
-        }
+            // Boxes on top.
+            for (p, n) in placed.iter().zip(&nodes) {
+                let (bd, tx) = if n.depth == 0 {
+                    (root_st, root_st)
+                } else {
+                    (border, label_st)
+                };
+                s.labeled_box(p.x, p.y, p.w, p.h, n.shape.box_style(), n.label, bd, tx);
+            }
 
-        s.blit(area, buf, base);
-    });
+            s.blit(area, buf, base);
+        },
+    );
 }
 
 #[cfg(test)]
@@ -491,6 +419,23 @@ mod tests {
 
     /// Each [`Shape`] maps to the documented [`BoxStyle`] glyph family —
     /// asserted directly on a [`Surface`] via the shared `draw::dump` idiom.
+    #[test]
+    fn deep_forest_preserves_parent_centres_and_leaf_order() {
+        let mut src = String::from("mindmap\n");
+        for i in 0..1024 {
+            src.push_str(&" ".repeat(i));
+            src.push_str("branch\n");
+        }
+        src.push_str("next-root\n a\n b\n c\n");
+        let nodes = parse(&src);
+        let boxes = layout(&nodes);
+        assert_eq!(boxes.len(), 1028);
+        assert_eq!(boxes[0].y, 0);
+        assert_eq!(boxes[1023].y, 0);
+        assert_eq!(boxes[1024].y, 8);
+        assert_eq!(boxes[1027].y, 12);
+    }
+
     #[test]
     fn shape_box_style_glyph_families_are_correct() {
         let cases = [
@@ -539,9 +484,9 @@ mod tests {
         let n = parse("mindmap\nroot\n  A\n    A1\n  B");
         assert_eq!(n.len(), 4);
         assert_eq!(n[0].label, "root");
-        assert_eq!(n[0].children, vec![1, 3]); // A and B
+        assert_eq!(*n[0].children, [1, 3]); // A and B
         assert_eq!(n[1].label, "A");
-        assert_eq!(n[1].children, vec![2]); // A1
+        assert_eq!(*n[1].children, [2]); // A1
         assert_eq!(n[2].depth, 2);
         assert_eq!(n[3].label, "B");
         assert_eq!(n[3].depth, 1);
@@ -598,9 +543,9 @@ mod tests {
     fn deeper_then_shallower_pops_to_correct_ancestor() {
         // root > a > a1 ; then b at root depth, c under b.
         let n = parse("mindmap\nroot\n    a\n        a1\n    b\n        c");
-        assert_eq!(n[0].children, vec![1, 3]);
-        assert_eq!(n[1].children, vec![2]);
-        assert_eq!(n[3].children, vec![4]);
+        assert_eq!(*n[0].children, [1, 3]);
+        assert_eq!(*n[1].children, [2]);
+        assert_eq!(*n[3].children, [4]);
         assert_eq!(n[4].depth, 2);
     }
 

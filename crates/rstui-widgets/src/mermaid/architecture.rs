@@ -29,6 +29,7 @@
 //! Parsing is lenient: an unrecognised line is skipped, never fatal; a source
 //! with nothing parseable falls through to [`super::diagram_placeholder`].
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -36,38 +37,38 @@ use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
 
 /// One service / junction node parsed from an `architecture-beta` source.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Service {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Service<'a> {
     /// The identifier used by edges.
-    id: String,
+    id: &'a str,
     /// The display label (the `[label]`), falling back to the id.
-    label: String,
+    label: &'a str,
     /// The parenthesised icon name (`(database)`), if any.
-    icon: Option<String>,
+    icon: Option<&'a str>,
     /// The owning group id, if the service declared `in <group>`.
-    group: Option<String>,
+    group: Option<&'a str>,
     /// Whether this node is a `junction` (a tiny fan-out marker).
     junction: bool,
 }
 
 /// One `group <id>(icon)[label]` region.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Group {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Group<'a> {
     /// The identifier referenced by `in <group>`.
-    id: String,
+    id: &'a str,
     /// The display title (the `[label]`), falling back to the id.
-    title: String,
+    title: &'a str,
 }
 
 /// One parsed edge: `a:R -- L:b` or arrowed `a:R --> L:b`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Edge {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Edge<'a> {
     /// The left endpoint id.
-    from: String,
+    from: &'a str,
     /// The side glyph the left endpoint attaches on (`L`/`R`/`T`/`B`).
     from_side: char,
     /// The right endpoint id.
-    to: String,
+    to: &'a str,
     /// The side glyph the right endpoint attaches on.
     to_side: char,
     /// Whether the edge drew a `-->` arrowhead at the destination.
@@ -76,16 +77,16 @@ struct Edge {
 
 /// The whole parsed diagram in source order.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct Model {
+struct Model<'a> {
     /// Every `group`, in source order.
-    groups: Vec<Group>,
+    groups: InlineVec<Group<'a>, 8>,
     /// Every service / junction, in source order.
-    services: Vec<Service>,
+    services: InlineVec<Service<'a>, 32>,
     /// Every edge, in source order.
-    edges: Vec<Edge>,
+    edges: InlineVec<Edge<'a>, 32>,
 }
 
-impl Model {
+impl Model<'_> {
     /// Whether nothing parseable was found (drives the placeholder fallback).
     fn is_empty(&self) -> bool {
         self.groups.is_empty() && self.services.is_empty() && self.edges.is_empty()
@@ -96,11 +97,11 @@ impl Model {
 /// label segments are both optional and may appear in either order in the
 /// wild; we accept whichever delimiter comes first and treat the bare leading
 /// token as the id.
-fn split_head(s: &str) -> (String, Option<String>, Option<String>) {
+fn split_head(s: &str) -> (&str, Option<&str>, Option<&str>) {
     let s = s.trim();
     // The id is the run up to the first '(' or '['.
     let id_end = s.find(['(', '[']).unwrap_or(s.len());
-    let id = s[..id_end].trim().to_string();
+    let id = s[..id_end].trim();
     let rest = &s[id_end..];
     let mut icon = None;
     let mut label = None;
@@ -109,14 +110,14 @@ fn split_head(s: &str) -> (String, Option<String>, Option<String>) {
         let cur_t = cur.trim_start();
         if let Some(inner) = cur_t.strip_prefix('(') {
             if let Some(end) = inner.find(')') {
-                icon = Some(inner[..end].trim().to_string());
+                icon = Some(inner[..end].trim());
                 cur = &inner[end + 1..];
                 continue;
             }
         }
         if let Some(inner) = cur_t.strip_prefix('[') {
             if let Some(end) = inner.find(']') {
-                label = Some(inner[..end].trim().to_string());
+                label = Some(inner[..end].trim());
                 cur = &inner[end + 1..];
                 continue;
             }
@@ -127,27 +128,27 @@ fn split_head(s: &str) -> (String, Option<String>, Option<String>) {
 }
 
 /// Parses one already-trimmed, comment-free statement into `model`.
-fn parse_statement(line: &str, model: &mut Model) {
+fn parse_statement<'a>(line: &'a str, model: &mut Model<'a>) {
     if let Some(rest) = line.strip_prefix("group ") {
         let (id, _icon, label) = split_head(rest);
         if id.is_empty() {
             return;
         }
-        let title = label.unwrap_or_else(|| id.clone());
+        let title = label.unwrap_or(id);
         model.groups.push(Group { id, title });
         return;
     }
     if let Some(rest) = line.strip_prefix("service ") {
         // `<id>(<icon>)[<label>] in <group>` — the ` in ` tail is optional.
         let (head, group) = match rest.rsplit_once(" in ") {
-            Some((h, g)) => (h, Some(g.trim().to_string())),
+            Some((h, g)) => (h, Some(g.trim())),
             None => (rest, None),
         };
         let (id, icon, label) = split_head(head);
         if id.is_empty() {
             return;
         }
-        let label = label.unwrap_or_else(|| id.clone());
+        let label = label.unwrap_or(id);
         model.services.push(Service {
             id,
             label,
@@ -159,7 +160,7 @@ fn parse_statement(line: &str, model: &mut Model) {
     }
     if let Some(rest) = line.strip_prefix("junction ") {
         let (head, group) = match rest.rsplit_once(" in ") {
-            Some((h, g)) => (h, Some(g.trim().to_string())),
+            Some((h, g)) => (h, Some(g.trim())),
             None => (rest, None),
         };
         let id = head.trim();
@@ -167,8 +168,8 @@ fn parse_statement(line: &str, model: &mut Model) {
             return;
         }
         model.services.push(Service {
-            id: id.to_string(),
-            label: id.to_string(),
+            id,
+            label: id,
             icon: None,
             group,
             junction: true,
@@ -180,7 +181,7 @@ fn parse_statement(line: &str, model: &mut Model) {
 
 /// Parses an edge statement of the form `<l>{:S} -- {S:}<r>` (or `-->`).
 /// Either side selector is optional; an unparseable line is skipped.
-fn parse_edge(line: &str, model: &mut Model) {
+fn parse_edge<'a>(line: &'a str, model: &mut Model<'a>) {
     let (sep, arrow) = if line.contains("-->") {
         ("-->", true)
     } else if line.contains("--") {
@@ -208,17 +209,17 @@ fn parse_edge(line: &str, model: &mut Model) {
 /// Splits one edge endpoint into `(id, side)`. On the left of the arrow the
 /// side trails (`db:R`); on the right it leads (`L:server`). A missing
 /// selector defaults to `·` (unspecified).
-fn split_endpoint(s: &str, left: bool) -> (String, char) {
+fn split_endpoint(s: &str, left: bool) -> (&str, char) {
     if left {
         if let Some((id, side)) = s.rsplit_once(':') {
-            return (id.trim().to_string(), side_glyph(side));
+            return (id.trim(), side_glyph(side));
         }
-        (s.to_string(), '·')
+        (s, '·')
     } else {
         if let Some((side, id)) = s.split_once(':') {
-            return (id.trim().to_string(), side_glyph(side));
+            return (id.trim(), side_glyph(side));
         }
-        (s.to_string(), '·')
+        (s, '·')
     }
 }
 
@@ -237,7 +238,7 @@ fn side_glyph(s: &str) -> char {
 /// leading `--- … ---` frontmatter block and `%%` comment/directive lines,
 /// skip the header, and feed every remaining trimmed line to
 /// [`parse_statement`]. Lenient — a bad line is skipped, never fatal.
-fn parse(src: &str) -> Model {
+fn parse(src: &str) -> Model<'_> {
     let mut model = Model::default();
     let mut in_front = false;
     let mut header_seen = false;
@@ -305,27 +306,24 @@ fn draw_service(s: &mut Surface, x: i32, y: i32, svc: &Service, theme: &MermaidT
         return;
     }
     s.rect(x, y, SVC_W, SVC_H, BoxStyle::Square, border);
-    s.text_centered(x + 1, y + 1, SVC_W - 2, &svc.label, text);
+    s.text_centered(x + 1, y + 1, SVC_W - 2, svc.label, text);
     if let Some(icon) = &svc.icon {
-        let line = format!("({icon})");
+        let line = rstui_core::format_inline!("({icon})");
         s.text_centered(x + 1, y + 2, SVC_W - 2, &line, tag);
     }
 }
 
 /// Lays a slice of services into a grid starting at `(x0, y0)`, returning the
 /// total height consumed.
-fn draw_grid(
+fn draw_grid<'a>(
     s: &mut Surface,
     x0: i32,
     y0: i32,
-    svcs: &[&Service],
+    svcs: impl Iterator<Item = &'a Service<'a>>,
     cols: i32,
     theme: &MermaidTheme,
     base: Style,
-) -> i32 {
-    if svcs.is_empty() {
-        return 0;
-    }
+) {
     let mut row = 0;
     let mut col = 0;
     for svc in svcs {
@@ -338,8 +336,6 @@ fn draw_grid(
             row += 1;
         }
     }
-    let rows = if col == 0 { row } else { row + 1 };
-    rows * (SVC_H + GUT) - GUT
 }
 
 /// Renders an `architecture-beta` Mermaid diagram from `src` into `area`.
@@ -362,21 +358,17 @@ pub(crate) fn render(
         model
             .services
             .iter()
-            .filter(|s| s.group.as_deref() == Some(gid))
+            .filter(|s| s.group == Some(gid))
             .count()
     };
-    let free: Vec<&Service> = model
-        .services
-        .iter()
-        .filter(|s| s.group.is_none())
-        .collect();
+    let free = model.services.iter().filter(|s| s.group.is_none()).count();
 
     let mut max_inner_cols = 1;
     for g in &model.groups {
-        max_inner_cols = max_inner_cols.max(grid_cols(group_count(&g.id)));
+        max_inner_cols = max_inner_cols.max(grid_cols(group_count(g.id)));
     }
-    if !free.is_empty() {
-        max_inner_cols = max_inner_cols.max(grid_cols(free.len()));
+    if free > 0 {
+        max_inner_cols = max_inner_cols.max(grid_cols(free));
     }
     let inner_w = max_inner_cols * (SVC_W + GUT) - GUT;
     let region_w = inner_w + 4; // 1 border + 1 pad each side
@@ -384,15 +376,15 @@ pub(crate) fn render(
     // clip via blit.
     let mut total_h = 1;
     for g in &model.groups {
-        let n = group_count(&g.id);
+        let n = group_count(g.id);
         let cols = grid_cols(n);
         let rows = div_ceil_i32(n as i32, cols);
         let inner_h = (rows.max(1)) * (SVC_H + GUT) - GUT;
         total_h += inner_h + 4; // border+title+pad
     }
-    if !free.is_empty() {
-        let cols = grid_cols(free.len());
-        let rows = div_ceil_i32(free.len() as i32, cols);
+    if free > 0 {
+        let cols = grid_cols(free);
+        let rows = div_ceil_i32(free as i32, cols);
         total_h += rows * (SVC_H + GUT) - GUT + 4;
     }
     let edge_h = if model.edges.is_empty() {
@@ -405,64 +397,72 @@ pub(crate) fn render(
     // The widest row is either a region or an edge line; size generously.
     let mut surf_w = region_w;
     for e in &model.edges {
-        let l = format!(
-            "{} {}──{} {} {}",
-            e.from,
-            e.from_side,
-            if e.arrow { "▸" } else { "─" },
-            e.to_side,
-            e.to
-        );
-        surf_w = surf_w.max(l.chars().count() as i32 + 2);
+        let width = e.from.chars().count() + e.to.chars().count() + 8;
+        surf_w = surf_w.max(width as i32 + 2);
     }
 
-    Surface::with(surf_w, total_h.max(1), |mut s| {
-        let cluster = base.patch(theme.cluster);
-        let edge_st = base.patch(theme.edge);
-        let edge_lbl = base.patch(theme.edge_label);
+    Surface::with(
+        surf_w.min(i32::from(area.width)),
+        total_h.min(i32::from(area.height)),
+        |mut s| {
+            let cluster = base.patch(theme.cluster);
+            let edge_st = base.patch(theme.edge);
+            let edge_lbl = base.patch(theme.edge_label);
 
-        let mut y = 0;
-        for g in &model.groups {
-            let svcs: Vec<&Service> = model
-                .services
-                .iter()
-                .filter(|s| s.group.as_deref() == Some(g.id.as_str()))
-                .collect();
-            let cols = grid_cols(svcs.len());
-            let rows = div_ceil_i32(svcs.len() as i32, cols).max(1);
-            let inner_h = rows * (SVC_H + GUT) - GUT;
-            let region_h = inner_h + 3; // title row + top/bottom border + content
-            s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
-            let title = format!(" {} ", g.title);
-            s.text_clipped(2, y, &title, region_w - 4, cluster);
-            draw_grid(&mut s, 2, y + 2, &svcs, cols, theme, base);
-            y += region_h + 1;
-        }
-
-        if !free.is_empty() {
-            let cols = grid_cols(free.len());
-            let rows = div_ceil_i32(free.len() as i32, cols).max(1);
-            let inner_h = rows * (SVC_H + GUT) - GUT;
-            let region_h = inner_h + 3;
-            s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
-            s.text_clipped(2, y, " services ", region_w - 4, cluster);
-            draw_grid(&mut s, 2, y + 2, &free, cols, theme, base);
-            y += region_h + 1;
-        }
-
-        if !model.edges.is_empty() {
-            s.text(0, y, "edges:", edge_lbl);
-            y += 1;
-            for e in &model.edges {
-                let arrow = if e.arrow { '▸' } else { '─' };
-                let line = format!("{} {}──{arrow} {} {}", e.from, e.from_side, e.to_side, e.to);
-                s.text(1, y, &line, edge_st);
-                y += 1;
+            let mut y = 0;
+            for g in &model.groups {
+                let count = group_count(g.id);
+                let svcs = model.services.iter().filter(|s| s.group == Some(g.id));
+                let cols = grid_cols(count);
+                let rows = div_ceil_i32(count as i32, cols).max(1);
+                let inner_h = rows * (SVC_H + GUT) - GUT;
+                let region_h = inner_h + 3; // title row + top/bottom border + content
+                s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
+                let title = rstui_core::format_inline!(" {} ", g.title);
+                s.text_clipped(2, y, &title, region_w - 4, cluster);
+                draw_grid(&mut s, 2, y + 2, svcs, cols, theme, base);
+                y += region_h + 1;
             }
-        }
 
-        s.blit(area, buf, base);
-    });
+            if free > 0 {
+                let cols = grid_cols(free);
+                let rows = div_ceil_i32(free as i32, cols).max(1);
+                let inner_h = rows * (SVC_H + GUT) - GUT;
+                let region_h = inner_h + 3;
+                s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
+                s.text_clipped(2, y, " services ", region_w - 4, cluster);
+                draw_grid(
+                    &mut s,
+                    2,
+                    y + 2,
+                    model.services.iter().filter(|s| s.group.is_none()),
+                    cols,
+                    theme,
+                    base,
+                );
+                y += region_h + 1;
+            }
+
+            if !model.edges.is_empty() {
+                s.text(0, y, "edges:", edge_lbl);
+                y += 1;
+                for e in &model.edges {
+                    let arrow = if e.arrow { '▸' } else { '─' };
+                    let line = rstui_core::format_inline!(
+                        "{} {}──{arrow} {} {}",
+                        e.from,
+                        e.from_side,
+                        e.to_side,
+                        e.to
+                    );
+                    s.text(1, y, &line, edge_st);
+                    y += 1;
+                }
+            }
+
+            s.blit(area, buf, base);
+        },
+    );
 }
 
 #[cfg(test)]
@@ -504,8 +504,8 @@ mod tests {
         assert_eq!(m.services.len(), 2);
         assert_eq!(m.services[0].id, "db");
         assert_eq!(m.services[0].label, "Database");
-        assert_eq!(m.services[0].icon.as_deref(), Some("database"));
-        assert_eq!(m.services[0].group.as_deref(), Some("api"));
+        assert_eq!(m.services[0].icon, Some("database"));
+        assert_eq!(m.services[0].group, Some("api"));
         assert_eq!(m.services[1].id, "plain");
         assert_eq!(m.services[1].label, "plain");
         assert!(m.services[1].group.is_none());
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(m.services.len(), 1);
         assert!(m.services[0].junction);
         assert_eq!(m.services[0].id, "j1");
-        assert_eq!(m.services[0].group.as_deref(), Some("api"));
+        assert_eq!(m.services[0].group, Some("api"));
         assert_eq!(m.edges.len(), 2);
         assert_eq!(m.edges[0].from, "db");
         assert_eq!(m.edges[0].from_side, 'R');

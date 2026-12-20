@@ -31,6 +31,7 @@
 //! Parsing is lenient: a malformed line is skipped, never fatal; a source with
 //! nothing parseable falls through to [`super::diagram_placeholder`].
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
 use rstui_core::{Rect, Style};
 
@@ -38,57 +39,57 @@ use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
 
 /// One requirement node (`requirement` and its typed variants).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Requirement {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Requirement<'a> {
     /// The block name (`requirement <name> { … }`).
-    name: String,
+    name: &'a str,
     /// The stereotype shown on the header (`requirement`,
     /// `physicalRequirement`, …).
-    kind: String,
+    kind: &'a str,
     /// The `id:` field, if given.
-    id: Option<String>,
+    id: Option<&'a str>,
     /// The `text:` field, if given.
-    text: Option<String>,
+    text: Option<&'a str>,
     /// The `risk:` field, if given.
-    risk: Option<String>,
+    risk: Option<&'a str>,
     /// The `verifymethod:` field, if given.
-    verify: Option<String>,
+    verify: Option<&'a str>,
 }
 
 /// One `element <name> { type: … \n docref: … }` node.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ElementNode {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ElementNode<'a> {
     /// The block name.
-    name: String,
+    name: &'a str,
     /// The `type:` field, if given.
-    kind: Option<String>,
+    kind: Option<&'a str>,
     /// The `docref:` field, if given.
-    docref: Option<String>,
+    docref: Option<&'a str>,
 }
 
 /// One traceability relationship between two named nodes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Relationship {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Relationship<'a> {
     /// The source node name.
-    src: String,
+    src: &'a str,
     /// The target node name.
-    tgt: String,
+    tgt: &'a str,
     /// The verb (`satisfies`, `derives`, `traces`, …).
-    verb: String,
+    verb: &'a str,
 }
 
 /// The whole parsed requirement diagram in source order.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct Model {
+struct Model<'a> {
     /// Every requirement node, in source order.
-    requirements: Vec<Requirement>,
+    requirements: InlineVec<Requirement<'a>, 16>,
     /// Every element node, in source order.
-    elements: Vec<ElementNode>,
+    elements: InlineVec<ElementNode<'a>, 16>,
     /// Every relationship, in source order.
-    relationships: Vec<Relationship>,
+    relationships: InlineVec<Relationship<'a>, 32>,
 }
 
-impl Model {
+impl Model<'_> {
     /// Whether nothing parseable was found (drives the placeholder fallback).
     fn is_empty(&self) -> bool {
         self.requirements.is_empty() && self.elements.is_empty() && self.relationships.is_empty()
@@ -117,35 +118,35 @@ fn is_verb(v: &str) -> bool {
 }
 
 /// Strips a single pair of surrounding double quotes (and whitespace).
-fn unquote(s: &str) -> String {
+fn unquote(s: &str) -> &str {
     let t = s.trim();
     let t = t.strip_prefix('"').unwrap_or(t);
     let t = t.strip_suffix('"').unwrap_or(t);
-    t.trim().to_string()
+    t.trim()
 }
 
 /// What the line-scanner is currently inside.
-enum State {
+enum State<'a> {
     /// Not inside any block.
     Top,
     /// Inside `requirement <name> { … }` (the in-progress node).
-    Req(Requirement),
+    Req(Requirement<'a>),
     /// Inside `element <name> { … }`.
-    Elem(ElementNode),
+    Elem(ElementNode<'a>),
     /// Inside an inline relationship block `{ type/source/target }`.
     RelBlock {
         /// Parsed `type:` verb.
-        verb: Option<String>,
+        verb: Option<&'a str>,
         /// Parsed `source:` node.
-        src: Option<String>,
+        src: Option<&'a str>,
         /// Parsed `target:` node.
-        tgt: Option<String>,
+        tgt: Option<&'a str>,
     },
 }
 
 /// Parses an inline relationship `src - verb -> tgt`. Returns `None` if the
 /// line is not in that shape.
-fn parse_inline_rel(line: &str) -> Option<Relationship> {
+fn parse_inline_rel(line: &str) -> Option<Relationship<'_>> {
     // `<src> - <verb> -> <tgt>` (also tolerant of `->` spacing).
     let (src, rest) = line.split_once(" - ")?;
     let (verb, tgt) = rest.split_once("->")?;
@@ -153,16 +154,12 @@ fn parse_inline_rel(line: &str) -> Option<Relationship> {
     if !is_verb(verb) {
         return None;
     }
-    let src = src.trim().to_string();
-    let tgt = tgt.trim().to_string();
+    let src = src.trim();
+    let tgt = tgt.trim();
     if src.is_empty() || tgt.is_empty() {
         return None;
     }
-    Some(Relationship {
-        src,
-        tgt,
-        verb: verb.to_string(),
-    })
+    Some(Relationship { src, tgt, verb })
 }
 
 /// Splits a source into logical statements. Mermaid writes a block either
@@ -172,34 +169,35 @@ fn parse_inline_rel(line: &str) -> Option<Relationship> {
 /// newlines, the two-char `\n` escape, and the brace glyphs all become
 /// statement breaks (the braces kept as their own `{` / `}` tokens) — lets the
 /// state machine treat every shape identically. Empty tokens are dropped.
-fn tokenize(src: &str) -> Vec<String> {
-    let mut toks = Vec::new();
-    let mut cur = String::new();
-    let flush_cur = |cur: &mut String, toks: &mut Vec<String>| {
-        let t = cur.trim();
-        if !t.is_empty() {
-            toks.push(t.to_string());
-        }
-        cur.clear();
-    };
-    let mut chars = src.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\r' => {}
-            '\n' => flush_cur(&mut cur, &mut toks),
-            '\\' if chars.peek() == Some(&'n') => {
-                chars.next();
-                flush_cur(&mut cur, &mut toks);
+fn tokenize(mut src: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        loop {
+            src = src.trim_start();
+            if src.is_empty() {
+                return None;
             }
-            '{' | '}' => {
-                flush_cur(&mut cur, &mut toks);
-                toks.push(ch.to_string());
+            if let Some(rest) = src.strip_prefix("\\n") {
+                src = rest;
+                continue;
             }
-            _ => cur.push(ch),
+            if src.starts_with(['{', '}']) {
+                let (brace, tail) = src.split_at(1);
+                src = tail;
+                return Some(brace);
+            }
+            let end = src
+                .bytes()
+                .enumerate()
+                .position(|(i, c)| {
+                    matches!(c, b'\n' | b'{' | b'}')
+                        || (c == b'\\' && src.as_bytes().get(i + 1) == Some(&b'n'))
+                })
+                .unwrap_or(src.len());
+            let (head, tail) = src.split_at(end);
+            src = tail;
+            return Some(head.trim_end());
         }
-    }
-    flush_cur(&mut cur, &mut toks);
-    toks
+    })
 }
 
 /// Parses a `requirementDiagram` source: tokenise into logical statements
@@ -208,14 +206,13 @@ fn tokenize(src: &str) -> Vec<String> {
 /// comment/directive lines, skip the header, then scan a tiny block state
 /// machine. Lenient — a bad statement is skipped and an unterminated block is
 /// flushed at EOF, never fatal.
-fn parse(src: &str) -> Model {
+fn parse(src: &str) -> Model<'_> {
     let mut model = Model::default();
     let mut state = State::Top;
     let mut in_front = false;
     let mut header_seen = false;
 
-    for tok in tokenize(src) {
-        let line = tok.as_str();
+    for line in tokenize(src) {
         if line == "---" {
             in_front = !in_front;
             continue;
@@ -254,8 +251,8 @@ fn parse(src: &str) -> Model {
                 if let Some((kw, rest)) = line.split_once(char::is_whitespace) {
                     if let Some(kind) = req_kind(kw) {
                         state = State::Req(Requirement {
-                            name: rest.trim().to_string(),
-                            kind: kind.to_string(),
+                            name: rest.trim(),
+                            kind,
                             id: None,
                             text: None,
                             risk: None,
@@ -265,7 +262,7 @@ fn parse(src: &str) -> Model {
                     }
                     if kw == "element" {
                         state = State::Elem(ElementNode {
-                            name: rest.trim().to_string(),
+                            name: rest.trim(),
                             kind: None,
                             docref: None,
                         });
@@ -320,7 +317,7 @@ fn parse(src: &str) -> Model {
 /// Commits the in-progress block in `state` to `model` and resets to
 /// [`State::Top`]. A relationship block only commits when its three fields
 /// were all present and the verb is recognised.
-fn flush(state: &mut State, model: &mut Model) {
+fn flush<'a>(state: &mut State<'a>, model: &mut Model<'a>) {
     match std::mem::replace(state, State::Top) {
         State::Top => {}
         State::Req(r) => {
@@ -335,7 +332,7 @@ fn flush(state: &mut State, model: &mut Model) {
         }
         State::RelBlock { verb, src, tgt } => {
             if let (Some(v), Some(s), Some(t)) = (verb, src, tgt) {
-                if is_verb(&v) {
+                if is_verb(v) {
                     model.relationships.push(Relationship {
                         src: s,
                         tgt: t,
@@ -380,21 +377,27 @@ fn draw_req(s: &mut Surface, x: i32, y: i32, r: &Requirement, theme: &MermaidThe
     let stereo = base.patch(theme.edge_label);
     s.rect(x, y, N_W, N_H, BoxStyle::Square, border);
     let iw = N_W - 2;
-    s.text_centered(x + 1, y + 1, iw, &format!("«{}»", r.kind), stereo);
-    s.text_centered(x + 1, y + 2, iw, &r.name, text);
+    s.text_centered(
+        x + 1,
+        y + 1,
+        iw,
+        &rstui_core::format_inline!("«{}»", r.kind),
+        stereo,
+    );
+    s.text_centered(x + 1, y + 2, iw, r.name, text);
     let mut row = 3;
-    let mut put = |s: &mut Surface, label: &str, val: &Option<String>| {
+    let mut put = |s: &mut Surface, label: &str, val: Option<&str>| {
         if let Some(v) = val {
             if row < N_H - 1 {
-                s.text_clipped(x + 1, y + row, &format!("{label}: {v}"), iw, text);
+                s.fragments(x + 1, y + row, &[label, ": ", v], iw, text);
                 row += 1;
             }
         }
     };
-    put(s, "id", &r.id);
-    put(s, "text", &r.text);
-    put(s, "risk", &r.risk);
-    put(s, "verify", &r.verify);
+    put(s, "id", r.id);
+    put(s, "text", r.text);
+    put(s, "risk", r.risk);
+    put(s, "verify", r.verify);
 }
 
 /// Draws one element box at `(x, y)`.
@@ -405,15 +408,15 @@ fn draw_elem(s: &mut Surface, x: i32, y: i32, e: &ElementNode, theme: &MermaidTh
     s.rect(x, y, N_W, N_H, BoxStyle::Round, border);
     let iw = N_W - 2;
     s.text_centered(x + 1, y + 1, iw, "«element»", stereo);
-    s.text_centered(x + 1, y + 2, iw, &e.name, text);
+    s.text_centered(x + 1, y + 2, iw, e.name, text);
     let mut row = 3;
     if let Some(t) = &e.kind {
-        s.text_clipped(x + 1, y + row, &format!("type: {t}"), iw, text);
+        s.fragments(x + 1, y + row, &["type: ", t], iw, text);
         row += 1;
     }
     if let Some(d) = &e.docref {
         if row < N_H - 1 {
-            s.text_clipped(x + 1, y + row, &format!("docref: {d}"), iw, text);
+            s.fragments(x + 1, y + row, &["docref: ", d], iw, text);
         }
     }
 }
@@ -426,6 +429,23 @@ pub(crate) fn render(
     base: Style,
     theme: &MermaidTheme,
 ) {
+    // CRLF is consumed by the tokenizer. Bare CR inside a field
+    // historically disappears as well.
+    let mut clean = rstui_core::InlineText::<2048>::default();
+    let src = if src.contains('\r')
+        && src
+            .as_bytes()
+            .windows(2)
+            .any(|pair| pair[0] == b'\r' && pair[1] != b'\n')
+    {
+        use std::fmt::Write;
+        for piece in src.split('\r') {
+            clean.write_str(piece).unwrap();
+        }
+        clean.as_str()
+    } else {
+        src
+    };
     let model = parse(src);
     if model.is_empty() {
         super::diagram_placeholder("requirement", "no nodes", area, buf, base, theme);
@@ -446,61 +466,70 @@ pub(crate) fn render(
         model.relationships.len() as i32 + 2
     };
     for r in &model.relationships {
-        let l = format!("{} ──▸ {}  «{}»", r.src, r.tgt, r.verb);
-        surf_w = surf_w.max(l.chars().count() as i32 + 2);
+        let width = r.src.chars().count() + r.tgt.chars().count() + r.verb.chars().count() + 9;
+        surf_w = surf_w.max(width as i32 + 2);
     }
     let surf_h = grid_h + rel_h + 1;
 
-    Surface::with(surf_w, surf_h.max(1), |mut s| {
-        let edge_st = base.patch(theme.edge);
-        let edge_lbl = base.patch(theme.edge_label);
+    Surface::with(
+        surf_w.min(i32::from(area.width)),
+        surf_h.min(i32::from(area.height)),
+        |mut s| {
+            let edge_st = base.patch(theme.edge);
+            let edge_lbl = base.patch(theme.edge_label);
 
-        // Requirements first, then elements — a stable source-ish order packed
-        // into the grid left-to-right, top-to-bottom.
-        let mut idx = 0;
-        let x0 = 1;
-        let y0 = 0;
-        for r in &model.requirements {
-            let (cx, cy) = (idx % cols, idx / cols);
-            draw_req(
-                &mut s,
-                x0 + cx * (N_W + GUT),
-                y0 + cy * (N_H + GUT),
-                r,
-                theme,
-                base,
-            );
-            idx += 1;
-        }
-        for e in &model.elements {
-            let (cx, cy) = (idx % cols, idx / cols);
-            draw_elem(
-                &mut s,
-                x0 + cx * (N_W + GUT),
-                y0 + cy * (N_H + GUT),
-                e,
-                theme,
-                base,
-            );
-            idx += 1;
-        }
-
-        if !model.relationships.is_empty() {
-            let mut y = grid_h + 1;
-            s.text(0, y, "relationships:", edge_lbl);
-            y += 1;
-            for r in &model.relationships {
-                // Verification kinds are dashed; structural kinds solid.
-                let dashed = matches!(r.verb.as_str(), "traces" | "verifies");
-                let arrow = if dashed { "╴╴▸" } else { "──▸" };
-                let line = format!("{} {arrow} {}  «{}»", r.src, r.tgt, r.verb);
-                s.text(1, y, &line, edge_st);
-                y += 1;
+            // Requirements first, then elements — a stable source-ish order packed
+            // into the grid left-to-right, top-to-bottom.
+            let mut idx = 0;
+            let x0 = 1;
+            let y0 = 0;
+            for r in &model.requirements {
+                let (cx, cy) = (idx % cols, idx / cols);
+                draw_req(
+                    &mut s,
+                    x0 + cx * (N_W + GUT),
+                    y0 + cy * (N_H + GUT),
+                    r,
+                    theme,
+                    base,
+                );
+                idx += 1;
             }
-        }
+            for e in &model.elements {
+                let (cx, cy) = (idx % cols, idx / cols);
+                draw_elem(
+                    &mut s,
+                    x0 + cx * (N_W + GUT),
+                    y0 + cy * (N_H + GUT),
+                    e,
+                    theme,
+                    base,
+                );
+                idx += 1;
+            }
 
-        s.blit(area, buf, base);
-    });
+            if !model.relationships.is_empty() {
+                let mut y = grid_h + 1;
+                s.text(0, y, "relationships:", edge_lbl);
+                y += 1;
+                for r in &model.relationships {
+                    // Verification kinds are dashed; structural kinds solid.
+                    let dashed = matches!(r.verb, "traces" | "verifies");
+                    let arrow = if dashed { "╴╴▸" } else { "──▸" };
+                    s.fragments(
+                        1,
+                        y,
+                        &[r.src, " ", arrow, " ", r.tgt, "  «", r.verb, "»"],
+                        surf_w - 1,
+                        edge_st,
+                    );
+                    y += 1;
+                }
+            }
+
+            s.blit(area, buf, base);
+        },
+    );
 }
 
 #[cfg(test)]
@@ -542,10 +571,10 @@ mod tests {
         let r = &m.requirements[0];
         assert_eq!(r.name, "test_req");
         assert_eq!(r.kind, "requirement");
-        assert_eq!(r.id.as_deref(), Some("1"));
-        assert_eq!(r.text.as_deref(), Some("the text"));
-        assert_eq!(r.risk.as_deref(), Some("high"));
-        assert_eq!(r.verify.as_deref(), Some("test"));
+        assert_eq!(r.id, Some("1"));
+        assert_eq!(r.text, Some("the text"));
+        assert_eq!(r.risk, Some("high"));
+        assert_eq!(r.verify, Some("test"));
     }
 
     #[test]
@@ -556,7 +585,7 @@ mod tests {
              text: \"the quoted text\"\n\
              }",
         );
-        assert_eq!(m.requirements[0].text.as_deref(), Some("the quoted text"));
+        assert_eq!(m.requirements[0].text, Some("the quoted text"));
     }
 
     #[test]
@@ -581,8 +610,8 @@ mod tests {
         );
         assert_eq!(m.elements.len(), 1);
         assert_eq!(m.elements[0].name, "test_entity");
-        assert_eq!(m.elements[0].kind.as_deref(), Some("simulation"));
-        assert_eq!(m.elements[0].docref.as_deref(), Some("a.b"));
+        assert_eq!(m.elements[0].kind, Some("simulation"));
+        assert_eq!(m.elements[0].docref, Some("a.b"));
     }
 
     #[test]
@@ -614,7 +643,7 @@ mod tests {
     fn unterminated_block_is_flushed_at_eof() {
         let m = parse("requirementDiagram\nrequirement r {\nid: 9");
         assert_eq!(m.requirements.len(), 1);
-        assert_eq!(m.requirements[0].id.as_deref(), Some("9"));
+        assert_eq!(m.requirements[0].id, Some("9"));
     }
 
     #[test]

@@ -119,6 +119,16 @@ impl<const N: usize> std::ops::Deref for InlineText<N> {
     }
 }
 
+// A cleared, reused label may still own a heap buffer while a new
+// label with exactly the same contents fits inline.
+impl<const N: usize> PartialEq for InlineText<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl<const N: usize> Eq for InlineText<N> {}
+
 impl<const N: usize> PartialEq<&str> for InlineText<N> {
     fn eq(&self, other: &&str) -> bool {
         self.as_str() == *other
@@ -146,6 +156,15 @@ macro_rules! format_inline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equality_compares_text_across_storage_modes() {
+        let mut reused = InlineText::<4>::from("a long message");
+        reused.clear();
+        reused.write_str("now").unwrap();
+        assert_eq!(reused, InlineText::from("now"));
+        assert_ne!(reused, InlineText::from("then"));
+    }
 
     #[test]
     fn converting_owned_text_reuses_large_strings_and_inlines_short_ones() {

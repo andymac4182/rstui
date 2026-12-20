@@ -31,68 +31,70 @@
 //! no parseable element or relation falls through to
 //! [`super::diagram_placeholder`].
 
+use crate::inline_vec::InlineVec;
 use crate::raster_cache::Target;
+use rstui_core::InlineText;
 use rstui_core::{Rect, Style};
 
 use super::MermaidTheme;
 use super::draw::{BoxStyle, Surface};
 
 /// One C4 element (a person/system/container/component/node box).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Element {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Element<'a> {
     /// The identifier referenced by relations.
-    id: String,
+    id: &'a str,
     /// The `«stereotype»` shown on the box's first line.
-    stereotype: String,
+    stereotype: InlineText,
     /// The display name (the first quoted argument).
-    name: String,
+    name: &'a str,
     /// The wrapped description (the last quoted argument), if any.
-    desc: Option<String>,
+    desc: Option<&'a str>,
     /// The enclosing boundary index in [`Model::boundaries`], if any.
     boundary: Option<usize>,
 }
 
 /// One C4 boundary (`Enterprise_Boundary` / `System_Boundary` /
 /// `Container_Boundary`), possibly nested.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Boundary {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Boundary<'a> {
     /// The boundary identifier.
-    id: String,
+    id: &'a str,
     /// The display title (the quoted name argument), falling back to the id.
-    title: String,
+    title: &'a str,
     /// The C4 kind word (`Enterprise` / `System` / `Container`).
-    kind: String,
+    kind: &'a str,
     /// The parent boundary index, if this boundary is nested.
     parent: Option<usize>,
 }
 
 /// One C4 relation (`Rel` / `BiRel` / directional `Rel_U/D/L/R`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Relation {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Relation<'a> {
     /// The source element id.
-    from: String,
+    from: &'a str,
     /// The destination element id.
-    to: String,
+    to: &'a str,
     /// The relation label (first quoted argument), if any.
-    label: Option<String>,
+    label: Option<&'a str>,
     /// The technology annotation (second quoted argument), if any.
-    tech: Option<String>,
+    tech: Option<&'a str>,
     /// Whether the relation is bidirectional (`BiRel`).
     bi: bool,
 }
 
 /// The whole parsed C4 diagram in source order.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct Model {
+struct Model<'a> {
     /// Every boundary, in source order.
-    boundaries: Vec<Boundary>,
+    boundaries: InlineVec<Boundary<'a>, 12>,
     /// Every element, in source order.
-    elements: Vec<Element>,
+    elements: InlineVec<Element<'a>, 24>,
     /// Every relation, in source order.
-    relations: Vec<Relation>,
+    relations: InlineVec<Relation<'a>, 32>,
 }
 
-impl Model {
+impl Model<'_> {
     /// Whether nothing parseable was found (drives the placeholder fallback).
     fn is_empty(&self) -> bool {
         self.elements.is_empty() && self.relations.is_empty() && self.boundaries.is_empty()
@@ -102,44 +104,35 @@ impl Model {
 /// Splits a C4 argument list on top-level commas, honouring `"…"` quotes and
 /// `(`/`)` nesting so a comma inside a quoted label or a nested call does not
 /// split. Surrounding quotes/whitespace are trimmed from each argument.
-fn split_args(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
+fn split_args(s: &str) -> InlineVec<&str, 8> {
+    let mut out = InlineVec::default();
     let mut depth = 0i32;
-    let mut in_q = false;
-    let mut cur = String::new();
-    for ch in s.chars() {
+    let mut quoted = false;
+    let mut start = 0;
+    for (i, ch) in s.char_indices() {
         match ch {
-            '"' => {
-                in_q = !in_q;
-                cur.push(ch);
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            ',' if !quoted && depth == 0 => {
+                out.push(trim_arg(&s[start..i]));
+                start = i + 1;
             }
-            '(' if !in_q => {
-                depth += 1;
-                cur.push(ch);
-            }
-            ')' if !in_q => {
-                depth -= 1;
-                cur.push(ch);
-            }
-            ',' if !in_q && depth == 0 => {
-                out.push(trim_arg(&cur));
-                cur.clear();
-            }
-            _ => cur.push(ch),
+            _ => {}
         }
     }
-    if !cur.trim().is_empty() {
-        out.push(trim_arg(&cur));
+    if !s[start..].trim().is_empty() {
+        out.push(trim_arg(&s[start..]));
     }
     out
 }
 
 /// Trims whitespace then a single pair of surrounding double quotes.
-fn trim_arg(s: &str) -> String {
+fn trim_arg(s: &str) -> &str {
     let t = s.trim();
     let t = t.strip_prefix('"').unwrap_or(t);
     let t = t.strip_suffix('"').unwrap_or(t);
-    t.trim().to_string()
+    t.trim()
 }
 
 /// Returns the `(keyword, args_inside_parens)` of a `Keyword(arg, …)` call, or
@@ -160,7 +153,7 @@ fn split_call(line: &str) -> Option<(&str, &str)> {
 
 /// Maps an element keyword to its C4 stereotype, given the parsed `tech`
 /// (used by `Container`/`Component` to render `«Container: tech»`).
-fn stereotype_for(kw: &str, tech: Option<&str>) -> String {
+fn stereotype_for(kw: &str, tech: Option<&str>) -> InlineText {
     let base = match kw {
         "Person" => "Person",
         "Person_Ext" => "Person, external",
@@ -183,8 +176,8 @@ fn stereotype_for(kw: &str, tech: Option<&str>) -> String {
         _ => kw,
     };
     match tech {
-        Some(t) if !t.is_empty() => format!("{base}: {t}"),
-        _ => base.to_string(),
+        Some(t) if !t.is_empty() => rstui_core::format_inline!("{base}: {t}"),
+        _ => base.into(),
     }
 }
 
@@ -228,7 +221,7 @@ fn rel_kind(kw: &str) -> Option<bool> {
 
 /// Parses one already-trimmed, comment-free statement into `model`, tracking
 /// the open-boundary stack so element membership and nesting are recorded.
-fn parse_statement(line: &str, model: &mut Model, stack: &mut Vec<usize>) {
+fn parse_statement<'a>(line: &'a str, model: &mut Model<'a>, stack: &mut InlineVec<usize, 16>) {
     // A boundary's closing brace (possibly on its own line).
     if line == "}" {
         stack.pop();
@@ -241,16 +234,12 @@ fn parse_statement(line: &str, model: &mut Model, stack: &mut Vec<usize>) {
 
     if kw.ends_with("_Boundary") || kw == "Boundary" {
         // `Enterprise_Boundary(id, "name"[, type]) {`
-        let id = args.first().cloned().unwrap_or_default();
+        let id = args.first().copied().unwrap_or_default();
         if id.is_empty() {
             return;
         }
-        let title = args
-            .get(1)
-            .cloned()
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| id.clone());
-        let kind = kw.strip_suffix("_Boundary").unwrap_or("").to_string();
+        let title = args.get(1).copied().filter(|t| !t.is_empty()).unwrap_or(id);
+        let kind = kw.strip_suffix("_Boundary").unwrap_or("");
         let idx = model.boundaries.len();
         model.boundaries.push(Boundary {
             id,
@@ -265,15 +254,11 @@ fn parse_statement(line: &str, model: &mut Model, stack: &mut Vec<usize>) {
     }
 
     if is_element_kw(kw) {
-        let id = args.first().cloned().unwrap_or_default();
+        let id = args.first().copied().unwrap_or_default();
         if id.is_empty() {
             return;
         }
-        let name = args
-            .get(1)
-            .cloned()
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| id.clone());
+        let name = args.get(1).copied().filter(|n| !n.is_empty()).unwrap_or(id);
         // `Container(id,"L","tech","d")` has tech at index 2 and desc at 3;
         // `System(id,"L","d")` has desc at 2 and no tech. Detect by keyword.
         let has_tech = matches!(
@@ -294,13 +279,13 @@ fn parse_statement(line: &str, model: &mut Model, stack: &mut Vec<usize>) {
         );
         let (tech, desc) = if has_tech {
             (
-                args.get(2).cloned().filter(|t| !t.is_empty()),
-                args.get(3).cloned().filter(|d| !d.is_empty()),
+                args.get(2).copied().filter(|t| !t.is_empty()),
+                args.get(3).copied().filter(|d| !d.is_empty()),
             )
         } else {
-            (None, args.get(2).cloned().filter(|d| !d.is_empty()))
+            (None, args.get(2).copied().filter(|d| !d.is_empty()))
         };
-        let stereotype = stereotype_for(kw, tech.as_deref());
+        let stereotype = stereotype_for(kw, tech);
         model.elements.push(Element {
             id,
             stereotype,
@@ -313,16 +298,16 @@ fn parse_statement(line: &str, model: &mut Model, stack: &mut Vec<usize>) {
 
     if let Some(bi) = rel_kind(kw) {
         // `Rel(from, to, "label", "tech")`
-        let from = args.first().cloned().unwrap_or_default();
-        let to = args.get(1).cloned().unwrap_or_default();
+        let from = args.first().copied().unwrap_or_default();
+        let to = args.get(1).copied().unwrap_or_default();
         if from.is_empty() || to.is_empty() {
             return;
         }
         model.relations.push(Relation {
             from,
             to,
-            label: args.get(2).cloned().filter(|l| !l.is_empty()),
-            tech: args.get(3).cloned().filter(|t| !t.is_empty()),
+            label: args.get(2).copied().filter(|l| !l.is_empty()),
+            tech: args.get(3).copied().filter(|t| !t.is_empty()),
             bi,
         });
     }
@@ -333,9 +318,9 @@ fn parse_statement(line: &str, model: &mut Model, stack: &mut Vec<usize>) {
 /// feed every remaining trimmed line to [`parse_statement`]. A trailing `{`
 /// after a boundary call is tolerated (the brace stack only pops on a lone
 /// `}`). Lenient — a bad line is skipped, never fatal.
-fn parse(src: &str) -> Model {
+fn parse(src: &str) -> Model<'_> {
     let mut model = Model::default();
-    let mut stack: Vec<usize> = Vec::new();
+    let mut stack: InlineVec<usize, 16> = InlineVec::default();
     let mut in_front = false;
     let mut header_seen = false;
     for raw in src.split('\n') {
@@ -366,50 +351,47 @@ fn parse(src: &str) -> Model {
     model
 }
 
-/// Wraps `text` into lines of at most `width` chars on whitespace boundaries
+/// Wraps the first two rows of `text` into lines of at most `width` chars on whitespace boundaries
 /// (a single over-long word is hard-split). Deterministic, no alloc/locale
 /// surprises.
-fn wrap(text: &str, width: i32) -> Vec<String> {
+fn wrap(text: &str, width: i32) -> InlineVec<InlineText, 2> {
+    use std::fmt::Write;
+    // Only two rows of the description can be painted. Avoid wrapping
+    // or retaining the offscreen remainder, including long single words.
+    let mut out = InlineVec::default();
     if width <= 0 {
-        return Vec::new();
+        return out;
     }
     let w = width as usize;
-    let mut out = Vec::new();
-    let mut cur = String::new();
+    let mut current = InlineText::default();
+    let mut col = 0;
     for word in text.split_whitespace() {
-        if word.chars().count() > w {
-            if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
+        let n = word.chars().take(w + 1).count();
+        if col > 0 && col + 1 + n > w {
+            out.push(std::mem::take(&mut current));
+            if out.len() == 2 {
+                return out;
             }
-            let mut chunk = String::new();
-            for ch in word.chars() {
-                if chunk.chars().count() == w {
-                    out.push(std::mem::take(&mut chunk));
-                }
-                chunk.push(ch);
-            }
-            if !chunk.is_empty() {
-                cur = chunk;
-            }
-            continue;
+            col = 0;
         }
-        let add = if cur.is_empty() {
-            word.chars().count()
-        } else {
-            cur.chars().count() + 1 + word.chars().count()
-        };
-        if add > w {
-            out.push(std::mem::take(&mut cur));
-            cur.push_str(word);
-        } else {
-            if !cur.is_empty() {
-                cur.push(' ');
+        if col > 0 {
+            current.write_char(' ').unwrap();
+            col += 1;
+        }
+        for ch in word.chars() {
+            if col == w {
+                out.push(std::mem::take(&mut current));
+                if out.len() == 2 {
+                    return out;
+                }
+                col = 0;
             }
-            cur.push_str(word);
+            current.write_char(ch).unwrap();
+            col += 1;
         }
     }
-    if !cur.is_empty() {
-        out.push(cur);
+    if !current.is_empty() {
+        out.push(current);
     }
     out
 }
@@ -447,11 +429,17 @@ fn draw_element(s: &mut Surface, x: i32, y: i32, el: &Element, theme: &MermaidTh
     let stereo = base.patch(theme.edge_label);
     s.rect(x, y, EL_W, EL_H, BoxStyle::Square, border);
     let iw = EL_W - 2;
-    s.text_centered(x + 1, y + 1, iw, &format!("«{}»", el.stereotype), stereo);
-    s.text_centered(x + 1, y + 2, iw, &el.name, text);
+    s.text_centered(
+        x + 1,
+        y + 1,
+        iw,
+        &rstui_core::format_inline!("«{}»", el.stereotype),
+        stereo,
+    );
+    s.text_centered(x + 1, y + 2, iw, el.name, text);
     if let Some(d) = &el.desc {
-        for (i, l) in wrap(d, iw).into_iter().take(2).enumerate() {
-            s.text_centered(x + 1, y + 3 + i as i32, iw, &l, text);
+        for (i, l) in wrap(d, iw).iter().enumerate() {
+            s.text_centered(x + 1, y + 3 + i as i32, iw, l, text);
         }
     }
 }
@@ -473,39 +461,29 @@ pub(crate) fn render(
     // Each boundary becomes one stacked, full-width region; top-level
     // elements (no boundary) get an untitled region below. Nested boundaries
     // are listed in source order with an indent marker in the title.
-    let in_boundary = |bi: usize| -> Vec<&Element> {
-        model
-            .elements
-            .iter()
-            .filter(|e| e.boundary == Some(bi))
-            .collect()
-    };
-    let top: Vec<&Element> = model
-        .elements
-        .iter()
-        .filter(|e| e.boundary.is_none())
-        .collect();
+    let group = |bi: Option<usize>| model.elements.iter().filter(move |e| e.boundary == bi);
+    let top = group(None).count();
 
     let mut max_cols = 1;
     for bi in 0..model.boundaries.len() {
-        max_cols = max_cols.max(grid_cols(in_boundary(bi).len()));
+        max_cols = max_cols.max(grid_cols(group(Some(bi)).count()));
     }
-    if !top.is_empty() {
-        max_cols = max_cols.max(grid_cols(top.len()));
+    if top > 0 {
+        max_cols = max_cols.max(grid_cols(top));
     }
     let inner_w = max_cols * (EL_W + GUT) - GUT;
     let region_w = inner_w + 4;
 
     let mut total_h = 1;
     for bi in 0..model.boundaries.len() {
-        let n = in_boundary(bi).len();
+        let n = group(Some(bi)).count();
         let cols = grid_cols(n);
         let rows = div_ceil_i32(n as i32, cols).max(1);
         total_h += rows * (EL_H + GUT) - GUT + 3;
     }
-    if !top.is_empty() {
-        let cols = grid_cols(top.len());
-        let rows = div_ceil_i32(top.len() as i32, cols).max(1);
+    if top > 0 {
+        let cols = grid_cols(top);
+        let rows = div_ceil_i32(top as i32, cols).max(1);
         total_h += rows * (EL_H + GUT) - GUT + 3;
     }
 
@@ -514,78 +492,100 @@ pub(crate) fn render(
         total_h += model.relations.len() as i32 + 2;
         for r in &model.relations {
             let arrow = if r.bi { "◂──▸" } else { "──▸" };
-            let mut l = format!("{} {arrow} {}", r.from, r.to);
-            if let Some(lbl) = &r.label {
-                l.push_str(&format!("  «{lbl}»"));
-            }
-            surf_w = surf_w.max(l.chars().count() as i32 + 2);
+            let width = r.from.chars().count()
+                + r.to.chars().count()
+                + arrow.chars().count()
+                + 2
+                + r.label.map_or(0, |label| label.chars().count() + 4);
+            surf_w = surf_w.max(width as i32 + 2);
         }
     }
 
-    Surface::with(surf_w, total_h.max(1), |mut s| {
-        let cluster = base.patch(theme.cluster);
-        let edge_st = base.patch(theme.edge);
-        let edge_lbl = base.patch(theme.edge_label);
+    Surface::with(
+        surf_w.min(i32::from(area.width)),
+        total_h.min(i32::from(area.height)),
+        |mut s| {
+            let cluster = base.patch(theme.cluster);
+            let edge_st = base.patch(theme.edge);
+            let edge_lbl = base.patch(theme.edge_label);
 
-        let mut y = 0;
-        for (bi, b) in model.boundaries.iter().enumerate() {
-            let els = in_boundary(bi);
-            let cols = grid_cols(els.len());
-            let rows = div_ceil_i32(els.len() as i32, cols).max(1);
-            let inner_h = rows * (EL_H + GUT) - GUT;
-            let region_h = inner_h + 3;
-            // A nested boundary is drawn inset by its depth so containment reads.
-            let depth = boundary_depth(&model, bi);
-            let inset = (depth * 2).min(region_w / 4);
-            s.rect(
-                inset,
-                y,
-                (region_w - inset).max(2),
-                region_h,
-                BoxStyle::Double,
-                cluster,
-            );
-            let kind = if b.kind.is_empty() {
-                String::new()
-            } else {
-                format!(" [{}]", b.kind)
-            };
-            let title = format!(" {}{kind} ", b.title);
-            s.text_clipped(inset + 2, y, &title, (region_w - inset - 4).max(1), cluster);
-            draw_grid(&mut s, inset + 2, y + 2, &els, cols, theme, base);
-            y += region_h + 1;
-        }
-
-        if !top.is_empty() {
-            let cols = grid_cols(top.len());
-            let rows = div_ceil_i32(top.len() as i32, cols).max(1);
-            let inner_h = rows * (EL_H + GUT) - GUT;
-            let region_h = inner_h + 3;
-            s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
-            s.text_clipped(2, y, " context ", region_w - 4, cluster);
-            draw_grid(&mut s, 2, y + 2, &top, cols, theme, base);
-            y += region_h + 1;
-        }
-
-        if !model.relations.is_empty() {
-            s.text(0, y, "relations:", edge_lbl);
-            y += 1;
-            for r in &model.relations {
-                let arrow = if r.bi { "◂──▸" } else { "──▸" };
-                let mut l = format!("{} {arrow} {}", r.from, r.to);
-                if let Some(lbl) = &r.label {
-                    l.push_str(&format!("  «{lbl}»"));
-                }
-                if let Some(t) = &r.tech {
-                    l.push_str(&format!(" [{t}]"));
-                }
-                s.text(1, y, &l, edge_st);
-                y += 1;
+            let mut y = 0;
+            for (bi, b) in model.boundaries.iter().enumerate() {
+                let count = group(Some(bi)).count();
+                let cols = grid_cols(count);
+                let rows = div_ceil_i32(count as i32, cols).max(1);
+                let inner_h = rows * (EL_H + GUT) - GUT;
+                let region_h = inner_h + 3;
+                // A nested boundary is drawn inset by its depth so containment reads.
+                let depth = boundary_depth(&model, bi);
+                let inset = (depth * 2).min(region_w / 4);
+                s.rect(
+                    inset,
+                    y,
+                    (region_w - inset).max(2),
+                    region_h,
+                    BoxStyle::Double,
+                    cluster,
+                );
+                let (left, right) = if b.kind.is_empty() {
+                    ("", "")
+                } else {
+                    (" [", "]")
+                };
+                s.fragments(
+                    inset + 2,
+                    y,
+                    &[" ", b.title, left, b.kind, right, " "],
+                    (region_w - inset - 4).max(1),
+                    cluster,
+                );
+                draw_grid(&mut s, inset + 2, y + 2, group(Some(bi)), cols, theme, base);
+                y += region_h + 1;
             }
-        }
 
-        s.blit(area, buf, base);
-    });
+            if top > 0 {
+                let cols = grid_cols(top);
+                let rows = div_ceil_i32(top as i32, cols).max(1);
+                let inner_h = rows * (EL_H + GUT) - GUT;
+                let region_h = inner_h + 3;
+                s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
+                s.text_clipped(2, y, " context ", region_w - 4, cluster);
+                draw_grid(&mut s, 2, y + 2, group(None), cols, theme, base);
+                y += region_h + 1;
+            }
+
+            if !model.relations.is_empty() {
+                s.text(0, y, "relations:", edge_lbl);
+                y += 1;
+                for r in &model.relations {
+                    let arrow = if r.bi { "◂──▸" } else { "──▸" };
+                    let mut x = 1;
+                    let mut put = |part: &str| {
+                        s.text(x, y, part, edge_st);
+                        x += part.chars().count() as i32;
+                    };
+                    put(r.from);
+                    put(" ");
+                    put(arrow);
+                    put(" ");
+                    put(r.to);
+                    if let Some(label) = r.label {
+                        put("  «");
+                        put(label);
+                        put("»");
+                    }
+                    if let Some(tech) = r.tech {
+                        put(" [");
+                        put(tech);
+                        put("]");
+                    }
+                    y += 1;
+                }
+            }
+
+            s.blit(area, buf, base);
+        },
+    );
 }
 
 /// The nesting depth of boundary `bi` (0 = top-level), walking `parent`.
@@ -603,11 +603,11 @@ fn boundary_depth(model: &Model, bi: usize) -> i32 {
 }
 
 /// Lays a slice of elements into a grid starting at `(x0, y0)`.
-fn draw_grid(
+fn draw_grid<'a>(
     s: &mut Surface,
     x0: i32,
     y0: i32,
-    els: &[&Element],
+    els: impl Iterator<Item = &'a Element<'a>>,
     cols: i32,
     theme: &MermaidTheme,
     base: Style,
@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(m.elements[0].id, "user");
         assert_eq!(m.elements[0].name, "User");
         assert_eq!(m.elements[0].stereotype, "Person");
-        assert_eq!(m.elements[0].desc.as_deref(), Some("a person"));
+        assert_eq!(m.elements[0].desc, Some("a person"));
         assert_eq!(m.elements[1].stereotype, "System");
     }
 
@@ -683,14 +683,14 @@ mod tests {
         let m = parse("C4Container\nContainer(api, \"API\", \"Rust\", \"the api\")");
         assert_eq!(m.elements[0].stereotype, "Container: Rust");
         assert_eq!(m.elements[0].name, "API");
-        assert_eq!(m.elements[0].desc.as_deref(), Some("the api"));
+        assert_eq!(m.elements[0].desc, Some("the api"));
     }
 
     #[test]
     fn comma_inside_quotes_does_not_split() {
         let m = parse("C4Context\nSystem(s, \"A, B and C\", \"x, y\")");
         assert_eq!(m.elements[0].name, "A, B and C");
-        assert_eq!(m.elements[0].desc.as_deref(), Some("x, y"));
+        assert_eq!(m.elements[0].desc, Some("x, y"));
     }
 
     #[test]
@@ -724,8 +724,8 @@ mod tests {
         assert_eq!(m.relations.len(), 3);
         assert_eq!(m.relations[0].from, "a");
         assert_eq!(m.relations[0].to, "b");
-        assert_eq!(m.relations[0].label.as_deref(), Some("calls"));
-        assert_eq!(m.relations[0].tech.as_deref(), Some("HTTP"));
+        assert_eq!(m.relations[0].label, Some("calls"));
+        assert_eq!(m.relations[0].tech, Some("HTTP"));
         assert!(!m.relations[0].bi);
         assert!(m.relations[1].bi);
         assert_eq!(m.relations[2].from, "c");
@@ -746,8 +746,8 @@ mod tests {
 
     #[test]
     fn wrap_splits_on_whitespace_and_hard_splits_long_words() {
-        assert_eq!(wrap("a b c", 3), vec!["a b", "c"]);
-        assert_eq!(wrap("abcdef", 3), vec!["abc", "def"]);
+        assert_eq!(*wrap("a b c", 3), ["a b", "c"]);
+        assert_eq!(*wrap("abcdef", 3), ["abc", "def"]);
         assert!(wrap("x", 0).is_empty());
     }
 

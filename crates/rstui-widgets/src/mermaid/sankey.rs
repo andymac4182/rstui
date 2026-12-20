@@ -169,35 +169,7 @@ fn parse(src: &str) -> Sankey {
 /// cycle stabilises instead of growing without bound; iteration is also
 /// bounded by the node count as a belt-and-braces stop.
 fn layer_of(g: &Sankey) -> InlineVec<usize, 32> {
-    let n = g.names.len();
-    let mut layer = InlineVec::<_, 32>::filled(0usize, n);
-    if n == 0 {
-        return layer;
-    }
-    let mut has_incoming = InlineVec::<_, 32>::filled(false, n);
-    for l in &g.links {
-        if l.from != l.to {
-            has_incoming[l.to] = true;
-        }
-    }
-    let any_root = has_incoming.iter().any(|&v| !v);
-    for _ in 0..n {
-        let mut changed = false;
-        for l in &g.links {
-            if l.from == l.to {
-                continue;
-            }
-            let want = layer[l.from] + 1;
-            if want > layer[l.to] && (any_root || l.to != 0) {
-                layer[l.to] = want;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    layer
+    super::layered::rank(g.names.len(), g.links.iter().map(|r| (r.from, r.to)))
 }
 
 /// Renders a `sankey-beta` Mermaid diagram from `src` into `area`.

@@ -47,6 +47,41 @@ pub(super) fn body<'a>(
     })
 }
 
+/// Class, ER and state diagrams share a header, comments and a single
+/// optional leading frontmatter block. Bare statements also work.
+pub(super) fn declarations<'a>(
+    src: &'a str,
+    header: &str,
+) -> impl Iterator<Item = &'a str> + use<'a> {
+    let mut lines = src
+        .lines()
+        .map(super::strip_comment)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .peekable();
+    if lines.next_if_eq(&"---").is_some() {
+        lines.find(|s| *s == "---");
+    }
+    lines.next_if(|line| line.starts_with(header));
+    lines
+}
+
+/// Visit the contents of a brace-delimited declaration. Each member
+/// borrows its own row, even when the block ends on the first row.
+pub(super) fn members<'a>(
+    first: &'a str,
+    lines: &mut impl Iterator<Item = &'a str>,
+    mut member: impl FnMut(&'a str),
+) {
+    for line in std::iter::once(first).chain(lines) {
+        if let Some((before, _)) = line.split_once('}') {
+            member(before);
+            return;
+        }
+        member(line);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

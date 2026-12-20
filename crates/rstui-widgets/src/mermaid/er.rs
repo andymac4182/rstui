@@ -34,12 +34,15 @@
 //! is skipped; nothing panics.
 
 use super::draw::{BoxStyle, Surface};
+use super::layered::{self, Placed};
+use crate::inline_vec::InlineVec;
 
 /// One ER cardinality end, parsed from a one-or-two-char token on its side of
 /// the relationship operator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Card {
     /// `||` — exactly one.
+    #[default]
     One,
     /// `|o` / `o|` — zero or one.
     ZeroOne,
@@ -84,28 +87,28 @@ fn parse_card(tok: &str) -> Option<Card> {
 }
 
 /// One attribute row inside an entity table.
-#[derive(Debug, Clone)]
-struct Attr {
+#[derive(Debug, Clone, Default)]
+struct Attr<'a> {
     /// The declared type (`string`, `int`, …).
-    ty: String,
+    ty: &'a str,
     /// The attribute name.
-    name: String,
+    name: &'a str,
     /// The key tag (`PK` / `FK` / `UK`), empty when none.
-    key: String,
+    key: &'a str,
 }
 
 /// One parsed entity (a table).
 #[derive(Debug, Default, Clone)]
-struct Entity {
+struct Entity<'a> {
     /// The entity name (the table title).
-    name: String,
+    name: &'a str,
     /// The attribute rows, declaration order.
-    attrs: Vec<Attr>,
+    attrs: InlineVec<Attr<'a>, 12>,
 }
 
 /// One parsed relationship between two entities.
-#[derive(Debug, Clone)]
-struct Rel {
+#[derive(Debug, Clone, Default)]
+struct Rel<'a> {
     /// Index of the left entity in [`Model::entities`].
     left: usize,
     /// Index of the right entity.
@@ -115,26 +118,26 @@ struct Rel {
     /// The right-side cardinality.
     rcard: Card,
     /// The verb label (`places`), empty when absent.
-    verb: String,
+    verb: &'a str,
 }
 
 /// The whole parsed diagram.
 #[derive(Debug, Default)]
-struct Model {
+struct Model<'a> {
     /// Entities in first-seen order; the index is the layout id.
-    entities: Vec<Entity>,
+    entities: InlineVec<Entity<'a>, 16>,
     /// Relationships, declaration order.
-    rels: Vec<Rel>,
+    rels: InlineVec<Rel<'a>, 32>,
 }
 
-impl Model {
+impl<'a> Model<'a> {
     /// Index of `name`, inserting an empty entity if first seen.
-    fn entity_id(&mut self, name: &str) -> usize {
+    fn entity_id(&mut self, name: &'a str) -> usize {
         if let Some(i) = self.entities.iter().position(|e| e.name == name) {
             return i;
         }
         self.entities.push(Entity {
-            name: name.to_string(),
+            name,
             ..Entity::default()
         });
         self.entities.len() - 1
@@ -144,20 +147,19 @@ impl Model {
 /// Splits an attribute body line `type name [KEY] ["comment"]` into an
 /// [`Attr`] (the comment is parsed off but not displayed — the table only has
 /// type/name/key columns in the terminal approximation).
-fn parse_attr(line: &str) -> Option<Attr> {
+fn parse_attr(line: &str) -> Option<Attr<'_>> {
     // Drop a trailing quoted comment.
     let body = match line.find('"') {
         Some(i) => line[..i].trim(),
         None => line.trim(),
     };
     let mut it = body.split_whitespace();
-    let ty = it.next()?.to_string();
-    let name = it.next()?.to_string();
+    let ty = it.next()?;
+    let name = it.next()?;
     let key = it
         .next()
         .filter(|k| matches!(*k, "PK" | "FK" | "UK"))
-        .unwrap_or("")
-        .to_string();
+        .unwrap_or("");
     Some(Attr { ty, name, key })
 }
 
@@ -211,10 +213,10 @@ fn split_leading_card(rhs: &str) -> (&str, &str) {
 }
 
 /// Parses one relationship line `LEFT <lcard><stem><rcard> RIGHT [: verb]`.
-fn parse_rel(model: &mut Model, line: &str) -> bool {
+fn parse_rel<'a>(model: &mut Model<'a>, line: &'a str) -> bool {
     let (body, verb) = match line.split_once(':') {
-        Some((b, v)) => (b.trim(), v.trim().to_string()),
-        None => (line.trim(), String::new()),
+        Some((b, v)) => (b.trim(), v.trim()),
+        None => (line.trim(), ""),
     };
     let Some((lname, lc, rc, rname)) = split_operator(body) else {
         return false;
@@ -247,58 +249,20 @@ fn is_entity_token(tok: &str) -> bool {
 
 /// Parses the whole source into a [`Model`], lenient: a line that is neither
 /// an entity block, an attribute, nor a relationship is skipped.
-fn parse(src: &str) -> Model {
+fn parse(src: &str) -> Model<'_> {
     let mut model = Model::default();
-    let raw: Vec<&str> = src
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .map(super::strip_comment)
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-
-    // Optional leading `--- … ---` frontmatter block.
-    let body: Vec<&str> = if raw.first() == Some(&"---") {
-        let end = raw
-            .iter()
-            .skip(1)
-            .position(|l| *l == "---")
-            .map_or(raw.len(), |p| p + 2);
-        raw[end..].to_vec()
-    } else {
-        raw
-    };
-
-    let mut idx = 0;
-    if body.first().is_some_and(|f| f.starts_with("erDiagram")) {
-        idx = 1;
-    }
-
-    while idx < body.len() {
-        let line = body[idx];
-        idx += 1;
-
+    let mut body = super::source::declarations(src, "erDiagram");
+    while let Some(line) = body.next() {
         // `ENTITY { ... }` attribute block (body may span following lines).
         if let Some(open) = line.find('{') {
             let head = line[..open].trim();
             if is_entity_token(head) {
                 let id = model.entity_id(head);
-                let mut inner = line[open + 1..].to_string();
-                while !inner.contains('}') && idx < body.len() {
-                    inner.push('\n');
-                    inner.push_str(body[idx]);
-                    idx += 1;
-                }
-                let inner = inner.split('}').next().unwrap_or("");
-                for row in inner.split('\n') {
-                    let row = row.trim();
-                    if row.is_empty() {
-                        continue;
-                    }
+                super::source::members(&line[open + 1..], &mut body, |row| {
                     if let Some(a) = parse_attr(row) {
                         model.entities[id].attrs.push(a);
                     }
-                }
+                });
                 continue;
             }
         }
@@ -320,58 +284,11 @@ fn parse(src: &str) -> Model {
 /// Longest-path rank over the relationship graph (left → right). Mirrors the
 /// flowchart [`super::rank_nodes`] fixpoint; self relationships are ignored
 /// and the iteration is bounded by the entity count so a cycle terminates.
-fn rank_entities(model: &Model) -> Vec<usize> {
-    let n = model.entities.len();
-    let mut rank = vec![0usize; n];
-    if n == 0 {
-        return rank;
-    }
-    let mut has_incoming = vec![false; n];
-    for r in &model.rels {
-        if r.left != r.right {
-            has_incoming[r.right] = true;
-        }
-    }
-    let any_root = has_incoming.iter().any(|&v| !v);
-    for _ in 0..n {
-        let mut changed = false;
-        for r in &model.rels {
-            if r.left == r.right {
-                continue;
-            }
-            let cand = rank[r.left] + 1;
-            if cand > rank[r.right] && (any_root || r.right != 0) {
-                rank[r.right] = cand;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    rank
-}
-
-/// A placed entity table: grid rectangle.
-#[derive(Debug, Clone, Copy, Default)]
-struct Placed {
-    /// Left edge on the grid.
-    x: i32,
-    /// Top edge on the grid.
-    y: i32,
-    /// Table width in cells.
-    w: i32,
-    /// Table height in cells.
-    h: i32,
-}
-
-/// The displayed text of an attribute row: `type name [KEY]`.
-fn attr_text(a: &Attr) -> String {
-    if a.key.is_empty() {
-        format!("{} {}", a.ty, a.name)
-    } else {
-        format!("{} {} {}", a.ty, a.name, a.key)
-    }
+fn rank_entities(model: &Model) -> InlineVec<usize, 32> {
+    layered::rank(
+        model.entities.len(),
+        model.rels.iter().map(|r| (r.left, r.right)),
+    )
 }
 
 /// The on-grid width an entity table needs: the widest of its name and every
@@ -379,7 +296,16 @@ fn attr_text(a: &Attr) -> String {
 fn entity_width(e: &Entity) -> i32 {
     let mut w = e.name.chars().count() as i32;
     for a in &e.attrs {
-        w = w.max(attr_text(a).chars().count() as i32);
+        w = w.max(
+            a.ty.chars().count() as i32
+                + 1
+                + a.name.chars().count() as i32
+                + if a.key.is_empty() {
+                    0
+                } else {
+                    1 + a.key.len() as i32
+                },
+        );
     }
     (w + 4).clamp(10, 44)
 }
@@ -403,13 +329,25 @@ fn draw_entity(
 ) {
     s.rect(p.x, p.y, p.w, p.h, BoxStyle::Square, border);
     let inner_w = p.w - 2;
-    s.text_centered(p.x + 1, p.y + 1, inner_w, &e.name, text);
+    s.text_centered(p.x + 1, p.y + 1, inner_w, e.name, text);
     // Title/body separator.
     s.set(p.x, p.y + 2, '├', border);
     s.hline(p.x + 1, p.y + 2, inner_w, '─', border);
     s.set(p.x + p.w - 1, p.y + 2, '┤', border);
     for (i, a) in e.attrs.iter().enumerate() {
-        s.text_clipped(p.x + 1, p.y + 3 + i as i32, &attr_text(a), inner_w, text);
+        s.fragments(
+            p.x + 1,
+            p.y + 3 + i as i32,
+            &[
+                a.ty,
+                " ",
+                a.name,
+                if a.key.is_empty() { "" } else { " " },
+                a.key,
+            ],
+            inner_w,
+            text,
+        );
     }
 }
 
@@ -459,7 +397,7 @@ fn draw_rel(
     }
     if !rel.verb.is_empty() {
         let my = ((y0 + y1) / 2).clamp(y0, y1);
-        s.text(tx + 1, my, &rel.verb, edge_label);
+        s.text(tx + 1, my, rel.verb, edge_label);
     }
 }
 
@@ -478,32 +416,11 @@ pub(crate) fn render(
     }
 
     let rank = rank_entities(&model);
-    let max_rank = *rank.iter().max().unwrap_or(&0);
-    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); max_rank + 1];
-    for (i, &r) in rank.iter().enumerate() {
-        rows[r].push(i);
-    }
-
     const HGAP: i32 = 4;
-    const VGAP: i32 = 2;
-    let mut placed: Vec<Placed> = vec![Placed::default(); model.entities.len()];
-
-    let mut row_y = 0;
-    let mut content_w = 0;
-    for row in &rows {
-        let mut x = 0;
-        let mut row_h = 0;
-        for &ei in row {
-            let e = &model.entities[ei];
-            let w = entity_width(e);
-            let h = entity_height(e);
-            placed[ei] = Placed { x, y: row_y, w, h };
-            x += w + HGAP;
-            row_h = row_h.max(h);
-        }
-        content_w = content_w.max(x - HGAP);
-        row_y += row_h + VGAP;
-    }
+    let (placed, content_w, total_h) = layered::place(&rank, HGAP, |i| {
+        let item = &model.entities[i];
+        (entity_width(item), entity_height(item))
+    });
     let widest_verb = model
         .rels
         .iter()
@@ -516,35 +433,38 @@ pub(crate) fn render(
         widest_verb as i32 + 1
     };
     let total_w = (content_w + label_margin).max(1);
-    let total_h = (row_y - VGAP).max(1);
 
-    Surface::with(total_w, total_h, |mut s| {
-        let border = base.patch(theme.node_border);
-        let text = base.patch(theme.node_label);
-        let edge = base.patch(theme.edge);
-        let edge_label = base.patch(theme.edge_label);
+    Surface::with(
+        total_w.min(i32::from(area.width)),
+        total_h.min(i32::from(area.height)),
+        |mut s| {
+            let border = base.patch(theme.node_border);
+            let text = base.patch(theme.node_label);
+            let edge = base.patch(theme.edge);
+            let edge_label = base.patch(theme.edge_label);
 
-        // Tables first so a passing connector never crosses a border; the
-        // connectors then fill the blank inter-rank gap.
-        for (i, e) in model.entities.iter().enumerate() {
-            draw_entity(&mut s, placed[i], e, border, text);
-        }
-        for rel in &model.rels {
-            if rel.left == rel.right {
-                continue;
+            // Tables first so a passing connector never crosses a border; the
+            // connectors then fill the blank inter-rank gap.
+            for (i, e) in model.entities.iter().enumerate() {
+                draw_entity(&mut s, placed[i], e, border, text);
             }
-            draw_rel(
-                &mut s,
-                rel,
-                placed[rel.left],
-                placed[rel.right],
-                edge,
-                edge_label,
-            );
-        }
+            for rel in &model.rels {
+                if rel.left == rel.right {
+                    continue;
+                }
+                draw_rel(
+                    &mut s,
+                    rel,
+                    placed[rel.left],
+                    placed[rel.right],
+                    edge,
+                    edge_label,
+                );
+            }
 
-        s.blit(area, buf, base);
-    });
+            s.blit(area, buf, base);
+        },
+    );
 }
 
 #[cfg(test)]

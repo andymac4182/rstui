@@ -32,6 +32,8 @@ fn prepared() {
             kind,
             "journey" | "gantt" | "pie" | "quadrantChart" | "timeline" | "packet-beta"
                 | "kanban" | "gitGraph" | "sankey-beta" | "xychart-beta" | "radar-beta"
+                | "classDiagram" | "stateDiagram-v2" | "erDiagram" | "requirementDiagram"
+                | "mindmap" | "architecture-beta" | "C4Context"
         ) {
             continue;
         }
@@ -47,7 +49,7 @@ fn prepared() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 11);
+    assert_eq!(checked, 18);
     replay!(Mermaid::new(mermaid_demo::DIAGRAMS[0].1));
     replay!(Structurizr::new(structurizr_demo::WORKSPACE));
     replay!(JsonCanvas::new(json_canvas_demo::CANVAS));

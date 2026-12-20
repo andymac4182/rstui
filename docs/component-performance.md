@@ -11,7 +11,7 @@ throughput, output volume and instructions per frame.
 | Profile | Widgets at zero | Render samples | Draw samples | Mean calls per draw | Mean bytes per draw |
 |---|---:|---:|---:|---:|---:|
 | Previous profile at `522a628` | 118 / 132 | 18,140 | 3,260 | 37.12 | 11,750 |
-| Current without a shared render cache | 168 / 171 | 27,560 | 4,260 | 5.73 | 5,581 |
+| Current without a shared render cache | 168 / 171 | 27,560 | 4,260 | 5.49 | 5,567 |
 | Warmed render cache, demo sizes | 171 / 171 | 27,520 | 4,260 | 0 | 0 |
 | Warmed render cache, 400×120 | 171 / 171 | 65,620 | 4,260 | 0 | 0 |
 
@@ -468,8 +468,10 @@ The p99s were 56.5 and 59.4 µs. The first frames took 3.39 ms and
 in under a millisecond.
 
 Short journey, Gantt, pie, quadrant, timeline, packet, Kanban, Git,
-Sankey, XY and radar charts borrow their labels while drawing. The
-[allocation check](../scripts/components/prepared.rs) draws each example
+Sankey, XY and radar charts borrow their labels while drawing. So do
+class, state, entity relationship, requirement, mind map, architecture
+and C4 diagrams. Shared layout code ranks nodes and assigns rows once.
+The [allocation check](../scripts/components/prepared.rs) draws each example
 at eight sizes, from 1×2 through 400×120. These direct draws count parsing,
 layout, clipping and the tiny-screen fallback. Larger sources can grow
 the temporary lists. The diagram surface uses inline storage for up to

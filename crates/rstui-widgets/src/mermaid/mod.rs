@@ -111,6 +111,7 @@ use rstui_core::{Buffer, Color, Position, Rect, Style, Widget};
 // [`draw::Surface`]; the [`Mermaid`] widget dispatches on the header keyword
 // (see [`DiagramKind`]) so one widget renders any Mermaid source.
 mod draw;
+mod layered;
 mod source;
 
 mod architecture;
