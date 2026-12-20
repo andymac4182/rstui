@@ -11,7 +11,7 @@ throughput, output volume and instructions per frame.
 | Profile | Widgets at zero | Render samples | Draw samples | Mean calls per draw | Mean bytes per draw |
 |---|---:|---:|---:|---:|---:|
 | Previous profile at `522a628` | 118 / 132 | 18,140 | 3,260 | 37.12 | 11,750 |
-| Current without a shared render cache | 162 / 171 | 27,560 | 4,260 | 15.31 | 7,410 |
+| Current without a shared render cache | 163 / 171 | 27,560 | 4,260 | 12.65 | 7,122 |
 | Warmed render cache, demo sizes | 171 / 171 | 27,520 | 4,260 | 0 | 0 |
 | Warmed render cache, 400×120 | 171 / 171 | 65,620 | 4,260 | 0 | 0 |
 
@@ -407,8 +407,8 @@ checks that the app leaves the alternate screen.
 | `Mermaid`, `Structurizr`, `JsonCanvas`, `Diagram` | Reuse layout and raster work with matching source, style and geometry. |
 | `Conversation`, `Message`, `Tool` | Borrow message content and reuse prepared Markdown and structured text. Keep completed messages stable. |
 
-The first five also reached zero in the fixtures without the shared cache.
-The other nine still allocate on the direct path. The `--cold` label means
+The four plots, `NodeView` and `Diff` also reached zero without the
+shared cache. Eight widgets still allocated in those fixtures. The `--cold` label means
 the driver disables that shared cache. An individual fixture can still
 supply prepared state, so this profile does not measure application startup.
 
@@ -441,6 +441,15 @@ The test also covers two opaque scrolling paths. It reserves the viewport
 with `RowCache::with_size` before counting and includes rasterization of the
 first page in the first frame. See [row reuse](building-apps.md#reuse-rows-in-an-opaque-pane)
 for Markdown and split or unified diffs.
+
+The same test also switches between two patches of 600 body lines every
+frame without preparing them. It scrolls in both directions and includes
+row pairing, lexical Rust highlighting, inline change markers, drawing
+and checking for visible content at 400×120. Unified and split views
+averaged 5,226 and 4,283 FPS on the M1 Pro. Their p99 times were 476 and
+261 µs. Both made zero allocations from the first draw through frame
+1,000. See [direct diff rendering](widgets/code.md#diffview) for the
+scratch limits and fallback paths.
 
 Run both the first-draw and inspector checks with allocation and timing
 limits enabled. On a shared host, avoid overlapping these wall-clock
@@ -527,7 +536,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | Component | Samples | 400×120 | Previous peak | No shared cache | Warm peak | Warm bytes | Warm µs |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `CodeBlock` | 40 | 40 | — | 0 | 0 | 0 | 3.36 |
-| `Diff` | 120 | 120 | 250 | 168 | 0 | 0 | 1.62 |
+| `Diff` | 120 | 120 | 250 | 0 | 0 | 0 | 1.62 |
 | `DiffView` | 20 | 20 | — | 0 | 0 | 0 | 1.79 |
 | `Editor` | 480 | 480 | 0 | 0 | 0 | 0 | 1.90 |
 | `LineNumberGutter` | 100 | 100 | 0 | 0 | 0 | 0 | 0.46 |

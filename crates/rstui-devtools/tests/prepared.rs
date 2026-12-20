@@ -33,6 +33,33 @@ fn frames(name: &str, mut paint: impl FnMut(&mut Frame<'_>, usize)) {
 
 #[test]
 fn fresh_draw_and_scroll() {
+    // No prepared rows or RenderCache. Switch patches every frame and
+    // include both row geometry and syntax in the measured interval.
+    let make_patch = |v| {
+        format!(
+            "diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1,500 +8,500 @@\n{}",
+            format!(" let id = 123;\n-\tlet old = {v};\n+\tlet new = {v} + 1;\n").repeat(200)
+        )
+    };
+    let patches = [make_patch(1), make_patch(9)];
+    for split in [false, true] {
+        frames(
+            if split {
+                "Diff direct split"
+            } else {
+                "Diff direct"
+            },
+            |f, i| {
+                let view = Diff::new(patches[i % 2].as_str())
+                    .syntax(true)
+                    .language(rstui_code::Language::Rust)
+                    .scroll(i % 250)
+                    .col(i % 8);
+                let view = if split { view.side_by_side() } else { view };
+                f.render_widget(view, f.area())
+            },
+        );
+    }
     let text = "### Results\n\n**Two** tasks completed\n\n- size\n- elapsed\n\n".repeat(300);
     let markdown = Markdown::new(text.as_str()).prepare(WIDTH);
     frames("Markdown", |f, i| {

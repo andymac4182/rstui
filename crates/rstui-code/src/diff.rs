@@ -101,6 +101,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -111,6 +112,7 @@ use crate::treesitter::{Analyzer, TsLanguage};
 use rstui_core::{Buffer, Color, Line, Modifier, Rect, Span, Style, Widget};
 use rstui_widgets::Block;
 mod document;
+mod stream;
 pub use document::{DiffDocument, DiffLocation, DiffRowKind, DiffSide, DiffView};
 
 /// Lines longer than this skip the (quadratic) intra-line word diff and fall
@@ -1000,6 +1002,10 @@ impl Widget for Diff<'_> {
 
         let end = self.scroll.saturating_add(usize::from(inner.height));
         let cached = self.cached_rows(inner.width);
+        if cached.is_none() && !self.tree_sitter {
+            stream::render(&self, inner, buf);
+            return;
+        }
         let fresh;
         let rows = match cached.as_deref() {
             Some(rows) => &rows[self.scroll.min(rows.len())..end.min(rows.len())],
@@ -1021,25 +1027,25 @@ impl Widget for Diff<'_> {
 
 /// One parsed source row, classified by the unified-diff grammar. Layout
 /// (gutter widths, intra-line word marking) happens later in [`layout_rows`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DiffRow<'a> {
     /// A file header: the path to show, and whether the *other* side is
     /// `/dev/null` (added/deleted file) — purely informational for the label.
-    File { path: String },
+    File { path: Label<'a> },
     /// A `git` metadata line that is not a path header — `rename`/`copy`,
     /// `old`/`new mode`, `similarity index`, `index`, `new file mode`,
     /// `deleted file mode`. Rendered as a themed row, never dropped.
-    Meta { text: String },
+    Meta { text: &'a str },
     /// A binary-patch notice: a `Binary files … differ` line or the head of
     /// a `GIT binary patch` block (its payload bytes are not displayable).
-    Binary { text: String },
+    Binary { text: Label<'a> },
     /// A hunk header with its starting line numbers and optional section.
     /// `sign_cols` is 1 for an ordinary `@@` hunk and the parent count (≥ 2)
     /// for a combined `@@@ … @@@` merge hunk, sizing the body sign gutter.
     Hunk {
         old_start: u32,
         new_start: u32,
-        section: String,
+        section: &'a str,
         sign_cols: usize,
     },
     /// A body line. `old_no`/`new_no` are the 1-based numbers that apply to
@@ -1051,11 +1057,11 @@ enum DiffRow<'a> {
         kind: ChangeKind,
         old_no: Option<u32>,
         new_no: Option<u32>,
-        signs: Cow<'a, str>,
+        signs: &'a str,
         content: &'a str,
     },
     /// The `\ No newline at end of file` marker line.
-    NoNewline { text: String },
+    NoNewline { text: &'a str },
 }
 
 /// The three body-line kinds, from the leading sign.
@@ -1095,19 +1101,6 @@ struct RowCounts {
 }
 
 impl RowCounts {
-    fn header<'a>(
-        &mut self,
-        out: &mut Option<&mut Vec<DiffRow<'a>>>,
-        make: impl FnOnce() -> DiffRow<'a>,
-    ) {
-        self.total += 1;
-        self.unmatched = 0;
-        self.deleting = false;
-        if let Some(rows) = out {
-            rows.push(make());
-        }
-    }
-
     fn body(&mut self, kind: ChangeKind, old: Option<u32>, new: Option<u32>, signs: usize) {
         self.total += 1;
         self.max_no = self.max_no.max(old.unwrap_or(0)).max(new.unwrap_or(0));
@@ -1137,10 +1130,36 @@ fn fits_split(width: usize, digits: usize, signs: usize) -> bool {
 /// labels and body rows if the caller requested the parsed rows.
 fn scan_rows<'a>(src: &'a str, mut out: Option<&mut Vec<DiffRow<'a>>>) -> RowCounts {
     let mut counts = RowCounts::default();
+    let mut sign_width = 1;
+    for row in borrowed_rows(src) {
+        if let DiffRow::Body {
+            kind,
+            old_no,
+            new_no,
+            ..
+        } = row
+        {
+            counts.body(kind, old_no, new_no, sign_width);
+        } else {
+            if let DiffRow::Hunk { sign_cols, .. } = row {
+                sign_width = sign_cols;
+            }
+            counts.total += 1;
+            counts.unmatched = 0;
+            counts.deleting = false;
+        }
+        if let Some(rows) = &mut out {
+            rows.push(row);
+        }
+    }
+    counts
+}
+
+// Clones are cursors into the same source. The one-shot painter uses two
+// of them to pair removals and additions without collecting the patch.
+fn borrowed_rows(src: &str) -> impl Iterator<Item = DiffRow<'_>> + Clone {
     let mut lines = src.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
-    let Some(last) = lines.rfind(|l| !l.is_empty()) else {
-        return counts;
-    };
+    let last = lines.rfind(|l| !l.is_empty());
     let mut old_no: u32 = 0;
     let mut new_no: u32 = 0;
     let mut in_hunk = false;
@@ -1151,7 +1170,7 @@ fn scan_rows<'a>(src: &'a str, mut out: Option<&mut Vec<DiffRow<'a>>>) -> RowCou
     // them (they are bytes, not displayable text) until the next header.
     let mut in_binary_payload = false;
 
-    for line in lines.chain(std::iter::once(last)) {
+    lines.chain(last).filter_map(move |line| {
         if line.starts_with("diff --git ")
             || line.starts_with("diff --cc ")
             || line.starts_with("diff --combined ")
@@ -1162,24 +1181,23 @@ fn scan_rows<'a>(src: &'a str, mut out: Option<&mut Vec<DiffRow<'a>>>) -> RowCou
             in_hunk = false;
             in_binary_payload = false;
             pending_minus = None;
-            continue;
+            return None;
         }
 
         if let Some(path) = line.strip_prefix("--- ") {
             pending_minus = Some(path);
             in_hunk = false;
             in_binary_payload = false;
-            continue;
+            return None;
         }
 
         if let Some(path) = line.strip_prefix("+++ ") {
-            counts.header(&mut out, || DiffRow::File {
-                path: file_label(pending_minus.unwrap_or("/dev/null"), path),
-            });
-            pending_minus = None;
+            let minus = pending_minus.take().unwrap_or("/dev/null");
             in_hunk = false;
             in_binary_payload = false;
-            continue;
+            return Some(DiffRow::File {
+                path: file_label(minus, path),
+            });
         }
 
         if let Some(h) = parse_hunk_header(line) {
@@ -1188,13 +1206,12 @@ fn scan_rows<'a>(src: &'a str, mut out: Option<&mut Vec<DiffRow<'a>>>) -> RowCou
             in_hunk = true;
             in_binary_payload = false;
             sign_cols = h.sign_cols;
-            counts.header(&mut out, || DiffRow::Hunk {
+            return Some(DiffRow::Hunk {
                 old_start: h.old_start,
                 new_start: h.new_start,
-                section: h.section.to_owned(),
+                section: h.section,
                 sign_cols: h.sign_cols,
             });
-            continue;
         }
 
         // Binary-patch notices, in either of git's two forms. The
@@ -1204,30 +1221,23 @@ fn scan_rows<'a>(src: &'a str, mut out: Option<&mut Vec<DiffRow<'a>>>) -> RowCou
         if !in_hunk {
             if line == "GIT binary patch" || line.starts_with("Binary files ") {
                 in_binary_payload = line == "GIT binary patch";
-                counts.header(&mut out, || DiffRow::Binary {
+                return Some(DiffRow::Binary {
                     text: binary_notice(line),
                 });
-                continue;
             }
             if in_binary_payload {
                 // base85 payload chunk of a `GIT binary patch` — skip.
-                continue;
+                return None;
             }
             if git_metadata(line) {
-                counts.header(&mut out, || DiffRow::Meta {
-                    text: line.to_owned(),
-                });
-                continue;
+                return Some(DiffRow::Meta { text: line });
             }
         }
 
         if line.starts_with('\\') {
             // `\ No newline at end of file` — attaches to whichever side it
             // follows; it is not a numbered body row.
-            counts.header(&mut out, || DiffRow::NoNewline {
-                text: line.to_owned(),
-            });
-            continue;
+            return Some(DiffRow::NoNewline { text: line });
         }
 
         if in_hunk {
@@ -1264,24 +1274,16 @@ fn scan_rows<'a>(src: &'a str, mut out: Option<&mut Vec<DiffRow<'a>>>) -> RowCou
                 new_no = new_no.saturating_add(1);
                 (None, Some(n))
             };
-            counts.body(kind, row_old, row_new, sign_cols);
-            if let Some(out) = &mut out {
-                let signs = if sign_cols > 1 && signs.chars().count() < sign_cols {
-                    Cow::Owned(format!("{signs:<sign_cols$}"))
-                } else {
-                    Cow::Borrowed(signs)
-                };
-                out.push(DiffRow::Body {
-                    kind,
-                    old_no: row_old,
-                    new_no: row_new,
-                    signs,
-                    content,
-                });
-            }
+            return Some(DiffRow::Body {
+                kind,
+                old_no: row_old,
+                new_no: row_new,
+                signs,
+                content,
+            });
         }
-    }
-    counts
+        None
+    })
 }
 
 /// Classifies one body line of a hunk into its [`ChangeKind`], the raw sign
@@ -1352,51 +1354,74 @@ fn git_metadata(line: &str) -> bool {
     PREFIXES.iter().any(|p| line.starts_with(p))
 }
 
+// Path and binary headers have at most three fragments. Keep them borrowed
+// until an owned line or a tree-sitter lookup actually needs a string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Label<'a>(&'a str, &'a str, &'a str);
+
+impl fmt::Display for Label<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)?;
+        f.write_str(self.1)?;
+        f.write_str(self.2)
+    }
+}
+
+impl<'a> Label<'a> {
+    fn path(self) -> Cow<'a, str> {
+        if self.1.is_empty() && self.2.is_empty() {
+            Cow::Borrowed(self.0)
+        } else {
+            Cow::Owned(self.to_string())
+        }
+    }
+}
+
 /// Recognises a binary-patch notice, returning a clear, fixed display label
 /// (the raw form is terse and, for `GIT binary patch`, followed by
 /// undisplayable base85 bytes the caller skips).
 ///
 /// Handles the textual `Binary files a/x and b/y differ` (and the older
 /// `Binary files differ`) line and the `GIT binary patch` block header.
-fn binary_notice(line: &str) -> String {
+fn binary_notice(line: &str) -> Label<'_> {
     let body = line.strip_prefix("Binary files ").unwrap_or_default();
     let inner = body.strip_suffix(" differ").unwrap_or(body);
     if inner.is_empty() {
-        "(binary file changed)".to_owned()
+        Label("(binary file changed)", "", "")
     } else {
-        format!("(binary) {inner}")
+        Label("(binary) ", inner, "")
     }
 }
 
 /// The label shown on a file-header row, given the raw `--- ` and `+++ `
 /// paths. `/dev/null` on one side names an added/deleted file; otherwise the
 /// (cleaned) new path is canonical, falling back to the old one.
-fn file_label(minus: &str, plus: &str) -> String {
+fn file_label<'a>(minus: &'a str, plus: &'a str) -> Label<'a> {
     let old = clean_path(minus);
     let new = clean_path(plus);
     let old_null = is_dev_null(minus);
     let new_null = is_dev_null(plus);
     if new_null {
-        format!("{old} (deleted)")
+        Label(old, " (deleted)", "")
     } else if old_null {
-        format!("{new} (added)")
+        Label(new, " (added)", "")
     } else if old == new {
-        new
+        Label(new, "", "")
     } else {
-        format!("{old} → {new}")
+        Label(old, " → ", new)
     }
 }
 
 /// Strips a trailing tab + timestamp (the `--- file\t2024-…` form), a leading
 /// `a/`/`b/` prefix, and surrounding quotes from a header path.
-fn clean_path(raw: &str) -> String {
+fn clean_path(raw: &str) -> &str {
     // Git/diff timestamps follow a tab; keep only the path before it.
     let path = raw.split('\t').next().unwrap_or(raw).trim();
     let path = path
         .strip_prefix("a/")
         .or_else(|| path.strip_prefix("b/"))
         .unwrap_or(path);
-    path.trim_matches('"').to_owned()
+    path.trim_matches('"')
 }
 
 /// Whether a raw header path names the empty `/dev/null` side.
@@ -1494,7 +1519,7 @@ fn layout_rows(
     let marks = intra_line_marks(rows, window.start..end);
     let mut current_path = rows[..window.start].iter().rev().find_map(|row| {
         if let DiffRow::File { path } = row {
-            Some(path.as_str())
+            Some(path.path())
         } else {
             None
         }
@@ -1502,7 +1527,7 @@ fn layout_rows(
     let mut out = Vec::with_capacity(end - window.start);
     for (row, mask) in rows[window.start..end].iter().zip(&marks) {
         if let DiffRow::File { path } = row {
-            current_path = Some(path.as_str());
+            current_path = Some(path.path());
         }
         if let Some(index) = track.as_deref_mut() {
             index.push(row);
@@ -1513,7 +1538,7 @@ fn layout_rows(
             sign_w,
             mask.as_deref(),
             width,
-            current_path,
+            current_path.as_deref(),
             opts,
         ));
     }
@@ -1546,20 +1571,6 @@ fn render_row(
 ) -> Line<'static> {
     let theme = opts.theme;
     match row {
-        DiffRow::File { path } => full_width_line(&format!("─── {path} "), width, theme.file),
-        DiffRow::Meta { text } => full_width_line(text, width, theme.meta),
-        DiffRow::Binary { text } => full_width_line(text, width, theme.binary),
-        DiffRow::Hunk {
-            old_start,
-            new_start,
-            section,
-            sign_cols,
-        } => full_width_line(
-            &hunk_head(*old_start, *new_start, section, *sign_cols),
-            width,
-            theme.hunk,
-        ),
-        DiffRow::NoNewline { text } => full_width_line(text, width, theme.context),
         DiffRow::Body {
             kind,
             old_no,
@@ -1572,8 +1583,8 @@ fn render_row(
             // scrolls horizontally (gap B): only the body content does.
             let gutter = format!(
                 "{old:>w$} {new:>w$} {sign:<sw$} ",
-                old = num_str(*old_no),
-                new = num_str(*new_no),
+                old = Number(*old_no),
+                new = Number(*new_no),
                 sign = signs,
                 w = num_w,
                 sw = sign_w,
@@ -1596,23 +1607,10 @@ fn render_row(
             ));
             Line::from(spans).style(row_style)
         }
+        _ => full_width_row(row, width, theme),
     }
 }
 
-/// The hunk header text: `@@ -<old> +<new> @@[ section]` for an ordinary
-/// hunk, widened to the matching `@@@ … @@@` fence for a combined merge hunk
-/// so its origin reads at a glance.
-fn hunk_head(old_start: u32, new_start: u32, section: &str, sign_cols: usize) -> String {
-    let fence = "@".repeat(sign_cols + 1);
-    let mut head = format!("{fence} -{old_start} +{new_start} {fence}");
-    if !section.is_empty() {
-        head.push(' ');
-        head.push_str(section);
-    }
-    head
-}
-
-/// The (row, intra-line word) style pair for a body line of `kind`.
 fn body_styles(kind: ChangeKind, theme: &DiffTheme) -> (Style, Style) {
     match kind {
         ChangeKind::Addition => (theme.addition, theme.word_added),
@@ -1705,60 +1703,88 @@ fn content_spans(
     // knows the row's side / line number / current file path — and handed in
     // already original-char-indexed (one `Style` per `content` char), the
     // exact contract the `crate::syntax` slice had.
-    let chars: Vec<char> = content.chars().collect();
-
-    // 2. The per-original-char cascade, then tab expansion (gap D), into a
-    //    flat list of rendered cells. A tab's expansion cells inherit that
-    //    char's cascaded style so a tinted / changed tab stays tinted /
-    //    changed across its whole width. `col` tracks the *rendered* column
-    //    so the tab stop lands on a true multiple of `tab_width`.
-    let mut cells: Vec<(char, Style)> = Vec::with_capacity(chars.len());
-    let mut col = 0usize;
-    for (i, &ch) in chars.iter().enumerate() {
-        let syn = overlay.get(i).copied().unwrap_or_else(Style::new);
-        let marked = mask.is_some_and(|m| m.get(i).copied().unwrap_or(false));
-        let mut style = row_style.patch(syn);
-        if marked {
-            style = style.patch(word_style);
-        }
-        if ch == '\t' {
-            // Advance to the next multiple of `tab_width` (already clamped to
-            // >= 1); always at least one cell.
-            let stop = col + opts.tab_width - (col % opts.tab_width);
-            for _ in col..stop {
-                cells.push((' ', style));
-            }
-            col = stop;
-        } else {
-            cells.push((ch, style));
-            col += 1;
-        }
-    }
-
-    // 3. Window the rendered cells to `[col_off, col_off + body_w)` — the
-    //    horizontal scroll (gap B), a style-preserving slice (not a clip of
-    //    the composed line, so per-cell styles survive the pan). Then
-    //    coalesce equal-style runs and pad to the full body.
-    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut spans = Vec::new();
     let mut run = String::new();
     let mut run_style = row_style;
-    let mut drawn = 0usize;
-    for &(ch, style) in cells.iter().skip(opts.col).take(body_w) {
-        if !run.is_empty() && style != run_style {
-            spans.push(Span::styled(std::mem::take(&mut run), run_style));
-        }
-        run.push(ch);
-        run_style = style;
-        drawn += 1;
+    let pad = BodyText {
+        content,
+        mask,
+        row_style,
+        word_style,
+        tab_width: opts.tab_width,
     }
+    .visit(
+        opts.col,
+        body_w,
+        |i| overlay.get(i).copied().unwrap_or_default(),
+        |ch, style, len| {
+            if !run.is_empty() && style != run_style {
+                spans.push(Span::styled(std::mem::take(&mut run), run_style));
+            }
+            run.extend(std::iter::repeat_n(ch, len));
+            run_style = style;
+        },
+    );
     if !run.is_empty() {
         spans.push(Span::styled(run, run_style));
     }
-    // Pad to the full body so the row background reads as a block.
-    if drawn < body_w {
-        spans.push(Span::styled(" ".repeat(body_w - drawn), row_style));
+    if pad != 0 {
+        spans.push(Span::styled(" ".repeat(pad), row_style));
     }
     spans
+}
+
+struct BodyText<'a> {
+    content: &'a str,
+    mask: Option<&'a [bool]>,
+    row_style: Style,
+    word_style: Style,
+    tab_width: usize,
+}
+
+impl BodyText<'_> {
+    // Never expand a tab or a horizontal offset into temporary storage.
+    // Split and unified layouts, direct paints and owned rows share this
+    // clipping and style order. Count columns independently from the skip
+    // budget so even a tab width of usize::MAX remains bounded.
+    fn visit(
+        &self,
+        mut skip: usize,
+        mut width: usize,
+        mut overlay: impl FnMut(usize) -> Style,
+        mut put: impl FnMut(char, Style, usize),
+    ) -> usize {
+        let mut col = 0usize;
+        for (i, ch) in self.content.chars().enumerate() {
+            if width == 0 {
+                return 0;
+            }
+            let (glyph, n) = if ch == '\t' {
+                let count = self.tab_width - col % self.tab_width;
+                col = 0;
+                (' ', count)
+            } else {
+                col += 1;
+                (ch, 1)
+            };
+            if n <= skip {
+                skip -= n;
+                continue;
+            }
+            let visible = (n - skip).min(width);
+            skip = 0;
+            let mut style = self.row_style.patch(overlay(i));
+            if self
+                .mask
+                .is_some_and(|m| m.get(i).copied().unwrap_or(false))
+            {
+                style = style.patch(self.word_style);
+            }
+            put(glyph, style, visible);
+            width -= visible;
+        }
+        width
+    }
 }
 
 /// Maps a [`DiffTheme`]'s twelve `syntax_*` style fields into the shared
@@ -1795,18 +1821,20 @@ pub(crate) fn syntax_styles(theme: &DiffTheme) -> SyntaxStyles {
 /// header background spans the full row.
 fn full_width_line(text: &str, width: usize, style: Style) -> Line<'static> {
     let mut s: String = text.chars().take(width).collect();
-    while s.chars().count() < width {
-        s.push(' ');
-    }
+    s.extend(std::iter::repeat_n(' ', width - s.chars().count()));
     Line::from(Span::styled(s, style)).style(style)
 }
 
 /// A line number formatted for the gutter, or spaces when the side does not
 /// apply to this row (a deletion has no new number, an addition no old one).
-fn num_str(no: Option<u32>) -> String {
-    match no {
-        Some(n) => n.to_string(),
-        None => String::new(),
+struct Number(Option<u32>);
+
+impl fmt::Display for Number {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(n) => fmt::Display::fmt(&n, f),
+            None => f.pad(""),
+        }
     }
 }
 
@@ -1874,7 +1902,7 @@ fn layout_rows_split(
     while i < rows.len() && index < window.end {
         let row = &rows[i];
         if let DiffRow::File { path } = row {
-            current_path = Some(path.as_str());
+            current_path = Some(path.path());
         }
         let body = matches!(row, DiffRow::Body { .. });
         let context = matches!(
@@ -1894,7 +1922,7 @@ fn layout_rows_split(
                         side: Side::Left,
                         row: Some(row),
                         mask: None,
-                        current_path,
+                        current_path: current_path.as_deref(),
                     };
                     let right = SideCell {
                         side: Side::Right,
@@ -1926,13 +1954,13 @@ fn layout_rows_split(
                 side: Side::Left,
                 row: old,
                 mask: dm.as_deref(),
-                current_path,
+                current_path: current_path.as_deref(),
             };
             let right = SideCell {
                 side: Side::Right,
                 row: new,
                 mask: am.as_deref(),
-                current_path,
+                current_path: current_path.as_deref(),
             };
             out.push(split_line(
                 &left, &right, num_w, sign_w, left_w, right_w, opts,
@@ -1948,23 +1976,44 @@ fn layout_rows_split(
 /// so file/meta/binary/hunk/no-newline rows are styled identically in both
 /// layouts.
 fn full_width_row(row: &DiffRow, width: usize, theme: &DiffTheme) -> Line<'static> {
-    match row {
-        DiffRow::File { path } => full_width_line(&format!("─── {path} "), width, theme.file),
-        DiffRow::Meta { text } => full_width_line(text, width, theme.meta),
-        DiffRow::Binary { text } => full_width_line(text, width, theme.binary),
-        DiffRow::Hunk {
-            old_start,
-            new_start,
-            section,
-            sign_cols,
-        } => full_width_line(
-            &hunk_head(*old_start, *new_start, section, *sign_cols),
-            width,
-            theme.hunk,
-        ),
-        DiffRow::NoNewline { text } => full_width_line(text, width, theme.context),
-        // Body rows never reach here (the split walker handles them).
-        DiffRow::Body { content, .. } => full_width_line(content, width, theme.context),
+    full_width_line(&row.to_string(), width, row.header_style(theme))
+}
+
+impl DiffRow<'_> {
+    fn header_style(&self, theme: &DiffTheme) -> Style {
+        match self {
+            Self::File { .. } => theme.file,
+            Self::Binary { .. } => theme.binary,
+            Self::Hunk { .. } => theme.hunk,
+            Self::Meta { .. } => theme.meta,
+            Self::NoNewline { .. } | Self::Body { .. } => theme.context,
+        }
+    }
+}
+
+// The buffer painter and the owned Line export share header formatting.
+impl fmt::Display for DiffRow<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File { path } => write!(f, "─── {path} "),
+            Self::Binary { text } => fmt::Display::fmt(text, f),
+            Self::NoNewline { text } | Self::Meta { text } | Self::Body { content: text, .. } => {
+                f.write_str(text)
+            }
+            Self::Hunk {
+                old_start,
+                new_start,
+                section,
+                sign_cols,
+            } => {
+                let fence = sign_cols + 1;
+                write!(f, "{0:@<fence$} -{old_start} +{new_start} {0:@<fence$}", "")?;
+                if !section.is_empty() {
+                    write!(f, " {section}")?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -2030,7 +2079,7 @@ fn side_spans(
     let mut spans: Vec<Span<'static>> = Vec::new();
     let gutter = format!(
         "{n:>num_w$} {sign:<sw$} ",
-        n = num_str(shown_no),
+        n = Number(shown_no),
         sign = signs,
         sw = sign_w,
     );
@@ -2117,111 +2166,13 @@ fn intra_line_marks(rows: &[DiffRow], window: Range<usize>) -> Vec<Option<Vec<bo
     marks
 }
 
-/// One token of a line: a maximal run of one class. Splitting on class
-/// boundaries (rather than per-char) is what makes the word highlight read as
-/// *words* changed, and keeps the LCS table small.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Token<'a> {
-    /// The borrowed token text.
-    text: &'a str,
-    /// Character offset of the token's start within its line.
-    start: usize,
-}
+mod words;
 
-/// The class of a `char` for tokenisation: whitespace, word (alphanumeric or
-/// `_`), or each punctuation char on its own.
-fn class(c: char) -> u8 {
-    if c.is_whitespace() {
-        0
-    } else if c.is_alphanumeric() || c == '_' {
-        1
-    } else {
-        2
-    }
-}
-
-/// Splits `s` into [`Token`]s: maximal runs of whitespace or word chars, and
-/// each punctuation char as its own token (so `a;b` ≠ `a,b` differs only at
-/// the punctuation).
-fn tokenize(s: &str) -> Vec<Token<'_>> {
-    let mut toks = Vec::new();
-    let mut chars = s.char_indices().enumerate().peekable();
-    while let Some((start, (byte, ch))) = chars.next() {
-        let cls = class(ch);
-        if cls != 2 {
-            while chars.next_if(|(_, (_, c))| class(*c) == cls).is_some() {}
-        }
-        let end = chars.peek().map_or(s.len(), |(_, (b, _))| *b);
-        toks.push(Token {
-            text: &s[byte..end],
-            start,
-        });
-    }
-    toks
-}
-
-/// A token-level LCS between the deletion line `d` and addition line `a`,
-/// returning a per-*char* changed mask for each. Tokens not on the longest
-/// common subsequence are the changed ones; their char span is marked.
 fn word_diff(d: &str, a: &str) -> (Vec<bool>, Vec<bool>) {
-    let dt = tokenize(d);
-    let at = tokenize(a);
-    let d_len = d.chars().count();
-    let a_len = a.chars().count();
-    let mut d_mask = vec![false; d_len];
-    let mut a_mask = vec![false; a_len];
-
-    // Classic LCS DP over token equality.
-    let n = dt.len();
-    let m = at.len();
-    // A token takes at least one byte and pair_marks caps each line
-    // at INTRA_LINE_MAX. Keep the table contiguous and compact.
-    const { assert!(INTRA_LINE_MAX <= u16::MAX as usize) }
-    let stride = m + 1;
-    let mut dp = vec![0_u16; (n + 1) * stride];
-    for x in (0..n).rev() {
-        for y in (0..m).rev() {
-            dp[x * stride + y] = if dt[x].text == at[y].text {
-                dp[(x + 1) * stride + y + 1] + 1
-            } else {
-                dp[(x + 1) * stride + y].max(dp[x * stride + y + 1])
-            };
-        }
-    }
-
-    // Walk the table: a matched pair is unchanged; an unmatched token on
-    // either side has its whole char span marked.
-    let mut x = 0;
-    let mut y = 0;
-    while x < n && y < m {
-        if dt[x].text == at[y].text {
-            x += 1;
-            y += 1;
-        } else if dp[(x + 1) * stride + y] >= dp[x * stride + y + 1] {
-            mark(&mut d_mask, &dt[x]);
-            x += 1;
-        } else {
-            mark(&mut a_mask, &at[y]);
-            y += 1;
-        }
-    }
-    while x < n {
-        mark(&mut d_mask, &dt[x]);
-        x += 1;
-    }
-    while y < m {
-        mark(&mut a_mask, &at[y]);
-        y += 1;
-    }
-    (d_mask, a_mask)
-}
-
-/// Marks every char position covered by `tok` in `mask`.
-fn mark(mask: &mut [bool], tok: &Token) {
-    let len = tok.text.chars().count();
-    for slot in mask.iter_mut().skip(tok.start).take(len) {
-        *slot = true;
-    }
+    let mut left = vec![false; d.chars().count()];
+    let mut right = vec![false; a.chars().count()];
+    words::compare(d, a, &mut left, &mut right);
+    (left, right)
 }
 
 #[cfg(test)]
@@ -2418,7 +2369,7 @@ mod tests {
             DiffRow::Hunk {
                 old_start: 1,
                 new_start: 1,
-                section: String::new(),
+                section: "",
                 sign_cols: 1,
             }
         );
@@ -2441,7 +2392,7 @@ mod tests {
             DiffRow::Hunk {
                 old_start: 10,
                 new_start: 12,
-                section: "fn render(&self)".to_owned(),
+                section: "fn render(&self)",
                 sign_cols: 1,
             }
         );
@@ -2455,7 +2406,7 @@ mod tests {
         assert_eq!(
             rows[0],
             DiffRow::File {
-                path: "new.rs (added)".to_owned(),
+                path: Label("new.rs", " (added)", ""),
             }
         );
     }
@@ -2466,7 +2417,7 @@ mod tests {
         assert_eq!(
             rows[0],
             DiffRow::File {
-                path: "gone.rs (deleted)".to_owned(),
+                path: Label("gone.rs", " (deleted)", ""),
             }
         );
     }
@@ -2477,7 +2428,7 @@ mod tests {
         assert_eq!(
             rows[2],
             DiffRow::NoNewline {
-                text: "\\ No newline at end of file".to_owned(),
+                text: "\\ No newline at end of file",
             }
         );
         // The marker did not consume a line number: the addition is still 1.
@@ -2583,7 +2534,7 @@ diff --git a/two.rs b/two.rs
         let files: Vec<_> = rows
             .iter()
             .filter_map(|r| match r {
-                DiffRow::File { path } => Some(path.clone()),
+                DiffRow::File { path } => Some(path.to_string()),
                 _ => None,
             })
             .collect();
@@ -2643,7 +2594,7 @@ index e69de29..4b825dc 100644
         assert_eq!(
             rows[0],
             DiffRow::Meta {
-                text: "index e69de29..4b825dc 100644".to_owned(),
+                text: "index e69de29..4b825dc 100644",
             }
         );
         assert!(matches!(rows[1], DiffRow::File { .. }));
@@ -2678,7 +2629,7 @@ index e69de29..4b825dc 100644
         assert_eq!(
             rows[0],
             DiffRow::File {
-                path: "old/name.rs → new/name.rs".to_owned(),
+                path: Label("old/name.rs", " → ", "new/name.rs"),
             }
         );
     }
@@ -3185,7 +3136,7 @@ diff --git a/m.rs b/m.rs
             DiffRow::Hunk {
                 old_start: 1,
                 new_start: 1,
-                section: "fn merge()".to_owned(),
+                section: "fn merge()",
                 sign_cols: 2,
             }
         );
@@ -3240,7 +3191,7 @@ index 1111111,2222222..3333333
         let signs: Vec<(&str, ChangeKind)> = rows[1..]
             .iter()
             .filter_map(|r| match r {
-                DiffRow::Body { signs, kind, .. } => Some((signs.as_ref(), *kind)),
+                DiffRow::Body { signs, kind, .. } => Some((*signs, *kind)),
                 _ => None,
             })
             .collect();
@@ -3289,7 +3240,7 @@ index 1234567..89abcde 100755
         let metas: Vec<&str> = rows
             .iter()
             .filter_map(|r| match r {
-                DiffRow::Meta { text } => Some(text.as_str()),
+                DiffRow::Meta { text } => Some(*text),
                 _ => None,
             })
             .collect();
@@ -3317,7 +3268,7 @@ index 1234567..89abcde 100755
         assert_eq!(
             added[0],
             DiffRow::Meta {
-                text: "new file mode 100644".to_owned(),
+                text: "new file mode 100644",
             }
         );
         let gone = parse_rows(
@@ -3326,7 +3277,7 @@ index 1234567..89abcde 100755
         assert_eq!(
             gone[0],
             DiffRow::Meta {
-                text: "deleted file mode 100644".to_owned(),
+                text: "deleted file mode 100644",
             }
         );
     }
@@ -3343,7 +3294,7 @@ index 1234567..89abcde 100755
         assert_eq!(
             rows[0],
             DiffRow::Binary {
-                text: "(binary) a/logo.png and b/logo.png".to_owned(),
+                text: Label("(binary) ", "a/logo.png and b/logo.png", ""),
             }
         );
         let out = lines(
@@ -3372,10 +3323,10 @@ HcmV?d00001
             rows,
             vec![
                 DiffRow::Meta {
-                    text: "index 0000000..1111111 100644".to_owned(),
+                    text: "index 0000000..1111111 100644",
                 },
                 DiffRow::Binary {
-                    text: "(binary file changed)".to_owned(),
+                    text: Label("(binary file changed)", "", ""),
                 },
             ]
         );

@@ -75,7 +75,9 @@ fn prepared() {
         }
         assert_eq!(screen.cells(), reference.cells());
         reference.reset();
+        let start = snapshot();
         change.clone().render(area, &mut reference);
+        check_allocations(start, "Diff direct scroll");
         screen.reset();
         let start = snapshot();
         change.cache(&diff).render(area, &mut screen);

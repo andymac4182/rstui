@@ -651,6 +651,25 @@ pub fn line_tokens(content: &str, lang: Language, state: LexState) -> (Vec<Synta
     lex(content, lang, &TOKENS, state)
 }
 
+/// Classify one independent line in caller-owned storage. A missing
+/// result means the lexer needs a larger scratch buffer.
+pub(crate) fn classify_into<'a>(
+    content: &str,
+    lang: Language,
+    chars: &mut [char],
+    tokens: &'a mut [SyntaxKind],
+) -> Option<&'a [SyntaxKind]> {
+    let mut len = 0;
+    for ch in content.chars() {
+        *chars.get_mut(len)? = ch;
+        len += 1;
+    }
+    let kinds = tokens.get_mut(..len)?;
+    kinds.fill(SyntaxKind::Plain);
+    lex_into(&chars[..len], lang, &TOKENS, LexState::default(), kinds);
+    Some(kinds)
+}
+
 const TOKENS: Palette<SyntaxKind> = Palette {
     keyword: SyntaxKind::Keyword,
     string: SyntaxKind::String,

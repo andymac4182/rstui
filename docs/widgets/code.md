@@ -66,6 +66,14 @@ the source, width or layout options invalidate the single stored entry.
 running syntax analysis. Rendering only styles the requested window.
 A visible deletion can still use its offscreen addition for word marks.
 
+During an uncached draw, `Diff` scans borrowed rows and paints the
+visible slice directly. It uses bounded scratch for lexical highlighting
+up to 2,000 characters per line. Longer highlighted lines can allocate.
+Word marks still use the 2,000-byte limit per side. Larger token pairs
+use a linear-space longest common subsequence with the same tie breaks
+as the short, full-table path. For repeated scrolling on a long patch,
+a prepared view also avoids scanning the patch again.
+
 For tree-sitter highlighting, keep a separate `DiffSyntaxCache` on
 the model. Attach it with `.tree_sitter(true).syntax_cache(&syntax)`
 to reuse both sides of each file even across resizes or layout changes.
