@@ -118,6 +118,16 @@ dependencies — every parser is line-oriented and lenient. Embeds **inline**
 in a [Markdown](#markdown) document — a fenced ` ```mermaid ` block — when
 the document is built with `.diagrams(true)`.
 
+The shared drawing grid used by the non-flowchart renderers,
+Structurizr and JSON Canvas keeps up to 48,000 cells and 32 styles in
+local scratch storage. Each cell uses four bytes. The renderer selects
+one of three stack sizes for up to 2,048, 8,192 or 48,000 cells. The
+largest uses 192,000 bytes for the cells, which matters on threads with
+a custom small stack. Larger grids or palettes switch to heap storage
+without truncation. This covers the drawing grid only. Parsing, layout
+and collecting link targets have separate storage costs. For repeated
+draws and interactive panning see [DiagramView](#diagramview).
+
 - **Companion types:** `MermaidError`, `MermaidTheme`, `MermaidGraph` (flowchart AST), [`Link`](#link)
 - **State model:** pure projection of caller-owned Mermaid source + optional focused link.
 

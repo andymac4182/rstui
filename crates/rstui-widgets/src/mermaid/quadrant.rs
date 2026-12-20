@@ -220,124 +220,124 @@ pub(crate) fn render(
 
     let w = (area.width as i32).max(1);
     let h = (area.height as i32).max(1);
-    let mut s = Surface::new(w, h);
+    Surface::with(w, h, |mut s| {
+        let mut top = 0;
+        if let Some(t) = &q.title {
+            s.text_centered(0, 0, w, t, title_st);
+            top = 1;
+        }
 
-    let mut top = 0;
-    if let Some(t) = &q.title {
-        s.text_centered(0, 0, w, t, title_st);
-        top = 1;
-    }
+        // Reserve a left gutter for the y-axis labels and a bottom row for the
+        // x-axis labels, then the plot box fills the rest.
+        let has_y = q.y_axis.0.is_some() || q.y_axis.1.is_some();
+        let has_x = q.x_axis.0.is_some() || q.x_axis.1.is_some();
+        let left_pad = if has_y { 1 } else { 0 };
+        let bot_pad = if has_x { 1 } else { 0 };
 
-    // Reserve a left gutter for the y-axis labels and a bottom row for the
-    // x-axis labels, then the plot box fills the rest.
-    let has_y = q.y_axis.0.is_some() || q.y_axis.1.is_some();
-    let has_x = q.x_axis.0.is_some() || q.x_axis.1.is_some();
-    let left_pad = if has_y { 1 } else { 0 };
-    let bot_pad = if has_x { 1 } else { 0 };
+        let bx = left_pad;
+        let by = top;
+        let bw = w - left_pad;
+        let bh = h - top - bot_pad;
 
-    let bx = left_pad;
-    let by = top;
-    let bw = w - left_pad;
-    let bh = h - top - bot_pad;
+        if bw < 3 || bh < 3 {
+            // Too small for a frame + cross — clip cleanly.
+            s.blit(area, buf, base);
+            return;
+        }
 
-    if bw < 3 || bh < 3 {
-        // Too small for a frame + cross — clip cleanly.
+        s.rect(bx, by, bw, bh, BoxStyle::Square, frame_st);
+
+        // The interior the points and the cross live in.
+        let ix0 = bx + 1;
+        let iy0 = by + 1;
+        let iw = bw - 2;
+        let ih = bh - 2;
+        let midx = ix0 + iw / 2;
+        let midy = iy0 + ih / 2;
+
+        // The mid cross dividing the four quadrants.
+        s.vline(midx, iy0, ih, '┊', cross_st);
+        s.hline(ix0, midy, iw, '┄', cross_st);
+        s.set(midx, midy, '┼', cross_st);
+        // Tidy the divider/frame tee joins.
+        s.set(midx, by, '┬', frame_st);
+        s.set(midx, by + bh - 1, '┴', frame_st);
+        s.set(bx, midy, '├', frame_st);
+        s.set(bx + bw - 1, midy, '┤', frame_st);
+
+        // Quadrant titles. Mermaid: q1 top-right, q2 top-left, q3 bottom-left,
+        // q4 bottom-right. Each is centred within its cell's interior.
+        let cell_w = (iw / 2).max(1);
+        let left_x = ix0;
+        let right_x = midx + 1;
+        let top_y = iy0 + ih / 4;
+        let bot_y = midy + 1 + ih / 4;
+        let mut place = |idx: usize, cx: i32, cy: i32, cw: i32| {
+            if let Some(name) = &q.quads[idx] {
+                s.text_centered(cx, cy, cw, name, quad_st);
+            }
+        };
+        place(0, right_x, top_y, cell_w); // q1 top-right
+        place(1, left_x, top_y, cell_w); // q2 top-left
+        place(2, left_x, bot_y, cell_w); // q3 bottom-left
+        place(3, right_x, bot_y, cell_w); // q4 bottom-right
+
+        // Points: origin at bottom-left, so a higher y is a smaller row.
+        for p in &q.points {
+            let px = ix0 + (p.x * (iw - 1).max(1) as i64 / 1000) as i32;
+            let py = iy0 + ((1000 - p.y) * (ih - 1).max(1) as i64 / 1000) as i32;
+            let px = px.clamp(ix0, ix0 + iw - 1);
+            let py = py.clamp(iy0, iy0 + ih - 1);
+            s.set(px, py, '●', pt_st);
+            // Place the name to the right of the marker, but flip to the left
+            // when it would overflow the frame so it stays inside.
+            let nlen = p.name.chars().count() as i32;
+            if px + 2 + nlen <= ix0 + iw {
+                s.text(px + 2, py, &p.name, pt_st);
+            } else {
+                let lx = (px - 1 - nlen).max(ix0);
+                s.text_clipped(lx, py, &p.name, px - 1 - lx, pt_st);
+            }
+        }
+
+        // Axis end labels: x along the bottom row (low left, high right), y down
+        // the left gutter (low bottom, high top).
+        if has_x {
+            let row = by + bh; // the reserved row just below the box
+            if let Some(lo) = &q.x_axis.0 {
+                s.text_clipped(bx, row, lo, iw / 2, axis_st);
+            }
+            if let Some(hi) = &q.x_axis.1 {
+                let hlen = hi.chars().count() as i32;
+                let start = (bx + bw - hlen).max(bx + bw / 2);
+                s.text_clipped(start, row, hi, bx + bw - start, axis_st);
+            }
+        }
+        if has_y {
+            // The single-column gutter only fits an initial; the full text is
+            // written vertically so the meaning survives the narrow space.
+            if let Some(lo) = &q.y_axis.0 {
+                // "low" reads bottom-up near the bottom of the left edge.
+                let base_y = by + bh - 1;
+                for (i, ch) in lo
+                    .chars()
+                    .rev()
+                    .take((bh as usize).saturating_sub(1))
+                    .enumerate()
+                {
+                    s.set(0, base_y - i as i32, ch, axis_st);
+                }
+            }
+            if let Some(hi) = &q.y_axis.1 {
+                // "high" reads top-down near the top of the left edge.
+                for (i, ch) in hi.chars().take((bh / 2).max(1) as usize).enumerate() {
+                    s.set(0, by + i as i32, ch, axis_st);
+                }
+            }
+        }
+
         s.blit(area, buf, base);
-        return;
-    }
-
-    s.rect(bx, by, bw, bh, BoxStyle::Square, frame_st);
-
-    // The interior the points and the cross live in.
-    let ix0 = bx + 1;
-    let iy0 = by + 1;
-    let iw = bw - 2;
-    let ih = bh - 2;
-    let midx = ix0 + iw / 2;
-    let midy = iy0 + ih / 2;
-
-    // The mid cross dividing the four quadrants.
-    s.vline(midx, iy0, ih, '┊', cross_st);
-    s.hline(ix0, midy, iw, '┄', cross_st);
-    s.set(midx, midy, '┼', cross_st);
-    // Tidy the divider/frame tee joins.
-    s.set(midx, by, '┬', frame_st);
-    s.set(midx, by + bh - 1, '┴', frame_st);
-    s.set(bx, midy, '├', frame_st);
-    s.set(bx + bw - 1, midy, '┤', frame_st);
-
-    // Quadrant titles. Mermaid: q1 top-right, q2 top-left, q3 bottom-left,
-    // q4 bottom-right. Each is centred within its cell's interior.
-    let cell_w = (iw / 2).max(1);
-    let left_x = ix0;
-    let right_x = midx + 1;
-    let top_y = iy0 + ih / 4;
-    let bot_y = midy + 1 + ih / 4;
-    let mut place = |idx: usize, cx: i32, cy: i32, cw: i32| {
-        if let Some(name) = &q.quads[idx] {
-            s.text_centered(cx, cy, cw, name, quad_st);
-        }
-    };
-    place(0, right_x, top_y, cell_w); // q1 top-right
-    place(1, left_x, top_y, cell_w); // q2 top-left
-    place(2, left_x, bot_y, cell_w); // q3 bottom-left
-    place(3, right_x, bot_y, cell_w); // q4 bottom-right
-
-    // Points: origin at bottom-left, so a higher y is a smaller row.
-    for p in &q.points {
-        let px = ix0 + (p.x * (iw - 1).max(1) as i64 / 1000) as i32;
-        let py = iy0 + ((1000 - p.y) * (ih - 1).max(1) as i64 / 1000) as i32;
-        let px = px.clamp(ix0, ix0 + iw - 1);
-        let py = py.clamp(iy0, iy0 + ih - 1);
-        s.set(px, py, '●', pt_st);
-        // Place the name to the right of the marker, but flip to the left
-        // when it would overflow the frame so it stays inside.
-        let nlen = p.name.chars().count() as i32;
-        if px + 2 + nlen <= ix0 + iw {
-            s.text(px + 2, py, &p.name, pt_st);
-        } else {
-            let lx = (px - 1 - nlen).max(ix0);
-            s.text_clipped(lx, py, &p.name, px - 1 - lx, pt_st);
-        }
-    }
-
-    // Axis end labels: x along the bottom row (low left, high right), y down
-    // the left gutter (low bottom, high top).
-    if has_x {
-        let row = by + bh; // the reserved row just below the box
-        if let Some(lo) = &q.x_axis.0 {
-            s.text_clipped(bx, row, lo, iw / 2, axis_st);
-        }
-        if let Some(hi) = &q.x_axis.1 {
-            let hlen = hi.chars().count() as i32;
-            let start = (bx + bw - hlen).max(bx + bw / 2);
-            s.text_clipped(start, row, hi, bx + bw - start, axis_st);
-        }
-    }
-    if has_y {
-        // The single-column gutter only fits an initial; the full text is
-        // written vertically so the meaning survives the narrow space.
-        if let Some(lo) = &q.y_axis.0 {
-            // "low" reads bottom-up near the bottom of the left edge.
-            let base_y = by + bh - 1;
-            for (i, ch) in lo
-                .chars()
-                .rev()
-                .take((bh as usize).saturating_sub(1))
-                .enumerate()
-            {
-                s.set(0, base_y - i as i32, ch, axis_st);
-            }
-        }
-        if let Some(hi) = &q.y_axis.1 {
-            // "high" reads top-down near the top of the left edge.
-            for (i, ch) in hi.chars().take((bh / 2).max(1) as usize).enumerate() {
-                s.set(0, by + i as i32, ch, axis_st);
-            }
-        }
-    }
-
-    s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

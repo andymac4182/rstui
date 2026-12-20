@@ -299,106 +299,107 @@ pub(crate) fn render(
 
     let sw = gutter + n_orders as i32 * col_w + 2;
     let sh = lane_y(g.lanes.len().saturating_sub(1)) + 2;
-    let mut s = Surface::new(sw.max(1), sh.max(1));
-    // A degenerate (zero-area) layout cannot draw anything legible — fall
-    // back to the honest placeholder instead of blitting an empty surface.
-    if s.width() == 0 || s.height() == 0 {
-        super::diagram_placeholder("gitGraph", "no commits", area, buf, base, theme);
-        return;
-    }
-
-    let edge = base.patch(theme.edge);
-    let node_st = base.patch(theme.node_border);
-    let label_st = base.patch(theme.cluster);
-    let tag_st = base.patch(theme.edge_label);
-
-    // Column x for a given commit order.
-    let col_x = |order: usize| gutter + order as i32 * col_w + 1;
-
-    // The rightmost order this lane reaches (so its rule does not overrun).
-    let mut lane_max_x = vec![gutter; g.lanes.len()];
-    for c in &g.commits {
-        let x = col_x(c.order);
-        if x > lane_max_x[c.lane] {
-            lane_max_x[c.lane] = x;
+    Surface::with(sw.max(1), sh.max(1), |mut s| {
+        // A degenerate (zero-area) layout cannot draw anything legible — fall
+        // back to the honest placeholder instead of blitting an empty surface.
+        if s.width() == 0 || s.height() == 0 {
+            super::diagram_placeholder("gitGraph", "no commits", area, buf, base, theme);
+            return;
         }
-    }
-    // A lane with no commits of its own but used as a merge source still
-    // needs its rule to reach the branch/merge column.
-    for c in &g.commits {
-        if let Some(from) = c.merge_from {
+
+        let edge = base.patch(theme.edge);
+        let node_st = base.patch(theme.node_border);
+        let label_st = base.patch(theme.cluster);
+        let tag_st = base.patch(theme.edge_label);
+
+        // Column x for a given commit order.
+        let col_x = |order: usize| gutter + order as i32 * col_w + 1;
+
+        // The rightmost order this lane reaches (so its rule does not overrun).
+        let mut lane_max_x = vec![gutter; g.lanes.len()];
+        for c in &g.commits {
             let x = col_x(c.order);
-            if x > lane_max_x[from] {
-                lane_max_x[from] = x;
+            if x > lane_max_x[c.lane] {
+                lane_max_x[c.lane] = x;
             }
         }
-    }
-
-    // The leftmost x a lane's rule should reach: its first own commit, else
-    // its branch-point column (a lane used only as a merge source).
-    let lane_start_x = |li: usize| -> i32 {
-        g.commits
-            .iter()
-            .filter(|c| c.lane == li)
-            .map(|c| col_x(c.order))
-            .min()
-            .unwrap_or_else(|| gutter + g.lanes[li].start_order as i32 * col_w + 1)
-    };
-
-    // 1) Lane rules + labels.
-    for (li, (lane, &end_x)) in g.lanes.iter().zip(&lane_max_x).enumerate() {
-        let y = lane_y(li);
-        s.text(0, y, &lane.name, label_st);
-        let start_x = lane_start_x(li);
-        if end_x >= start_x {
-            s.hline(start_x, y, end_x - start_x + 1, '─', edge);
+        // A lane with no commits of its own but used as a merge source still
+        // needs its rule to reach the branch/merge column.
+        for c in &g.commits {
+            if let Some(from) = c.merge_from {
+                let x = col_x(c.order);
+                if x > lane_max_x[from] {
+                    lane_max_x[from] = x;
+                }
+            }
         }
-    }
 
-    // A vertical connector segment from `y0+1`..`y1-1` at column `x`: a plain
-    // `│`, but where it crosses an existing lane rule (`─`) the join becomes
-    // a `┼` so a branch/merge that spans intervening lanes reads cleanly.
-    // This is the `tree.rs`/flowchart line-join idiom, via `Surface::glyph`.
-    let vjoin = |s: &mut Surface, x: i32, y0: i32, y1: i32| {
-        let (top, bot) = if y0 < y1 { (y0, y1) } else { (y1, y0) };
-        for y in (top + 1)..bot {
-            let g = if s.glyph(x, y) == '─' { '┼' } else { '│' };
-            s.set(x, y, g, edge);
-        }
-    };
-
-    // 2) Branch-point drops: parent lane → child lane at the branch column.
-    for (li, lane) in g.lanes.iter().enumerate() {
-        let Some(parent) = lane.parent_lane else {
-            continue;
+        // The leftmost x a lane's rule should reach: its first own commit, else
+        // its branch-point column (a lane used only as a merge source).
+        let lane_start_x = |li: usize| -> i32 {
+            g.commits
+                .iter()
+                .filter(|c| c.lane == li)
+                .map(|c| col_x(c.order))
+                .min()
+                .unwrap_or_else(|| gutter + g.lanes[li].start_order as i32 * col_w + 1)
         };
-        let py = lane_y(parent);
-        let cy = lane_y(li);
-        // Branch column = one column left of the child's first commit.
-        let bx = lane_start_x(li) - 1;
-        vjoin(&mut s, bx, py, cy);
-        // Tee off the parent rule, elbow into the child rule.
-        s.set(bx, py, if py < cy { '┬' } else { '┴' }, edge);
-        s.set(bx, cy, if py < cy { '╰' } else { '╭' }, edge);
-    }
 
-    // 3) Commit nodes + ids/tags + merge joins.
-    for c in &g.commits {
-        let x = col_x(c.order);
-        let y = lane_y(c.lane);
-        if let Some(from) = c.merge_from.filter(|_| c.is_merge) {
-            let fy = lane_y(from);
-            vjoin(&mut s, x, fy, y);
-            s.set(x, fy, if fy < y { '┬' } else { '┴' }, edge);
+        // 1) Lane rules + labels.
+        for (li, (lane, &end_x)) in g.lanes.iter().zip(&lane_max_x).enumerate() {
+            let y = lane_y(li);
+            s.text(0, y, &lane.name, label_st);
+            let start_x = lane_start_x(li);
+            if end_x >= start_x {
+                s.hline(start_x, y, end_x - start_x + 1, '─', edge);
+            }
         }
-        s.set(x, y, c.kind.glyph(), node_st);
-        // id above the node; tag (if any) above the id.
-        let label = c.tag.as_deref().unwrap_or(&c.id);
-        let lx = x - (label.chars().count() as i32 / 2);
-        s.text(lx.max(0), y - 1, label, tag_st);
-    }
 
-    s.blit(area, buf, base);
+        // A vertical connector segment from `y0+1`..`y1-1` at column `x`: a plain
+        // `│`, but where it crosses an existing lane rule (`─`) the join becomes
+        // a `┼` so a branch/merge that spans intervening lanes reads cleanly.
+        // This is the `tree.rs`/flowchart line-join idiom, via `Surface::glyph`.
+        let vjoin = |s: &mut Surface, x: i32, y0: i32, y1: i32| {
+            let (top, bot) = if y0 < y1 { (y0, y1) } else { (y1, y0) };
+            for y in (top + 1)..bot {
+                let g = if s.glyph(x, y) == '─' { '┼' } else { '│' };
+                s.set(x, y, g, edge);
+            }
+        };
+
+        // 2) Branch-point drops: parent lane → child lane at the branch column.
+        for (li, lane) in g.lanes.iter().enumerate() {
+            let Some(parent) = lane.parent_lane else {
+                continue;
+            };
+            let py = lane_y(parent);
+            let cy = lane_y(li);
+            // Branch column = one column left of the child's first commit.
+            let bx = lane_start_x(li) - 1;
+            vjoin(&mut s, bx, py, cy);
+            // Tee off the parent rule, elbow into the child rule.
+            s.set(bx, py, if py < cy { '┬' } else { '┴' }, edge);
+            s.set(bx, cy, if py < cy { '╰' } else { '╭' }, edge);
+        }
+
+        // 3) Commit nodes + ids/tags + merge joins.
+        for c in &g.commits {
+            let x = col_x(c.order);
+            let y = lane_y(c.lane);
+            if let Some(from) = c.merge_from.filter(|_| c.is_merge) {
+                let fy = lane_y(from);
+                vjoin(&mut s, x, fy, y);
+                s.set(x, fy, if fy < y { '┬' } else { '┴' }, edge);
+            }
+            s.set(x, y, c.kind.glyph(), node_st);
+            // id above the node; tag (if any) above the id.
+            let label = c.tag.as_deref().unwrap_or(&c.id);
+            let lx = x - (label.chars().count() as i32 / 2);
+            s.text(lx.max(0), y - 1, label, tag_st);
+        }
+
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

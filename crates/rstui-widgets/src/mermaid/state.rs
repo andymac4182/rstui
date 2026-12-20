@@ -542,75 +542,76 @@ pub(crate) fn render(
     let total_w = (content_w + label_margin + note_w + 1).max(1);
     let total_h = (row_y - VGAP).max(1);
 
-    let mut s = Surface::new(total_w, total_h);
-    let border = base.patch(theme.node_border);
-    let text = base.patch(theme.node_label);
-    let edge = base.patch(theme.edge);
-    let edge_label = base.patch(theme.edge_label);
-    let cluster = base.patch(theme.cluster);
+    Surface::with(total_w, total_h, |mut s| {
+        let border = base.patch(theme.node_border);
+        let text = base.patch(theme.node_label);
+        let edge = base.patch(theme.edge);
+        let edge_label = base.patch(theme.edge_label);
+        let cluster = base.patch(theme.cluster);
 
-    // A composite state's enclosing region: a doubled box around the span of
-    // its placed children, titled with the composite's label.
-    for (i, st) in model.states.iter().enumerate() {
-        if st.children.is_empty() {
-            continue;
-        }
-        let mut x0 = i32::MAX;
-        let mut y0 = i32::MAX;
-        let mut x1 = 0;
-        let mut y1 = 0;
-        for &c in &st.children {
-            let p = placed[c];
-            x0 = x0.min(p.x);
-            y0 = y0.min(p.y);
-            x1 = x1.max(p.x + p.w);
-            y1 = y1.max(p.y + p.h);
-        }
-        if x0 <= x1 && y0 <= y1 {
-            let rx = (x0 - 1).max(0);
-            let ry = (y0 - 1).max(0);
-            let rw = (x1 - rx + 1).min(total_w - rx);
-            let rh = (y1 - ry + 1).min(total_h - ry);
-            s.rect(rx, ry, rw, rh, BoxStyle::Double, cluster);
-            s.text_clipped(rx + 1, ry, &model.states[i].label, rw - 2, cluster);
-        }
-        // Mark this composite so its own box is not drawn again as a leaf.
-        placed[i] = Placed::default();
-    }
-
-    for tr in &model.transitions {
-        if tr.from == tr.to {
-            continue;
-        }
-        draw_transition(&mut s, tr, placed[tr.from], placed[tr.to], edge, edge_label);
-    }
-    for (i, st) in model.states.iter().enumerate() {
-        if !st.children.is_empty() {
-            continue; // drawn as a region above
-        }
-        draw_state(&mut s, placed[i], st, border, text);
-    }
-
-    // Notes: a small dashed box stacked on the right margin.
-    let mut ny = 0;
-    for n in &model.notes {
-        let nw = n.text.chars().count() as i32 + 4;
-        let nx = total_w - nw;
-        if nx >= 0 && ny + 3 <= total_h {
-            s.rect(nx, ny, nw, 3, BoxStyle::Round, cluster);
-            // Dashed top/bottom to read as a note rather than a state.
-            for dx in nx + 1..nx + nw - 1 {
-                s.set(dx, ny, '┄', cluster);
-                s.set(dx, ny + 2, '┄', cluster);
+        // A composite state's enclosing region: a doubled box around the span of
+        // its placed children, titled with the composite's label.
+        for (i, st) in model.states.iter().enumerate() {
+            if st.children.is_empty() {
+                continue;
             }
-            let side = if n.right { '▸' } else { '◂' };
-            s.set(nx, ny + 1, side, cluster);
-            s.text_clipped(nx + 2, ny + 1, &n.text, nw - 4, text);
-            ny += 3;
+            let mut x0 = i32::MAX;
+            let mut y0 = i32::MAX;
+            let mut x1 = 0;
+            let mut y1 = 0;
+            for &c in &st.children {
+                let p = placed[c];
+                x0 = x0.min(p.x);
+                y0 = y0.min(p.y);
+                x1 = x1.max(p.x + p.w);
+                y1 = y1.max(p.y + p.h);
+            }
+            if x0 <= x1 && y0 <= y1 {
+                let rx = (x0 - 1).max(0);
+                let ry = (y0 - 1).max(0);
+                let rw = (x1 - rx + 1).min(total_w - rx);
+                let rh = (y1 - ry + 1).min(total_h - ry);
+                s.rect(rx, ry, rw, rh, BoxStyle::Double, cluster);
+                s.text_clipped(rx + 1, ry, &model.states[i].label, rw - 2, cluster);
+            }
+            // Mark this composite so its own box is not drawn again as a leaf.
+            placed[i] = Placed::default();
         }
-    }
 
-    s.blit(area, buf, base);
+        for tr in &model.transitions {
+            if tr.from == tr.to {
+                continue;
+            }
+            draw_transition(&mut s, tr, placed[tr.from], placed[tr.to], edge, edge_label);
+        }
+        for (i, st) in model.states.iter().enumerate() {
+            if !st.children.is_empty() {
+                continue; // drawn as a region above
+            }
+            draw_state(&mut s, placed[i], st, border, text);
+        }
+
+        // Notes: a small dashed box stacked on the right margin.
+        let mut ny = 0;
+        for n in &model.notes {
+            let nw = n.text.chars().count() as i32 + 4;
+            let nx = total_w - nw;
+            if nx >= 0 && ny + 3 <= total_h {
+                s.rect(nx, ny, nw, 3, BoxStyle::Round, cluster);
+                // Dashed top/bottom to read as a note rather than a state.
+                for dx in nx + 1..nx + nw - 1 {
+                    s.set(dx, ny, '┄', cluster);
+                    s.set(dx, ny + 2, '┄', cluster);
+                }
+                let side = if n.right { '▸' } else { '◂' };
+                s.set(nx, ny + 1, side, cluster);
+                s.text_clipped(nx + 2, ny + 1, &n.text, nw - 4, text);
+                ny += 3;
+            }
+        }
+
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

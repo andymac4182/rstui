@@ -223,61 +223,61 @@ pub(crate) fn render(
     let ruler_h = 2;
     let w = (grid_w + 6).max(2);
     let h = (ruler_h + (max_row + 1) * ROW_H).max(2);
-    let mut s = Surface::new(w, h);
+    Surface::with(w, h, |mut s| {
+        let border = base.patch(theme.node_border);
+        let label = base.patch(theme.node_label);
+        let edge = base.patch(theme.edge);
+        let off = base.patch(theme.edge_label);
 
-    let border = base.patch(theme.node_border);
-    let label = base.patch(theme.node_label);
-    let edge = base.patch(theme.edge);
-    let off = base.patch(theme.edge_label);
+        // Left margin holds the byte/bit offset of each row.
+        let ox = 6;
 
-    // Left margin holds the byte/bit offset of each row.
-    let ox = 6;
-
-    // Bit-index ruler: the baseline first, then a tick every 8 bits (plus the
-    // row-width endpoint) painted *over* it so the ticks survive.
-    s.hline(ox, 1, grid_w, '─', edge);
-    for b in (0..=bpr).step_by(8) {
-        let x = ox + b * BIT_W;
-        let txt = b.to_string();
-        s.text(x - (txt.chars().count() as i32 - 1).max(0), 0, &txt, edge);
-        s.set(x, 1, '┬', edge);
-    }
-    if bpr % 8 != 0 {
-        let x = ox + bpr * BIT_W;
-        let txt = bpr.to_string();
-        s.text(x - (txt.chars().count() as i32 - 1), 0, &txt, edge);
-        s.set(x, 1, '┬', edge);
-    }
-
-    // Each packet row: its field boxes and a left-margin offset label.
-    for row in 0..=max_row {
-        let y = ruler_h + row * ROW_H;
-        let bit0 = row * bpr;
-        // Byte/bit offset of the row start.
-        let lbl = if bit0 % 8 == 0 {
-            format!("B{}", bit0 / 8)
-        } else {
-            format!("b{bit0}")
-        };
-        s.text(0, y + 1, &lbl, off);
-
-        for seg in segs.iter().filter(|s| s.row == row) {
-            let x = ox + seg.c0 * BIT_W;
-            let bw = (seg.c1 - seg.c0 + 1) * BIT_W + 1;
-            let kind = if seg.first {
-                BoxStyle::Square
-            } else {
-                // A continuation of a wrapped field: a softer border.
-                BoxStyle::Round
-            };
-            s.labeled_box(x, y, bw, ROW_H, kind, &seg.label, border, label);
-            // The field's leading bit index on the box's top edge.
-            let idx = (seg.c0 + bit0).to_string();
-            s.text_clipped(x + 1, y, &idx, (bw - 2).max(0), edge);
+        // Bit-index ruler: the baseline first, then a tick every 8 bits (plus the
+        // row-width endpoint) painted *over* it so the ticks survive.
+        s.hline(ox, 1, grid_w, '─', edge);
+        for b in (0..=bpr).step_by(8) {
+            let x = ox + b * BIT_W;
+            let txt = b.to_string();
+            s.text(x - (txt.chars().count() as i32 - 1).max(0), 0, &txt, edge);
+            s.set(x, 1, '┬', edge);
         }
-    }
+        if bpr % 8 != 0 {
+            let x = ox + bpr * BIT_W;
+            let txt = bpr.to_string();
+            s.text(x - (txt.chars().count() as i32 - 1), 0, &txt, edge);
+            s.set(x, 1, '┬', edge);
+        }
 
-    s.blit(area, buf, base);
+        // Each packet row: its field boxes and a left-margin offset label.
+        for row in 0..=max_row {
+            let y = ruler_h + row * ROW_H;
+            let bit0 = row * bpr;
+            // Byte/bit offset of the row start.
+            let lbl = if bit0 % 8 == 0 {
+                format!("B{}", bit0 / 8)
+            } else {
+                format!("b{bit0}")
+            };
+            s.text(0, y + 1, &lbl, off);
+
+            for seg in segs.iter().filter(|s| s.row == row) {
+                let x = ox + seg.c0 * BIT_W;
+                let bw = (seg.c1 - seg.c0 + 1) * BIT_W + 1;
+                let kind = if seg.first {
+                    BoxStyle::Square
+                } else {
+                    // A continuation of a wrapped field: a softer border.
+                    BoxStyle::Round
+                };
+                s.labeled_box(x, y, bw, ROW_H, kind, &seg.label, border, label);
+                // The field's leading bit index on the box's top edge.
+                let idx = (seg.c0 + bit0).to_string();
+                s.text_clipped(x + 1, y, &idx, (bw - 2).max(0), edge);
+            }
+        }
+
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

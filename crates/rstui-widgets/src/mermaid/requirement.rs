@@ -451,55 +451,56 @@ pub(crate) fn render(
     }
     let surf_h = grid_h + rel_h + 1;
 
-    let mut s = Surface::new(surf_w, surf_h.max(1));
-    let edge_st = base.patch(theme.edge);
-    let edge_lbl = base.patch(theme.edge_label);
+    Surface::with(surf_w, surf_h.max(1), |mut s| {
+        let edge_st = base.patch(theme.edge);
+        let edge_lbl = base.patch(theme.edge_label);
 
-    // Requirements first, then elements — a stable source-ish order packed
-    // into the grid left-to-right, top-to-bottom.
-    let mut idx = 0;
-    let x0 = 1;
-    let y0 = 0;
-    for r in &model.requirements {
-        let (cx, cy) = (idx % cols, idx / cols);
-        draw_req(
-            &mut s,
-            x0 + cx * (N_W + GUT),
-            y0 + cy * (N_H + GUT),
-            r,
-            theme,
-            base,
-        );
-        idx += 1;
-    }
-    for e in &model.elements {
-        let (cx, cy) = (idx % cols, idx / cols);
-        draw_elem(
-            &mut s,
-            x0 + cx * (N_W + GUT),
-            y0 + cy * (N_H + GUT),
-            e,
-            theme,
-            base,
-        );
-        idx += 1;
-    }
-
-    if !model.relationships.is_empty() {
-        let mut y = grid_h + 1;
-        s.text(0, y, "relationships:", edge_lbl);
-        y += 1;
-        for r in &model.relationships {
-            // Verification kinds are dashed; structural kinds solid.
-            let dashed = matches!(r.verb.as_str(), "traces" | "verifies");
-            let arrow = if dashed { "╴╴▸" } else { "──▸" };
-            let line = format!("{} {arrow} {}  «{}»", r.src, r.tgt, r.verb);
-            s.text(1, y, &line, edge_st);
-            y += 1;
+        // Requirements first, then elements — a stable source-ish order packed
+        // into the grid left-to-right, top-to-bottom.
+        let mut idx = 0;
+        let x0 = 1;
+        let y0 = 0;
+        for r in &model.requirements {
+            let (cx, cy) = (idx % cols, idx / cols);
+            draw_req(
+                &mut s,
+                x0 + cx * (N_W + GUT),
+                y0 + cy * (N_H + GUT),
+                r,
+                theme,
+                base,
+            );
+            idx += 1;
         }
-    }
+        for e in &model.elements {
+            let (cx, cy) = (idx % cols, idx / cols);
+            draw_elem(
+                &mut s,
+                x0 + cx * (N_W + GUT),
+                y0 + cy * (N_H + GUT),
+                e,
+                theme,
+                base,
+            );
+            idx += 1;
+        }
 
-    s.blit(area, buf, base);
+        if !model.relationships.is_empty() {
+            let mut y = grid_h + 1;
+            s.text(0, y, "relationships:", edge_lbl);
+            y += 1;
+            for r in &model.relationships {
+                // Verification kinds are dashed; structural kinds solid.
+                let dashed = matches!(r.verb.as_str(), "traces" | "verifies");
+                let arrow = if dashed { "╴╴▸" } else { "──▸" };
+                let line = format!("{} {arrow} {}  «{}»", r.src, r.tgt, r.verb);
+                s.text(1, y, &line, edge_st);
+                y += 1;
+            }
+        }
+
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

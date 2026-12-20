@@ -271,79 +271,80 @@ pub(crate) fn render(
         col_bottom = col_bottom.max(y);
     }
     let canvas_h = col_bottom.max(1);
-    let mut s = Surface::new(canvas_w.max(1), canvas_h.max(1));
-    // A degenerate (zero-area) layout cannot draw anything legible — fall
-    // back to the honest placeholder instead of blitting an empty surface.
-    if s.width() == 0 || s.height() == 0 {
-        super::diagram_placeholder("sankey", "no flows", area, buf, base, theme);
-        return;
-    }
-
-    let bar_st = base.patch(theme.node_border);
-    let label_st = base.patch(theme.node_label);
-    let band_st = base.patch(theme.edge);
-    let val_st = base.patch(theme.edge_label);
-
-    // 1) Bands first. A band runs from just right of the source bar to just
-    //    left of the target bar; its row count is proportional to the value
-    //    relative to the source's throughput. Rows are consumed top-down on
-    //    each side so multiple links off one node do not overlap. Bands are
-    //    painted before bars/labels so those always read on top.
-    let mut out_used = vec![0i32; n];
-    let mut in_used = vec![0i32; n];
-    let mut value_marks: Vec<(i32, i32, String)> = Vec::new();
-    for l in &g.links {
-        let sh = node_h[l.from].max(1);
-        let st = through[l.from].max(1e-9);
-        let rows = (((l.value / st) * sh as f64).round() as i32).clamp(1, sh);
-        let shade = if l.value >= max_through * 0.66 {
-            '▓'
-        } else if l.value >= max_through * 0.33 {
-            '▒'
-        } else {
-            '░'
-        };
-        let sx = col_x(layer[l.from]) + bar_w; // just right of source bar
-        let tx = col_x(layer[l.to]) - 1; // just left of target bar
-        if tx < sx {
-            continue;
+    Surface::with(canvas_w.max(1), canvas_h.max(1), |mut s| {
+        // A degenerate (zero-area) layout cannot draw anything legible — fall
+        // back to the honest placeholder instead of blitting an empty surface.
+        if s.width() == 0 || s.height() == 0 {
+            super::diagram_placeholder("sankey", "no flows", area, buf, base, theme);
+            return;
         }
-        let sy0 = node_y[l.from] + out_used[l.from];
-        let ty0 = node_y[l.to] + in_used[l.to];
-        for r in 0..rows {
-            let ys = sy0 + r;
-            let yt = ty0 + r;
-            for x in sx..=tx {
-                let span = (tx - sx).max(1) as f64;
-                let frac = (x - sx) as f64 / span;
-                let y = (ys as f64 + (yt - ys) as f64 * frac).round() as i32;
-                s.set(x, y, shade, band_st);
+
+        let bar_st = base.patch(theme.node_border);
+        let label_st = base.patch(theme.node_label);
+        let band_st = base.patch(theme.edge);
+        let val_st = base.patch(theme.edge_label);
+
+        // 1) Bands first. A band runs from just right of the source bar to just
+        //    left of the target bar; its row count is proportional to the value
+        //    relative to the source's throughput. Rows are consumed top-down on
+        //    each side so multiple links off one node do not overlap. Bands are
+        //    painted before bars/labels so those always read on top.
+        let mut out_used = vec![0i32; n];
+        let mut in_used = vec![0i32; n];
+        let mut value_marks: Vec<(i32, i32, String)> = Vec::new();
+        for l in &g.links {
+            let sh = node_h[l.from].max(1);
+            let st = through[l.from].max(1e-9);
+            let rows = (((l.value / st) * sh as f64).round() as i32).clamp(1, sh);
+            let shade = if l.value >= max_through * 0.66 {
+                '▓'
+            } else if l.value >= max_through * 0.33 {
+                '▒'
+            } else {
+                '░'
+            };
+            let sx = col_x(layer[l.from]) + bar_w; // just right of source bar
+            let tx = col_x(layer[l.to]) - 1; // just left of target bar
+            if tx < sx {
+                continue;
             }
+            let sy0 = node_y[l.from] + out_used[l.from];
+            let ty0 = node_y[l.to] + in_used[l.to];
+            for r in 0..rows {
+                let ys = sy0 + r;
+                let yt = ty0 + r;
+                for x in sx..=tx {
+                    let span = (tx - sx).max(1) as f64;
+                    let frac = (x - sx) as f64 / span;
+                    let y = (ys as f64 + (yt - ys) as f64 * frac).round() as i32;
+                    s.set(x, y, shade, band_st);
+                }
+            }
+            if rows > 0 && tx > sx + 1 {
+                value_marks.push(((sx + tx) / 2, sy0, fmt_num(l.value)));
+            }
+            out_used[l.from] += rows;
+            in_used[l.to] += rows;
         }
-        if rows > 0 && tx > sx + 1 {
-            value_marks.push(((sx + tx) / 2, sy0, fmt_num(l.value)));
+
+        // 2) Bars on top of the bands.
+        for ni in 0..n {
+            s.vline(col_x(layer[ni]), node_y[ni], node_h[ni], '█', bar_st);
         }
-        out_used[l.from] += rows;
-        in_used[l.to] += rows;
-    }
 
-    // 2) Bars on top of the bands.
-    for ni in 0..n {
-        s.vline(col_x(layer[ni]), node_y[ni], node_h[ni], '█', bar_st);
-    }
+        // 3) Value labels, then node labels — painted last so text always reads
+        //    on top of any band shading behind it. The node label sits on the
+        //    row directly above its bar's top.
+        for (x, y, txt) in &value_marks {
+            s.text(*x, *y, txt, val_st);
+        }
+        for ni in 0..n {
+            let bx = col_x(layer[ni]);
+            s.text(bx, node_y[ni] - 1, &g.names[ni], label_st);
+        }
 
-    // 3) Value labels, then node labels — painted last so text always reads
-    //    on top of any band shading behind it. The node label sits on the
-    //    row directly above its bar's top.
-    for (x, y, txt) in &value_marks {
-        s.text(*x, *y, txt, val_st);
-    }
-    for ni in 0..n {
-        let bx = col_x(layer[ni]);
-        s.text(bx, node_y[ni] - 1, &g.names[ni], label_st);
-    }
-
-    s.blit(area, buf, base);
+        s.blit(area, buf, base);
+    });
 }
 
 /// Formats a flow value compactly: an integer prints without a decimal point,

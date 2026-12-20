@@ -214,110 +214,110 @@ pub(crate) fn render(
     let section_st = base.patch(theme.cluster);
     let title_st = base.patch(theme.cluster);
 
-    let mut s = Surface::new(w, h);
-
-    // Top: centred title (one row, when present and non-empty).
-    let mut top = 0;
-    if let Some(tt) = &t.title {
-        if !tt.is_empty() {
-            s.text_centered(0, top, w, tt, title_st);
-            top += 1;
-        }
-    }
-
-    // Column centre for period `i`. With one period it sits in the middle;
-    // otherwise periods are evenly spread between a left and right margin so
-    // the first/last event boxes do not run off the edge.
-    let n = t.periods.len() as i32;
-    let margin = 6.min(w / 4);
-    let span = (w - 1 - 2 * margin).max(1);
-    let center = |i: i32| -> i32 {
-        if n == 1 {
-            w / 2
-        } else {
-            margin + (i * span) / (n - 1)
-        }
-    };
-    // The horizontal slot a period owns, used to clip its label/boxes.
-    let slot = if n == 1 { w } else { (span / (n - 1)).max(3) };
-
-    // Section band row (just below the title): each section's name centred
-    // over the span of its periods.
-    let band_y = top;
-    let mut has_named_section = false;
-    {
-        let mut i = 0usize;
-        while i < t.periods.len() {
-            let sec = t.periods[i].section;
-            let mut j = i;
-            while j < t.periods.len() && t.periods[j].section == sec {
-                j += 1;
+    Surface::with(w, h, |mut s| {
+        // Top: centred title (one row, when present and non-empty).
+        let mut top = 0;
+        if let Some(tt) = &t.title {
+            if !tt.is_empty() {
+                s.text_centered(0, top, w, tt, title_st);
+                top += 1;
             }
-            let name = &t.sections[sec];
-            if !name.is_empty() {
-                has_named_section = true;
-                let x0 = center(i as i32);
-                let x1 = center(j as i32 - 1);
-                let bw = (x1 - x0 + 1).max(1);
-                s.text_centered(x0, band_y, bw, name, section_st);
-            }
-            i = j;
         }
-    }
-    let rule_y = top + i32::from(has_named_section);
 
-    // The central rule with a tick under each period and the period label
-    // beneath the tick.
-    s.hline(0, rule_y, w, '─', rule_st);
-    for (i, p) in t.periods.iter().enumerate() {
-        let cx = center(i as i32);
-        s.set(cx, rule_y, '┬', rule_st);
-        s.text_centered(cx - slot / 2, rule_y + 1, slot, &p.label, period_st);
-    }
-
-    // Event boxes stack downward beneath each period, starting two rows under
-    // the rule (one row is the period label). The first ("headline") event of
-    // a period is framed with a doubled border so it stands out from the
-    // follow-on events, which use plain square boxes. A short connector stem
-    // joins the rule tick to the first box and is drawn with a join glyph so
-    // it reads as continuous with the rule it grows from.
-    let bottom = s.height();
-    let ev_top = rule_y + 2;
-    for (i, p) in t.periods.iter().enumerate() {
-        let cx = center(i as i32);
-        let box_slot = if n == 1 {
-            (s.width() - 2).max(3)
-        } else {
-            (slot - 1).clamp(3, 18)
+        // Column centre for period `i`. With one period it sits in the middle;
+        // otherwise periods are evenly spread between a left and right margin so
+        // the first/last event boxes do not run off the edge.
+        let n = t.periods.len() as i32;
+        let margin = 6.min(w / 4);
+        let span = (w - 1 - 2 * margin).max(1);
+        let center = |i: i32| -> i32 {
+            if n == 1 {
+                w / 2
+            } else {
+                margin + (i * span) / (n - 1)
+            }
         };
-        // Connector stem from the tick down to the first event box.
-        if !p.events.is_empty() && rule_y + 1 < bottom {
-            let join = if s.glyph(cx, rule_y) == '┬' {
-                '┬'
-            } else {
-                '│'
-            };
-            s.set(cx, rule_y, join, rule_st);
-        }
-        let mut by = ev_top;
-        for (depth, ev) in p.events.iter().enumerate() {
-            if by + 2 >= bottom {
-                break;
-            }
-            let label_w = ev.chars().count() as i32 + 2;
-            let bw = label_w.clamp(3, box_slot);
-            let bx = cx - bw / 2;
-            let kind = if depth == 0 {
-                BoxStyle::Double
-            } else {
-                BoxStyle::Square
-            };
-            s.labeled_box(bx, by, bw, 3, kind, ev, box_border, box_text);
-            by += 3;
-        }
-    }
+        // The horizontal slot a period owns, used to clip its label/boxes.
+        let slot = if n == 1 { w } else { (span / (n - 1)).max(3) };
 
-    s.blit(area, buf, base);
+        // Section band row (just below the title): each section's name centred
+        // over the span of its periods.
+        let band_y = top;
+        let mut has_named_section = false;
+        {
+            let mut i = 0usize;
+            while i < t.periods.len() {
+                let sec = t.periods[i].section;
+                let mut j = i;
+                while j < t.periods.len() && t.periods[j].section == sec {
+                    j += 1;
+                }
+                let name = &t.sections[sec];
+                if !name.is_empty() {
+                    has_named_section = true;
+                    let x0 = center(i as i32);
+                    let x1 = center(j as i32 - 1);
+                    let bw = (x1 - x0 + 1).max(1);
+                    s.text_centered(x0, band_y, bw, name, section_st);
+                }
+                i = j;
+            }
+        }
+        let rule_y = top + i32::from(has_named_section);
+
+        // The central rule with a tick under each period and the period label
+        // beneath the tick.
+        s.hline(0, rule_y, w, '─', rule_st);
+        for (i, p) in t.periods.iter().enumerate() {
+            let cx = center(i as i32);
+            s.set(cx, rule_y, '┬', rule_st);
+            s.text_centered(cx - slot / 2, rule_y + 1, slot, &p.label, period_st);
+        }
+
+        // Event boxes stack downward beneath each period, starting two rows under
+        // the rule (one row is the period label). The first ("headline") event of
+        // a period is framed with a doubled border so it stands out from the
+        // follow-on events, which use plain square boxes. A short connector stem
+        // joins the rule tick to the first box and is drawn with a join glyph so
+        // it reads as continuous with the rule it grows from.
+        let bottom = s.height();
+        let ev_top = rule_y + 2;
+        for (i, p) in t.periods.iter().enumerate() {
+            let cx = center(i as i32);
+            let box_slot = if n == 1 {
+                (s.width() - 2).max(3)
+            } else {
+                (slot - 1).clamp(3, 18)
+            };
+            // Connector stem from the tick down to the first event box.
+            if !p.events.is_empty() && rule_y + 1 < bottom {
+                let join = if s.glyph(cx, rule_y) == '┬' {
+                    '┬'
+                } else {
+                    '│'
+                };
+                s.set(cx, rule_y, join, rule_st);
+            }
+            let mut by = ev_top;
+            for (depth, ev) in p.events.iter().enumerate() {
+                if by + 2 >= bottom {
+                    break;
+                }
+                let label_w = ev.chars().count() as i32 + 2;
+                let bw = label_w.clamp(3, box_slot);
+                let bx = cx - bw / 2;
+                let kind = if depth == 0 {
+                    BoxStyle::Double
+                } else {
+                    BoxStyle::Square
+                };
+                s.labeled_box(bx, by, bw, 3, kind, ev, box_border, box_text);
+                by += 3;
+            }
+        }
+
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

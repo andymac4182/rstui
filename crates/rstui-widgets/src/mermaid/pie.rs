@@ -239,66 +239,67 @@ pub(crate) fn render(
         .min(area.height as i32)
         .max((area.height as i32).min(3));
 
-    let mut s = Surface::new(w, h);
-    s.rect(0, 0, w, h, BoxStyle::Round, frame);
+    Surface::with(w, h, |mut s| {
+        s.rect(0, 0, w, h, BoxStyle::Round, frame);
 
-    let inner_left = 2;
-    let inner_w = (w - 4).max(0);
-    let mut y = 1;
+        let inner_left = 2;
+        let inner_w = (w - 4).max(0);
+        let mut y = 1;
 
-    if let Some(t) = &pie.title {
-        s.text_centered(inner_left, y, inner_w, t, title_st);
-        y += 2;
-    }
-
-    // A non-zero divisor: when every slice is zero `total` is 0, but then
-    // every numerator is 0 too, so dividing by 1 still yields 0% correctly.
-    let denom = total.max(1);
-    for slice in &pie.slices {
-        if y >= h - 2 {
-            break;
+        if let Some(t) = &pie.title {
+            s.text_centered(inner_left, y, inner_w, t, title_st);
+            y += 2;
         }
-        // share% × 10, rounded half-up: (value·1000 + total/2) / total.
-        let pct_tenths = (slice.value_tenths * 1000 + total / 2) / denom;
-        // Bar length is the same proportion, in eighths, of the bar column.
-        let filled_eighths = (slice.value_tenths * (bar_max as u64) * 8 + total / 2) / denom;
-        let full = (filled_eighths / 8) as i32;
-        let rem = (filled_eighths % 8) as usize;
 
-        let mut x = inner_left;
-        s.text_clipped(x, y, &slice.label, label_w, label_st);
-        x += label_w + 1;
+        // A non-zero divisor: when every slice is zero `total` is 0, but then
+        // every numerator is 0 too, so dividing by 1 still yields 0% correctly.
+        let denom = total.max(1);
+        for slice in &pie.slices {
+            if y >= h - 2 {
+                break;
+            }
+            // share% × 10, rounded half-up: (value·1000 + total/2) / total.
+            let pct_tenths = (slice.value_tenths * 1000 + total / 2) / denom;
+            // Bar length is the same proportion, in eighths, of the bar column.
+            let filled_eighths = (slice.value_tenths * (bar_max as u64) * 8 + total / 2) / denom;
+            let full = (filled_eighths / 8) as i32;
+            let rem = (filled_eighths % 8) as usize;
 
-        // The proportional block bar (the wedge "area").
-        for i in 0..full.min(bar_max) {
-            s.set(x + i, y, '█', bar_st);
+            let mut x = inner_left;
+            s.text_clipped(x, y, &slice.label, label_w, label_st);
+            x += label_w + 1;
+
+            // The proportional block bar (the wedge "area").
+            for i in 0..full.min(bar_max) {
+                s.set(x + i, y, '█', bar_st);
+            }
+            if full < bar_max && rem > 0 {
+                s.set(x + full, y, RAMP[rem - 1], bar_st);
+            }
+            // A leading filled cell so a zero/tiny slice still shows a marker.
+            if full == 0 && rem == 0 {
+                s.set(x, y, '▏', bar_st);
+            }
+            x += bar_max + 1;
+
+            let vs = fmt_tenths(slice.value_tenths);
+            let pad = value_w - vs.chars().count() as i32;
+            s.text(x + pad.max(0), y, &vs, value_st);
+            x += value_w + 1;
+
+            let pct = format!("({}.{:01}%)", pct_tenths / 10, pct_tenths % 10);
+            s.text(x, y, &pct, value_st);
+
+            y += 1;
         }
-        if full < bar_max && rem > 0 {
-            s.set(x + full, y, RAMP[rem - 1], bar_st);
+
+        if y < h - 1 {
+            let line = format!("total {}", fmt_tenths(total));
+            s.text(inner_left, y, &line, label_st);
         }
-        // A leading filled cell so a zero/tiny slice still shows a marker.
-        if full == 0 && rem == 0 {
-            s.set(x, y, '▏', bar_st);
-        }
-        x += bar_max + 1;
 
-        let vs = fmt_tenths(slice.value_tenths);
-        let pad = value_w - vs.chars().count() as i32;
-        s.text(x + pad.max(0), y, &vs, value_st);
-        x += value_w + 1;
-
-        let pct = format!("({}.{:01}%)", pct_tenths / 10, pct_tenths % 10);
-        s.text(x, y, &pct, value_st);
-
-        y += 1;
-    }
-
-    if y < h - 1 {
-        let line = format!("total {}", fmt_tenths(total));
-        s.text(inner_left, y, &line, label_st);
-    }
-
-    s.blit(area, buf, base);
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

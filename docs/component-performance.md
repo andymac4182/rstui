@@ -11,7 +11,7 @@ throughput, output volume and instructions per frame.
 | Profile | Widgets at zero | Render samples | Draw samples | Mean calls per draw | Mean bytes per draw |
 |---|---:|---:|---:|---:|---:|
 | Previous profile at `522a628` | 118 / 132 | 18,140 | 3,260 | 37.12 | 11,750 |
-| Current without a shared render cache | 166 / 171 | 27,560 | 4,260 | 9.67 | 6,583 |
+| Current without a shared render cache | 166 / 171 | 27,560 | 4,260 | 9.57 | 5,771 |
 | Warmed render cache, demo sizes | 171 / 171 | 27,520 | 4,260 | 0 | 0 |
 | Warmed render cache, 400×120 | 171 / 171 | 65,620 | 4,260 | 0 | 0 |
 
@@ -520,7 +520,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `Confirmation` | 180 | 180 | 0 | 0 | 0 | 0 | 0.28 |
 | `ContextMeter` | 140 | 140 | 0 | 0 | 0 | 0 | 1.04 |
 | `Conversation` | 340 | 340 | 90 | 0 | 0 | 0 | 0.56 |
-| `Diagram` | 80 | 80 | 90 | 90 | 0 | 0 | 2.13 |
+| `Diagram` | 80 | 80 | 90 | 89 | 0 | 0 | 2.13 |
 | `EnvVars` | 20 | 20 | 0 | 0 | 0 | 0 | 0.94 |
 | `FileTree` | 20 | 20 | 0 | 0 | 0 | 0 | 0.60 |
 | `InlineCitation` | 20 | 20 | 0 | 0 | 0 | 0 | 0.30 |
@@ -567,7 +567,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `Option` | 20 | 20 | 0 | 0 | 0 | 0 | 0.21 |
 | `Span` | 340 | 3,640 | 0 | 0 | 0 | 0 | 0.03 |
 | `String` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
-| `Terminal::draw` | 4,260 | 4,260 | 987 | 928 | 0 | 0 | 4.47 |
+| `Terminal::draw` | 4,260 | 4,260 | 987 | 927 | 0 | 0 | 4.47 |
 | `Text` | 20 | 20 | 0 | 0 | 0 | 0 | 0.10 |
 
 ### rstui-devtools
@@ -653,13 +653,13 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `HelpOverlay` | 20 | 20 | 0 | 0 | 0 | 0 | 1.11 |
 | `Histogram` | 60 | 60 | 0 | 0 | 0 | 0 | 0.99 |
 | `Input` | 960 | 1,820 | 0 | 0 | 0 | 0 | 0.10 |
-| `JsonCanvas` | 100 | 60 | 117 | 117 | 0 | 0 | 1.98 |
+| `JsonCanvas` | 100 | 60 | 117 | 114 | 0 | 0 | 1.98 |
 | `Kbd` | 340 | 340 | 0 | 0 | 0 | 0 | 0.06 |
 | `KeymapView` | 20 | 20 | 0 | 0 | 0 | 0 | 2.07 |
 | `LineChart` | 20 | 20 | 0 | 0 | 0 | 0 | 2.30 |
 | `List` | 140 | 140 | 0 | 0 | 0 | 0 | 0.28 |
 | `LogStream` | 20 | 20 | 0 | 0 | 0 | 0 | 2.41 |
-| `Markdown` | 500 | 500 | 986 | 928 | 0 | 0 | 0.51 |
+| `Markdown` | 500 | 500 | 986 | 927 | 0 | 0 | 0.51 |
 | `MaskedInput` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
 | `Menu` | 20 | 20 | 0 | 0 | 0 | 0 | 0.59 |
 | `Mermaid` | 1,040 | 140 | 99 | 99 | 0 | 0 | 1.00 |
@@ -697,7 +697,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `StatPanel` | 640 | 640 | 0 | 0 | 0 | 0 | 0.38 |
 | `StatusBar` | 20 | 20 | 0 | 0 | 0 | 0 | 0.34 |
 | `Stepper` | 20 | 20 | 0 | 0 | 0 | 0 | 0.32 |
-| `Structurizr` | 120 | 40 | 345 | 345 | 0 | 0 | 2.43 |
+| `Structurizr` | 120 | 40 | 345 | 338 | 0 | 0 | 2.43 |
 | `Switch` | 180 | 180 | 0 | 0 | 0 | 0 | 0.17 |
 | `SyncStatus` | 120 | 120 | — | 0 | 0 | 0 | 1.07 |
 | `Table` | 40 | 40 | 0 | 0 | 0 | 0 | 0.45 |

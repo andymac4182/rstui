@@ -340,136 +340,136 @@ pub(crate) fn render(
 
     let w = (area.width as i32).max(1);
     let h = (area.height as i32).max(1);
-    let mut s = Surface::new(w, h);
+    Surface::with(w, h, |mut s| {
+        let mut top = 0;
+        if let Some(t) = &r.title {
+            s.text_centered(0, 0, w, t, title_st);
+            top = 1;
+        }
 
-    let mut top = 0;
-    if let Some(t) = &r.title {
-        s.text_centered(0, 0, w, t, title_st);
-        top = 1;
-    }
+        // The plot region below the title, leaving a row for a legend.
+        let legend_h = 1;
+        let plot_top = top;
+        let plot_bot = h - 1 - legend_h;
+        let plot_h = (plot_bot - plot_top + 1).max(1);
 
-    // The plot region below the title, leaving a row for a legend.
-    let legend_h = 1;
-    let plot_top = top;
-    let plot_bot = h - 1 - legend_h;
-    let plot_h = (plot_bot - plot_top + 1).max(1);
+        // Centre and the maximum drawable radius (terminal cells are ~2:1 tall,
+        // so the x radius is doubled to keep the polygon visually round).
+        let cx = w / 2;
+        let cy = plot_top + plot_h / 2;
+        // Leave a 1-cell margin so rim labels are not clipped at the edges.
+        let rx = ((w / 2) - 2).max(1);
+        let ry = ((plot_h / 2) - 1).max(1);
 
-    // Centre and the maximum drawable radius (terminal cells are ~2:1 tall,
-    // so the x radius is doubled to keep the polygon visually round).
-    let cx = w / 2;
-    let cy = plot_top + plot_h / 2;
-    // Leave a 1-cell margin so rim labels are not clipped at the edges.
-    let rx = ((w / 2) - 2).max(1);
-    let ry = ((plot_h / 2) - 1).max(1);
+        if plot_h < 3 || w < 5 {
+            // Too small for a readable radar — show whatever fit and clip.
+            s.blit(area, buf, base);
+            return;
+        }
 
-    if plot_h < 3 || w < 5 {
-        // Too small for a readable radar — show whatever fit and clip.
+        let n = r.axes.len() as i32;
+        // Angle of axis i: start at the top (−90°) and step clockwise so the
+        // first axis points up like Mermaid's.
+        let angle = |i: i32| -> i32 { -90 + 360 * i / n };
+
+        // Map a (radius-fraction in tenths-of-permille, i.e. 0..1000) to a cell
+        // offset from the centre along axis `i`.
+        let project = |i: i32, perm: i64| -> (i32, i32) {
+            let a = angle(i);
+            let dx = cos1000(a) as i64 * rx as i64 * perm / 1_000_000;
+            let dy = sin1000(a) as i64 * ry as i64 * perm / 1_000_000;
+            (cx + dx as i32, cy + dy as i32)
+        };
+
+        // Graticule first (faintest layer): concentric polygons at each tick.
+        for t in 1..=r.ticks {
+            let perm = 1000 * t / r.ticks.max(1);
+            let pts: Vec<(i32, i32)> = (0..n).map(|i| project(i, perm)).collect();
+            for k in 0..n as usize {
+                draw_seg(
+                    &mut s,
+                    pts[k],
+                    pts[(k + 1) % n as usize],
+                    '·',
+                    grid_st,
+                    false,
+                );
+            }
+        }
+
+        // Spokes over the graticule (they overwrite a `·` so the axes read), and
+        // the axis label nudged just outside the rim.
+        for i in 0..n {
+            let (ex, ey) = project(i, 1000);
+            draw_seg(&mut s, (cx, cy), (ex, ey), '·', grid_st, false);
+            let label = &r.axes[i as usize].label;
+            let lw = label.chars().count() as i32;
+            // Place the label outside the rim point: left of it on the chart's
+            // left half, right of it on the right half, centred when vertical.
+            let lx = if ex < cx {
+                ex - lw
+            } else if ex > cx {
+                ex + 1
+            } else {
+                ex - lw / 2
+            };
+            let ly = if ey < cy {
+                ey - 1
+            } else if ey > cy {
+                ey + 1
+            } else {
+                ey
+            };
+            s.text_clipped(lx.max(0), ly, label, lw.min(w), label_st);
+        }
+
+        // Each curve as a closed polygon with a distinct marker glyph; polygon
+        // edges overwrite the graticule so the data shape is unambiguous.
+        const MARKERS: [char; 6] = ['●', '◆', '▲', '■', '★', '✦'];
+        let span = (r.max - r.min).max(1);
+        for (ci, curve) in r.curves.iter().enumerate() {
+            let glyph = MARKERS[ci % MARKERS.len()];
+            let pts: Vec<(i32, i32)> = (0..n)
+                .map(|i| {
+                    let v = *curve.values.get(i as usize).unwrap_or(&0);
+                    let clamped = v.clamp(r.min, r.max);
+                    let perm = (clamped - r.min) * 1000 / span;
+                    project(i, perm)
+                })
+                .collect();
+            for k in 0..n as usize {
+                draw_seg(
+                    &mut s,
+                    pts[k],
+                    pts[(k + 1) % n as usize],
+                    '─',
+                    frame_st,
+                    true,
+                );
+            }
+            for &(px, py) in &pts {
+                s.set(px, py, glyph, frame_st);
+            }
+        }
+
+        // The centre cross is drawn last so it is always visible on top of the
+        // graticule, spokes, and any curve passing through the middle.
+        s.set(cx, cy, '┼', frame_st);
+
+        // Legend on the bottom row: marker + curve name, space-separated.
+        let mut lx = 0;
+        for (ci, curve) in r.curves.iter().enumerate() {
+            let glyph = MARKERS[ci % MARKERS.len()];
+            let tag = format!("{glyph} {}", curve.name);
+            s.text(lx, h - 1, &tag, legend_st);
+            lx += tag.chars().count() as i32 + 2;
+            if lx >= w {
+                break;
+            }
+        }
+
         s.blit(area, buf, base);
-        return;
-    }
-
-    let n = r.axes.len() as i32;
-    // Angle of axis i: start at the top (−90°) and step clockwise so the
-    // first axis points up like Mermaid's.
-    let angle = |i: i32| -> i32 { -90 + 360 * i / n };
-
-    // Map a (radius-fraction in tenths-of-permille, i.e. 0..1000) to a cell
-    // offset from the centre along axis `i`.
-    let project = |i: i32, perm: i64| -> (i32, i32) {
-        let a = angle(i);
-        let dx = cos1000(a) as i64 * rx as i64 * perm / 1_000_000;
-        let dy = sin1000(a) as i64 * ry as i64 * perm / 1_000_000;
-        (cx + dx as i32, cy + dy as i32)
-    };
-
-    // Graticule first (faintest layer): concentric polygons at each tick.
-    for t in 1..=r.ticks {
-        let perm = 1000 * t / r.ticks.max(1);
-        let pts: Vec<(i32, i32)> = (0..n).map(|i| project(i, perm)).collect();
-        for k in 0..n as usize {
-            draw_seg(
-                &mut s,
-                pts[k],
-                pts[(k + 1) % n as usize],
-                '·',
-                grid_st,
-                false,
-            );
-        }
-    }
-
-    // Spokes over the graticule (they overwrite a `·` so the axes read), and
-    // the axis label nudged just outside the rim.
-    for i in 0..n {
-        let (ex, ey) = project(i, 1000);
-        draw_seg(&mut s, (cx, cy), (ex, ey), '·', grid_st, false);
-        let label = &r.axes[i as usize].label;
-        let lw = label.chars().count() as i32;
-        // Place the label outside the rim point: left of it on the chart's
-        // left half, right of it on the right half, centred when vertical.
-        let lx = if ex < cx {
-            ex - lw
-        } else if ex > cx {
-            ex + 1
-        } else {
-            ex - lw / 2
-        };
-        let ly = if ey < cy {
-            ey - 1
-        } else if ey > cy {
-            ey + 1
-        } else {
-            ey
-        };
-        s.text_clipped(lx.max(0), ly, label, lw.min(w), label_st);
-    }
-
-    // Each curve as a closed polygon with a distinct marker glyph; polygon
-    // edges overwrite the graticule so the data shape is unambiguous.
-    const MARKERS: [char; 6] = ['●', '◆', '▲', '■', '★', '✦'];
-    let span = (r.max - r.min).max(1);
-    for (ci, curve) in r.curves.iter().enumerate() {
-        let glyph = MARKERS[ci % MARKERS.len()];
-        let pts: Vec<(i32, i32)> = (0..n)
-            .map(|i| {
-                let v = *curve.values.get(i as usize).unwrap_or(&0);
-                let clamped = v.clamp(r.min, r.max);
-                let perm = (clamped - r.min) * 1000 / span;
-                project(i, perm)
-            })
-            .collect();
-        for k in 0..n as usize {
-            draw_seg(
-                &mut s,
-                pts[k],
-                pts[(k + 1) % n as usize],
-                '─',
-                frame_st,
-                true,
-            );
-        }
-        for &(px, py) in &pts {
-            s.set(px, py, glyph, frame_st);
-        }
-    }
-
-    // The centre cross is drawn last so it is always visible on top of the
-    // graticule, spokes, and any curve passing through the middle.
-    s.set(cx, cy, '┼', frame_st);
-
-    // Legend on the bottom row: marker + curve name, space-separated.
-    let mut lx = 0;
-    for (ci, curve) in r.curves.iter().enumerate() {
-        let glyph = MARKERS[ci % MARKERS.len()];
-        let tag = format!("{glyph} {}", curve.name);
-        s.text(lx, h - 1, &tag, legend_st);
-        lx += tag.chars().count() as i32 + 2;
-        if lx >= w {
-            break;
-        }
-    }
-
-    s.blit(area, buf, base);
+    });
 }
 
 /// Draws a straight segment from `(x0, y0)` to `(x1, y1)` with `ch` using an

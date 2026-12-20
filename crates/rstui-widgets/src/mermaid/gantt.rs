@@ -377,126 +377,126 @@ pub(crate) fn render(
     let max_day = g.tasks.iter().map(|t| t.end).max().unwrap_or(min_day);
     let span_days = (max_day - min_day + 1).max(1);
 
-    let mut s = Surface::new(w, h);
+    Surface::with(w, h, |mut s| {
+        // Row 0: centred title (if any). Row for the date header sits just above
+        // the first task; tasks fill the remaining rows.
+        let mut y = 0;
+        if let Some(t) = &g.title {
+            if !t.is_empty() {
+                s.text_centered(0, y, w, t, section_st);
+                y += 1;
+            }
+        }
 
-    // Row 0: centred title (if any). Row for the date header sits just above
-    // the first task; tasks fill the remaining rows.
-    let mut y = 0;
-    if let Some(t) = &g.title {
-        if !t.is_empty() {
-            s.text_centered(0, y, w, t, section_st);
+        // Left gutter width: the widest section/task label, clamped so the chart
+        // keeps at least a third of the width.
+        let max_label = g
+            .tasks
+            .iter()
+            .map(|t| t.label.chars().count())
+            .chain(g.sections.iter().map(|s| s.chars().count() + 2))
+            .max()
+            .unwrap_or(0) as i32;
+        let gutter = max_label.clamp(3, (w * 2 / 3).max(3)) + 1;
+        let chart_x = gutter + 1;
+        let chart_w = (w - chart_x).max(1);
+
+        // Map an absolute day to a chart column (left edge), and to the inclusive
+        // right column for an end day. Scale so the whole span fills `chart_w`.
+        let col = |day: i64| -> i32 {
+            let off = day - min_day;
+            ((off * i64::from(chart_w)) / span_days) as i32
+        };
+        let col_end = |day: i64| -> i32 {
+            let off = day - min_day + 1;
+            (((off * i64::from(chart_w)) / span_days) as i32 - 1).max(col(day))
+        };
+
+        // Date header: a row of the window's start date (left) and end date
+        // (right, when it fits), then a separate axis rule row beneath it. When
+        // the area is too short to spare two rows for the header, the date row is
+        // dropped and only the rule remains, so tasks still get space.
+        let (sy, sm, sd) = civil_from_days(min_day);
+        let (ey, em, ed) = civil_from_days(max_day);
+        let start_lbl = format!("{sy:04}-{sm:02}-{sd:02}");
+        let end_lbl = format!("{ey:04}-{em:02}-{ed:02}");
+        if h - y >= 4 {
+            s.text_clipped(chart_x, y, &start_lbl, chart_w, date_st);
+            if chart_w as usize > end_lbl.chars().count() + start_lbl.chars().count() + 1 {
+                let ex = chart_x + chart_w - end_lbl.chars().count() as i32;
+                s.text(ex, y, &end_lbl, date_st);
+            }
             y += 1;
         }
-    }
-
-    // Left gutter width: the widest section/task label, clamped so the chart
-    // keeps at least a third of the width.
-    let max_label = g
-        .tasks
-        .iter()
-        .map(|t| t.label.chars().count())
-        .chain(g.sections.iter().map(|s| s.chars().count() + 2))
-        .max()
-        .unwrap_or(0) as i32;
-    let gutter = max_label.clamp(3, (w * 2 / 3).max(3)) + 1;
-    let chart_x = gutter + 1;
-    let chart_w = (w - chart_x).max(1);
-
-    // Map an absolute day to a chart column (left edge), and to the inclusive
-    // right column for an end day. Scale so the whole span fills `chart_w`.
-    let col = |day: i64| -> i32 {
-        let off = day - min_day;
-        ((off * i64::from(chart_w)) / span_days) as i32
-    };
-    let col_end = |day: i64| -> i32 {
-        let off = day - min_day + 1;
-        (((off * i64::from(chart_w)) / span_days) as i32 - 1).max(col(day))
-    };
-
-    // Date header: a row of the window's start date (left) and end date
-    // (right, when it fits), then a separate axis rule row beneath it. When
-    // the area is too short to spare two rows for the header, the date row is
-    // dropped and only the rule remains, so tasks still get space.
-    let (sy, sm, sd) = civil_from_days(min_day);
-    let (ey, em, ed) = civil_from_days(max_day);
-    let start_lbl = format!("{sy:04}-{sm:02}-{sd:02}");
-    let end_lbl = format!("{ey:04}-{em:02}-{ed:02}");
-    if h - y >= 4 {
-        s.text_clipped(chart_x, y, &start_lbl, chart_w, date_st);
-        if chart_w as usize > end_lbl.chars().count() + start_lbl.chars().count() + 1 {
-            let ex = chart_x + chart_w - end_lbl.chars().count() as i32;
-            s.text(ex, y, &end_lbl, date_st);
-        }
+        s.hline(chart_x, y, chart_w, '─', axis);
+        s.text_clipped(0, y, "days", gutter, axis);
+        let rule_row = y;
         y += 1;
-    }
-    s.hline(chart_x, y, chart_w, '─', axis);
-    s.text_clipped(0, y, "days", gutter, axis);
-    let rule_row = y;
-    y += 1;
 
-    // One row per task, grouped: emit a section header row whenever the
-    // section changes, then the task bar. `s.height()` is the canonical
-    // row-clip bound (the surface is exactly the area, but reading it back
-    // keeps the bound and the grid in lock-step).
-    let rows = s.height();
-    let mut last_section: Option<usize> = None;
-    for t in &g.tasks {
-        if y >= rows {
-            break;
-        }
-        if last_section != Some(t.section) {
-            let name = &g.sections[t.section];
-            if !name.is_empty() {
-                s.text_clipped(0, y, &format!("▸ {name}"), gutter, section_st);
-                y += 1;
-                if y >= rows {
-                    break;
+        // One row per task, grouped: emit a section header row whenever the
+        // section changes, then the task bar. `s.height()` is the canonical
+        // row-clip bound (the surface is exactly the area, but reading it back
+        // keeps the bound and the grid in lock-step).
+        let rows = s.height();
+        let mut last_section: Option<usize> = None;
+        for t in &g.tasks {
+            if y >= rows {
+                break;
+            }
+            if last_section != Some(t.section) {
+                let name = &g.sections[t.section];
+                if !name.is_empty() {
+                    s.text_clipped(0, y, &format!("▸ {name}"), gutter, section_st);
+                    y += 1;
+                    if y >= rows {
+                        break;
+                    }
                 }
+                last_section = Some(t.section);
             }
-            last_section = Some(t.section);
-        }
 
-        // Gutter label (indented one cell so it nests under the section).
-        s.text_clipped(1, y, &t.label, gutter - 1, label_st);
+            // Gutter label (indented one cell so it nests under the section).
+            s.text_clipped(1, y, &t.label, gutter - 1, label_st);
 
-        let bar_st = if t.flags.crit { crit_st } else { border };
-        if t.flags.milestone {
-            let cx = chart_x + col(t.start);
-            // A milestone is a point event; emphasise it with a small box
-            // whose border weight encodes its status (a critical milestone
-            // is a hard deadline → heavy; a completed one → double; a plain
-            // one → round) when the row has a free row above and below for
-            // the box, else fall back to a bare diamond. If another task's
-            // bar already occupies the cell, keep the diamond visible by
-            // overlaying a cross join read back via `glyph`.
-            let want_box = y - 1 > rule_row && y + 1 < rows && cx >= 1 && cx + 1 < s.width();
-            if want_box {
-                s.labeled_box(
-                    cx - 1,
-                    y - 1,
-                    3,
-                    3,
-                    milestone_box(&t.flags),
-                    "◆",
-                    bar_st,
-                    bar_st,
-                );
-            } else if s.glyph(cx, y) != ' ' {
-                s.set(cx, y, '╪', bar_st);
+            let bar_st = if t.flags.crit { crit_st } else { border };
+            if t.flags.milestone {
+                let cx = chart_x + col(t.start);
+                // A milestone is a point event; emphasise it with a small box
+                // whose border weight encodes its status (a critical milestone
+                // is a hard deadline → heavy; a completed one → double; a plain
+                // one → round) when the row has a free row above and below for
+                // the box, else fall back to a bare diamond. If another task's
+                // bar already occupies the cell, keep the diamond visible by
+                // overlaying a cross join read back via `glyph`.
+                let want_box = y - 1 > rule_row && y + 1 < rows && cx >= 1 && cx + 1 < s.width();
+                if want_box {
+                    s.labeled_box(
+                        cx - 1,
+                        y - 1,
+                        3,
+                        3,
+                        milestone_box(&t.flags),
+                        "◆",
+                        bar_st,
+                        bar_st,
+                    );
+                } else if s.glyph(cx, y) != ' ' {
+                    s.set(cx, y, '╪', bar_st);
+                } else {
+                    s.set(cx, y, '◆', bar_st);
+                }
             } else {
-                s.set(cx, y, '◆', bar_st);
+                let x0 = chart_x + col(t.start);
+                let x1 = chart_x + col_end(t.end);
+                let glyph = if t.flags.done { '▒' } else { '█' };
+                let len = (x1 - x0 + 1).max(1);
+                s.hline(x0, y, len, glyph, bar_st);
             }
-        } else {
-            let x0 = chart_x + col(t.start);
-            let x1 = chart_x + col_end(t.end);
-            let glyph = if t.flags.done { '▒' } else { '█' };
-            let len = (x1 - x0 + 1).max(1);
-            s.hline(x0, y, len, glyph, bar_st);
+            y += 1;
         }
-        y += 1;
-    }
 
-    s.blit(area, buf, base);
+        s.blit(area, buf, base);
+    });
 }
 
 /// The inverse of [`days_from_civil`]: an absolute day number back to

@@ -533,14 +533,16 @@ impl Structurizr<'_> {
         // directly (the R3-3 seam), byte-identical to the parse path's Ok
         // arm. Otherwise parse the DSL as before.
         if let Some(ws) = self.workspace {
-            let surface = lay_out(ws, self.view, &self.theme);
-            surface.blit(inner, buf, self.style);
+            lay_out(ws, self.view, &self.theme, |surface| {
+                surface.blit(inner, buf, self.style)
+            });
             return;
         }
         match parse_workspace(self.source.as_ref()) {
             Ok(ws) => {
-                let surface = lay_out(&ws, self.view, &self.theme);
-                surface.blit(inner, buf, self.style);
+                lay_out(&ws, self.view, &self.theme, |surface| {
+                    surface.blit(inner, buf, self.style)
+                });
             }
             Err(err) => {
                 let msg = match err {
@@ -1204,7 +1206,12 @@ fn rank(ws: &Workspace, scope: &[usize]) -> BTreeMap<usize, usize> {
 }
 
 /// Lays the workspace's selected view out onto a [`Surface`].
-fn lay_out(ws: &Workspace, view: Option<usize>, theme: &StructurizrTheme) -> Surface {
+fn lay_out(
+    ws: &Workspace,
+    view: Option<usize>,
+    theme: &StructurizrTheme,
+    present: impl FnOnce(&Surface),
+) {
     if ws.views.is_empty() {
         // No explicit view: synthesize a System Landscape so a model-only
         // workspace still renders.
@@ -1220,12 +1227,12 @@ fn lay_out(ws: &Workspace, view: Option<usize>, theme: &StructurizrTheme) -> Sur
             environment: None,
             is_default: true,
         };
-        return lay_out_view(ws, &synth, 0, 1, theme);
+        return lay_out_view(ws, &synth, 0, 1, theme, present);
     }
     let default_idx = ws.views.iter().position(|v| v.is_default).unwrap_or(0);
     let n = ws.views.len();
     let idx = view.map(|i| i % n).unwrap_or(default_idx);
-    lay_out_view(ws, &ws.views[idx], idx, n, theme)
+    lay_out_view(ws, &ws.views[idx], idx, n, theme, present)
 }
 
 /// Renders one view: header band, ranked C4 cards, optional boundary box, and
@@ -1236,13 +1243,15 @@ fn lay_out_view(
     idx: usize,
     total: usize,
     theme: &StructurizrTheme,
-) -> Surface {
+    present: impl FnOnce(&Surface),
+) {
     let scope = scoped_elements(ws, v);
     if scope.is_empty() {
         let msg = "[structurizr: view has no elements]";
-        let mut s = Surface::new(msg.chars().count() as i32 + 2, 1);
-        s.text(1, 0, msg, theme.placeholder);
-        return s;
+        return Surface::with(msg.chars().count() as i32 + 2, 1, |mut s| {
+            s.text(1, 0, msg, theme.placeholder);
+            present(&s);
+        });
     }
     let boundary = boundary_of(ws, v, &scope);
     // Lay out everything except the boundary element itself (it becomes the
@@ -1322,44 +1331,44 @@ fn lay_out_view(
     let bx_extra = if boundary.is_some() { pad + 1 } else { 1 };
     let total_w = (max_x + bx_extra).max(header_w).max(20);
     let total_h = (max_y + bx_extra).max(header_h + 2);
-    let mut s = Surface::new(total_w, total_h);
+    Surface::with(total_w, total_h, |mut s| {
+        // Header band: workspace + view, paged (the surface is sized so it fits).
+        draw_header(
+            &mut s,
+            &hdr_left,
+            hdr_pager.as_deref(),
+            v.description.as_deref(),
+            total_w,
+            theme,
+        );
 
-    // Header band: workspace + view, paged (the surface is sized so it fits).
-    draw_header(
-        &mut s,
-        &hdr_left,
-        hdr_pager.as_deref(),
-        v.description.as_deref(),
-        total_w,
-        theme,
-    );
+        // Boundary box around the laid cards (Container/Component views).
+        if let Some(b) = boundary {
+            let bx0 = 0;
+            let by0 = header_h + 1;
+            let bw = total_w;
+            let bh = total_h - by0;
+            s.rect(bx0, by0, bw, bh, BoxStyle::Dashed, theme.boundary);
+            let be = &ws.elements[b];
+            let label = format!(" {} [{}] ", be.name, c4_label(be.kind));
+            s.text_clipped(bx0 + 2, by0, &label, bw - 4, theme.boundary);
+        }
 
-    // Boundary box around the laid cards (Container/Component views).
-    if let Some(b) = boundary {
-        let bx0 = 0;
-        let by0 = header_h + 1;
-        let bw = total_w;
-        let bh = total_h - by0;
-        s.rect(bx0, by0, bw, bh, BoxStyle::Dashed, theme.boundary);
-        let be = &ws.elements[b];
-        let label = format!(" {} [{}] ", be.name, c4_label(be.kind));
-        s.text_clipped(bx0 + 2, by0, &label, bw - 4, theme.boundary);
-    }
+        // Relationship arrows (drawn before cards so card borders win overlaps).
+        for r in &ws.relationships {
+            let (Some(a), Some(c)) = (cards.get(&r.source), cards.get(&r.destination)) else {
+                continue;
+            };
+            draw_relationship(&mut s, a, c, r, vertical, theme);
+        }
 
-    // Relationship arrows (drawn before cards so card borders win overlaps).
-    for r in &ws.relationships {
-        let (Some(a), Some(c)) = (cards.get(&r.source), cards.get(&r.destination)) else {
-            continue;
-        };
-        draw_relationship(&mut s, a, c, r, vertical, theme);
-    }
+        // Cards.
+        for (&e, card) in &cards {
+            draw_card(&mut s, card, &ws.elements[e], boundary, theme);
+        }
 
-    // Cards.
-    for (&e, card) in &cards {
-        draw_card(&mut s, card, &ws.elements[e], boundary, theme);
-    }
-
-    s
+        present(&s);
+    });
 }
 
 /// The short bracket label for a boundary element.

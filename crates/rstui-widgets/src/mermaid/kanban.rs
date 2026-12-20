@@ -243,34 +243,34 @@ pub(crate) fn render(
     let lane_h = 3 + max_cards * (CARD_H + CARD_GAP) + 1;
     let h = lane_h.max(area.height as i32).max(2);
     let w = board_w.max(2);
-    let mut s = Surface::new(w, h);
+    Surface::with(w, h, |mut s| {
+        let border = base.patch(theme.node_border);
+        let label = base.patch(theme.node_label);
+        let cluster = base.patch(theme.cluster);
+        let meta_st = base.patch(theme.edge_label);
 
-    let border = base.patch(theme.node_border);
-    let label = base.patch(theme.node_label);
-    let cluster = base.patch(theme.cluster);
-    let meta_st = base.patch(theme.edge_label);
+        for (i, col) in cols.iter().enumerate() {
+            let x = i as i32 * col_w;
+            // The lane frame, titled along the top border.
+            s.rect(x, 0, col_w, lane_h, BoxStyle::Round, cluster);
+            let title = format!(" {} ", col.title);
+            s.text_centered(x + 1, 0, col_w - 2, &title, cluster);
 
-    for (i, col) in cols.iter().enumerate() {
-        let x = i as i32 * col_w;
-        // The lane frame, titled along the top border.
-        s.rect(x, 0, col_w, lane_h, BoxStyle::Round, cluster);
-        let title = format!(" {} ", col.title);
-        s.text_centered(x + 1, 0, col_w - 2, &title, cluster);
-
-        let inner_x = x + 2;
-        let inner_w = (col_w - 4).max(2);
-        for (k, card) in col.cards.iter().enumerate() {
-            let cy = 2 + k as i32 * (CARD_H + CARD_GAP);
-            s.rect(inner_x, cy, inner_w, CARD_H, BoxStyle::Square, border);
-            s.text_clipped(inner_x + 1, cy + 1, &card.text, inner_w - 2, label);
-            let meta = card.meta_line();
-            if !meta.is_empty() {
-                s.text_clipped(inner_x + 1, cy + 2, &meta, inner_w - 2, meta_st);
+            let inner_x = x + 2;
+            let inner_w = (col_w - 4).max(2);
+            for (k, card) in col.cards.iter().enumerate() {
+                let cy = 2 + k as i32 * (CARD_H + CARD_GAP);
+                s.rect(inner_x, cy, inner_w, CARD_H, BoxStyle::Square, border);
+                s.text_clipped(inner_x + 1, cy + 1, &card.text, inner_w - 2, label);
+                let meta = card.meta_line();
+                if !meta.is_empty() {
+                    s.text_clipped(inner_x + 1, cy + 2, &meta, inner_w - 2, meta_st);
+                }
             }
         }
-    }
 
-    s.blit(area, buf, base);
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

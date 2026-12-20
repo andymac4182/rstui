@@ -736,14 +736,14 @@ impl JsonCanvas<'_> {
                 &owned
             }
         };
-        let surface = lay_out(
+        lay_out(
             canvas,
             inner.width as i32,
             inner.height as i32,
             &self.theme,
             targets,
+            |surface| surface.blit(inner, buf, self.style),
         );
-        surface.blit(inner, buf, self.style);
     }
 }
 
@@ -782,12 +782,14 @@ fn lay_out(
     h: i32,
     theme: &JsonCanvasTheme,
     mut targets: Option<&mut links::Targets>,
-) -> Surface {
+    present: impl FnOnce(&Surface),
+) {
     if canvas.nodes.is_empty() || w < 2 || h < 2 {
         let msg = "[json-canvas: no placed nodes]";
-        let mut s = Surface::new((msg.len() as i32).min(w.max(2)), 1);
-        s.text(0, 0, msg, theme.placeholder);
-        return s;
+        return Surface::with((msg.len() as i32).min(w.max(2)), 1, |mut s| {
+            s.text(0, 0, msg, theme.placeholder);
+            present(&s);
+        });
     }
 
     // Widen before adding extents or subtracting a negative origin.
@@ -830,49 +832,49 @@ fn lay_out(
         }
     };
 
-    let mut s = Surface::new(surf_w, surf_h);
-
-    // 1. Connector lines first (node borders then draw cleanly over them).
-    for e in &canvas.edges {
-        let (Some(a), Some(b)) = (canvas.node(&e.from_node), canvas.node(&e.to_node)) else {
-            continue;
-        };
-        let pa = map(a.x, a.y, a.width, a.height);
-        let pb = map(b.x, b.y, b.width, b.height);
-        draw_edge_line(&mut s, &pa, &pb, e, theme);
-    }
-
-    // 2. Nodes in document order = ascending z (groups are usually first,
-    // so they land behind their members, per the spec).
-    for n in &canvas.nodes {
-        let p = map(n.x, n.y, n.width, n.height);
-        draw_node(&mut s, &p, n, theme);
-        if let Some(targets) = targets.as_deref_mut() {
-            targets.place(n, &p, w as usize, h as usize);
+    Surface::with(surf_w, surf_h, |mut s| {
+        // 1. Connector lines first (node borders then draw cleanly over them).
+        for e in &canvas.edges {
+            let (Some(a), Some(b)) = (canvas.node(&e.from_node), canvas.node(&e.to_node)) else {
+                continue;
+            };
+            let pa = map(a.x, a.y, a.width, a.height);
+            let pb = map(b.x, b.y, b.width, b.height);
+            draw_edge_line(&mut s, &pa, &pb, e, theme);
         }
-    }
 
-    // 3. Arrowheads last, *on top* of the node borders, so a head landing
-    // on the box edge it points into stays visible.
-    for e in &canvas.edges {
-        let (Some(a), Some(b)) = (canvas.node(&e.from_node), canvas.node(&e.to_node)) else {
-            continue;
-        };
-        let pa = map(a.x, a.y, a.width, a.height);
-        let pb = map(b.x, b.y, b.width, b.height);
-        let (sx, sy, fs, ex, ey, ts) = edge_geom(&pa, &pb, e);
-        let st = match e.color {
-            Some(c) => theme.edge.fg(c.color()),
-            None => theme.edge,
-        };
-        if e.to_end == Endpoint::Arrow {
-            s.set(ex, ey, arrow_for(ts), st);
+        // 2. Nodes in document order = ascending z (groups are usually first,
+        // so they land behind their members, per the spec).
+        for n in &canvas.nodes {
+            let p = map(n.x, n.y, n.width, n.height);
+            draw_node(&mut s, &p, n, theme);
+            if let Some(targets) = targets.as_deref_mut() {
+                targets.place(n, &p, w as usize, h as usize);
+            }
         }
-        if e.from_end == Endpoint::Arrow {
-            s.set(sx, sy, arrow_for(fs), st);
+
+        // 3. Arrowheads last, *on top* of the node borders, so a head landing
+        // on the box edge it points into stays visible.
+        for e in &canvas.edges {
+            let (Some(a), Some(b)) = (canvas.node(&e.from_node), canvas.node(&e.to_node)) else {
+                continue;
+            };
+            let pa = map(a.x, a.y, a.width, a.height);
+            let pb = map(b.x, b.y, b.width, b.height);
+            let (sx, sy, fs, ex, ey, ts) = edge_geom(&pa, &pb, e);
+            let st = match e.color {
+                Some(c) => theme.edge.fg(c.color()),
+                None => theme.edge,
+            };
+            if e.to_end == Endpoint::Arrow {
+                s.set(ex, ey, arrow_for(ts), st);
+            }
+            if e.from_end == Endpoint::Arrow {
+                s.set(sx, sy, arrow_for(fs), st);
+            }
         }
-    }
-    s
+        present(&s);
+    });
 }
 
 /// The two side-anchor points and the sides an edge connects, resolving an

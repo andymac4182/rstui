@@ -575,85 +575,85 @@ pub(crate) fn render(
 
     let lifeline_bottom = y.max(lifeline_top + 1);
     let surf_w = cols.width.max(2);
-    let mut s = Surface::new(surf_w, lifeline_bottom.max(1));
-
-    // Lifelines then participant boxes (boxes overpaint their slice).
-    for i in 0..zen.ids.len() {
-        let cx = cols.center[i];
-        for ly in lifeline_top..lifeline_bottom {
-            s.set(cx, ly, '┊', edge);
-        }
-        s.labeled_box(
-            cols.left[i],
-            header_top,
-            cols.box_w[i],
-            header_h,
-            BoxStyle::Round,
-            &zen.labels[i],
-            border,
-            label_st,
-        );
-    }
-
-    // Messages.
-    for r in &rows {
-        if let Row::Msg {
-            from,
-            to,
-            text,
-            ret,
-            y,
-        } = r
-        {
-            if from == to {
-                draw_self(&mut s, cols.center[*from], *y, *ret, text, edge, msg_st);
-            } else {
-                draw_arrow(
-                    &mut s,
-                    cols.center[*from],
-                    cols.center[*to],
-                    *y,
-                    *ret,
-                    text,
-                    edge,
-                    msg_st,
-                );
+    Surface::with(surf_w, lifeline_bottom.max(1), |mut s| {
+        // Lifelines then participant boxes (boxes overpaint their slice).
+        for i in 0..zen.ids.len() {
+            let cx = cols.center[i];
+            for ly in lifeline_top..lifeline_bottom {
+                s.set(cx, ly, '┊', edge);
             }
+            s.labeled_box(
+                cols.left[i],
+                header_top,
+                cols.box_w[i],
+                header_h,
+                BoxStyle::Round,
+                &zen.labels[i],
+                border,
+                label_st,
+            );
         }
-    }
 
-    // Fragment regions last so their borders sit over the lifelines.
-    let mut open_for_depth: Vec<Option<(String, String)>> = Vec::new();
-    for r in &rows {
-        match r {
-            Row::Open {
-                tag, label, depth, ..
-            } => {
-                if open_for_depth.len() <= *depth {
-                    open_for_depth.resize(*depth + 1, None);
-                }
-                open_for_depth[*depth] = Some((tag.clone(), label.clone()));
-            }
-            Row::Close {
+        // Messages.
+        for r in &rows {
+            if let Row::Msg {
+                from,
+                to,
+                text,
+                ret,
                 y,
-                open_y,
-                lo,
-                hi,
-                depth,
-            } => {
-                let (tag, label) = open_for_depth
-                    .get(*depth)
-                    .and_then(|o| o.clone())
-                    .unwrap_or_else(|| (String::from("block"), String::new()));
-                draw_fragment(
-                    &mut s, &cols, *lo, *hi, *open_y, *y, &tag, &label, frag_st, msg_st,
-                );
+            } = r
+            {
+                if from == to {
+                    draw_self(&mut s, cols.center[*from], *y, *ret, text, edge, msg_st);
+                } else {
+                    draw_arrow(
+                        &mut s,
+                        cols.center[*from],
+                        cols.center[*to],
+                        *y,
+                        *ret,
+                        text,
+                        edge,
+                        msg_st,
+                    );
+                }
             }
-            Row::Msg { .. } => {}
         }
-    }
 
-    s.blit(area, buf, base);
+        // Fragment regions last so their borders sit over the lifelines.
+        let mut open_for_depth: Vec<Option<(String, String)>> = Vec::new();
+        for r in &rows {
+            match r {
+                Row::Open {
+                    tag, label, depth, ..
+                } => {
+                    if open_for_depth.len() <= *depth {
+                        open_for_depth.resize(*depth + 1, None);
+                    }
+                    open_for_depth[*depth] = Some((tag.clone(), label.clone()));
+                }
+                Row::Close {
+                    y,
+                    open_y,
+                    lo,
+                    hi,
+                    depth,
+                } => {
+                    let (tag, label) = open_for_depth
+                        .get(*depth)
+                        .and_then(|o| o.clone())
+                        .unwrap_or_else(|| (String::from("block"), String::new()));
+                    draw_fragment(
+                        &mut s, &cols, *lo, *hi, *open_y, *y, &tag, &label, frag_st, msg_st,
+                    );
+                }
+                Row::Msg { .. } => {}
+            }
+        }
+
+        s.blit(area, buf, base);
+    });
 }
 
 /// Draws a horizontal call/return arrow between two lifelines on row `y`,

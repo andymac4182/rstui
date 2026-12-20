@@ -416,52 +416,53 @@ pub(crate) fn render(
         surf_w = surf_w.max(l.chars().count() as i32 + 2);
     }
 
-    let mut s = Surface::new(surf_w, total_h.max(1));
-    let cluster = base.patch(theme.cluster);
-    let edge_st = base.patch(theme.edge);
-    let edge_lbl = base.patch(theme.edge_label);
+    Surface::with(surf_w, total_h.max(1), |mut s| {
+        let cluster = base.patch(theme.cluster);
+        let edge_st = base.patch(theme.edge);
+        let edge_lbl = base.patch(theme.edge_label);
 
-    let mut y = 0;
-    for g in &model.groups {
-        let svcs: Vec<&Service> = model
-            .services
-            .iter()
-            .filter(|s| s.group.as_deref() == Some(g.id.as_str()))
-            .collect();
-        let cols = grid_cols(svcs.len());
-        let rows = div_ceil_i32(svcs.len() as i32, cols).max(1);
-        let inner_h = rows * (SVC_H + GUT) - GUT;
-        let region_h = inner_h + 3; // title row + top/bottom border + content
-        s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
-        let title = format!(" {} ", g.title);
-        s.text_clipped(2, y, &title, region_w - 4, cluster);
-        draw_grid(&mut s, 2, y + 2, &svcs, cols, theme, base);
-        y += region_h + 1;
-    }
-
-    if !free.is_empty() {
-        let cols = grid_cols(free.len());
-        let rows = div_ceil_i32(free.len() as i32, cols).max(1);
-        let inner_h = rows * (SVC_H + GUT) - GUT;
-        let region_h = inner_h + 3;
-        s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
-        s.text_clipped(2, y, " services ", region_w - 4, cluster);
-        draw_grid(&mut s, 2, y + 2, &free, cols, theme, base);
-        y += region_h + 1;
-    }
-
-    if !model.edges.is_empty() {
-        s.text(0, y, "edges:", edge_lbl);
-        y += 1;
-        for e in &model.edges {
-            let arrow = if e.arrow { '▸' } else { '─' };
-            let line = format!("{} {}──{arrow} {} {}", e.from, e.from_side, e.to_side, e.to);
-            s.text(1, y, &line, edge_st);
-            y += 1;
+        let mut y = 0;
+        for g in &model.groups {
+            let svcs: Vec<&Service> = model
+                .services
+                .iter()
+                .filter(|s| s.group.as_deref() == Some(g.id.as_str()))
+                .collect();
+            let cols = grid_cols(svcs.len());
+            let rows = div_ceil_i32(svcs.len() as i32, cols).max(1);
+            let inner_h = rows * (SVC_H + GUT) - GUT;
+            let region_h = inner_h + 3; // title row + top/bottom border + content
+            s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
+            let title = format!(" {} ", g.title);
+            s.text_clipped(2, y, &title, region_w - 4, cluster);
+            draw_grid(&mut s, 2, y + 2, &svcs, cols, theme, base);
+            y += region_h + 1;
         }
-    }
 
-    s.blit(area, buf, base);
+        if !free.is_empty() {
+            let cols = grid_cols(free.len());
+            let rows = div_ceil_i32(free.len() as i32, cols).max(1);
+            let inner_h = rows * (SVC_H + GUT) - GUT;
+            let region_h = inner_h + 3;
+            s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
+            s.text_clipped(2, y, " services ", region_w - 4, cluster);
+            draw_grid(&mut s, 2, y + 2, &free, cols, theme, base);
+            y += region_h + 1;
+        }
+
+        if !model.edges.is_empty() {
+            s.text(0, y, "edges:", edge_lbl);
+            y += 1;
+            for e in &model.edges {
+                let arrow = if e.arrow { '▸' } else { '─' };
+                let line = format!("{} {}──{arrow} {} {}", e.from, e.from_side, e.to_side, e.to);
+                s.text(1, y, &line, edge_st);
+                y += 1;
+            }
+        }
+
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

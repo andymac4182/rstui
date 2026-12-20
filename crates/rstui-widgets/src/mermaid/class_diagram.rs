@@ -593,32 +593,33 @@ pub(crate) fn render(
     let total_h = (row_y - VGAP).max(1);
     let total_w = (content_w + label_margin).max(1);
 
-    let mut s = Surface::new(total_w, total_h);
-    let border = base.patch(theme.node_border);
-    let text = base.patch(theme.node_label);
-    let edge = base.patch(theme.edge);
-    let edge_label = base.patch(theme.edge_label);
+    Surface::with(total_w, total_h, |mut s| {
+        let border = base.patch(theme.node_border);
+        let text = base.patch(theme.node_label);
+        let edge = base.patch(theme.edge);
+        let edge_label = base.patch(theme.edge_label);
 
-    // Boxes first; connectors then fill the blank inter-rank gap so a head
-    // glyph adjacent to a box is never clobbered by a border.
-    for (i, c) in model.classes.iter().enumerate() {
-        draw_class(&mut s, placed[i], c, border, text);
-    }
-    for rel in &model.relations {
-        if rel.parent == rel.child {
-            continue;
+        // Boxes first; connectors then fill the blank inter-rank gap so a head
+        // glyph adjacent to a box is never clobbered by a border.
+        for (i, c) in model.classes.iter().enumerate() {
+            draw_class(&mut s, placed[i], c, border, text);
         }
-        draw_relation(
-            &mut s,
-            rel,
-            placed[rel.parent],
-            placed[rel.child],
-            edge,
-            edge_label,
-        );
-    }
+        for rel in &model.relations {
+            if rel.parent == rel.child {
+                continue;
+            }
+            draw_relation(
+                &mut s,
+                rel,
+                placed[rel.parent],
+                placed[rel.child],
+                edge,
+                edge_label,
+            );
+        }
 
-    s.blit(area, buf, base);
+        s.blit(area, buf, base);
+    });
 }
 
 /// `classDef`/`style` colour parsing is shared with the flowchart path; this

@@ -48,25 +48,101 @@ impl BoxStyle {
     }
 }
 
-/// A `width`×`height` grid of `(glyph, style)` cells, all blank to start.
-///
-/// Coordinates are `i32` so a renderer can compute with negatives and rely on
-/// the clip; nothing here ever panics on an out-of-range cell.
-pub(crate) struct Surface {
+/// A local character grid, blank until painted. Each packed cell holds
+/// one Unicode scalar and the index of a style in the drawing's palette.
+/// Rare large drawings and drawings with many different styles use the
+/// full representation. No global scratch, retained data or unsafe code.
+pub(crate) struct Surface<'a> {
     w: i32,
     h: i32,
-    cells: Vec<(char, Style)>,
+    cells: Cells<'a>,
+    palette: [Style; 32],
+    used: usize,
+    last: usize,
 }
 
-impl Surface {
-    /// A blank `w`×`h` surface (both clamped to `>= 0`).
-    pub(crate) fn new(w: i32, h: i32) -> Self {
-        let w = w.max(0);
-        let h = h.max(0);
+enum Cells<'a> {
+    Packed(&'a mut [u32]),
+    Full(Vec<(char, Style)>),
+}
+
+const GLYPH_BITS: u32 = 21;
+const GLYPH_MASK: u32 = (1 << GLYPH_BITS) - 1;
+const BLANK: (char, Style) = (' ', Style::new());
+
+fn unpack(code: u32, palette: &[Style]) -> (char, Style) {
+    // XOR with a space makes a blank with default style all zeroes.
+    let glyph = ((code & GLYPH_MASK) ^ u32::from(' '))
+        .try_into()
+        .unwrap_or(' ');
+    (glyph, palette[(code >> GLYPH_BITS) as usize])
+}
+
+// Separate stack frames keep the largest array out of small diagrams and
+// avoid reserving it in every branch of the renderer. Only called when
+// we know the grid will fit. A reference cannot outlive this one draw.
+#[inline(never)]
+fn local<const N: usize>(w: i32, h: i32, draw: &mut dyn FnMut(Surface<'_>)) {
+    let mut words = [0u32; N];
+    draw(Surface::from_cells(
+        w,
+        h,
+        Cells::Packed(&mut words[..w as usize * h as usize]),
+    ));
+}
+
+impl Surface<'_> {
+    pub(crate) fn with(w: i32, h: i32, draw: impl FnOnce(Surface<'_>)) {
+        let (w, h) = (w.max(0), h.max(0));
+        let len = (w as usize).saturating_mul(h as usize);
+        if len > 48_000 {
+            draw(Self::from_cells(w, h, Cells::Full(vec![BLANK; len])));
+            return;
+        }
+        let mut draw = Some(draw);
+        let mut once = |grid: Surface<'_>| draw.take().expect("one drawing per grid")(grid);
+        match len {
+            ..=2048 => local::<2048>(w, h, &mut once),
+            2049..=8192 => local::<8192>(w, h, &mut once),
+            _ => local::<48_000>(w, h, &mut once),
+        }
+    }
+}
+
+impl<'a> Surface<'a> {
+    fn from_cells(w: i32, h: i32, cells: Cells<'a>) -> Self {
         Self {
             w,
             h,
-            cells: vec![(' ', Style::new()); (w * h).max(0) as usize],
+            cells,
+            palette: [Style::new(); 32],
+            used: 1,
+            last: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(w: i32, h: i32) -> Self {
+        let (w, h) = (w.max(0), h.max(0));
+        Self::from_cells(w, h, Cells::Full(vec![BLANK; w as usize * h as usize]))
+    }
+
+    fn get(&self, i: usize) -> (char, Style) {
+        match &self.cells {
+            Cells::Packed(words) => unpack(words[i], &self.palette),
+            Cells::Full(cells) => cells[i],
+        }
+    }
+
+    #[cold]
+    fn expand(&mut self) {
+        if let Cells::Packed(words) = &self.cells {
+            self.cells = Cells::Full(
+                words
+                    .iter()
+                    .map(|word| unpack(*word, &self.palette))
+                    .collect(),
+            );
         }
     }
 
@@ -85,7 +161,25 @@ impl Surface {
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
             return;
         }
-        self.cells[(y * self.w + x) as usize] = (ch, style);
+        let i = y as usize * self.w as usize + x as usize;
+        if let Cells::Packed(words) = &mut self.cells {
+            if self.palette[self.last] != style {
+                if let Some(id) = self.palette[..self.used].iter().position(|s| *s == style) {
+                    self.last = id;
+                } else if self.used < self.palette.len() {
+                    self.palette[self.used] = style;
+                    self.last = self.used;
+                    self.used += 1;
+                } else {
+                    self.expand();
+                    self.set(x, y, ch, style);
+                    return;
+                }
+            }
+            words[i] = (self.last as u32) << GLYPH_BITS | (u32::from(ch) ^ u32::from(' '));
+        } else if let Cells::Full(cells) = &mut self.cells {
+            cells[i] = (ch, style);
+        }
     }
 
     /// The glyph already at `(x, y)`, or a space if out of bounds — used by
@@ -94,7 +188,7 @@ impl Surface {
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
             return ' ';
         }
-        self.cells[(y * self.w + x) as usize].0
+        self.get(y as usize * self.w as usize + x as usize).0
     }
 
     /// Paints `text` left-to-right from `(x, y)` with `style` (by `char`, so a
@@ -118,8 +212,9 @@ impl Surface {
             self.set(x, y, '…', style);
         } else {
             let keep = (max - 1) as usize;
-            let s: String = text.chars().take(keep).collect();
-            self.text(x, y, &s, style);
+            for (i, glyph) in text.chars().take(keep).enumerate() {
+                self.set(x + i as i32, y, glyph, style);
+            }
             self.set(x + keep as i32, y, '…', style);
         }
     }
@@ -214,22 +309,44 @@ impl Surface {
         }
         let off_x = ((area.width as i32 - self.w) / 2).max(0);
         let off_y = ((area.height as i32 - self.h) / 2).max(0);
-        for cy in 0..self.h {
-            for cx in 0..self.w {
-                let (ch, style) = self.cells[(cy * self.w + cx) as usize];
-                if ch == ' ' && style == Style::new() {
-                    continue;
+        let cols = self.w.min(i32::from(area.right() - area.x) - off_x).max(0) as usize;
+        let rows = self.h.min(i32::from(area.bottom() - area.y) - off_y).max(0) as usize;
+        if cols == 0 || rows == 0 {
+            return;
+        }
+        let origin = Position::new(area.x + off_x as u16, area.y + off_y as u16);
+        let stride = self.w as usize;
+        let mut emit = |x: usize, y: usize, ch: char, style: Style| {
+            buf.set_cell(
+                Position::new(origin.x + x as u16, origin.y + y as u16),
+                ch,
+                style,
+            );
+        };
+        match &self.cells {
+            Cells::Packed(cells) => {
+                // Usually just a few styles. Patch them once for all cells.
+                let mut styles = self.palette;
+                for st in &mut styles[..self.used] {
+                    *st = base.patch(*st);
                 }
-                let px = area.x as i32 + off_x + cx;
-                let py = area.y as i32 + off_y + cy;
-                if px < area.x as i32
-                    || py < area.y as i32
-                    || px >= area.right() as i32
-                    || py >= area.bottom() as i32
-                {
-                    continue;
+                for (y, row) in cells.chunks_exact(stride).take(rows).enumerate() {
+                    for (x, &code) in row[..cols].iter().enumerate() {
+                        if code != 0 {
+                            let (ch, style) = unpack(code, &styles);
+                            emit(x, y, ch, style);
+                        }
+                    }
                 }
-                buf.set_cell(Position::new(px as u16, py as u16), ch, base.patch(style));
+            }
+            Cells::Full(cells) => {
+                for (y, row) in cells.chunks_exact(stride).take(rows).enumerate() {
+                    for (x, &(ch, style)) in row[..cols].iter().enumerate() {
+                        if (ch, style) != BLANK {
+                            emit(x, y, ch, base.patch(style));
+                        }
+                    }
+                }
             }
         }
     }
@@ -254,6 +371,51 @@ pub(crate) fn dump(s: &Surface) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_and_full_grids_match_after_clipping_overwrites_and_palette_overflow() {
+        use rstui_core::Color;
+        for &(w, h) in &[
+            (-1, 2),
+            (7, 3),
+            (64, 32),
+            (90, 40),
+            (127, 96),
+            (400, 120),
+            (401, 120),
+        ] {
+            Surface::with(w, h, |mut s| {
+                assert_eq!(matches!(&s.cells, Cells::Packed(_)), w * h <= 48_000);
+                let mut full = Surface::new(w, h);
+                let area = Rect::new(3, 4, 134, 76);
+                let mut a = Buffer::empty(area);
+                let mut b = a.clone();
+                let base = Style::new().bg(Color::Blue);
+                for colors in [8u8, 40] {
+                    for i in 0..1673 {
+                        let x = i * 313 % w.max(1);
+                        let y = i * 43 % h;
+                        let symbol = [' ', 'a', '文', '\0', '\u{10ffff}'][i as usize % 5];
+                        let style = Style::new().fg(Color::Indexed((i % i32::from(colors)) as u8));
+                        full.set(x, y, symbol, style);
+                        s.set(x, y, symbol, style);
+                        assert_eq!(s.glyph(x, y), full.glyph(x, y));
+                    }
+                    for grid in [&mut s, &mut full] {
+                        grid.text_clipped(1, 0, "hello, 世界", 4, base);
+                        grid.set(1, 1, ' ', Style::new());
+                        grid.set(2, 0, ' ', base);
+                    }
+                    if colors == 40 && w > 0 {
+                        assert!(matches!(&s.cells, Cells::Full(_)));
+                    }
+                    s.blit(area, &mut a, base);
+                    full.blit(area, &mut b, base);
+                    assert_eq!(a.cells(), b.cells());
+                }
+            });
+        }
+    }
 
     #[test]
     fn rect_draws_corners_and_centered_label() {

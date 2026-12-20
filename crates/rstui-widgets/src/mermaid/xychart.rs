@@ -269,131 +269,131 @@ pub(crate) fn render(
 
     let w = (area.width as i32).max(1);
     let h = (area.height as i32).max(1);
-    let mut s = Surface::new(w, h);
-
-    let mut top = 0;
-    if let Some(t) = &chart.title {
-        s.text_centered(0, 0, w, t, title_st);
-        top = 2;
-    }
-
-    // Y tick labels need a gutter as wide as the widest formatted bound.
-    let y_lab_w = fmt_fp(hi).chars().count().max(fmt_fp(lo).chars().count()) as i32;
-    let axis_x = y_lab_w + 1; // axis sits just right of the labels
-    let plot_l = axis_x + 1;
-    let plot_r = w - 1;
-    let plot_top = top;
-    let bottom = h - 1 - legend_rows; // x-axis label row
-    let plot_bot = bottom - 2; // value cells stop above the axis + label row
-    let plot_h = plot_bot - plot_top + 1;
-    let plot_w = plot_r - plot_l + 1;
-
-    if plot_h < 1 || plot_w < 1 {
-        // Area too small for a usable plot region — blit whatever fit (the
-        // title) and bail; a clean clip, never a panic.
-        s.blit(area, buf, base);
-        return;
-    }
-
-    // Frame: left vertical axis + bottom horizontal axis (an "L").
-    let axis_row = plot_bot + 1;
-    s.vline(axis_x, plot_top, plot_h, '│', axis_st);
-    s.hline(axis_x, axis_row, plot_w + 1, '─', axis_st);
-
-    // Y ticks: hi at the top, lo at the axis row, one at the midpoint.
-    let denom = (plot_h.max(1) - 1).max(1) as i64;
-    for &ry in &[0, plot_h / 2, plot_h - 1] {
-        let v = hi - span * ry as i64 / denom;
-        let lab = fmt_fp(v);
-        let lx = y_lab_w - lab.chars().count() as i32;
-        s.text(lx.max(0), plot_top + ry, &lab, tick_st);
-        s.set(axis_x, plot_top + ry, '┤', axis_st);
-    }
-    s.set(axis_x, axis_row, '└', axis_st);
-
-    // Map a value to a row offset from the plot top (clamped into the plot).
-    let val_to_row = |v: i64| -> i32 {
-        let frac =
-            ((v - lo) as i128 * (plot_h as i128 - 1) + span as i128 / 2) / span.max(1) as i128;
-        (plot_h - 1 - frac as i32).clamp(0, plot_h - 1)
-    };
-    // Map a value to how many eighths of the column it fills from the axis.
-    let val_to_eighths = |v: i64| -> i64 {
-        let clamped = v.clamp(lo, hi);
-        (((clamped - lo) as i128 * plot_h as i128 * 8 + span as i128 / 2) / span.max(1) as i128)
-            as i64
-    };
-
-    // Each x slot gets an equal horizontal band.
-    let slot_w = (plot_w / n as i32).max(1);
-
-    // Bars first (so a line series overlays them).
-    let bar_count = chart.series.iter().filter(|s| s.is_bar).count().max(1);
-    for (bar_idx, ser) in chart.series.iter().filter(|s| s.is_bar).enumerate() {
-        // Several bar series share a slot side by side.
-        let sub_w = (slot_w / bar_count as i32).max(1);
-        for (i, &v) in ser.values.iter().enumerate() {
-            let col0 = plot_l + i as i32 * slot_w + bar_idx as i32 * sub_w;
-            let e = val_to_eighths(v).max(0);
-            let full = (e / 8) as i32;
-            let rem = (e % 8) as usize;
-            for bx in col0..(col0 + sub_w).min(plot_r + 1) {
-                for fy in 0..full {
-                    s.set(bx, plot_bot - fy, '█', axis_st);
-                }
-                if rem > 0 && full < plot_h {
-                    s.set(bx, plot_bot - full, VBARS[rem - 1], axis_st);
-                }
-            }
+    Surface::with(w, h, |mut s| {
+        let mut top = 0;
+        if let Some(t) = &chart.title {
+            s.text_centered(0, 0, w, t, title_st);
+            top = 2;
         }
-    }
 
-    // Line series: a connected path through each value's cell.
-    for ser in chart.series.iter().filter(|s| !s.is_bar) {
-        let pt_x = |i: usize| plot_l + i as i32 * slot_w + slot_w / 2;
-        for i in 0..ser.values.len() {
-            let x = pt_x(i).min(plot_r);
-            let y = plot_top + val_to_row(ser.values[i]);
-            // Connect to the previous point with a coarse step fill so the
-            // trend reads without sub-cell line glyphs.
-            if i > 0 {
-                let px = pt_x(i - 1).min(plot_r);
-                let py = plot_top + val_to_row(ser.values[i - 1]);
-                let steps = (x - px).max(1);
-                for st in 1..steps {
-                    let ix = px + st;
-                    let iy = py + (y - py) * st / steps;
-                    if s.glyph(ix, iy) == ' ' {
-                        s.set(ix, iy, '·', tick_st);
+        // Y tick labels need a gutter as wide as the widest formatted bound.
+        let y_lab_w = fmt_fp(hi).chars().count().max(fmt_fp(lo).chars().count()) as i32;
+        let axis_x = y_lab_w + 1; // axis sits just right of the labels
+        let plot_l = axis_x + 1;
+        let plot_r = w - 1;
+        let plot_top = top;
+        let bottom = h - 1 - legend_rows; // x-axis label row
+        let plot_bot = bottom - 2; // value cells stop above the axis + label row
+        let plot_h = plot_bot - plot_top + 1;
+        let plot_w = plot_r - plot_l + 1;
+
+        if plot_h < 1 || plot_w < 1 {
+            // Area too small for a usable plot region — blit whatever fit (the
+            // title) and bail; a clean clip, never a panic.
+            s.blit(area, buf, base);
+            return;
+        }
+
+        // Frame: left vertical axis + bottom horizontal axis (an "L").
+        let axis_row = plot_bot + 1;
+        s.vline(axis_x, plot_top, plot_h, '│', axis_st);
+        s.hline(axis_x, axis_row, plot_w + 1, '─', axis_st);
+
+        // Y ticks: hi at the top, lo at the axis row, one at the midpoint.
+        let denom = (plot_h.max(1) - 1).max(1) as i64;
+        for &ry in &[0, plot_h / 2, plot_h - 1] {
+            let v = hi - span * ry as i64 / denom;
+            let lab = fmt_fp(v);
+            let lx = y_lab_w - lab.chars().count() as i32;
+            s.text(lx.max(0), plot_top + ry, &lab, tick_st);
+            s.set(axis_x, plot_top + ry, '┤', axis_st);
+        }
+        s.set(axis_x, axis_row, '└', axis_st);
+
+        // Map a value to a row offset from the plot top (clamped into the plot).
+        let val_to_row = |v: i64| -> i32 {
+            let frac =
+                ((v - lo) as i128 * (plot_h as i128 - 1) + span as i128 / 2) / span.max(1) as i128;
+            (plot_h - 1 - frac as i32).clamp(0, plot_h - 1)
+        };
+        // Map a value to how many eighths of the column it fills from the axis.
+        let val_to_eighths = |v: i64| -> i64 {
+            let clamped = v.clamp(lo, hi);
+            (((clamped - lo) as i128 * plot_h as i128 * 8 + span as i128 / 2) / span.max(1) as i128)
+                as i64
+        };
+
+        // Each x slot gets an equal horizontal band.
+        let slot_w = (plot_w / n as i32).max(1);
+
+        // Bars first (so a line series overlays them).
+        let bar_count = chart.series.iter().filter(|s| s.is_bar).count().max(1);
+        for (bar_idx, ser) in chart.series.iter().filter(|s| s.is_bar).enumerate() {
+            // Several bar series share a slot side by side.
+            let sub_w = (slot_w / bar_count as i32).max(1);
+            for (i, &v) in ser.values.iter().enumerate() {
+                let col0 = plot_l + i as i32 * slot_w + bar_idx as i32 * sub_w;
+                let e = val_to_eighths(v).max(0);
+                let full = (e / 8) as i32;
+                let rem = (e % 8) as usize;
+                for bx in col0..(col0 + sub_w).min(plot_r + 1) {
+                    for fy in 0..full {
+                        s.set(bx, plot_bot - fy, '█', axis_st);
+                    }
+                    if rem > 0 && full < plot_h {
+                        s.set(bx, plot_bot - full, VBARS[rem - 1], axis_st);
                     }
                 }
             }
-            s.set(x, y, '●', tick_st);
         }
-    }
 
-    // X category labels centred under each slot (clipped to the slot width).
-    for i in 0..n {
-        let label = chart.categories.get(i).map(String::as_str).unwrap_or("");
-        if label.is_empty() {
-            continue;
+        // Line series: a connected path through each value's cell.
+        for ser in chart.series.iter().filter(|s| !s.is_bar) {
+            let pt_x = |i: usize| plot_l + i as i32 * slot_w + slot_w / 2;
+            for i in 0..ser.values.len() {
+                let x = pt_x(i).min(plot_r);
+                let y = plot_top + val_to_row(ser.values[i]);
+                // Connect to the previous point with a coarse step fill so the
+                // trend reads without sub-cell line glyphs.
+                if i > 0 {
+                    let px = pt_x(i - 1).min(plot_r);
+                    let py = plot_top + val_to_row(ser.values[i - 1]);
+                    let steps = (x - px).max(1);
+                    for st in 1..steps {
+                        let ix = px + st;
+                        let iy = py + (y - py) * st / steps;
+                        if s.glyph(ix, iy) == ' ' {
+                            s.set(ix, iy, '·', tick_st);
+                        }
+                    }
+                }
+                s.set(x, y, '●', tick_st);
+            }
         }
-        let cx = plot_l + i as i32 * slot_w;
-        s.text_centered(cx, axis_row + 1, slot_w, label, tick_st);
-    }
 
-    // Legend for multiple series.
-    if multi {
-        let mut lx = plot_l;
-        for (k, ser) in chart.series.iter().enumerate() {
-            let glyph = if ser.is_bar { '█' } else { '●' };
-            let tag = format!("{} S{}", glyph, k + 1);
-            s.text(lx, h - 1, &tag, legend_st);
-            lx += tag.chars().count() as i32 + 2;
+        // X category labels centred under each slot (clipped to the slot width).
+        for i in 0..n {
+            let label = chart.categories.get(i).map(String::as_str).unwrap_or("");
+            if label.is_empty() {
+                continue;
+            }
+            let cx = plot_l + i as i32 * slot_w;
+            s.text_centered(cx, axis_row + 1, slot_w, label, tick_st);
         }
-    }
 
-    s.blit(area, buf, base);
+        // Legend for multiple series.
+        if multi {
+            let mut lx = plot_l;
+            for (k, ser) in chart.series.iter().enumerate() {
+                let glyph = if ser.is_bar { '█' } else { '●' };
+                let tag = format!("{} S{}", glyph, k + 1);
+                s.text(lx, h - 1, &tag, legend_st);
+                lx += tag.chars().count() as i32 + 2;
+            }
+        }
+
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

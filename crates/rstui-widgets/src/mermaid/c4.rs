@@ -522,69 +522,70 @@ pub(crate) fn render(
         }
     }
 
-    let mut s = Surface::new(surf_w, total_h.max(1));
-    let cluster = base.patch(theme.cluster);
-    let edge_st = base.patch(theme.edge);
-    let edge_lbl = base.patch(theme.edge_label);
+    Surface::with(surf_w, total_h.max(1), |mut s| {
+        let cluster = base.patch(theme.cluster);
+        let edge_st = base.patch(theme.edge);
+        let edge_lbl = base.patch(theme.edge_label);
 
-    let mut y = 0;
-    for (bi, b) in model.boundaries.iter().enumerate() {
-        let els = in_boundary(bi);
-        let cols = grid_cols(els.len());
-        let rows = div_ceil_i32(els.len() as i32, cols).max(1);
-        let inner_h = rows * (EL_H + GUT) - GUT;
-        let region_h = inner_h + 3;
-        // A nested boundary is drawn inset by its depth so containment reads.
-        let depth = boundary_depth(&model, bi);
-        let inset = (depth * 2).min(region_w / 4);
-        s.rect(
-            inset,
-            y,
-            (region_w - inset).max(2),
-            region_h,
-            BoxStyle::Double,
-            cluster,
-        );
-        let kind = if b.kind.is_empty() {
-            String::new()
-        } else {
-            format!(" [{}]", b.kind)
-        };
-        let title = format!(" {}{kind} ", b.title);
-        s.text_clipped(inset + 2, y, &title, (region_w - inset - 4).max(1), cluster);
-        draw_grid(&mut s, inset + 2, y + 2, &els, cols, theme, base);
-        y += region_h + 1;
-    }
-
-    if !top.is_empty() {
-        let cols = grid_cols(top.len());
-        let rows = div_ceil_i32(top.len() as i32, cols).max(1);
-        let inner_h = rows * (EL_H + GUT) - GUT;
-        let region_h = inner_h + 3;
-        s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
-        s.text_clipped(2, y, " context ", region_w - 4, cluster);
-        draw_grid(&mut s, 2, y + 2, &top, cols, theme, base);
-        y += region_h + 1;
-    }
-
-    if !model.relations.is_empty() {
-        s.text(0, y, "relations:", edge_lbl);
-        y += 1;
-        for r in &model.relations {
-            let arrow = if r.bi { "◂──▸" } else { "──▸" };
-            let mut l = format!("{} {arrow} {}", r.from, r.to);
-            if let Some(lbl) = &r.label {
-                l.push_str(&format!("  «{lbl}»"));
-            }
-            if let Some(t) = &r.tech {
-                l.push_str(&format!(" [{t}]"));
-            }
-            s.text(1, y, &l, edge_st);
-            y += 1;
+        let mut y = 0;
+        for (bi, b) in model.boundaries.iter().enumerate() {
+            let els = in_boundary(bi);
+            let cols = grid_cols(els.len());
+            let rows = div_ceil_i32(els.len() as i32, cols).max(1);
+            let inner_h = rows * (EL_H + GUT) - GUT;
+            let region_h = inner_h + 3;
+            // A nested boundary is drawn inset by its depth so containment reads.
+            let depth = boundary_depth(&model, bi);
+            let inset = (depth * 2).min(region_w / 4);
+            s.rect(
+                inset,
+                y,
+                (region_w - inset).max(2),
+                region_h,
+                BoxStyle::Double,
+                cluster,
+            );
+            let kind = if b.kind.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", b.kind)
+            };
+            let title = format!(" {}{kind} ", b.title);
+            s.text_clipped(inset + 2, y, &title, (region_w - inset - 4).max(1), cluster);
+            draw_grid(&mut s, inset + 2, y + 2, &els, cols, theme, base);
+            y += region_h + 1;
         }
-    }
 
-    s.blit(area, buf, base);
+        if !top.is_empty() {
+            let cols = grid_cols(top.len());
+            let rows = div_ceil_i32(top.len() as i32, cols).max(1);
+            let inner_h = rows * (EL_H + GUT) - GUT;
+            let region_h = inner_h + 3;
+            s.rect(0, y, region_w, region_h, BoxStyle::Round, cluster);
+            s.text_clipped(2, y, " context ", region_w - 4, cluster);
+            draw_grid(&mut s, 2, y + 2, &top, cols, theme, base);
+            y += region_h + 1;
+        }
+
+        if !model.relations.is_empty() {
+            s.text(0, y, "relations:", edge_lbl);
+            y += 1;
+            for r in &model.relations {
+                let arrow = if r.bi { "◂──▸" } else { "──▸" };
+                let mut l = format!("{} {arrow} {}", r.from, r.to);
+                if let Some(lbl) = &r.label {
+                    l.push_str(&format!("  «{lbl}»"));
+                }
+                if let Some(t) = &r.tech {
+                    l.push_str(&format!(" [{t}]"));
+                }
+                s.text(1, y, &l, edge_st);
+                y += 1;
+            }
+        }
+
+        s.blit(area, buf, base);
+    });
 }
 
 /// The nesting depth of boundary `bi` (0 = top-level), walking `parent`.

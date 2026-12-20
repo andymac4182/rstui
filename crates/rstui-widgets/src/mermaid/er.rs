@@ -518,32 +518,33 @@ pub(crate) fn render(
     let total_w = (content_w + label_margin).max(1);
     let total_h = (row_y - VGAP).max(1);
 
-    let mut s = Surface::new(total_w, total_h);
-    let border = base.patch(theme.node_border);
-    let text = base.patch(theme.node_label);
-    let edge = base.patch(theme.edge);
-    let edge_label = base.patch(theme.edge_label);
+    Surface::with(total_w, total_h, |mut s| {
+        let border = base.patch(theme.node_border);
+        let text = base.patch(theme.node_label);
+        let edge = base.patch(theme.edge);
+        let edge_label = base.patch(theme.edge_label);
 
-    // Tables first so a passing connector never crosses a border; the
-    // connectors then fill the blank inter-rank gap.
-    for (i, e) in model.entities.iter().enumerate() {
-        draw_entity(&mut s, placed[i], e, border, text);
-    }
-    for rel in &model.rels {
-        if rel.left == rel.right {
-            continue;
+        // Tables first so a passing connector never crosses a border; the
+        // connectors then fill the blank inter-rank gap.
+        for (i, e) in model.entities.iter().enumerate() {
+            draw_entity(&mut s, placed[i], e, border, text);
         }
-        draw_rel(
-            &mut s,
-            rel,
-            placed[rel.left],
-            placed[rel.right],
-            edge,
-            edge_label,
-        );
-    }
+        for rel in &model.rels {
+            if rel.left == rel.right {
+                continue;
+            }
+            draw_rel(
+                &mut s,
+                rel,
+                placed[rel.left],
+                placed[rel.right],
+                edge,
+                edge_label,
+            );
+        }
 
-    s.blit(area, buf, base);
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

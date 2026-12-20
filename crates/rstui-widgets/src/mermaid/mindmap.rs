@@ -366,99 +366,100 @@ pub(crate) fn render(
 
     let sw = placed.iter().map(|p| p.x + p.w).max().unwrap_or(1).max(1);
     let sh = placed.iter().map(|p| p.y + p.h).max().unwrap_or(1).max(1);
-    let mut s = Surface::new(sw, sh);
-    // A degenerate (zero-area) layout cannot draw anything legible — fall
-    // back to the honest placeholder instead of blitting an empty surface.
-    if s.width() == 0 || s.height() == 0 {
-        super::diagram_placeholder("mindmap", "no nodes", area, buf, base, theme);
-        return;
-    }
-
-    let border = base.patch(theme.node_border);
-    let label_st = base.patch(theme.node_label);
-    let edge = base.patch(theme.edge);
-    let root_st = base.patch(theme.cluster);
-
-    // source node index -> its placed box.
-    let mut box_of = vec![None; nodes.len()];
-    for p in &placed {
-        box_of[p.node] = Some(*p);
-    }
-
-    // Connectors first so boxes paint cleanly over any overlap.
-    for p in &placed {
-        let kids = &nodes[p.node].children;
-        if kids.is_empty() {
-            continue;
+    Surface::with(sw, sh, |mut s| {
+        // A degenerate (zero-area) layout cannot draw anything legible — fall
+        // back to the honest placeholder instead of blitting an empty surface.
+        if s.width() == 0 || s.height() == 0 {
+            super::diagram_placeholder("mindmap", "no nodes", area, buf, base, theme);
+            return;
         }
-        let stub_x = p.x + p.w; // one column right of the parent box.
-        let trunk_x = stub_x + 1; // the vertical bus column.
-        let parent_mid = p.y + p.h / 2;
-        let child_boxes: Vec<Placed> = kids.iter().filter_map(|&c| box_of[c]).collect();
-        if child_boxes.is_empty() {
-            continue;
-        }
-        let mids: Vec<i32> = child_boxes.iter().map(|cb| cb.y + cb.h / 2).collect();
-        let top = *mids.iter().min().unwrap();
-        let bot = *mids.iter().max().unwrap();
 
-        // A short stub out of the parent's right side at its mid row.
-        s.set(stub_x, parent_mid, '─', edge);
-        // The vertical trunk spanning the children's mid rows.
-        for y in top..=bot {
-            s.set(trunk_x, y, '│', edge);
+        let border = base.patch(theme.node_border);
+        let label_st = base.patch(theme.node_label);
+        let edge = base.patch(theme.edge);
+        let root_st = base.patch(theme.cluster);
+
+        // source node index -> its placed box.
+        let mut box_of = vec![None; nodes.len()];
+        for p in &placed {
+            box_of[p.node] = Some(*p);
         }
-        // The parent stub joins the trunk with a tee.
-        if (top..=bot).contains(&parent_mid) {
-            s.set(trunk_x, parent_mid, '├', edge);
-        } else {
-            // Parent is above/below every child: extend the trunk to reach
-            // the parent's mid row so the connector is unbroken.
-            let (a, b) = if parent_mid < top {
-                (parent_mid, top)
-            } else {
-                (bot, parent_mid)
-            };
-            for y in a..=b {
+
+        // Connectors first so boxes paint cleanly over any overlap.
+        for p in &placed {
+            let kids = &nodes[p.node].children;
+            if kids.is_empty() {
+                continue;
+            }
+            let stub_x = p.x + p.w; // one column right of the parent box.
+            let trunk_x = stub_x + 1; // the vertical bus column.
+            let parent_mid = p.y + p.h / 2;
+            let child_boxes: Vec<Placed> = kids.iter().filter_map(|&c| box_of[c]).collect();
+            if child_boxes.is_empty() {
+                continue;
+            }
+            let mids: Vec<i32> = child_boxes.iter().map(|cb| cb.y + cb.h / 2).collect();
+            let top = *mids.iter().min().unwrap();
+            let bot = *mids.iter().max().unwrap();
+
+            // A short stub out of the parent's right side at its mid row.
+            s.set(stub_x, parent_mid, '─', edge);
+            // The vertical trunk spanning the children's mid rows.
+            for y in top..=bot {
                 s.set(trunk_x, y, '│', edge);
             }
-        }
-        // Each child gets an elbow off the trunk and a horizontal lead-in.
-        for cb in &child_boxes {
-            let cy = cb.y + cb.h / 2;
-            let elbow = if cy == top && cy == bot {
-                '─'
-            } else if cy == top {
-                '┌'
-            } else if cy == bot {
-                '└'
+            // The parent stub joins the trunk with a tee.
+            if (top..=bot).contains(&parent_mid) {
+                s.set(trunk_x, parent_mid, '├', edge);
             } else {
-                '├'
-            };
-            let g = if cy == parent_mid && !(cy == top && cy == bot) {
-                '┼'
-            } else {
-                elbow
-            };
-            s.set(trunk_x, cy, g, edge);
-            for hx in (trunk_x + 1)..cb.x {
-                s.set(hx, cy, '─', edge);
+                // Parent is above/below every child: extend the trunk to reach
+                // the parent's mid row so the connector is unbroken.
+                let (a, b) = if parent_mid < top {
+                    (parent_mid, top)
+                } else {
+                    (bot, parent_mid)
+                };
+                for y in a..=b {
+                    s.set(trunk_x, y, '│', edge);
+                }
+            }
+            // Each child gets an elbow off the trunk and a horizontal lead-in.
+            for cb in &child_boxes {
+                let cy = cb.y + cb.h / 2;
+                let elbow = if cy == top && cy == bot {
+                    '─'
+                } else if cy == top {
+                    '┌'
+                } else if cy == bot {
+                    '└'
+                } else {
+                    '├'
+                };
+                let g = if cy == parent_mid && !(cy == top && cy == bot) {
+                    '┼'
+                } else {
+                    elbow
+                };
+                s.set(trunk_x, cy, g, edge);
+                for hx in (trunk_x + 1)..cb.x {
+                    s.set(hx, cy, '─', edge);
+                }
             }
         }
-    }
 
-    // Boxes on top.
-    for p in &placed {
-        let n = &nodes[p.node];
-        let (bd, tx) = if n.depth == 0 {
-            (root_st, root_st)
-        } else {
-            (border, label_st)
-        };
-        s.labeled_box(p.x, p.y, p.w, p.h, n.shape.box_style(), &n.label, bd, tx);
-    }
+        // Boxes on top.
+        for p in &placed {
+            let n = &nodes[p.node];
+            let (bd, tx) = if n.depth == 0 {
+                (root_st, root_st)
+            } else {
+                (border, label_st)
+            };
+            s.labeled_box(p.x, p.y, p.w, p.h, n.shape.box_style(), &n.label, bd, tx);
+        }
 
-    s.blit(area, buf, base);
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

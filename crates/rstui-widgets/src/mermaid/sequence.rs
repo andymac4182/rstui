@@ -749,166 +749,166 @@ pub(crate) fn render(
     // Content-sized surface: the blit centres it in (and clips it to) `area`,
     // exactly like `diagram_placeholder`.
     let surf_w = cols.width.max(2);
-    let mut s = Surface::new(surf_w, total_h.max(1));
-
-    // --- title -------------------------------------------------------------
-    if let Some(t) = &seq.title {
-        s.text_centered(0, 0, surf_w, t, label_st);
-    }
-
-    // --- lifelines + participant boxes ------------------------------------
-    for i in 0..seq.ids.len() {
-        let cx = cols.center[i];
-        // Dashed lifeline first (boxes overpaint their slice).
-        for ly in lifeline_top..lifeline_bottom {
-            s.set(cx, ly, '┊', edge);
+    Surface::with(surf_w, total_h.max(1), |mut s| {
+        // --- title -------------------------------------------------------------
+        if let Some(t) = &seq.title {
+            s.text_centered(0, 0, surf_w, t, label_st);
         }
-        let lx = cols.left[i];
-        let bw = cols.box_w[i];
-        s.labeled_box(
-            lx,
-            header_top,
-            bw,
-            header_h,
-            BoxStyle::Round,
-            &seq.labels[i],
-            border,
-            label_st,
-        );
-    }
 
-    // --- activation bars ---------------------------------------------------
-    // Pair activate/deactivate per participant in row order; an unmatched
-    // open runs to the bottom.
-    {
-        let mut open: Vec<Option<i32>> = vec![None; seq.ids.len()];
-        let mut bars: Vec<(usize, i32, i32)> = Vec::new();
-        for r in &rows {
-            if let Row::Act { p, y, on } = r {
-                if *on {
-                    open[*p] = Some(*y);
-                } else if let Some(sy) = open[*p].take() {
-                    bars.push((*p, sy, *y));
+        // --- lifelines + participant boxes ------------------------------------
+        for i in 0..seq.ids.len() {
+            let cx = cols.center[i];
+            // Dashed lifeline first (boxes overpaint their slice).
+            for ly in lifeline_top..lifeline_bottom {
+                s.set(cx, ly, '┊', edge);
+            }
+            let lx = cols.left[i];
+            let bw = cols.box_w[i];
+            s.labeled_box(
+                lx,
+                header_top,
+                bw,
+                header_h,
+                BoxStyle::Round,
+                &seq.labels[i],
+                border,
+                label_st,
+            );
+        }
+
+        // --- activation bars ---------------------------------------------------
+        // Pair activate/deactivate per participant in row order; an unmatched
+        // open runs to the bottom.
+        {
+            let mut open: Vec<Option<i32>> = vec![None; seq.ids.len()];
+            let mut bars: Vec<(usize, i32, i32)> = Vec::new();
+            for r in &rows {
+                if let Row::Act { p, y, on } = r {
+                    if *on {
+                        open[*p] = Some(*y);
+                    } else if let Some(sy) = open[*p].take() {
+                        bars.push((*p, sy, *y));
+                    }
+                }
+            }
+            for (p, sy) in open.iter().enumerate() {
+                if let Some(sy) = sy {
+                    bars.push((p, *sy, lifeline_bottom - 1));
+                }
+            }
+            for (p, sy, ey) in bars {
+                let cx = cols.center[p];
+                for by in sy..=ey.max(sy) {
+                    s.set(cx, by, '┃', edge);
                 }
             }
         }
-        for (p, sy) in open.iter().enumerate() {
-            if let Some(sy) = sy {
-                bars.push((p, *sy, lifeline_bottom - 1));
-            }
-        }
-        for (p, sy, ey) in bars {
-            let cx = cols.center[p];
-            for by in sy..=ey.max(sy) {
-                s.set(cx, by, '┃', edge);
-            }
-        }
-    }
 
-    // --- statement rows ----------------------------------------------------
-    for r in &rows {
-        match r {
-            Row::Msg {
-                from,
-                to,
-                kind,
-                text,
-                num,
-                y,
-                self_msg,
-            } => {
-                let label = match num {
-                    Some(n) => {
-                        if text.is_empty() {
-                            format!("{n}.")
-                        } else {
-                            format!("{n}. {text}")
+        // --- statement rows ----------------------------------------------------
+        for r in &rows {
+            match r {
+                Row::Msg {
+                    from,
+                    to,
+                    kind,
+                    text,
+                    num,
+                    y,
+                    self_msg,
+                } => {
+                    let label = match num {
+                        Some(n) => {
+                            if text.is_empty() {
+                                format!("{n}.")
+                            } else {
+                                format!("{n}. {text}")
+                            }
                         }
+                        None => text.clone(),
+                    };
+                    if *self_msg {
+                        draw_self(&mut s, cols.center[*from], *y, *kind, &label, edge, msg_st);
+                    } else {
+                        draw_arrow(
+                            &mut s,
+                            cols.center[*from],
+                            cols.center[*to],
+                            *y,
+                            *kind,
+                            &label,
+                            edge,
+                            msg_st,
+                        );
                     }
-                    None => text.clone(),
-                };
-                if *self_msg {
-                    draw_self(&mut s, cols.center[*from], *y, *kind, &label, edge, msg_st);
-                } else {
-                    draw_arrow(
+                }
+                Row::Note {
+                    place,
+                    a,
+                    b,
+                    text,
+                    y,
+                    h,
+                } => {
+                    draw_note(&mut s, &cols, *place, *a, *b, text, *y, *h, border, msg_st);
+                }
+                Row::FragOpen { .. }
+                | Row::FragDiv { .. }
+                | Row::FragClose { .. }
+                | Row::Act { .. } => {}
+            }
+        }
+
+        // --- fragment regions (drawn last so borders sit over lifelines) -------
+        // Match each open with its close by scanning; nesting handled by depth.
+        let mut open_for_depth: Vec<Option<(String, String, i32)>> = Vec::new();
+        for r in &rows {
+            match r {
+                Row::FragOpen {
+                    tag,
+                    label,
+                    y,
+                    depth,
+                } => {
+                    if open_for_depth.len() <= *depth {
+                        open_for_depth.resize(*depth + 1, None);
+                    }
+                    open_for_depth[*depth] = Some((tag.clone(), label.clone(), *y));
+                }
+                Row::FragClose {
+                    y,
+                    open_y,
+                    lo,
+                    hi,
+                    depth,
+                } => {
+                    let (tag, label) = match open_for_depth.get(*depth).and_then(|o| o.clone()) {
+                        Some((t, l, _)) => (t, l),
+                        None => (String::from("frag"), String::new()),
+                    };
+                    draw_fragment(
+                        &mut s, &cols, *lo, *hi, *open_y, *y, &tag, &label, frag_st, msg_st,
+                    );
+                    let _ = open_y;
+                }
+                Row::FragDiv { tag, label, y } => {
+                    // A divider line across the innermost open fragment.
+                    draw_divider(
                         &mut s,
-                        cols.center[*from],
-                        cols.center[*to],
+                        &cols,
+                        &open_for_depth,
+                        tag,
+                        label,
                         *y,
-                        *kind,
-                        &label,
-                        edge,
+                        frag_st,
                         msg_st,
                     );
                 }
+                _ => {}
             }
-            Row::Note {
-                place,
-                a,
-                b,
-                text,
-                y,
-                h,
-            } => {
-                draw_note(&mut s, &cols, *place, *a, *b, text, *y, *h, border, msg_st);
-            }
-            Row::FragOpen { .. }
-            | Row::FragDiv { .. }
-            | Row::FragClose { .. }
-            | Row::Act { .. } => {}
         }
-    }
 
-    // --- fragment regions (drawn last so borders sit over lifelines) -------
-    // Match each open with its close by scanning; nesting handled by depth.
-    let mut open_for_depth: Vec<Option<(String, String, i32)>> = Vec::new();
-    for r in &rows {
-        match r {
-            Row::FragOpen {
-                tag,
-                label,
-                y,
-                depth,
-            } => {
-                if open_for_depth.len() <= *depth {
-                    open_for_depth.resize(*depth + 1, None);
-                }
-                open_for_depth[*depth] = Some((tag.clone(), label.clone(), *y));
-            }
-            Row::FragClose {
-                y,
-                open_y,
-                lo,
-                hi,
-                depth,
-            } => {
-                let (tag, label) = match open_for_depth.get(*depth).and_then(|o| o.clone()) {
-                    Some((t, l, _)) => (t, l),
-                    None => (String::from("frag"), String::new()),
-                };
-                draw_fragment(
-                    &mut s, &cols, *lo, *hi, *open_y, *y, &tag, &label, frag_st, msg_st,
-                );
-                let _ = open_y;
-            }
-            Row::FragDiv { tag, label, y } => {
-                // A divider line across the innermost open fragment.
-                draw_divider(
-                    &mut s,
-                    &cols,
-                    &open_for_depth,
-                    tag,
-                    label,
-                    *y,
-                    frag_st,
-                    msg_st,
-                );
-            }
-            _ => {}
-        }
-    }
-
-    s.blit(area, buf, base);
+        s.blit(area, buf, base);
+    });
 }
 
 /// Draws a horizontal message arrow between lifelines `cx_from` and `cx_to`

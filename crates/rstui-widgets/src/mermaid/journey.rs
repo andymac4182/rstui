@@ -209,91 +209,91 @@ pub(crate) fn render(
     let actor_st = base.patch(theme.edge_label);
     let axis_st = base.patch(theme.edge);
 
-    let mut s = Surface::new(w, h);
-
-    // Top: centred title (one row, when present and non-empty).
-    let mut top = 0;
-    if let Some(tt) = &j.title {
-        if !tt.is_empty() {
-            s.text_centered(0, top, w, tt, title_st);
-            top += 1;
+    Surface::with(w, h, |mut s| {
+        // Top: centred title (one row, when present and non-empty).
+        let mut top = 0;
+        if let Some(tt) = &j.title {
+            if !tt.is_empty() {
+                s.text_centered(0, top, w, tt, title_st);
+                top += 1;
+            }
         }
-    }
 
-    // Sections lay out as equal-width columns left→right. Only sections that
-    // actually contain a task get a column (an empty trailing `section` does
-    // not waste space).
-    let used: Vec<usize> = {
-        let mut v: Vec<usize> = j.tasks.iter().map(|t| t.section).collect();
-        v.sort_unstable();
-        v.dedup();
-        v
-    };
-    let cols = used.len() as i32;
-    let col_w = (w / cols).max(1);
-
-    // A horizontal rule under the title separates the header from the columns.
-    s.hline(0, top, w, '─', axis_st);
-    let body_top = top + 1;
-
-    for (ci, &sec) in used.iter().enumerate() {
-        let cx = ci as i32 * col_w;
-        let inner_w = col_w - 1; // leave a one-cell gutter between columns
-
-        // Section header (column title), centred over the column.
-        let name = &j.sections[sec];
-        let header = if name.is_empty() {
-            format!("· {}", sec + 1)
-        } else {
-            name.clone()
+        // Sections lay out as equal-width columns left→right. Only sections that
+        // actually contain a task get a column (an empty trailing `section` does
+        // not waste space).
+        let used: Vec<usize> = {
+            let mut v: Vec<usize> = j.tasks.iter().map(|t| t.section).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
         };
-        s.text_centered(cx, body_top, inner_w, &header, section_st);
+        let cols = used.len() as i32;
+        let col_w = (w / cols).max(1);
 
-        // Tasks of this section, stacked: name row then meter+chip row.
-        let mut y = body_top + 1;
-        let mut sum = 0u32;
-        let mut count = 0u32;
-        for t in j.tasks.iter().filter(|t| t.section == sec) {
-            if y + 1 >= h {
-                break;
+        // A horizontal rule under the title separates the header from the columns.
+        s.hline(0, top, w, '─', axis_st);
+        let body_top = top + 1;
+
+        for (ci, &sec) in used.iter().enumerate() {
+            let cx = ci as i32 * col_w;
+            let inner_w = col_w - 1; // leave a one-cell gutter between columns
+
+            // Section header (column title), centred over the column.
+            let name = &j.sections[sec];
+            let header = if name.is_empty() {
+                format!("· {}", sec + 1)
+            } else {
+                name.clone()
+            };
+            s.text_centered(cx, body_top, inner_w, &header, section_st);
+
+            // Tasks of this section, stacked: name row then meter+chip row.
+            let mut y = body_top + 1;
+            let mut sum = 0u32;
+            let mut count = 0u32;
+            for t in j.tasks.iter().filter(|t| t.section == sec) {
+                if y + 1 >= h {
+                    break;
+                }
+                s.text_clipped(cx, y, &t.name, inner_w, name_st);
+                let m = meter(t.score);
+                s.text(cx, y + 1, &m, meter_st);
+                let chip = initials(&t.actors);
+                if !chip.is_empty() {
+                    let cxx = cx + 6;
+                    s.text_clipped(cxx, y + 1, &chip, (inner_w - 6).max(0), actor_st);
+                }
+                sum += u32::from(t.score);
+                count += 1;
+                y += 2;
             }
-            s.text_clipped(cx, y, &t.name, inner_w, name_st);
-            let m = meter(t.score);
-            s.text(cx, y + 1, &m, meter_st);
-            let chip = initials(&t.actors);
-            if !chip.is_empty() {
-                let cxx = cx + 6;
-                s.text_clipped(cxx, y + 1, &chip, (inner_w - 6).max(0), actor_st);
+
+            // Per-section average score footer on the bottom row of the surface.
+            if count > 0 && h >= 2 {
+                // Round-half-up average × 10 so we can show one decimal without
+                // floats: avg10 = (sum*10 + count/2) / count.
+                let avg10 = (sum * 10 + count / 2) / count;
+                let footer = format!("avg {}.{}", avg10 / 10, avg10 % 10);
+                s.text_clipped(cx, h - 1, &footer, inner_w, axis_st);
             }
-            sum += u32::from(t.score);
-            count += 1;
-            y += 2;
         }
 
-        // Per-section average score footer on the bottom row of the surface.
-        if count > 0 && h >= 2 {
-            // Round-half-up average × 10 so we can show one decimal without
-            // floats: avg10 = (sum*10 + count/2) / count.
-            let avg10 = (sum * 10 + count / 2) / count;
-            let footer = format!("avg {}.{}", avg10 / 10, avg10 % 10);
-            s.text_clipped(cx, h - 1, &footer, inner_w, axis_st);
+        // A faint divider between adjacent section columns makes the grouping
+        // legible without a heavy box per column. `s.height()` is the canonical
+        // bottom; a `┴` join ties each divider into the header rule, and `glyph`
+        // is read back so the join only replaces the rule, never a stray cell.
+        let bottom = s.height();
+        for ci in 1..cols {
+            let x = ci * col_w - 1;
+            s.vline(x, body_top, (bottom - body_top).max(0), '│', axis_st);
+            if s.glyph(x, top) == '─' {
+                s.set(x, top, '┴', axis_st);
+            }
         }
-    }
 
-    // A faint divider between adjacent section columns makes the grouping
-    // legible without a heavy box per column. `s.height()` is the canonical
-    // bottom; a `┴` join ties each divider into the header rule, and `glyph`
-    // is read back so the join only replaces the rule, never a stray cell.
-    let bottom = s.height();
-    for ci in 1..cols {
-        let x = ci * col_w - 1;
-        s.vline(x, body_top, (bottom - body_top).max(0), '│', axis_st);
-        if s.glyph(x, top) == '─' {
-            s.set(x, top, '┴', axis_st);
-        }
-    }
-
-    s.blit(area, buf, base);
+        s.blit(area, buf, base);
+    });
 }
 
 #[cfg(test)]

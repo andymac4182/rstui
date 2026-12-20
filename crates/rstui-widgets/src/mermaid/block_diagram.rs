@@ -535,86 +535,87 @@ pub(crate) fn render(
         - GAP_Y;
     let w = grid_w.max(2);
     let h = grid_h.max(2);
-    let mut s = Surface::new(w, h);
+    Surface::with(w, h, |mut s| {
+        let border = base.patch(theme.node_border);
+        let label = base.patch(theme.node_label);
+        let cluster = base.patch(theme.cluster);
+        let edge = base.patch(theme.edge);
+        let elabel = base.patch(theme.edge_label);
 
-    let border = base.patch(theme.node_border);
-    let label = base.patch(theme.node_label);
-    let cluster = base.patch(theme.cluster);
-    let edge = base.patch(theme.edge);
-    let elabel = base.patch(theme.edge_label);
-
-    // Y offset for each grid row, accounting for tall group rows.
-    let row_y: Vec<i32> = {
-        let mut ys = Vec::with_capacity((max_row + 1) as usize);
-        let mut y = 0;
-        for r in 0..=max_row {
-            ys.push(y);
-            y += CELL_H + GAP_Y + row_extra[r as usize];
-        }
-        ys
-    };
-
-    // Each block id's centre, for arrow routing.
-    let mut centers: HashMap<String, (i32, i32)> = HashMap::new();
-
-    for b in &d.blocks {
-        let x = col_x(b.col);
-        let y = row_y[b.row as usize];
-        let bw = span_w(b.span.clamp(1, cols));
-        let kind = match b.shape {
-            Shape::Square | Shape::Diamond => BoxStyle::Square,
-            Shape::Round => BoxStyle::Round,
+        // Y offset for each grid row, accounting for tall group rows.
+        let row_y: Vec<i32> = {
+            let mut ys = Vec::with_capacity((max_row + 1) as usize);
+            let mut y = 0;
+            for r in 0..=max_row {
+                ys.push(y);
+                y += CELL_H + GAP_Y + row_extra[r as usize];
+            }
+            ys
         };
-        let text = if b.shape == Shape::Diamond {
-            format!("◇ {}", b.label)
-        } else {
-            b.label.clone()
-        };
-        s.labeled_box(x, y, bw, CELL_H, kind, &text, border, label);
-        if !b.id.is_empty() {
-            centers.insert(b.id.clone(), (x + bw / 2, y + CELL_H / 2));
-        }
-    }
 
-    for g in &d.groups {
-        let x = col_x(g.col);
-        let y = row_y[g.row as usize];
-        let gw = span_w(g.span.clamp(1, cols));
-        let gh = (group_rows(g) * (CELL_H + GAP_Y) - GAP_Y + 2).max(CELL_H + 2);
-        s.rect(x, y, gw, gh, BoxStyle::Round, cluster);
-        s.text_clipped(x + 2, y, &g.title, gw - 4, cluster);
-        let ic = g.inner_columns.max(1);
-        let inner_cell_w = ((gw - 4) / ic).max(2);
-        for (k, c) in g.children.iter().enumerate() {
-            let cc = k as i32 % ic;
-            let cr = k as i32 / ic;
-            let cx = x + 2 + cc * inner_cell_w;
-            let cy = y + 1 + cr * (CELL_H + GAP_Y);
-            let kind = match c.shape {
+        // Each block id's centre, for arrow routing.
+        let mut centers: HashMap<String, (i32, i32)> = HashMap::new();
+
+        for b in &d.blocks {
+            let x = col_x(b.col);
+            let y = row_y[b.row as usize];
+            let bw = span_w(b.span.clamp(1, cols));
+            let kind = match b.shape {
+                Shape::Square | Shape::Diamond => BoxStyle::Square,
                 Shape::Round => BoxStyle::Round,
-                _ => BoxStyle::Square,
             };
-            let bw = (inner_cell_w - 1).max(2);
-            s.labeled_box(cx, cy, bw, CELL_H, kind, &c.label, border, label);
-            if !c.id.is_empty() {
-                centers.insert(c.id.clone(), (cx + bw / 2, cy + CELL_H / 2));
+            let text = if b.shape == Shape::Diamond {
+                format!("◇ {}", b.label)
+            } else {
+                b.label.clone()
+            };
+            s.labeled_box(x, y, bw, CELL_H, kind, &text, border, label);
+            if !b.id.is_empty() {
+                centers.insert(b.id.clone(), (x + bw / 2, y + CELL_H / 2));
             }
         }
-    }
 
-    for a in &d.arrows {
-        let (Some(&(fx, fy)), Some(&(tx, ty))) = (centers.get(&a.from), centers.get(&a.to)) else {
-            continue;
-        };
-        draw_arrow(&mut s, fx, fy, tx, ty, edge);
-        if let Some(lbl) = &a.label {
-            let mx = (fx + tx) / 2;
-            let my = (fy + ty) / 2;
-            s.text(mx - lbl.chars().count() as i32 / 2, my, lbl, elabel);
+        for g in &d.groups {
+            let x = col_x(g.col);
+            let y = row_y[g.row as usize];
+            let gw = span_w(g.span.clamp(1, cols));
+            let gh = (group_rows(g) * (CELL_H + GAP_Y) - GAP_Y + 2).max(CELL_H + 2);
+            s.rect(x, y, gw, gh, BoxStyle::Round, cluster);
+            s.text_clipped(x + 2, y, &g.title, gw - 4, cluster);
+            let ic = g.inner_columns.max(1);
+            let inner_cell_w = ((gw - 4) / ic).max(2);
+            for (k, c) in g.children.iter().enumerate() {
+                let cc = k as i32 % ic;
+                let cr = k as i32 / ic;
+                let cx = x + 2 + cc * inner_cell_w;
+                let cy = y + 1 + cr * (CELL_H + GAP_Y);
+                let kind = match c.shape {
+                    Shape::Round => BoxStyle::Round,
+                    _ => BoxStyle::Square,
+                };
+                let bw = (inner_cell_w - 1).max(2);
+                s.labeled_box(cx, cy, bw, CELL_H, kind, &c.label, border, label);
+                if !c.id.is_empty() {
+                    centers.insert(c.id.clone(), (cx + bw / 2, cy + CELL_H / 2));
+                }
+            }
         }
-    }
 
-    s.blit(area, buf, base);
+        for a in &d.arrows {
+            let (Some(&(fx, fy)), Some(&(tx, ty))) = (centers.get(&a.from), centers.get(&a.to))
+            else {
+                continue;
+            };
+            draw_arrow(&mut s, fx, fy, tx, ty, edge);
+            if let Some(lbl) = &a.label {
+                let mx = (fx + tx) / 2;
+                let my = (fy + ty) / 2;
+                s.text(mx - lbl.chars().count() as i32 / 2, my, lbl, elabel);
+            }
+        }
+
+        s.blit(area, buf, base);
+    });
 }
 
 /// Draws a simple orthogonal connector from `(fx, fy)` to `(tx, ty)` with an

@@ -995,15 +995,16 @@ pub(crate) fn diagram_placeholder(
         .min(area.width as i32)
         .max(2);
     let h = 3.min(area.height as i32).max(1);
-    let mut s = draw::Surface::new(w, h);
-    let border = base.patch(theme.cluster);
-    let text = base.patch(theme.placeholder);
-    if h >= 3 && w >= 4 {
-        s.labeled_box(0, 0, w, h, draw::BoxStyle::Round, &msg, border, text);
-    } else {
-        s.text_clipped(0, 0, &msg, w, text);
-    }
-    s.blit(area, buf, base);
+    draw::Surface::with(w, h, |mut s| {
+        let border = base.patch(theme.cluster);
+        let text = base.patch(theme.placeholder);
+        if h >= 3 && w >= 4 {
+            s.labeled_box(0, 0, w, h, draw::BoxStyle::Round, &msg, border, text);
+        } else {
+            s.text_clipped(0, 0, &msg, w, text);
+        }
+        s.blit(area, buf, base);
+    });
 }
 
 // ---------------------------------------------------------------------------
