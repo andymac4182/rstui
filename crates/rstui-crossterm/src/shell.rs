@@ -266,7 +266,16 @@ fn stdout_backend(
         && io::stdout().is_terminal()
         && std::env::var_os("RSTUI_NO_SCROLL").is_none()
         && std::env::var("TERM").is_ok_and(|term| crate::scroll::supported(&term));
-    CrosstermBackend::new(output)
+    let coalesce = matches!(output, LiveOutput::Threaded(_))
+        && std::env::var("RSTUI_OUTPUT_COALESCE").is_ok_and(|v| v == "1");
+    let mut backend = CrosstermBackend::new(output);
+    if coalesce {
+        backend = backend.with_output_ready(|out, wake| match out {
+            LiveOutput::Direct(_) => std::task::Poll::Ready(()),
+            LiveOutput::Threaded(queue) => queue.poll_frame_ready(wake),
+        });
+    }
+    backend
         .with_color_level(CrosstermBackend::<io::Stdout>::detect_color_level())
         .with_scroll_regions(scroll)
         .with_repeat_chars(scroll && std::env::var("RSTUI_REPEAT").is_ok_and(|v| v == "1"))

@@ -2,7 +2,81 @@
 
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 use std::thread::{self, JoinHandle};
+
+// Feedback describes submissions only. The return channel remains
+// responsible for the buffers and the exact I/O errors.
+#[derive(Clone, Debug)]
+struct Slots(Arc<Mutex<Queue>>);
+
+#[derive(Debug)]
+struct Queue {
+    limit: usize,
+    pending: usize,
+    stopped: bool,
+    listener: Option<Waker>,
+}
+
+impl Slots {
+    fn new(limit: usize) -> Self {
+        Self(Arc::new(Mutex::new(Queue {
+            limit,
+            pending: 0,
+            stopped: false,
+            listener: None,
+        })))
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn poll(&self, waker: Option<&Waker>) -> Poll<()> {
+        let mut queue = self.queue();
+        if queue.pending < queue.limit || queue.stopped {
+            return Poll::Ready(());
+        }
+        if let Some(task) = waker {
+            if queue
+                .listener
+                .as_ref()
+                .is_none_or(|last| !last.will_wake(task))
+            {
+                let previous = queue.listener.replace(task.clone());
+                drop(queue);
+                drop(previous);
+            }
+        }
+        Poll::Pending
+    }
+
+    fn notify(&self, stopped: bool) {
+        let mut queue = self.queue();
+        if stopped {
+            queue.stopped = true;
+        } else {
+            queue.pending -= 1;
+        }
+        let task = queue.listener.take();
+        drop(queue);
+        if let Some(task) = task {
+            task.wake();
+        }
+    }
+}
+
+// A writer panic must also unblock an asynchronous wait for room.
+struct Worker(Slots);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.0.notify(true);
+    }
+}
 
 struct Returned {
     bytes: Vec<u8>,
@@ -41,6 +115,7 @@ pub struct OutputThread<W> {
     // Staging can run concurrently with any submitted terminal writes.
     spares: Vec<Vec<u8>>,
     limit: usize,
+    slots: Slots,
     send: Option<SyncSender<Vec<u8>>>,
     back: Receiver<Returned>,
     worker: Option<JoinHandle<W>>,
@@ -48,6 +123,23 @@ pub struct OutputThread<W> {
 }
 
 impl<W: Write + Send + 'static> OutputThread<W> {
+    /// Build a terminal backend which signals when the queue is full.
+    /// This lets the runtime handle later drag reports before it paints
+    /// the latest position. The writer still delivers all submitted diffs.
+    ///
+    /// ```
+    /// use rstui_crossterm::OutputThread;
+    /// let mut writer = OutputThread::new(Vec::new(), 4096)?;
+    /// let backend = writer.backend();
+    /// // Run the app with this backend, then check the final write.
+    /// let bytes = writer.finish()?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn backend(&mut self) -> crate::CrosstermBackend<&mut Self> {
+        crate::CrosstermBackend::new(self).with_output_ready(|out, wake| out.poll_frame_ready(wake))
+    }
+
     /// Start a dedicated writer. Each buffer starts with `capacity` bytes.
     ///
     /// # Errors
@@ -75,9 +167,12 @@ impl<W: Write + Send + 'static> OutputThread<W> {
         }
         let (send, input) = mpsc::sync_channel::<Vec<u8>>(frames);
         let (done, back) = mpsc::sync_channel(frames);
+        let slots = Slots::new(frames);
+        let progress = Worker(slots.clone());
         let worker = thread::Builder::new()
             .name("rstui-output".into())
             .spawn(move || {
+                let worker = progress;
                 while let Ok(mut bytes) = input.recv() {
                     let result = writer.write_all(&bytes).and_then(|()| writer.flush());
                     bytes.clear();
@@ -86,6 +181,7 @@ impl<W: Write + Send + 'static> OutputThread<W> {
                     if done.send(Returned { bytes, result }).is_err() {
                         break;
                     }
+                    worker.0.notify(false);
                 }
                 writer
             })?;
@@ -93,6 +189,7 @@ impl<W: Write + Send + 'static> OutputThread<W> {
             staged: Vec::with_capacity(capacity),
             spares: (0..frames).map(|_| Vec::with_capacity(capacity)).collect(),
             limit: frames,
+            slots,
             send: Some(send),
             back,
             worker: Some(worker),
@@ -102,6 +199,14 @@ impl<W: Write + Send + 'static> OutputThread<W> {
 }
 
 impl<W> OutputThread<W> {
+    pub(crate) fn poll_frame_ready(&self, waker: Option<&Waker>) -> Poll<()> {
+        if self.spares.is_empty() {
+            self.slots.poll(waker)
+        } else {
+            Poll::Ready(())
+        }
+    }
+
     fn stopped(&mut self) -> io::Error {
         self.failure = Some(io::ErrorKind::BrokenPipe);
         io::ErrorKind::BrokenPipe.into()
@@ -183,6 +288,7 @@ impl<W> Write for OutputThread<W> {
             return Err(self.stopped());
         };
         let bytes = std::mem::replace(&mut self.staged, spare);
+        self.slots.queue().pending += 1;
         self.send
             .as_ref()
             .expect("open")
@@ -224,6 +330,143 @@ mod tests {
                 .recv_timeout(WAIT)
                 .map_err(|_| io::ErrorKind::TimedOut.into())
         }
+    }
+
+    struct Notify(SyncSender<()>);
+    impl std::task::Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            self.0.try_send(()).unwrap();
+        }
+    }
+
+    #[test]
+    fn full_writer_wakes_only_the_latest_task_after_the_device_flushes() {
+        let (started, observed) = mpsc::sync_channel(1);
+        let (control, release) = mpsc::sync_channel(1);
+        let mut q = OutputThread::new(Gated { started, release }, 32).unwrap();
+        let slots = q.slots.clone();
+        assert!(slots.poll(None).is_ready());
+        let (first, stale) = mpsc::sync_channel(1);
+        let (current, notified) = mpsc::sync_channel(1);
+        let a = Waker::from(Arc::new(Notify(first)));
+        let b = Waker::from(Arc::new(Notify(current)));
+        for i in 0..64 {
+            q.write_all(&[i]).unwrap();
+            q.flush().unwrap();
+            assert_eq!(observed.recv_timeout(WAIT).unwrap(), i);
+            assert!(slots.poll(Some(&a)).is_pending());
+            assert!(slots.poll(Some(&b)).is_pending());
+            assert!(slots.poll(None).is_pending());
+            assert!(notified.try_recv().is_err());
+            control.send(()).unwrap();
+            notified.recv_timeout(WAIT).unwrap();
+            assert!(slots.poll(None).is_ready());
+            assert!(stale.try_recv().is_err());
+        }
+        q.finish().unwrap();
+        assert!(slots.poll(None).is_ready());
+    }
+
+    #[test]
+    fn a_stopped_writer_wakes_the_task_and_reports_broken_pipe() {
+        struct Fails(Receiver<()>);
+        impl Write for Fails {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                self.0.recv_timeout(WAIT).unwrap();
+                panic!("writer stopped");
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (control, release) = mpsc::sync_channel(1);
+        let mut writer = OutputThread::new(Fails(release), 32).unwrap();
+        writer.write_all(b"lost frame").unwrap();
+        writer.flush().unwrap();
+        let (task, wake) = mpsc::sync_channel(1);
+        let waker = Waker::from(Arc::new(Notify(task)));
+        assert!(writer.poll_frame_ready(Some(&waker)).is_pending());
+        control.send(()).unwrap();
+        wake.recv_timeout(WAIT).unwrap();
+        assert!(writer.poll_frame_ready(None).is_ready());
+        assert!(matches!(writer.finish(), Err(error) if error.kind() == io::ErrorKind::BrokenPipe));
+    }
+
+    #[test]
+    fn drag_handlers_run_before_the_writer_is_released() {
+        use rstui_core::{
+            Event, EventSource, Frame, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, Size,
+            Style,
+        };
+        use rstui_runtime::{App, Cmd};
+
+        // No event is immediately buffered. Each timed poll delivers the
+        // next report as if it arrived while the writer was blocked.
+        struct Pointer(u16);
+        impl EventSource for Pointer {
+            type Error = io::Error;
+
+            fn poll_event(&mut self, wait: Option<Duration>) -> io::Result<Option<Event>> {
+                if wait == Some(Duration::ZERO) {
+                    return Ok(None);
+                }
+                self.0 += 1;
+                let kind = match self.0 {
+                    1 => MouseEventKind::Down(MouseButton::Left),
+                    2..=9 => MouseEventKind::Drag(MouseButton::Left),
+                    10 => MouseEventKind::Up(MouseButton::Left),
+                    _ => return Ok(None),
+                };
+                Ok(Some(
+                    MouseEvent::new(kind, (self.0, 0).into(), KeyModifiers::NONE).into(),
+                ))
+            }
+        }
+
+        struct Drag {
+            position: u16,
+            release: SyncSender<()>,
+        }
+        impl App for Drag {
+            type Message = u16;
+            fn on_event(&self, event: Event) -> Option<u16> {
+                match event {
+                    Event::Mouse(mouse) => Some(mouse.position.x),
+                    _ => None,
+                }
+            }
+            fn update(&mut self, x: u16) -> Cmd<u16> {
+                assert_eq!(x, self.position + 1);
+                self.position = x;
+                if x == 10 {
+                    // Unblock the startup frame, then allow the final flush.
+                    self.release.send(()).unwrap();
+                    self.release.send(()).unwrap();
+                    Cmd::quit()
+                } else {
+                    Cmd::none()
+                }
+            }
+            fn view(&self, frame: &mut Frame<'_>) {
+                assert!(matches!(self.position, 0 | 10));
+                frame
+                    .buffer_mut()
+                    .set_cell((self.position, 0).into(), 'X', Style::new());
+            }
+        }
+
+        let (started, _writes) = mpsc::sync_channel(16);
+        let (control, release) = mpsc::sync_channel(2);
+        let mut writer = OutputThread::new(Gated { started, release }, 128).unwrap();
+        let backend = writer.backend().with_fixed_size(Size::new(20, 1));
+        let app = Drag {
+            position: 0,
+            release: control,
+        };
+        let result = rstui_runtime::run(app, backend, &mut Pointer(0)).unwrap();
+        assert_eq!(result.position, 10);
+        writer.finish().unwrap();
     }
 
     #[test]

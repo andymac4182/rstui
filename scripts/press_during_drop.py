@@ -7,8 +7,10 @@ from input_stages import monotonic_ns
 from pty_session import run_session
 
 
-def press_during_drop(binary, stages, count, hold_ms, options, moves=0):
+def press_during_drop(binary, stages, count, hold_ms, options, moves=0, drop=False):
     """Pause the reader at the start of a 400×120 two-room repaint."""
+    action = "pin_follow_drop" if drop else "pin_follow" if moves else "pin_after_drop"
+    expected = ["press"] + ["drag"] * moves + (["release"] if drop else [])
     arrivals = []
     holds = []
 
@@ -27,18 +29,23 @@ def press_during_drop(binary, stages, count, hold_ms, options, moves=0):
             # buffer the entire output or stall partway through it.
             begin_frame()
             writes = [send(pointer(5, 7, "press"))]
-            for n in range(1, moves + 1):
+            for n in range(1, len(expected)):
                 # Keep a fixed 1 kHz schedule even if the host wakes late.
                 until = writes[0] + n * 1_000_000
                 while monotonic_ns() < until:
                     pass
-                writes.append(send(pointer(250 + n, 80, "move")))
+                if n > moves:
+                    writes.append(send(pointer(250 + moves, 80, "drop")))
+                else:
+                    writes.append(send(pointer(250 + n, 80, "move")))
             remaining = writes[0] + hold_ms * 1_000_000 - monotonic_ns()
             if remaining > 0:
                 time.sleep(remaining / 1e9)
             holds.append(monotonic_ns() - writes[0])
 
             def matches(view):
+                if drop:
+                    return "PINNED  # design" in view.line(2) and "p unpin" in view.line(-1)
                 if "PINNED  # engineering" not in view.line(2):
                     return False
                 if moves:
@@ -50,14 +57,15 @@ def press_during_drop(binary, stages, count, hold_ms, options, moves=0):
                 raise RuntimeError("Missing fresh drag after channel drop")
             arrivals.append(arrived - writes[-1])
             if moves:
-                stages.record_gesture("pin_follow", writes, arrived, ["press"] + ["drag"] * moves)
+                stages.record_gesture(action, writes, arrived, expected)
             else:
-                stages.record("pin_after_drop", writes[0], arrived, 1, expected=["press"])
-            send(pointer(16, 21, "drop"))
-            wait_for("p unpin", -1)
+                stages.record(action, writes[0], arrived, 1, expected=expected)
+            if not drop:
+                send(pointer(16, 21, "drop"))
+                wait_for("p unpin", -1)
             send(b"p")
             wait_for("p pin channel", -1)
         send(b"q")
 
-    run_session(binary, [], drive, minimum=2 + count * 6, with_frame_start=True, **options)
-    return {"pin_follow" if moves else "pin_after_drop": arrivals, "pin_reader_hold": holds}
+    run_session(binary, [], drive, minimum=2 + count * (5 if drop else 6), with_frame_start=True, **options)
+    return {action: arrivals, "pin_reader_hold": holds}

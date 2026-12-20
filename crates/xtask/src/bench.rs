@@ -264,6 +264,19 @@ fn check_input(root: &Path, threaded: bool) -> ExitCode {
                     "9",
                 ][..],
             ),
+            (
+                "backpressure-drop.csv",
+                &[
+                    "--count",
+                    "100",
+                    "--hold-output-ms",
+                    "12",
+                    "--hold-moves",
+                    "8",
+                    "--hold-drop",
+                    "--coalesce-output",
+                ][..],
+            ),
             ("motion.csv", &["--count", "2000", "--drag-hz", "1000"][..]),
             (
                 "table.csv",

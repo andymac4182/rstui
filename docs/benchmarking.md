@@ -710,6 +710,59 @@ defaults to one slot when enabled. The direct writer remains the
 default. `cargo xtask bench --check-input --output-thread` checks the
 nine-slot case above on both runtimes as well as the single press.
 
+#### Finishing the drop during the pause
+
+```sh
+python3 scripts/bench-input.py --hold-output-ms 12 --hold-moves 8 --hold-drop \
+  --count 100 --output-thread --coalesce-output --check-allocations --summary
+```
+
+The second room is released one millisecond after the last move. The
+driver checks the ten event kinds in order and waits for the new pinned
+room and the restored toolbar. Each event sample starts at its own PTY
+write. The batch and matching output times in `pin_follow_drop` start
+at the release. The batch time ends at its handler, even when the
+runtime must wait longer before it can submit the updated frame.
+
+With `--coalesce-output` the UI handles motions while the writer is
+blocked. A single pending slot suffices for this replay. The runtime
+draws the latest state once it can submit more output. Each diff that
+was already submitted stays in order. Compare with the same command
+without `--coalesce-output` or without either output flag. Add `--async`
+for Tokio. `cargo xtask bench --check-input --output-thread` includes
+the one-slot replay with coalescing in both runtimes. Look for
+`backpressure-drop.csv` and `async-backpressure-drop.csv`.
+
+Use `--hold-output-ms 40 --hold-moves 32` to exercise a longer pause.
+The last write still has to reach the terminal before the new room
+appears. Update latency and presentation latency can differ by several
+milliseconds here.
+
+The M1 Pro ran 100 drops per configuration at 400×120, each with a
+press, eight 1 kHz motions and a release during a requested 12 ms pause.
+Every run handled all 1,000 reports, verified the newly pinned room and
+recorded zero Rust heap calls. All times are p99 in µs. The last
+column starts at the final release and includes the rest of the pause.
+
+| Loop | Writer | All handler times | Release handler | Release to PTY |
+|---|---|---:|---:|---:|
+| Sync | Direct | 13,920 | 5,012 | 5,430 |
+| Sync | One slot | 12,882 | 5,012 | 5,407 |
+| Sync | One slot with coalescing | 48 | 25 | 5,389 |
+| Sync | Ten slots | 100 | 68 | 6,238 |
+| Tokio | Direct | 14,702 | 6,652 | 7,672 |
+| Tokio | One slot | 12,998 | 5,147 | 5,592 |
+| Tokio | One slot with coalescing | 143 | 74 | 6,388 |
+| Tokio | Ten slots | 95 | 74 | 5,874 |
+
+At a requested 40 ms pause with 32 moves, one slot with coalescing
+kept handler p99 at 240 µs sync and 233 µs with Tokio. Of 3,400 reports
+per loop, 15 and 2 respectively took longer than 1 ms. During a workspace
+build the same test reached 6.46 and 8.07 ms p99. In that Tokio run the
+longest individual handler took 8.7 µs once dispatched. Several reports
+accumulated before the app could read them. Measure on the target host
+before choosing the output settings.
+
 #### Resizing during a drag
 
 A timer can draw at the new size before the resize signal reaches the

@@ -477,6 +477,10 @@ impl<W: Write> Drop for TerminalGuard<W> {
 impl<W: Write> Backend for TerminalGuard<W> {
     type Error = io::Error;
 
+    fn poll_frame_ready(&mut self, waker: Option<&std::task::Waker>) -> std::task::Poll<()> {
+        self.backend.poll_frame_ready(waker)
+    }
+
     fn draw<'a, I>(&mut self, cells: I) -> io::Result<()>
     where
         I: IntoIterator<Item = (Position, &'a Cell)>,

@@ -41,6 +41,24 @@ os.write(1, b"\033[?1049l")
         frames = run_session(Path(sys.executable), ["-c", child], drive, with_frame_start=True)
         self.assertEqual(frames, 2)
 
+    def test_held_drop_and_output_mode_require_matching_options(self):
+        import contextlib
+        import io
+        import os
+        from unittest.mock import patch
+
+        for arguments, message in (
+            (["--coalesce-output"], "requires --output-thread"),
+            (["--hold-drop"], "needs --hold-moves"),
+            (["--hold-output-ms", "8", "--hold-moves", "8", "--hold-drop"], "at least one more ms"),
+        ):
+            with self.subTest(arguments=arguments), patch.object(sys, "argv", ["bench-input", *arguments]):
+                errors = io.StringIO()
+                with patch.dict(os.environ), contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as exc:
+                    DRIVER["main"]()
+                self.assertEqual(exc.exception.code, 2)
+                self.assertIn(message, errors.getvalue())
+
     def test_first_frame_stops_at_end_of_first_sync_update(self):
         child = r"""
 import os, tty, time

@@ -236,6 +236,31 @@ the backend flush end at submission when this option is active. Use
 the [overlapping input test](benchmarking.md#input-while-the-terminal-is-blocked)
 to measure arrival at a PTY under backpressure.
 
+If the slow reader delays drags, try one slot with motion coalescing.
+
+```sh
+RSTUI_OUTPUT_THREAD=1 RSTUI_OUTPUT_COALESCE=1 cargo run --release \
+  -p rstui-kitchen-sink --example chat
+```
+
+When there is no free slot after a press, drag, mouse move or scroll
+that requires a paint, the runtime continues handling input and paints
+the latest state once the writer can accept it. Release and keyboard
+reports use normal batching. All input reaches the app in order. The
+synchronous loop waits in interruptible 100 µs input polls. Tokio waits
+on the input source and the writer's wakeup together. The 1,024-event
+limit still applies. After 50 ms the next motion ends the extended
+batch, so a stalled device can still block the next flush. The normal
+500 µs budget applies when output is ready. As with any coalesced
+paint, app logic should tolerate several updates between calls to
+`view`.
+
+Use [per-report timing](benchmarking.md#finishing-the-drop-during-the-pause)
+to check the end of the drag handler independently of the wait before
+painting. For a custom writer, borrow `OutputThread::backend()` for the
+runtime and call `finish()` afterwards. Direct writes are still the
+default and avoid cross-thread wakeups.
+
 ### Observe input, worker results and ticks
 
 The async loop gives the first tie to terminal input. When several

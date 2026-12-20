@@ -158,6 +158,42 @@ const COALESCE_LIMIT: usize = 1024;
 /// for drawing and flushing. A single slow reducer can still overrun.
 const COALESCE_TIME_BUDGET: Duration = Duration::from_micros(500_000 / TARGET_FPS);
 
+// A full output queue would stop the next flush. While it has no
+// room we can process motion, with the same hard event limit. Once
+// a slot opens the ordinary half-frame time limit applies again.
+const BLOCKED_MOTION_LIMIT: Duration = Duration::from_millis(50);
+const OUTPUT_RECHECK: Duration = Duration::from_micros(100);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputPoll {
+    Finish,
+    Immediate,
+    UntilWritable,
+}
+
+fn poll_motion<S: EventSource, B: Backend>(
+    mode: InputPoll,
+    source: &mut S,
+    backend: &mut B,
+    started: Instant,
+) -> Result<Option<rstui_core::Event>, S::Error> {
+    if mode == InputPoll::Finish {
+        return Ok(None);
+    }
+    let ready = source.poll_event(Some(Duration::ZERO))?;
+    if ready.is_some() || mode == InputPoll::Immediate {
+        return Ok(ready);
+    }
+    // A synchronous event source cannot select on an output waker.
+    // Sleep in the input poll so arriving motion wakes us immediately.
+    while backend.poll_frame_ready(None).is_pending() && started.elapsed() < BLOCKED_MOTION_LIMIT {
+        if let Some(event) = source.poll_event(Some(OUTPUT_RECHECK))? {
+            return Ok(Some(event));
+        }
+    }
+    Ok(None)
+}
+
 // Give the next input an early chance after an interactive paint.
 // This affects one background batch. With no further input, a busy
 // producer gets the full drain budget again on the following turn.
@@ -537,7 +573,8 @@ pub struct FrameMetrics {
     /// Monotonic iteration index since the loop started observing.
     pub frame: u64,
     /// Time through the end of batch processing, immediately before the
-    /// terminal draw. Includes `on_event`, `update`, settling and coalescing.
+    /// terminal draw. Includes `on_event`, `update`, settling and coalescing,
+    /// including motion handled while a full output queue drains.
     pub logic: Duration,
     /// `App::view` projection into the back buffer.
     pub view: Duration,
@@ -562,7 +599,9 @@ pub struct FrameMetrics {
 impl FrameMetrics {
     /// Time from receipt of the first decoded event until the state for
     /// this paint is ready. Includes all coalesced input, immediate commands
-    /// and any tick folded into this batch. Excludes time waiting for input.
+    /// and any tick folded into this batch. Excludes the initial idle wait.
+    /// This may include a wait for an output slot during a gesture. Use
+    /// [`FrameObserver::on_input_kind`] for the end of each handler.
     /// Returns `None` for skipped repaints and non-input batches.
     #[must_use]
     pub fn input_to_update(&self) -> Option<Duration> {
@@ -734,30 +773,51 @@ impl<'a, O: FrameObserver + ?Sized> Frames<'a, O> {
         }
     }
 
-    // The runtime needs the resize bit even without an observer. Only
-    // classify the other events when collecting input timings.
+    // Resize always invalidates the view. Pointer motion can be folded
+    // into a paint that is waiting for an output slot.
     #[inline]
     fn begin_input(&mut self, event: &rstui_core::Event, start: Instant, report: usize) -> bool {
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.on_input_start(report as u32, start);
-            self.kind = InputKind::from(event);
         }
-        matches!(event, rstui_core::Event::Resize(_))
+        self.kind = InputKind::from(event);
+        matches!(self.kind, InputKind::Resize(_))
     }
 
     // Reuse the existing coalescing budget clock. After a failed
     // nonblocking poll this still marks the last actual update.
     #[inline]
-    fn more_input(&mut self, start: Instant, outcome: Settled, count: usize) -> bool {
+    fn more_input<B: Backend>(
+        &mut self,
+        start: Instant,
+        outcome: Settled,
+        count: usize,
+        changed: bool,
+        backend: &mut B,
+    ) -> InputPoll {
         let more = outcome == Settled::Running && count < COALESCE_LIMIT;
         if !more && self.observer.is_none() {
-            return false;
+            return InputPoll::Finish;
         }
         self.handled = start.elapsed();
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.on_input_kind(count as u32, self.kind, self.handled);
         }
-        more && self.handled < COALESCE_TIME_BUDGET
+        if more
+            && changed
+            && matches!(
+                self.kind,
+                InputKind::Press | InputKind::Drag | InputKind::Move | InputKind::Scroll
+            )
+            && self.handled < BLOCKED_MOTION_LIMIT
+            && backend.poll_frame_ready(None).is_pending()
+        {
+            InputPoll::UntilWritable
+        } else if more && self.handled < COALESCE_TIME_BUDGET {
+            InputPoll::Immediate
+        } else {
+            InputPoll::Finish
+        }
     }
 
     fn finish<A: App, B: Backend>(
@@ -1340,21 +1400,22 @@ where
                     let mut changed = frames.begin_input(&event, batch_start, 1);
                     let (mut outcome, produced) = handle_input(&mut app, event, &mut exec);
                     changed |= produced;
-                    // Coalesce a burst the same way the sync loop does.
-                    // A `biased` inner `select!` tries the
-                    // next event first and falls through to a *ready* future
-                    // the instant input would block — draining exactly what is
-                    // buffered, then one repaint with the latest state. So a
-                    // fast resize/scroll/mouse-move flood has zero
-                    // render-backlog latency. The wall-clock budget caps a
-                    // never-ending flood so the tick/repaint cadence is never
-                    // starved. `next_event` is cancel-safe (the trait's
-                    // contract), so dropping the losing future never loses an
-                    // event.
+                    // Prefer buffered input, then draw. Only wait for
+                    // another report when a full output queue would
+                    // already prevent submission. The waker races that
+                    // next event without a timer or an idle spin.
+                    // AsyncEventSource requires cancellation safety.
                     let mut coalesced = 0usize;
                     let mut at_limit = false;
                     loop {
-                        if !frames.more_input(batch_start, outcome, coalesced + 1) {
+                        let mode = frames.more_input(
+                            batch_start,
+                            outcome,
+                            coalesced + 1,
+                            changed,
+                            terminal.backend_mut(),
+                        );
+                        if mode == InputPoll::Finish {
                             at_limit = outcome == Settled::Running;
                             break;
                         }
@@ -1375,7 +1436,13 @@ where
                                 }
                                 Err(error) => return Err(RunError::Input(error)),
                             },
-                            () = std::future::ready(()) => break,
+                            () = std::future::poll_fn(|cx| {
+                                if mode == InputPoll::Immediate {
+                                    std::task::Poll::Ready(())
+                                } else {
+                                    terminal.backend_mut().poll_frame_ready(Some(cx.waker()))
+                                }
+                            }) => break,
                         }
                     }
                     if outcome == Settled::Quit {
@@ -1586,28 +1653,28 @@ where
                 let mut changed = frames.begin_input(&event, batch_start, 1);
                 let (mut outcome, produced) = handle_input(&mut app, event, exec);
                 changed |= produced;
-                // Coalesce a burst (fast resize-drag / scroll-wheel spin / a
-                // mouse-move flood): fold every event already buffered, then
-                // repaint **once** with the latest state. A non-blocking
-                // `ZERO` poll drains exactly what is ready and stops the
-                // instant nothing is; the wall-clock budget additionally caps
-                // a *never-ending* flood so the tick deadline and repaint
-                // cadence are never starved (the freeze-while-moving bug).
+                // Drain immediately available reports. During motion a
+                // full output queue would block the flush anyway. Use
+                // that interval to handle more input before painting.
                 let mut coalesced = 0usize;
-                while frames.more_input(batch_start, outcome, coalesced + 1) {
-                    match events
-                        .poll_event(Some(Duration::ZERO))
+                loop {
+                    let mode = frames.more_input(
+                        batch_start,
+                        outcome,
+                        coalesced + 1,
+                        changed,
+                        terminal.backend_mut(),
+                    );
+                    let Some(next) = poll_motion(mode, events, terminal.backend_mut(), batch_start)
                         .map_err(RunError::Input)?
-                    {
-                        Some(next) => {
-                            changed |= frames.begin_input(&next, batch_start, coalesced + 2);
-                            let (next_outcome, next_produced) = handle_input(&mut app, next, exec);
-                            outcome = next_outcome;
-                            changed |= next_produced;
-                            coalesced += 1;
-                        }
-                        None => break, // nothing more immediately ready
-                    }
+                    else {
+                        break;
+                    };
+                    changed |= frames.begin_input(&next, batch_start, coalesced + 2);
+                    let (next_outcome, next_produced) = handle_input(&mut app, next, exec);
+                    outcome = next_outcome;
+                    changed |= next_produced;
+                    coalesced += 1;
                 }
                 if outcome == Settled::Quit {
                     running = false;

@@ -85,6 +85,9 @@ const BEGIN_SYNC: &[u8] = b"\x1b[?2026h";
 /// End Synchronized Update (DECSET ?2026l) — present the buffered frame.
 const END_SYNC: &[u8] = b"\x1b[?2026l";
 
+// Query the current writer, even if a caller has replaced it through writer_mut.
+type OutputReady<W> = fn(&W, Option<&std::task::Waker>) -> std::task::Poll<()>;
+
 /// A [`Backend`] that renders rstui cells to a terminal via crossterm.
 ///
 /// Wraps any [`Write`]: a real terminal handle in production
@@ -111,6 +114,7 @@ pub struct CrosstermBackend<W: Write> {
     repeat_chars: bool,
     column_margins: bool,
     fixed_size: Option<Size>,
+    output: Option<OutputReady<W>>,
     // Direct access to the writer invalidates visibility, but a guard
     // must still restore a cursor previously hidden by this backend.
     visibility_known: bool,
@@ -135,11 +139,17 @@ impl<W: Write> CrosstermBackend<W> {
             repeat_chars: false,
             column_margins: false,
             fixed_size: None,
+            output: None,
             visibility_known: false,
             cursor_hidden: false,
             #[cfg(unix)]
             tty: std::sync::OnceLock::new(),
         }
+    }
+
+    pub(crate) fn with_output_ready(mut self, ready: OutputReady<W>) -> Self {
+        self.output = Some(ready);
+        self
     }
 
     /// Reserve scratch bytes to assemble a synchronized update. The frame
@@ -444,6 +454,11 @@ impl<W: Write> CrosstermBackend<W> {
 
 impl<W: Write> Backend for CrosstermBackend<W> {
     type Error = io::Error;
+
+    fn poll_frame_ready(&mut self, waker: Option<&std::task::Waker>) -> std::task::Poll<()> {
+        self.output
+            .map_or(std::task::Poll::Ready(()), |poll| poll(&self.writer, waker))
+    }
 
     fn draw<'a, I>(&mut self, cells: I) -> io::Result<()>
     where

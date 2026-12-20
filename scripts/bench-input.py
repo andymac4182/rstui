@@ -353,9 +353,19 @@ def main():
                         help="observe chat until this long after startup, after the first drag")
     parser.add_argument("--hold-moves", type=int, default=0,
                         help="send up to 32 more moves at 1 kHz while --hold-output-ms blocks the reader")
+    parser.add_argument("--hold-drop", action="store_true",
+                        help="release the new room one millisecond after the last held move and verify its pin")
+    parser.add_argument("--coalesce-output", action="store_true",
+                        help="keep processing pointer reports when all --output-thread slots are busy")
     parser.add_argument("--output-frames", type=int,
                         help="allow up to this many frames in flight with --output-thread (1 to 32)")
     args = parser.parse_args()
+    os.environ.pop("RSTUI_OUTPUT_COALESCE", None)
+    if args.coalesce_output:
+        if not args.output_thread:
+            parser.error("--coalesce-output requires --output-thread")
+        os.environ["RSTUI_OUTPUT_COALESCE"] = "1"
+        print("Continue updating the pointer while the output queue is full.")
     os.environ.pop("RSTUI_OUTPUT_FRAMES", None)
     if args.output_frames is not None:
         if not args.output_thread or not 1 <= args.output_frames <= 32:
@@ -363,6 +373,8 @@ def main():
         os.environ["RSTUI_OUTPUT_FRAMES"] = str(args.output_frames)
     if args.hold_moves and (args.hold_output_ms is None or not 1 <= args.hold_moves <= min(args.hold_output_ms, 32)):
         parser.error("--hold-moves needs 1 to 32 moves and at least 1 ms of --hold-output-ms per move")
+    if args.hold_drop and (not args.hold_moves or args.hold_output_ms <= args.hold_moves):
+        parser.error("--hold-drop needs --hold-moves and at least one more ms of --hold-output-ms")
     if args.hold_output_ms is not None:
         if (args.only not in (None, "pin") or args.first_drag or args.split_mouse is not None
                 or args.check_resize or args.drag_hz is not None or args.inbox or args.repeat_chars
@@ -486,7 +498,10 @@ def main():
             elif name == "chat":
                 results[name] = chat(exe, args.count, args.column_scroll, stages)
             elif args.hold_output_ms is not None:
-                results.update(press_during_drop(exe, stages, args.count, args.hold_output_ms, session_options(stages), args.hold_moves))
+                results.update(press_during_drop(
+                    exe, stages, args.count, args.hold_output_ms, session_options(stages),
+                    moves=args.hold_moves, drop=args.hold_drop,
+                ))
             elif name == "pin":
                 results.update(pin(exe, args.count, args.column_scroll, stages, split=args.split_mouse))
             else:
