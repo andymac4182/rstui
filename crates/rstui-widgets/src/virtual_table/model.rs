@@ -1,5 +1,8 @@
 //! Projection and selection keyed by stable IDs.
 
+mod ranges;
+pub use ranges::RowRanges;
+
 use super::{CellSource, Column, Columns, DuplicateColumn, SortKey, TableQuery};
 use std::{collections::HashSet, fmt, ops::RangeInclusive};
 

@@ -160,14 +160,18 @@ def main():
 
         frames = play(binaries["activity"], [], [
             (b"1036800000 matches", b"\x1b[F"),
-            (b"Event 1036800000 / 1036800000", b"h"),
-            (b"420000 matches", b"r"),
+            (b"Event 1036800000 / 1036800000", b"a"),
+            (b"1036800000 marked", b" "),
+            (b"1036799999 marked", b"h"),
+            (b"420000 matches", b"a"),
+            (b"1036800000 marked", b"a"),
+            (b"1036380000 marked", b"r"),
             (b"1036800000 matches", b"f"),
             (b"February 2028", b"\x1b[6~"),
             (b"Preview", b"\r"),
             (b"535680000 matches    Event 1036800000 / 1036800000", b"q"),
-        ], minimum=7)
-        print(f"PASS activity 400×120, jump to end, hour drill-down, restore, edit and apply dates ({frames} frames)")
+        ], minimum=11)
+        print(f"PASS activity 400×120, select all, toggle one, clear an hour and apply dates ({frames} frames)")
 
         state = Path(tmp) / "tally.json"
         frames = play(binaries["tally"], [state], [(b"adjust", b"+" * 120 + b"--q")])

@@ -624,8 +624,8 @@ pub use virtual_table::{
     Aggregate, CellEdit, CellEdits, CellKey, CellRange, CellSource, CellValue, Column, ColumnMenu,
     ColumnSetting, Columns, DuplicateColumn, EditError, EditableCells, FacetIndex, FacetMenu,
     FacetSelection, FacetValue, Facets, FilterBar, FilterHit, FilterStyle, GroupError, GroupHeader,
-    GroupView, PasteError, Pin, Predicate, RowLink, RowOutline, RowScope, SearchMode, SortKey,
-    SpanError, TableControls, TableEditor, TableGroups, TableHit, TableLayout, TableModel,
+    GroupView, PasteError, Pin, Predicate, RowLink, RowOutline, RowRanges, RowScope, SearchMode,
+    SortKey, SpanError, TableControls, TableEditor, TableGroups, TableHit, TableLayout, TableModel,
     TablePaste, TableQuery, TableStyle, TableTarget, TableTree, TreeError, TreeMarker, TreeRows,
     TreeSource, VirtualTable, fuzzy_rank,
 };

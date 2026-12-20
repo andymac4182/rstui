@@ -1187,8 +1187,41 @@ the window. `Facets::rebuild_window` accepts `table.source_window()`
 to count the same candidates while ignoring its own column filter.
 The active cell and row selections keep original IDs. Select-all for
 `RowScope::Results` honors the window, while `RowScope::Source` still
-covers every record. For a very large selection, use a cell range to
-avoid storing a separate ID for each selected record.
+covers every record.
+
+### Select large runs of records
+
+In `activity`, press **a** to mark the current matches. Space
+toggles a record. Click the checkbox heading or a row's checkbox to
+do the same. The count includes hidden checks. For example, mark all
+1,036,800,000 rows, filter to the last hour, uncheck its 420,000
+records and restore the full table. 1,036,380,000 checks remain.
+
+```rust
+use rstui::prelude::*;
+
+fn check_results(source: &dyn CellSource, model: &TableModel, marks: &mut RowRanges) {
+    let scope = RowScope::Results;
+    if let Some(state) = marks.row_check(source, model, scope) {
+        marks.set_rows(source, model, scope, state != CheckState::Checked);
+    }
+}
+```
+
+Create `RowRanges::with_capacity(&source, 64)` once in application
+state. This reserves space for 64 disjoint runs and grows as needed.
+Use `VirtualTable::new(source, model).row_ranges(marks).gutter(state)`
+with the current header state. `marks.ranges()` gives the original
+half-open intervals, useful when passing a selection to a batch job.
+An ordered window, page or the entire source takes one run when
+selected in isolation. A filtered or sorted view can produce many
+runs, with extra scratch space when the indices are out of order.
+
+These ranges use source positions within a single revision. Sorting
+the view and adjusting filters preserve them. When the underlying
+source changes, increment its revision and call `marks.reset(source)`
+to discard old checks. For checks that must survive source changes,
+use the model's stable ID selection with `TableModel::set_rows`.
 
 The example uses direct IDs so resolving selected records is constant
 time. Implement `CellSource::row_index` for custom IDs to keep the same

@@ -2,6 +2,8 @@
 //!
 //! Run with `cargo run --release -p rstui --example activity`. Use f to
 //! edit a date or time, h to isolate the selected hour, r to reset.
+//! Use Space to mark a row or a to mark all matches. Click the checkbox
+//! column to do the same. Changing dates keeps checks on hidden rows.
 //! Dates and minute labels are prepared once. Events are synthesized by
 //! index so even the first and last minutes exercise the full data set.
 
@@ -114,6 +116,7 @@ struct Panes {
 pub(crate) struct Archive {
     events: Events,
     model: TableModel,
+    marks: RowRanges,
     range: DateRangeState,
     editing: bool,
     size: Size,
@@ -145,6 +148,7 @@ impl Archive {
         let mut range = DateRangeState::new(months, 1..=DAYS as i64).unwrap();
         assert!(range.set_times(0, 1439, 1));
         Self {
+            marks: RowRanges::with_capacity(&events, 64),
             events,
             model,
             range,
@@ -175,9 +179,22 @@ impl Archive {
         }
     }
 
+    fn marked(&self) -> CheckState {
+        self.marks
+            .row_check(&self.events, &self.model, RowScope::Results)
+            .unwrap()
+    }
+    fn toggle_results(&mut self) {
+        let select = self.marked() != CheckState::Checked;
+        self.marks
+            .set_rows(&self.events, &self.model, RowScope::Results, select);
+    }
+
     fn table(&self) -> VirtualTable<'_> {
         VirtualTable::new(&self.events, &self.model)
             .offsets(self.top, self.left)
+            .row_ranges(&self.marks)
+            .gutter(self.marked())
             .style(TableStyle {
                 header: STRONG,
                 ..TableStyle::default()
@@ -241,15 +258,25 @@ impl Archive {
         let plot = Block::bordered().inner(panes.chart);
         if plot.contains(pos) && pos.y - plot.y < 24 {
             self.hour(Some(pos.y - plot.y));
-        } else if let Some(TableHit::Cell(cell)) = self.table().hit(panes.table, pos) {
-            if let (Some(i), Some(j)) = (
-                self.model.position(&self.events, cell.row),
-                self.model.columns.position(cell.column),
-            ) {
-                self.model.select(&self.events, i, j, false);
+            return;
+        }
+        match self.table().target(panes.table, pos) {
+            Some(TableTarget::Row(id)) => {
+                self.marks.toggle(&self.events, id);
             }
+            Some(TableTarget::All) => self.toggle_results(),
+            Some(TableTarget::Data(TableHit::Cell(cell))) => {
+                if let (Some(i), Some(j)) = (
+                    self.model.position(&self.events, cell.row),
+                    self.model.columns.position(cell.column),
+                ) {
+                    self.model.select(&self.events, i, j, false);
+                }
+            }
+            _ => {}
         }
     }
+
     fn key(&mut self, k: KeyEvent, panes: Panes) {
         use KeyCode::*;
         if self.editing {
@@ -262,6 +289,16 @@ impl Archive {
             .unwrap_or(1)
             .max(1);
         let (dy, dx) = match k.code {
+            Char('a') => {
+                self.toggle_results();
+                return;
+            }
+            Char(' ') => {
+                if let Some(cell) = self.model.selection() {
+                    self.marks.toggle(&self.events, cell.active.row);
+                }
+                return;
+            }
             Char('f') | Tab => {
                 self.editing = true;
                 self.range.open(DateRangeField::Start);
@@ -343,10 +380,11 @@ impl App for Archive {
             (0, 0).into(),
             size.width,
             format_args!(
-                "ACTIVITY    {} matches    Event {} / {}{pending}",
+                "ACTIVITY    {} matches    Event {} / {}    {} marked{pending}",
                 self.model.len(),
                 record,
-                TOTAL
+                TOTAL,
+                self.marks.len()
             ),
             STRONG,
         );
@@ -369,7 +407,7 @@ impl App for Archive {
         let tips = if self.editing {
             "Arrows  Adjust   PgUp/Dn  Page   Tab  Next   Enter  Apply   Esc  Cancel or leave   q  Quit"
         } else {
-            "f  Dates   h  Selected hour   r  All   Arrows  Move   Home/End  Jump   q  Quit"
+            "f  Dates   h  Hour   r  Reset dates   Space  Mark   a  All matches   q  Quit"
         };
         frame.render_widget(tips, p.help);
         frame.render_widget(
@@ -447,4 +485,37 @@ fn hour_boundaries_are_sorted_and_clicks_isolate_the_expected_day() {
     );
     assert_eq!(app.model.len(), events_in_hour(12));
     assert_eq!(app.model.source_row(0), Some(PAIR * 6));
+}
+
+#[test]
+fn checkbox_clicks_and_shortcuts_keep_checks_outside_the_time_window() {
+    let mut app = Archive::new(Size::new(400, 120));
+    let table = app.panes(app.size).table;
+    let click = |y| {
+        Event::Mouse(MouseEvent::new(
+            MouseEventKind::Down(MouseButton::Left),
+            Position::new(table.x, table.y + y),
+            KeyModifiers::NONE,
+        ))
+    };
+    let _ = app.update(click(0));
+    assert_eq!(app.marks.len(), TOTAL);
+    assert_eq!(app.marked(), CheckState::Checked);
+    let _ = app.update(click(2));
+    assert_eq!(app.marks.len(), TOTAL - 1);
+    assert_eq!(app.marks.ranges(), &[0..1, 2..TOTAL]);
+    let _ = app.update(KeyEvent::char(' ').into());
+    assert_eq!(app.marked(), CheckState::Mixed);
+    let _ = app.update(KeyEvent::char('h').into());
+    assert_eq!(app.marked(), CheckState::Mixed);
+    let _ = app.update(KeyEvent::char('a').into());
+    assert_eq!(app.marks.len(), TOTAL);
+    assert_eq!(app.marks.ranges().len(), 1);
+    let _ = app.update(KeyEvent::char('a').into());
+    assert_eq!(app.marked(), CheckState::Unchecked);
+    assert_eq!(app.marks.len(), TOTAL - events_in_hour(0));
+    let _ = app.update(KeyEvent::char('r').into());
+    assert_eq!(app.marked(), CheckState::Mixed);
+    let _ = app.update(KeyEvent::char('a').into());
+    assert_eq!(app.marks.len(), TOTAL);
 }

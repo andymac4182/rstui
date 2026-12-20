@@ -37,7 +37,7 @@ pub use tree::{RowLink, RowOutline, TableTree, TreeError, TreeMarker, TreeRows, 
 
 pub use columns::{Column, ColumnSetting, Columns, DuplicateColumn, Pin};
 pub use groups::{Aggregate, GroupError, GroupHeader, GroupView, TableGroups};
-pub use model::{CellKey, CellRange, RowScope, TableModel};
+pub use model::{CellKey, CellRange, RowRanges, RowScope, TableModel};
 pub use source::{
     CellSource, CellValue, Facets, Predicate, SearchMode, SortKey, TableQuery, fuzzy_rank,
 };
@@ -98,6 +98,7 @@ pub struct VirtualTable<'a> {
     style: TableStyle,
     layout: Option<&'a TableLayout<'a>>,
     gutter: Option<CheckState>,
+    checks: Option<&'a [std::ops::Range<usize>]>,
     tree_column: Option<u64>,
     editor: Option<(CellKey, &'a rstui_core::TextEdit)>,
 }
@@ -123,6 +124,7 @@ impl<'a> VirtualTable<'a> {
             style: TableStyle::default(),
             layout: None,
             gutter: None,
+            checks: None,
             tree_column: None,
             editor: None,
         }
@@ -132,6 +134,20 @@ impl<'a> VirtualTable<'a> {
     #[must_use]
     pub fn tree_column(mut self, id: u64) -> Self {
         self.tree_column = Some(id);
+        self
+    }
+
+    /// Use compact source ranges for row highlighting and checks in
+    /// place of the model's selected IDs. Stale ranges show no checks.
+    /// To include a checkbox gutter, pass [`RowRanges::row_check`] to
+    /// [`Self::gutter`].
+    #[must_use]
+    pub fn row_ranges(mut self, rows: &'a RowRanges) -> Self {
+        self.checks = Some(if rows.current(self.source) {
+            rows.ranges()
+        } else {
+            &[]
+        });
         self
     }
 
@@ -324,7 +340,10 @@ impl Widget for VirtualTable<'_> {
             };
             let id = self.source.row_id(src);
             let y = area.y + 1 + row.offset as u16;
-            let selected = self.model.selected_rows().contains(&id);
+            let selected = match self.checks {
+                Some(runs) => RowRanges::in_runs(runs, src),
+                None => self.model.selected_rows().contains(&id),
+            };
             if selected {
                 buf.set_style(Rect::new(clip.x, y, clip.width, 1), style.selected);
             }

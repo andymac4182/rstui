@@ -975,10 +975,26 @@ exclude rendering, creating the source, indexing it and reading from disk.
 
 The [activity example](building-apps.md#filter-a-sorted-event-log) also
 tests the complete input, update and draw path on a 400×120 memory
-terminal. Across 1,700 keyboard actions including the first draw, hour
+terminal. At `fdb9832`, across 1,700 actions including the first draw, hour
 filters, date edits and jumps to either end of the log, it averaged
 68.50 µs (14,599 FPS) with a p99 of 215.83 µs and zero allocations.
 Application setup and terminal construction precede the measurement.
+
+### Compact row selection
+
+`RowRanges` stores half-open ranges of original source indices.
+[The regression probe](../scripts/components/ranges.rs) selects all
+one billion entries, toggles a single record and clears a 10,000-row
+window 100 times in succession, including two complete 400×120 draws
+per iteration. Two reserved runs suffice. The probe also alternates
+between checking and unchecking 5,000 discontiguous rows after a filter
+and descending sort. It checks zero allocations starting at the first
+contiguous update and after warming the scattered projection.
+
+The activity benchmark adds the same interactions to jumps, date and
+hour filters. The 2,100 input and draw pairs took 93.91 µs on
+average (10,648 FPS) and 394.50 µs at p99. The counter recorded zero
+allocations and zero growth bytes from the first frame.
 
 ### Virtual table instructions on a full screen
 

@@ -162,6 +162,7 @@ fn main() {
         modules.append((HERE / "steady.rs").read_text())
         for required, probe in [("src/message_feed.rs", "timeline"),
                                 ("examples/sheet_demo.rs", "sheet"),
+                                ("src/virtual_table/model/ranges.rs", "ranges"),
                                 ("examples/filter_bar_demo.rs", "filters"),
                                 ("examples/tree_table_demo.rs", "tree_rows"),
                                 ("src/request_id.rs" if (crates / "rstui-widgets/src/request_id.rs").exists()

@@ -593,6 +593,14 @@ Choose `RowScope::Page(page)`, `Results` or `Source` explicitly. The source
 scope includes filtered records and only addresses locally available rows.
 Use `toggle_row` for an individual `TableTarget::Row`.
 
+For large contiguous selections within one source revision, use
+[`RowRanges`](../building-apps.md#select-large-runs-of-records).
+Attach the checks with `.row_ranges(&marks)` and pass
+`marks.row_check(&source, &model, scope)` to the gutter after checking
+for a stale revision. `marks.set_rows(&source, &model, scope, checked)`
+updates a whole scope and `marks.toggle(&source, id)` toggles one ID.
+The model's independent cell selection still controls navigation.
+
 See [editing and clipboard handling](../building-apps.md#edit-and-paste-cells).
 
 **Demo** `cargo run -p rstui-widgets --example sheet_demo`

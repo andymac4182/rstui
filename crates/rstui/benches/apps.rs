@@ -994,8 +994,12 @@ fn activity_check() {
     use KeyCode::*;
     let keys = [
         End,
+        Char('a'),
+        Char(' '),
         Char('h'),
         Home,
+        Char('a'),
+        Char('a'),
         Char('r'),
         Char('f'),
         Right,
@@ -1011,9 +1015,9 @@ fn activity_check() {
         Enter,
         Esc,
     ];
-    let mut times = [0u64; 1700];
+    let mut times = [0u64; 2100];
     measure(
-        "1,700 date edits, hour filters and jumps over a billion events at 400x120",
+        "2,100 date edits, selections, hour filters and jumps over a billion events at 400x120",
         &mut || {
             for (i, t) in times.iter_mut().enumerate() {
                 let start = Instant::now();
