@@ -375,8 +375,12 @@ to measure which positions reached the PTY.
 
 `with_input_history` reserves the storage when the meter is built.
 It stores durations and counts, omitting coordinates, keys and text.
-Each input kind retains its own exact ranks. `clear()` empties the
-histories in place. `set_paused(true)` discards any partial batch.
+Each input kind retains its own exact ranks. A window of 2–256 reports
+keeps a [sorted copy of the samples](benchmarking.md#recording-individual-drag-reports)
+alongside the original order. Larger windows use a balanced tree. Both
+return the same nearest-rank percentiles, including after wraparound.
+`clear()` empties the histories in place. `set_paused(true)` discards
+any partial batch.
 Without this option a meter tracks batches only. A custom observer
 wrapping `DevToolsAdapter` must forward `on_input_start`,
 `on_input_kind` and `on_input_batch` for the individual samples.

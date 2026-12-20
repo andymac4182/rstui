@@ -1,4 +1,4 @@
-//! Isolate dispatch, form state and request completion from terminal drawing.
+//! Isolate dispatch, input history, form state and request completion from terminal drawing.
 //! Run `python3 scripts/bench-cpu.py --input` on macOS, or run the
 //! example with one workload name for portable timing and allocation checks.
 //! Use `setup` to report allocations during configuration separately.
@@ -174,6 +174,50 @@ fn digit(n: usize) -> KeyEvent {
     KeyEvent::from_code(KeyCode::Char(char::from(b'0' + (n % 10) as u8)))
 }
 
+// Measure recording one report per frame at the gallery's capacities.
+// Synthetic times keep every variant on exactly the same samples. The
+// second case also reads the current drag percentiles after each report.
+fn input_history(inspect: bool) {
+    use rstui_devtools::{DevToolsAdapter, PerfMeter, alloc::HeapCounters};
+    use rstui_runtime::{FrameMetrics, FrameObserver, InputKind};
+    use std::time::Duration;
+
+    let meter = PerfMeter::with_capacity(240).with_input_history(256);
+    let mut observer = DevToolsAdapter::new(&meter);
+    let mut sequence = 0u64;
+    let start = Instant::now();
+    measure(|_| {
+        let heap = HeapCounters::read();
+        for _ in 0..64 {
+            let x = sequence.wrapping_mul(0x985c_8f5e_a223_a011) >> 32;
+            let handled = Duration::from_nanos(42 * (1 + x % 19));
+            let draw = Duration::from_nanos(9_000 + x % 81_000);
+            let total = handled + draw;
+            let metrics = FrameMetrics {
+                frame: sequence,
+                logic: handled,
+                view: draw / 2,
+                flush: draw - draw / 2,
+                total,
+                events_coalesced: 1,
+                produced: true,
+                input_latency: total,
+            };
+            observer.on_input_start(1, start);
+            observer.on_input_kind(1, InputKind::Drag, handled);
+            observer.on_input_batch(start, handled, &metrics);
+            if inspect {
+                black_box(meter.input_stats(InputKind::Drag).unwrap());
+            }
+            sequence += 1;
+        }
+        assert!(HeapCounters::read().delta(&heap).is_zero());
+    });
+    let stats = meter.input_stats(InputKind::Drag).unwrap();
+    assert_eq!((stats.reports, stats.with_frame), (256, 256));
+    assert!(stats.handler.max <= stats.to_flush.unwrap().min);
+}
+
 fn main() {
     let mode = std::env::args()
         .nth(1)
@@ -181,6 +225,10 @@ fn main() {
     if mode == "setup" {
         return setup();
     }
+    if mode == "record" || mode == "inspect" {
+        return input_history(mode == "inspect");
+    }
+
     if mode == "groups" {
         return groups();
     }
@@ -242,7 +290,7 @@ fn main() {
             measure(|i| assert_eq!(maps.dispatch(black_box(&up), i as u64), Dispatch::Fall))
         }
         _ => panic!(
-            "expected quit, arrow, sequence, inactive, unbound, groups, edits, submit or reply"
+            "expected quit, arrow, sequence, inactive, unbound, groups, edits, submit, reply, record, inspect or setup"
         ),
     }
 }

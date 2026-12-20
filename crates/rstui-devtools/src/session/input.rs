@@ -1,6 +1,9 @@
 //! Live latency for each class of input. Individual reports have their
 //! own start time, even when several share one frame.
-use super::{Aggregate, Ranks};
+mod distribution;
+
+use super::Aggregate;
+use distribution::Distribution;
 use rstui_runtime::InputKind;
 use std::{
     collections::VecDeque,
@@ -45,8 +48,8 @@ fn index(kind: InputKind) -> usize {
 
 #[derive(Debug)]
 struct Window {
-    handler: Ranks,
-    flush: Ranks,
+    handler: Distribution,
+    flush: Distribution,
     pending: VecDeque<(Duration, Duration)>,
     next: usize,
 }
@@ -54,8 +57,8 @@ struct Window {
 impl Window {
     fn new(cap: usize) -> Self {
         Self {
-            handler: Ranks::with_capacity(cap),
-            flush: Ranks::with_capacity(cap),
+            handler: Distribution::with_capacity(cap),
+            flush: Distribution::with_capacity(cap),
             pending: VecDeque::with_capacity(cap),
             next: 0,
         }

@@ -551,6 +551,43 @@ event. The Frames inspector shows those timings for one batch. For
 a burst over multiple batches use the external trace to measure from
 the first write through the final visible response.
 
+#### Elapsed time and thread CPU time
+
+Check the duration of individual reports as well as their percentiles.
+One 2,000-move chat replay at 1 kHz had 25 late reports and a 2.10 ms
+update p99. Fourteen consecutive reports overlapped a single timer
+update. The slowest waited 14.48 ms in that part of the previous frame.
+The next replay on the same build had no late moves and a 58 µs p99.
+Both kept all heap counters at zero.
+
+To distinguish time spent on the CPU from time spent waiting, we ran
+a separate diagnostic build on the M1 Pro with a monotonic clock and
+a thread CPU clock around the chat update. Each tick accepts at most
+256 posts. The table pools eight runs per rate during channel drags,
+including the timer calls during warmup. The timings include the clock
+reads. The regular benchmark has no thread clock instrumentation.
+
+| Moves per second | Measured moves | Ticks | Elapsed p99 | Thread CPU p99 | Ticks over 1 ms elapsed |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 16,000 | 16,464 | 18 µs | 9.5 µs | 2 |
+| 8,000 | 64,000 | 8,904 | 23 µs | 10.4 µs | 1 |
+
+The longest tick took 2,409 µs of wall time and 120 µs of CPU time. It
+processed 50 posts. The other two slow ticks took 2,342 and 2,091 µs
+elapsed and consumed 42 and 27 µs of CPU time. Waiting matters to a
+user even when a faster loop would recover little of the delay.
+The original 14.48 ms interval has no CPU reading.
+
+A single continuous calendar drag ends in one release. In one async
+day-view replay that release took 11.71 ms to update. Eight more
+2,000-move replays with the two clocks had release updates within
+30 µs. Two matching terminal responses took over 1 ms. In another
+3,360 short drags on this build, release p99 was 56 µs through the
+handler and 402 µs through the matching PTY output. One update and
+four terminal responses exceeded 1 ms. Use the short gestures to
+measure release percentiles and the long ones to measure continuous
+motion.
+
 #### Allocations from terminal input through redraw
 
 ```sh
@@ -644,6 +681,60 @@ and p99 was 44.7 µs. There were no allocations, resizes or frees from
 the first dispatch through clearing the histories. The supplied frame
 timings in this test are synthetic. Use the PTY replay above to include
 actual dispatch and rendering.
+
+#### Recording individual drag reports
+
+```sh
+cargo run --release -p rstui-devtools --features keymap,ai --example input_cpu -- record
+cargo run --release -p rstui-devtools --features keymap,ai --example input_cpu -- inspect
+python3 scripts/bench-cpu.py --input --runs 9
+cargo test --release -p rstui-devtools --test history -- --nocapture
+```
+
+The gallery's [Events tab](devtools.md#inspect-individual-input-reports)
+keeps handler and flush percentiles for 256 reports per kind. Each
+distribution stores the last values in arrival order and a sorted
+copy in one allocation. A replacement moves only the intervening
+slice. Windows longer than 256 reports use a balanced tree. A single
+sample also uses the tree, which has no traversal at that size.
+
+The `record` replay sends one motion per frame with the same synthetic
+durations on each build. The `inspect` replay also queries the statistics
+after every report. These timings include the meter and observer. They
+exclude the terminal and the app's own event handling. Each batch has
+64 reports and checks all heap counters. The table shows per-report
+medians across nine alternating pairs of 64,000 reports on the M1 Pro.
+Both versions ran the same driver. The earlier code is at `bd92bfa`.
+
+| Work | Time before → after (ns) | Instructions before → after | Cycles before → after |
+|---|---:|---:|---:|
+| Record | 383 → 163 | 3,702 → 1,862 | 1,187 → 506 |
+| Record and inspect | 556 → 203 | 5,331 → 2,453 | 1,729 → 630 |
+
+A second test drove batches of eleven reports through the adapter
+and drew Events at 400×120. Median recording time per batch went
+from 5.23 to 3.29 µs. Including the draw, median frame p99 went
+from 55.5 to 44.0 µs. Each run checked all 17,600 reports and their
+1,600 draws, including the first update, with zero heap calls.
+
+The full terminal results were mixed. The following medians use six
+alternating pairs per workload. The CPU count includes every app thread
+from the first movement through the release. Both p99 columns start at
+the input write. The update column includes every motion, even one
+superseded before painting. The last column totals individual motions
+over 1 ms across the six runs.
+
+| Replay, moves per run | Instructions/report | Update p99 (µs) | PTY p99 (µs) | Late updates |
+|---|---:|---:|---:|---:|
+| Board, 1,600 at 1 kHz | 230,303 → 227,319 | 67.1 → 60.6 | 158 → 146 | 0 → 4 |
+| Threaded output, week, 2,000 at 1 kHz | 241,826 → 241,912 | 83.5 → 75.9 | 255 → 230 | 6 → 28 |
+| Async board, 8,000 at 8 kHz | 253,027 → 252,264 | 62.4 → 65.0 | 131 → 140 | 27 → 0 |
+
+All 48 sessions, including separate checks of the Events panel, verified
+the visible results and reported zero heap calls. Recording costs fell consistently in
+the isolated tests. The live tests show that the meter accounts for
+a small fraction of the cost of a drag. The high-rate run had fewer
+late updates alongside a slightly higher median p99.
 
 #### Split mouse reports
 
@@ -1942,7 +2033,9 @@ The macOS command counts instructions per **batch**. The portable command
 runs one workload and checks allocation calls and bytes. Each trial warms
 32 batches and times 1,000 more. The [input driver](../crates/rstui-devtools/examples/input_cpu.rs)
 checks the result of every operation. Building a profile, queuing work,
-polling a terminal and rendering are outside this measurement.
+polling a terminal and rendering are outside this measurement. The
+[history benchmarks](#recording-individual-drag-reports) count 64
+reports per batch in both `record` and `inspect` mode.
 
 Here are medians from five trials on an Apple M1 Pro. Both builds ran the
 same driver. The baseline at `49f380f` predates scope filtering, indexed

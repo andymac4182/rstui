@@ -47,7 +47,7 @@ def main():
     parser.add_argument("--basic", action="store_true", help="skip --hot, --split, --pin and --pin-hot for older comparison builds")
     suite = parser.add_mutually_exclusive_group()
     suite.add_argument("--delivery", action="store_true", help="compare sending 512 messages individually and in groups of 16")
-    suite.add_argument("--input", action="store_true", help="count keyboard dispatch, form edits and request completion without drawing")
+    suite.add_argument("--input", action="store_true", help="count keyboard dispatch, input history, form edits and request completion without drawing")
     suite.add_argument("--windows", action="store_true", help="compare ordered table windows with full scans")
     suite.add_argument("--queries", action="store_true", help="measure cache reads, evictions and live graph updates")
     suite.add_argument("--column-moves", action="store_true", help="compare two ways of moving columns across 100,000 rows")
@@ -180,7 +180,9 @@ def main():
             workloads = [("draw_cpu", [pattern, *flags]) for flags in ([], ["--ansi"])
                          for pattern in ("paragraph", "labels", "wrapped", "log")]
         if args.input:
-            workloads = [("input_cpu", [case]) for case in ("quit", "arrow", "unbound", "sequence", "inactive", "reply", "groups", "edits", "submit")]
+            inputs = ("quit", "arrow", "unbound", "sequence", "inactive", "reply",
+                      "groups", "edits", "submit", "record", "inspect")
+            workloads = [("input_cpu", [case]) for case in inputs]
         if args.queries:
             stages = ("read", "fixed", "watch", "hit", "active", "focus", "replace",
                       "leaf", "branch", "switch", "all")

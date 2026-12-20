@@ -454,7 +454,10 @@ impl PerfSession {
 }
 
 fn mean(sum: u128, n: usize) -> Duration {
-    let ns = sum / n as u128;
+    duration(sum / n as u128)
+}
+
+fn duration(ns: u128) -> Duration {
     Duration::new((ns / 1_000_000_000) as u64, (ns % 1_000_000_000) as u32)
 }
 
