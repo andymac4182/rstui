@@ -8,6 +8,7 @@ import pty
 import select
 import signal
 import struct
+import sys
 import termios
 import time
 
@@ -15,7 +16,7 @@ from pty_screen import Screen
 
 
 def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=False, child_env=None,
-                clock=time.perf_counter_ns, with_resize=False, with_stream=False):
+                clock=time.perf_counter_ns, with_resize=False, with_stream=False, launch=None):
     """Drive receives the screen, wait_for(text, row=None, column=None), and send(bytes).
 
     A callable marker checks a *new* synchronized frame, including cell
@@ -29,7 +30,11 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     A callable marker tests the released screen and needs no coordinates.
     This sends scheduled reports while draining output, returning write
     timestamps and an iterator over received frames for offline checks.
+    When supplied, launch is a fresh dict populated with the first
+    synchronized output time and this process's peak memory use.
     """
+    if launch is not None:
+        started = clock()
     pid, fd = pty.fork()
     if pid == 0:
         try:
@@ -80,7 +85,12 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
             if error.errno == errno.EIO:
                 return False
             raise
+        offset = len(capture)
         capture.extend(data)
+        if launch is not None and "first_frame_ns" not in launch:
+            end = b"\x1b[?2026l"
+            if capture.find(end, max(0, offset + 1 - len(end))) >= 0:
+                launch["first_frame_ns"] = received - started
         return bool(data)
 
     screen = Screen(400, 120)
@@ -233,7 +243,15 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
         raise
     finally:
         os.close(fd)
-        _, status = os.waitpid(pid, 0)
+        if launch is None or not hasattr(os, "wait4"):
+            _, status = os.waitpid(pid, 0)
+        else:
+            _, status, usage = os.wait4(pid, 0)
+            launch["minor_faults"] = usage.ru_minflt
+            # Darwin reports bytes, Linux reports KiB. Do not guess for
+            # systems whose resource units we have not verified.
+            if sys.platform in ("linux", "darwin"):
+                launch["max_rss_bytes"] = usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
     if with_resize and capture.rfind(b"\x1b[?25l") > capture.rfind(b"\x1b[?25h"):
         raise RuntimeError(f"{binary.name} left the cursor hidden")
     frames = capture.count(b"\x1b[?2026h")

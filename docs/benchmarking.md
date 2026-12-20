@@ -353,6 +353,41 @@ calls and 13,408 bytes on the first input on the M1 Pro. Setup now
 happens at startup. On a Unix TTY the sync and async loops use the
 same [raw reader](adr/0011-async-event-loop.md#raw-input-on-unix).
 
+#### The first drag after launch
+
+```sh
+python3 scripts/bench-input.py --first-drag --only board --count 100 --check-allocations --summary
+python3 scripts/bench-input.py --first-drag --only table --count 100 --async --check-allocations --summary
+python3 scripts/bench-input.py --first-drag --inbox --observe-ms 1000 --count 10 --check-allocations --summary --csv target/first.csv
+```
+
+Each sample gets a new process and a 400×120 PTY. There are no warmup
+gestures. The normal screen checks still apply to the pickup, motion,
+drop and any burst or click. Use `--only` with `pin` (the default),
+`board`, `drawer`, `table`, `calendar` or an individual calendar or grid
+gesture. A group launches a new process per gesture per sample. The
+gallery has to open the selected screen before the first drag.
+
+The driver measures from each PTY write through **that report's own
+handler** and the frame that displays the result. The `first_` rows in
+the usual input CSV work with `scripts/input_report.py` and the same
+`--p99-update-ms` limit. A group of motion reports in one write can
+still share a frame. An independent `.startup.json` records process
+launch through the first complete synchronized frame, plus minor page
+faults and peak resident bytes where available. The memory figure
+includes the program, trace, buffers and any data touched through exit.
+Startup and residency have their own units and stay out of the input
+budget. OS page caches can be warm between launches.
+
+For chat, `--observe-ms` keeps reading frames until at least that many
+milliseconds have elapsed since the opening display. The drag still
+starts immediately. This lets the first wave of messages reach the
+rooms before measuring peak memory. With `--inbox`, each startup record
+also includes the producer and reducer counts and heap counters for
+that session. `--check-allocations` audits input from first dispatch
+through exit, including background work in the inbox test. Constructing
+the app and its instrumentation can allocate.
+
 #### DevTools during a drag
 
 ```sh

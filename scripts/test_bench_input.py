@@ -15,6 +15,66 @@ DRIVER = runpy.run_path(str(Path(__file__).with_name("bench-input.py")))
 
 
 class InputTests(unittest.TestCase):
+    def test_first_frame_stops_at_end_of_first_sync_update(self):
+        child = r"""
+import os, tty, time
+tty.setraw(0)
+os.write(1, b"\033[?2026h\033[1;1Hfirst\033[0m\033[?20")
+time.sleep(.005)
+os.write(1, b"26l")
+assert os.read(0, 1) == b"a"
+os.write(1, b"\033[?2026h\033[2;1Hsecond\033[0m\033[?2026l")
+assert os.read(0, 1) == b"q"
+os.write(1, b"\033[?1049l")
+"""
+        launch = {}
+        stamps = []
+
+        def clock():
+            import time
+            stamps.append(time.monotonic_ns())
+            return stamps[-1]
+
+        def drive(screen, wait_for, send):
+            first = wait_for("first")
+            self.assertEqual(launch["first_frame_ns"], first - stamps[0])
+            send(b"a")
+            wait_for("second")
+            self.assertEqual(launch["first_frame_ns"], first - stamps[0])
+            send(b"q")
+
+        frames = run_session(Path(sys.executable), ["-c", child], drive, launch=launch, clock=clock)
+        self.assertEqual(frames, 2)
+        if "max_rss_bytes" in launch:
+            self.assertGreater(launch["max_rss_bytes"], 0)
+
+    def test_first_drag_uses_one_trace_per_launch_and_preserves_event_counts(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from types import SimpleNamespace
+        from first_drag import first_drags
+
+        args = SimpleNamespace(count=3, async_runtime=False, check_allocations=True,
+                               observe_ms=0, inbox=False)
+        launches = []
+
+        def play(stages, launch):
+            n = launch["sample"]
+            self.assertFalse(stages.path.exists())
+            columns = ("frame,received_ns,events,updated_ns,ready_ns,finished_ns,produced,bracket_ns,"
+                       "event_updates_ns,allocations,allocated_bytes,deallocations,net_live_bytes,reallocations")
+            stages.path.write_text(f"{columns}\n1,20,2,30,31,35,1,1,24 30,0,0,0,0,0\n")
+            launch["first_frame_ns"] = 1000 + n
+            stages.record("board_burst", 10, 40 + n, 2)
+            return {"board_burst": [30 + n]}
+
+        with tempfile.TemporaryDirectory() as d, redirect_stdout(StringIO()):
+            results = first_drags("board", Path(d), args, play, launches)
+        self.assertEqual(results["first_board_burst"], [31, 32, 33])
+        self.assertEqual(results["first_board_burst_event_update"], [14, 20] * 3)
+        self.assertEqual([r["checked_reports"] for r in launches], [2] * 3)
+        self.assertEqual([r["first_frame_ns"] for r in launches], [1001, 1002, 1003])
+
     def test_independent_gesture_history_counts(self):
         lines = ["│Press    2    1 µs", "│Drag     256     87 ns", "│Release      2      1 µs"]
         verify_counts(lines)

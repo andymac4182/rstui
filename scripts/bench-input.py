@@ -17,6 +17,7 @@ from devtools_input import devtools
 from drag_stream import CARD, continuous_drag, locate, pointer
 from input_stages import InputStages, monotonic_ns
 from input_report import summary
+from first_drag import first_drags
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -125,7 +126,7 @@ def chat(binary, count, column_scroll=False, stages=None):
 BURST = 32
 
 
-def board(binary, count, column_scroll=False, stages=None):
+def board(binary, count, column_scroll=False, stages=None, *, warmup=WARMUP, launch=None):
     """Carry a real card between columns. Verify the ghost, target and drop."""
     timings = {stage: [] for stage in ("press", "move", "cross", "burst", "drop")}
 
@@ -142,7 +143,7 @@ def board(binary, count, column_scroll=False, stages=None):
         if first_x != origins[0][0] or origins[0][1] != origins[1][1]:
             raise RuntimeError("Unexpected column layout")
         landed_y = first_y + 6
-        for i in range(count + WARMUP):
+        for i in range(count + warmup):
             def step(stage, keys, row, x):
                 if screen.line(row).startswith(CARD, x):
                     raise RuntimeError(f"Stale {stage} target ({x}, {row})")
@@ -150,7 +151,7 @@ def board(binary, count, column_scroll=False, stages=None):
                 arrived = wait_for(CARD, row, column=x)
                 if arrived <= sent:
                     raise RuntimeError(f"Stale {stage} frame")
-                if i >= WARMUP:
+                if i >= warmup:
                     timings[stage].append(arrived - sent)
                     if stages:
                         stages.record("board_" + stage, sent, arrived, BURST if stage == "burst" else 1)
@@ -176,22 +177,22 @@ def board(binary, count, column_scroll=False, stages=None):
                 raise RuntimeError("Drop did not clear the source, target and ghost")
         send(b"qy")
 
-    run_session(binary, [], drive, minimum=2 + (WARMUP + count) * len(timings),
-                column_scroll=column_scroll,
+    run_session(binary, [], drive, minimum=2 + (warmup + count) * len(timings),
+                column_scroll=column_scroll, launch=launch,
                 **session_options(stages, {"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"}))
     return {"board_" + key: values for key, values in timings.items()}
 
 
-def pin(binary, count, column_scroll=False, stages=None, *, split=None):
+def pin(binary, count, column_scroll=False, stages=None, *, split=None, warmup=WARMUP, launch=None):
     """Pin by dragging a room, then click a different room during live delivery."""
     timings = {stage: [] for stage in ("press", "move", "target", "drop", "click")}
     if split:
         timings["cancel"] = []
 
     def drive(screen, wait_for, send):
-        wait_for("LIVE", 0)
+        opened = wait_for("LIVE", 0)
         start = screen.line(0)
-        for i in range(count + WARMUP):
+        for i in range(count + warmup):
             def step(stage, keys, expected, row, x=None):
                 line = screen.line(row)
                 stale = expected in line if x is None else line.startswith(expected, x)
@@ -223,7 +224,7 @@ def pin(binary, count, column_scroll=False, stages=None, *, split=None):
                     raise
                 if arrived <= sent:
                     raise RuntimeError(f"Stale pin {stage} frame")
-                if i >= WARMUP:
+                if i >= warmup:
                     timings[stage].append(arrived - sent)
                     if stages:
                         pair = stage == "click" or (split and stage == "press")
@@ -258,12 +259,17 @@ def pin(binary, count, column_scroll=False, stages=None, *, split=None):
                 step("cancel", b"\x1b", "p unpin", -1)
                 if "Drag # " in screen.line(31) or not screen.line(2).startswith("PINNED  # " + name, 214):
                     raise RuntimeError("Escape did not cancel just the new drag")
+        if launch is not None:
+            # A single drag can finish before the next post. Observe
+            # traffic after the final matched frame, outside input timing.
+            until = opened + launch["observe_ms"] * 1_000_000
+            wait_for(lambda v: monotonic_ns() >= until and start != v.line(0))
         if "LIVE" not in screen.line(0) or start == screen.line(0):
             raise RuntimeError("Chat traffic stalled while dragging")
         send(b"q")
 
-    run_session(binary, ['--inbox'] if stages and stages.inbox else [], drive, minimum=1 + (WARMUP + count) * len(timings),
-                column_scroll=column_scroll, **session_options(stages))
+    run_session(binary, ['--inbox'] if stages and stages.inbox else [], drive, minimum=1 + (warmup + count) * len(timings),
+                column_scroll=column_scroll, launch=launch, **session_options(stages))
     return {"pin_" + key: values for key, values in timings.items()}
 
 
@@ -336,7 +342,19 @@ def main():
     parser.add_argument("--bin-dir", type=Path, help="use a directory with prebuilt binaries")
     parser.add_argument("--split-mouse", type=int, nargs="?", const=150, metavar="GAP_US",
                         help="split SGR motion and release after Escape, then cancel a drag (default gap 150 µs)")
+    parser.add_argument("--first-drag", action="store_true",
+                        help="run each measured drag in a fresh process, with no warmup (default pin)")
+    parser.add_argument("--observe-ms", type=int, default=0,
+                        help="observe chat until this long after startup, after the first drag")
     args = parser.parse_args()
+    if args.first_drag:
+        args.only = args.only or "pin"
+        if (args.only not in ("board", "pin", *GESTURES, *GROUPS) or args.drag_hz is not None
+                or args.split_mouse is not None or args.check_resize):
+            parser.error("--first-drag needs discrete drag gestures without resize or split writes")
+        args.stages = True
+    if args.observe_ms and (not args.first_drag or args.only != "pin" or not 0 <= args.observe_ms <= 5000):
+        parser.error("--observe-ms needs --first-drag --only pin and a delay up to 5000 ms")
     if args.split_mouse is not None:
         if not 1 <= args.split_mouse <= 10_000:
             parser.error("--split-mouse needs a gap from 1 to 10000 µs")
@@ -364,8 +382,9 @@ def main():
     limit = min(10000, 10 * args.drag_hz) if args.drag_hz else 2000
     if args.split_mouse:
         limit = 1200
-    if not 100 <= args.count <= limit:
-        parser.error(f"--count must be between 100 and {limit}")
+    minimum = 1 if args.first_drag else 100
+    if not minimum <= args.count <= limit:
+        parser.error(f"--count must be between {minimum} and {limit}")
     if args.p99_ms is not None and (not math.isfinite(args.p99_ms) or args.p99_ms <= 0):
         parser.error("--p99-ms needs a positive finite number")
 
@@ -404,8 +423,19 @@ def main():
         if args.only == "events":
             cases.append(("events", gallery))
         cases.extend((g, gallery) for g in selected)
+        launches = []
         for name, exe in cases:
             if exe is None:
+                continue
+            if args.first_drag:
+                def play(stages, launch):
+                    if name in ("board", "pin"):
+                        run = board if name == "board" else pin
+                        return run(exe, 1, args.column_scroll, stages, warmup=0, launch=launch)
+                    options = session_options(stages, {"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
+                    return exercise(exe, name, 0, 1, stages, dict(options, launch=launch), args.column_scroll)
+
+                results.update(first_drags(name, Path(d), args, play, launches))
                 continue
             stages = (InputStages(Path(d) / (name + ".csv"), check_allocations=args.check_allocations,
                                   check_events=args.bin_dir is None, async_runtime=args.async_runtime,
@@ -464,6 +494,8 @@ def main():
                 print(f"{stage} includes a write gap of {statistics.median(gaps)/1e3:.1f} µs at p50, "
                       f"{gaps[math.ceil(.99 * len(gaps)) - 1]/1e3:.1f} µs at p99, max {gaps[-1]/1e3:.1f} µs")
     if args.csv:
+        if launches:
+            args.csv.with_suffix(".startup.json").write_text(json.dumps(launches, indent=2) + "\n")
         with args.csv.open("w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["workload", "sample", "latency_ns"])
