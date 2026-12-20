@@ -30,7 +30,7 @@ pub(crate) fn run(root: &Path, extra: &[String]) -> ExitCode {
             "--bench",
             "apps",
             "--features",
-            "sqlite",
+            "sqlite,async",
         ]));
         if apps != ExitCode::SUCCESS {
             return apps;

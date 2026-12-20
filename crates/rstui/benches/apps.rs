@@ -1,5 +1,5 @@
 //! Workspace-only allocation checks for the shipped examples.
-//! Run `cargo bench -p rstui --bench apps --features sqlite`.
+//! Run `cargo bench -p rstui --bench apps --features sqlite,async`.
 
 #[allow(dead_code)]
 #[path = "../examples/activity.rs"]
@@ -10,6 +10,10 @@ mod data_flow;
 #[allow(dead_code)]
 #[path = "../examples/inbox/main.rs"]
 mod inbox;
+#[cfg(feature = "async")]
+#[allow(dead_code)]
+#[path = "../examples/live.rs"]
+mod live;
 #[allow(dead_code)]
 #[path = "../examples/network.rs"]
 mod network;
@@ -89,6 +93,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         window_benchmark(&stage, true);
         return Ok(());
     }
+    #[cfg(feature = "async")]
+    if std::env::args().any(|a| a == "--live") {
+        build_stream_check();
+        return Ok(());
+    }
     if std::env::args().any(|a| a == "--activity") {
         activity_check();
         return Ok(());
@@ -109,6 +118,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     activity_check();
+    #[cfg(feature = "async")]
+    build_stream_check();
     window_benchmark("billion", false);
     archive_queries();
     for stage in [
@@ -1027,11 +1038,58 @@ fn activity_check() {
             }
         },
     );
+    report_frames("Activity log", &mut times);
+}
+
+#[cfg(feature = "async")]
+fn build_stream_check() {
+    use rstui::core::{Terminal, TestBackend};
+    use std::{num::NonZeroUsize, time::Instant};
+    let mut term = Terminal::new(TestBackend::new(400, 120)).unwrap();
+    let (tx, mut queue) = MessageInbox::channel(NonZeroUsize::new(512).unwrap());
+    let (control, _receiver) = tokio::sync::watch::channel(false);
+    let mut app = CachedApp::new(live::Live::new(control));
+    term.draw(|frame| app.view(frame)).unwrap();
+    let mut id = 0;
+    let mut times = [0u64; 2560];
+    measure(
+        "256,000 bounded deliveries, formatted build records, scrollback and eviction at 400x120",
+        &mut || {
+            for (i, t) in times.iter_mut().enumerate() {
+                let start = Instant::now();
+                for _ in 0..100 {
+                    id += 1;
+                    tx.try_send(live::Msg::Received(id)).unwrap();
+                }
+                while let Ok(msg) = queue.try_recv() {
+                    let _ = app.update(msg);
+                }
+                match i % 64 {
+                    8 => {
+                        let _ = app.update(live::Msg::Scroll(-20));
+                    }
+                    12 => {
+                        let _ = app.update(live::Msg::Latest);
+                    }
+                    _ => {}
+                }
+                term.draw(|frame| app.view(frame)).unwrap();
+                *t = start.elapsed().as_nanos() as u64;
+            }
+        },
+    );
+    let screen = term.backend().to_string();
+    assert!(screen.contains("256000 received   65536 retained"));
+    assert!(screen.contains("000256000"));
+    report_frames("Build stream", &mut times);
+}
+
+fn report_frames(label: &str, times: &mut [u64]) {
     times.sort_unstable();
     let mean = times.iter().sum::<u64>() as f64 / times.len() as f64;
     let p99 = times[(times.len() * 99).div_ceil(100) - 1];
     println!(
-        "Activity log {:.1} fps, mean {:.2} us, p99 {:.2} us",
+        "{label} {:.1} fps, mean {:.2} us, p99 {:.2} us",
         1e9 / mean,
         mean / 1e3,
         p99 as f64 / 1e3

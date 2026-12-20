@@ -31,7 +31,7 @@ covers HTTP, an offline cache, durable edits and SQLite.
 | [Chat with 50,000 simulated messages per second](#high-throughput-chat-example) | `cargo run --release -p rstui-kitchen-sink --example chat` |
 | [Interactive gallery](docs/kitchen-sink.md) | `cargo run --release -p rstui-kitchen-sink` |
 
-See the 18 starters with `cargo xtask new --list`. Create an inbox with
+See the 19 starters with `cargo xtask new --list`. Create an inbox with
 `cargo xtask new ../team-inbox inbox` or a chat project with
 `cargo xtask new ../team-chat chat`. Run
 `cargo run --release` from the generated directory. See the

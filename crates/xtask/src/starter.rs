@@ -67,6 +67,11 @@ const TEMPLATES: &[(&str, &str, &str)] = &[
         "Use arrows to move, Enter to fold a region or team, +/- to resize, s to sort, p to pin and q to save the layout and quit.",
     ),
     (
+        "live",
+        "A bounded, asynchronous build stream with scrollback",
+        "The local producer sends batches of 100 records every 10 ms. Press Space to pause or resume, scroll with the arrows or mouse, press End to follow again and q to quit. Replace `produce` with your data source. The UI retains the latest 65,536 records.",
+    ),
+    (
         "activity",
         "Filter a billion generated events with a date and time range",
         "Use f to edit dates, Enter to apply, Esc to leave the filter, h for one hour, r to reset and q to quit.",
@@ -177,7 +182,13 @@ fn manifest(root: &Path, dir: &Path, name: &str, template: &str) -> io::Result<S
     if template == "history" {
         cargo.push_str(", features = [\"sqlite\"]");
     }
+    if template == "live" {
+        cargo.push_str(", features = [\"async\"]");
+    }
     cargo.push_str(" }\n");
+    if template == "live" {
+        cargo.push_str("tokio = { version = \"1\", default-features = false, features = [\"rt\", \"macros\", \"time\", \"sync\"] }\n");
+    }
     if template == "chat" {
         let tools = dependency_path(dir, &deps.join("rstui-devtools"))?;
         cargo.push_str(&format!("rstui-devtools = {{ path = \"{tools}\" }}\n"));
@@ -343,6 +354,10 @@ mod tests {
             assert!(target.join("README.md").is_file());
             let readme = fs::read_to_string(target.join("README.md")).unwrap();
             assert!(readme.contains(summary));
+            if kind == "live" {
+                assert!(manifest.contains("features = [\"async\"]"));
+                assert!(manifest.contains("tokio = "));
+            }
             if kind == "chat" {
                 assert!(manifest.contains("rstui-devtools = "));
                 assert!(target.join("src/measurement/screen.rs").is_file());

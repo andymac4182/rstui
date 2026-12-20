@@ -361,6 +361,27 @@ cost of waking threads across cores are outside this measurement. The
 allocation check runs with `cargo xtask bench --check-allocations`. Set
 `RSTUI_CHECK_FRAMES=1` on a quiet machine to check throughput and both p99s.
 
+### Formatted events and scrollback
+
+```sh
+RSTUI_CHECK_FRAMES=1 cargo bench -p rstui --bench apps --features async -- --live
+```
+
+The [live example](../crates/rstui/examples/live.rs) check uses the same
+model, queue and 65,536-record history as the interactive app. Each of
+2,560 unpaced frames enqueues 100 sequence numbers, drains them through the
+reducer, formats the records, updates the history and draws the 400×120
+screen. Every 64 frames the reader scrolls back, receives more data and
+jumps to the latest event. The final frame must show all 256,000 deliveries
+and the last record ID. The counter starts after construction and the
+empty screen. It includes initial fill and eviction. The check passed with
+zero allocations, 14,185 FPS and a p99 of 84 µs on the M1 Pro.
+
+This exercise uses `try_send`, `try_recv` and a test backend. The timed
+async test above covers scheduling. For an interactive terminal replay
+run `python3 scripts/check-inbox.py`. It tests quit while paused and
+checks that the app leaves the alternate screen.
+
 ## The remaining 14 from the previous pass
 
 | Widgets | How to keep the warmed render allocation-free |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive the threaded data examples in a 400×120 PTY using a private store."""
+"""Drive the threaded and async data examples in a 400×120 PTY using a private store."""
 
 import argparse
 import json
@@ -74,6 +74,7 @@ def main():
     options = parser.parse_args()
     build = subprocess.check_output(
         ["cargo", "build", "--release", "-p", "rstui", "--example", "inbox",
+         "--features", "async", "--example", "live",
          "--example", "activity", "--example", "tally", "--example", "traffic", "--message-format=json-render-diagnostics",
          *(["--features", "sqlite", "--example", "history"] if options.sqlite else []),
          *(["--features", "http"] if options.http else [])],
@@ -157,6 +158,18 @@ def main():
             (b"Row 1 / 10024", b"q"),
         ])
         print(f"PASS traffic 400×120, fold, resize, move, pin and sort ({first} frames), reopen and reset ({second} frames)")
+
+        # The first packet fits in the viewport. Wait for enough rows to
+        # scroll, then inspect older data. Quitting while paused also tests
+        # that the app releases the producer before joining it.
+        frames = play(binaries["live"], [], [
+            (b"worker-32", b" "),
+            (b"PAUSED", b"\x1b[5~"),
+            (b"Jump to latest", b"\x1b[F "),
+            (b"LIVE", b" "),
+            (b"PAUSED", b"q"),
+        ], minimum=6)
+        print(f"PASS live 400×120, pause, browse, follow, resume and quit paused ({frames} frames)")
 
         frames = play(binaries["activity"], [], [
             (b"1036800000 matches", b"\x1b[F"),

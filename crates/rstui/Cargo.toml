@@ -36,7 +36,7 @@ rstui-theme = { path = "../rstui-theme", version = "0.0.1", optional = true }
 rstui-code = { path = "../rstui-code", version = "0.0.1", optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", default-features = false, features = ["rt", "macros", "time"] }
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "time", "sync"] }
 tempfile = "3.27"
 rstui-devtools = { path = "../rstui-devtools" }
 
@@ -94,3 +94,7 @@ required-features = ["data"]
 [[example]]
 name = "questionnaire"
 required-features = ["data"]
+
+[[example]]
+name = "live"
+required-features = ["async"]

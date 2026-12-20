@@ -37,7 +37,7 @@ Private notes stay in the reading pane and editor.
 
 ## Start a new application
 
-Run `cargo xtask new --list` to see all 18 project templates. Choose
+Run `cargo xtask new --list` to see all 19 project templates. Choose
 a new directory in an existing parent. The generator refuses to overwrite
 an existing path.
 
@@ -55,6 +55,7 @@ cargo run --release
 | `inbox` | `cargo xtask new ../my-inbox inbox` | Load, filter, edit, refresh and use offline cache. Enable `http` or `sqlite` in the new project as needed. |
 | `traffic` | `cargo xtask new ../my-report traffic` | A grouped 10,000-row report with persistent column preferences |
 | `history` | `cargo xtask new ../my-history history` | SQLite storage, stable pagination and composer |
+| `live` | `cargo xtask new ../my-stream live` | Async delivery, backpressure, pause, browse and resume with bounded scrollback |
 | `chat` | `cargo xtask new ../team-chat chat` | Campfire with 10,000 simulated channels, search, pinned panes and the playback driver |
 | `routes` | `cargo xtask new ../my-rooms routes` | Typed navigation, back and forward, draft confirmation and persistent query snapshots |
 | `sync` | `cargo xtask new ../my-votes sync` | Durable offline changes and conflict handling against a simulated service |
@@ -153,6 +154,15 @@ Applications can also depend on individual crates. See
 [ADR 0027](adr/0027-terminal-app-services.md) for the boundaries.
 
 ## Connect an async producer
+
+Try the [live build stream](../crates/rstui/examples/live.rs) with
+`cargo run --release -p rstui --features async --example live`. The example
+simulates 32 workers at a combined target of 10,000 records per second.
+The producer waits when its 512-slot queue fills. The UI retains up to
+65,536 records and measures only the visible rows. Press Space to pause
+the source. Read older events with the arrows or mouse wheel, press End
+to return to the tail and Space to resume. Already queued records can
+still arrive after a pause. Press q to quit.
 
 Enable `rstui/async` and run the UI on a Tokio runtime. Use
 `rstui::run_async(app).await` for input, timers and commands. For a stream
