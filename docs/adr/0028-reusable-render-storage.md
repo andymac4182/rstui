@@ -46,8 +46,10 @@ changing content from projecting existing content into a viewport.
    Exhausting origin IDs disables the shortcut. Equality and ordinary
    diffs still describe the actual cell grids.
 6. The [terminal backend](../../crates/rstui-crossterm/src/scroll.rs)
-   samples glyphs to estimate a useful single-row scroll band. It scrolls
-   full-width rows, resets the margins, repaints the exposed row and
+   estimates savings using glyph samples. It can move a single row or
+   use the exact displacement of a proven overlap for wheel input and
+   batched keys. It scrolls full-width rows, resets the margins,
+   repaints every exposed row and
    compares surrounding cells including styles. An exact origin match
    permits skipping a proven overlap at the displacement actually issued.
    A bad estimate can increase output size. It cannot justify omitting a

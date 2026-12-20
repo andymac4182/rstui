@@ -57,7 +57,7 @@ def measure(screen, wait_for, send, row, steps, stages=None, action=None):
     return samples
 
 
-def markdown(binary, directory, count, column_scroll=False, stages=None):
+def markdown(binary, directory, count, column_scroll=False, stages=None, *, wheel=False):
     source = directory / "manual.md"
     source.write_text("".join(
         f"- **Task-{i:05}** Verify [build {i}](#build) and review `src/lib.rs` before release.\n"
@@ -67,15 +67,19 @@ def markdown(binary, directory, count, column_scroll=False, stages=None):
 
     def drive(screen, wait_for, send):
         wait_for("Task-00000", 0)
-        # Scroll one row per key and reverse every 32, as in frame_rate.
+        # The reader moves one row per key or three per wheel notch.
         def steps():
             top = 0
             for i in range(WARMUP + count):
                 down = i % 64 < 32
-                top += 1 if down else -1
-                yield b"\x1b[B" if down else b"\x1b[A", f"Task-{top:05}"
+                top += (3 if wheel else 1) * (1 if down else -1)
+                if wheel:
+                    report = b"\x1b[<65;72;20M" if down else b"\x1b[<64;72;20M"
+                else:
+                    report = b"\x1b[B" if down else b"\x1b[A"
+                yield report, f"Task-{top:05}"
 
-        samples.extend(measure(screen, wait_for, send, 0, steps(), stages, "markdown"))
+        samples.extend(measure(screen, wait_for, send, 0, steps(), stages, "wheel" if wheel else "markdown"))
         send(b"q")
 
     run_session(binary, [source], drive, minimum=1 + WARMUP + count,
@@ -274,7 +278,7 @@ def main():
     parser.add_argument("--csv", type=Path, help="write every sample in nanoseconds")
     parser.add_argument("--repeat-chars", action="store_true", help="model support for CSI Ps b (REP)")
     parser.add_argument("--column-scroll", action="store_true", help="enable left/right margins")
-    parser.add_argument("--only", choices=["board", "chat", "markdown", "pin", *GESTURES, *GROUPS], help="limit the workload")
+    parser.add_argument("--only", choices=["board", "chat", "markdown", "wheel", "pin", *GESTURES, *GROUPS], help="limit the workload")
     parser.add_argument("--check-resize", action="store_true", help="exercise live resizes during a drag")
     parser.add_argument("--drag-hz", type=int,
                         help="send continuous drag motion at 125 to 8000 Hz and measure every report")
@@ -318,7 +322,7 @@ def main():
     def binary(package, name, kind="--example"):
         return args.bin_dir.resolve() / name if args.bin_dir else build(package, name, kind, args.async_runtime)
 
-    reader = binary("rstui", "reader") if not args.drag_hz and args.only in (None, "markdown") else None
+    reader = binary("rstui", "reader") if not args.drag_hz and args.only in (None, "markdown", "wheel") else None
     campfire = binary("rstui-kitchen-sink", "chat") if args.only in (None, "chat", "pin") else None
     pins = campfire if args.only in (None, "pin") else None
     if args.only == "pin" or args.drag_hz:
@@ -337,7 +341,8 @@ def main():
                                      else binary("rstui-kitchen-sink", "rstui-kitchen-sink", "--bin"))
             results.update(resize_board(resize_exe, stages))
         board_exe = gallery if args.only in (None, "board") else None
-        cases = [("markdown", reader), ("chat", campfire), ("board", board_exe), ("pin", pins)]
+        cases = [(name, reader) for name in ("markdown", "wheel") if args.only in (None, name)]
+        cases.extend([("chat", campfire), ("board", board_exe), ("pin", pins)])
         cases.extend((g, gallery) for g in selected)
         for name, exe in cases:
             if exe is None:
@@ -351,8 +356,8 @@ def main():
             elif name in GESTURES:
                 options = session_options(stages, {"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
                 results.update(exercise(exe, name, WARMUP, args.count, stages, options, args.column_scroll))
-            elif name == "markdown":
-                results[name] = markdown(exe, Path(d), args.count, args.column_scroll, stages)
+            elif name in ("markdown", "wheel"):
+                results[name] = markdown(exe, Path(d), args.count, args.column_scroll, stages, wheel=name == "wheel")
             elif name == "chat":
                 results[name] = chat(exe, args.count, args.column_scroll, stages)
             elif name == "pin":

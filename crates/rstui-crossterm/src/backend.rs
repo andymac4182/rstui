@@ -161,7 +161,7 @@ impl<W: Write> CrosstermBackend<W> {
         self
     }
 
-    /// Enable single-row vertical moves and compact same-row cursor moves
+    /// Enable vertical scrolling and compact same-row cursor moves
     /// on a full-screen terminal supporting DECSTBM, SU/SD, CHA, CUD and BS.
     /// On Unix truecolor terminals this also groups disjoint ASCII runs by
     /// style to reduce repeated RGB escapes. Off for custom writers by default.

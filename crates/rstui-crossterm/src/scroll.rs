@@ -1,4 +1,4 @@
-//! Estimate beneficial single-row moves, then verify every affected region.
+//! Estimate beneficial vertical moves, then verify every affected region.
 //! Bad estimates can only cost bytes. They must never skip a correction.
 
 use rstui_core::{Buffer, Cell, Position};
@@ -19,6 +19,7 @@ pub(crate) struct Scroll {
     top: u16,
     bottom: u16,
     up: bool,
+    distance: u16,
 }
 
 #[derive(Default)]
@@ -49,13 +50,14 @@ impl Band {
 const STEP: usize = 16;
 
 impl Scroll {
-    // A proven one-row move needs just one scan of the old cells. Estimate
+    // A proven move needs just one scan of the old cells. Estimate
     // savings inside the pane against the cost of repairing its sidebars.
     // Change the sample phase on each row to catch fixed-column counters.
     fn from_reuse(previous: &Buffer, current: &Buffer, width: usize) -> Option<Self> {
         let (source, target) = current.reused_rows(previous)?;
-        if source.y.abs_diff(target.y) != 1
-            || source.height < 4
+        let distance = source.y.abs_diff(target.y);
+        if distance == 0
+            || source.height < 4.max(distance.saturating_mul(2))
             || usize::from(source.width) * 2 < width
         {
             return None;
@@ -82,10 +84,15 @@ impl Scroll {
         }
         // Disjoint changes also cost cursor moves. Accept a smaller
         // glyph saving than for a move inferred only from samples.
-        (useful >= 3 && score > (width / (4 * STEP)) as i32 + 3).then_some(Self {
+        // Charge every newly exposed row. A three-line wheel step
+        // should only move a band when the overlap pays for the refill.
+        let divisor = if distance <= 3 { 6 } else { 4 };
+        let refill = i32::from(distance) * (width / (divisor * STEP)) as i32;
+        (useful >= 3 && score > refill + 3).then_some(Self {
             top: source.y.min(target.y),
             bottom: source.bottom().max(target.bottom()) - 1,
             up: target.y < source.y,
+            distance,
         })
     }
     pub(crate) fn detect(previous: &Buffer, current: &Buffer) -> Option<Self> {
@@ -138,6 +145,7 @@ impl Scroll {
             top: band.first,
             bottom: band.last,
             up: scroll_up,
+            distance: 1,
         })
     }
 
@@ -145,7 +153,11 @@ impl Scroll {
         // DECSTBM, SU/SD and restore full margins. Both margin changes
         // home the cursor. The first subsequent cell always uses CUP.
         write!(out, "\x1b[{};{}r", self.top + 1, self.bottom + 1)?;
-        out.extend_from_slice(if self.up { b"\x1b[S" } else { b"\x1b[T" });
+        out.extend_from_slice(b"\x1b[");
+        if self.distance != 1 {
+            write!(out, "{}", self.distance)?;
+        }
+        out.push(if self.up { b'S' } else { b'T' });
         out.extend_from_slice(b"\x1b[r");
         Ok(())
     }
@@ -163,13 +175,19 @@ impl Scroll {
             .enumerate()
             .flat_map(move |(y, row)| {
                 let y = y as u16;
-                let exposed = y == if self.up { self.bottom } else { self.top };
-                let from = if exposed || y < self.top || y > self.bottom {
+                let inside = (self.top..=self.bottom).contains(&y);
+                let exposed = inside
+                    && if self.up {
+                        self.bottom - y < self.distance
+                    } else {
+                        y - self.top < self.distance
+                    };
+                let from = if exposed || !inside {
                     y
                 } else if self.up {
-                    y + 1
+                    y + self.distance
                 } else {
-                    y - 1
+                    y - self.distance
                 };
                 let start = usize::from(from) * width;
                 let old = &previous.cells()[start..start + width];
@@ -230,7 +248,8 @@ mod tests {
                 Scroll {
                     top: 3,
                     bottom: 16,
-                    up
+                    up,
+                    distance: 1,
                 }
             );
             // Emulate terminal margin scrolling, then apply only corrections.
@@ -295,7 +314,8 @@ mod tests {
                 Scroll {
                     top: 2,
                     bottom: 117,
-                    up: start < end
+                    up: start < end,
+                    distance: 1,
                 }
             );
             let mut surface = before.clone();
@@ -315,6 +335,74 @@ mod tests {
         assert!(Scroll::detect(&draw(2, false), &draw(2, false)).is_none());
         assert!(Scroll::detect(&draw(1, true), &draw(2, true)).is_none());
         assert!(Scroll::detect(&draw(128, false), &draw(129, false)).is_none());
+    }
+
+    #[test]
+    fn wheel_and_batched_keys_repair_edges_styles_and_stationary_sidebars() {
+        use rstui_core::{Line, PreparedRows, RowCache};
+        let area = Rect::new(0, 0, 127, 55);
+        let pane = Rect::new(16, 3, 108, 48);
+        let rows = PreparedRows::new(
+            (0..120)
+                .map(|n| {
+                    let c = char::from(b'A' + n % 26);
+                    Line::from(c.to_string().repeat(108)).style(Style::new().fg(Color::Indexed(n)))
+                })
+                .collect(),
+        );
+        let cache = RowCache::with_size(pane.size());
+        let render = |offset| {
+            let mut buf = Buffer::empty(area);
+            for y in 3..51 {
+                buf.set_str(
+                    Position::new(1, y),
+                    if y % 2 == 1 { "odd" } else { "even" },
+                    Style::new(),
+                );
+            }
+            rows.render_opaque(&cache, offset, pane, &mut buf, Cell::EMPTY);
+            buf
+        };
+        for distance in [2u16, 3, 6, 9, 14, 16] {
+            for up in [false, true] {
+                let (old, new) = if up { (0, distance) } else { (distance, 0) };
+                let before = render(usize::from(old));
+                let mut after = render(usize::from(new));
+                after.get_mut((3, 27).into()).unwrap().modifier = Modifier::UNDERLINED;
+                after.set_cell((25, 52).into(), '!', Style::new());
+                let motion = Scroll::detect(&before, &after).expect("substantial proven overlap");
+                assert_eq!(
+                    motion,
+                    Scroll {
+                        top: 3,
+                        bottom: 50,
+                        up,
+                        distance
+                    }
+                );
+                let mut command = Vec::new();
+                motion.write(&mut command).unwrap();
+                let dir = if up { "S" } else { "T" };
+                assert_eq!(
+                    command,
+                    format!("\x1b[4;51r\x1b[{distance}{dir}\x1b[r").as_bytes()
+                );
+
+                let mut surface = before.clone();
+                surface.blit(
+                    &before,
+                    Rect::new(0, 3 + if up { distance } else { 0 }, 127, 48 - distance),
+                    Position::new(0, 3 + if up { 0 } else { distance }),
+                );
+                let edge = if up { 51 - distance } else { 3 };
+                surface.fill_region(Rect::new(0, edge, 127, distance), Cell::new('?'));
+                for (pos, cell) in motion.changes(&before, &after) {
+                    *surface.get_mut(pos).unwrap() = *cell;
+                }
+                assert_eq!(surface, after);
+            }
+        }
+        assert!(Scroll::from_reuse(&render(0), &render(17), 127).is_none());
     }
 
     #[test]
@@ -341,7 +429,12 @@ mod tests {
             assert!(after.reused_rows(&before).is_some());
             for (top, bottom) in [(0, 19), (3, 16), (7, 12), (0, 6), (14, 19)] {
                 for up in [true, false] {
-                    let scroll = Scroll { top, bottom, up };
+                    let scroll = Scroll {
+                        top,
+                        bottom,
+                        up,
+                        distance: 1,
+                    };
                     let mut surface = before.clone();
                     surface.blit(
                         &before,

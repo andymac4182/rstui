@@ -191,7 +191,8 @@ This opens the [reader](../crates/rstui/examples/reader.rs),
 [chat](../crates/rstui-kitchen-sink/examples/chat/main.rs) and
 [gallery](../crates/rstui-kitchen-sink/examples/board_input.rs) in separate
 400×120 PTYs. The reader scrolls a 10,000-task Markdown list and reverses every
-32 keys. Chat pins a room, searches 10,000 channels, edits a draft in the
+32 events. The `markdown` case sends arrow keys and the [wheel case](#mouse-wheel-and-batched-vertical-scrolling)
+sends SGR wheel events. Chat pins a room, searches 10,000 channels, edits a draft in the
 last channel while traffic continues, then checks that the submitted
 message appears in the transcript.
 
@@ -807,6 +808,36 @@ and the wait leaves a wake token. The host spins for 200 µs after activity,
 down from 4 ms. While parked it checks for an exited child about four
 times a second. These are latency distributions on a shared machine.
 Scheduling can push individual messages above a millisecond.
+
+### Mouse wheel and batched vertical scrolling
+
+```sh
+python3 scripts/bench-input.py --only wheel --count 800 --check-allocations --summary
+python3 scripts/bench-input.py --only wheel --count 800 --check-allocations --summary --async
+```
+
+The reader moves three rows per wheel event and one per arrow key.
+The [scroll encoder](../crates/rstui-crossterm/src/scroll.rs) checks for a
+proven vertical overlap before estimating whether to move full-width
+rows. It can now emit a single SU or SD command with the actual count.
+All exposed rows are repainted. Sidebars and changes outside the proven
+overlap still compare every glyph and style. Unsupported terminals use
+ordinary diffs.
+
+On the M1 Pro, five paired runs of 192 wheel events after 64 warmup
+events at 400×120 gave the following medians. The PTY driver waited
+for the expected task at the top of a 10,000-row document and reversed
+every 32 events. The dense variant added 180 changing digits per row.
+Only the reader process contributed to the instruction counts.
+
+| Rows | Instructions per event before → after | Bytes before → after | PTY median before → after |
+|---|---:|---:|---:|
+| Task list | 2,304,691 → 912,356 | 5,875 → 1,693 | 250 → 135 µs |
+| Dense task list | 3,032,444 → 898,792 | 28,002 → 1,693 | 855 → 128 µs |
+
+A separate replay compared 516 screens, including styles, against
+`RSTUI_NO_SCROLL=1` for both full-width and column scrolling. It covered
+both directions and bursts of 1 to 52 rows.
 
 ### Scrolling inside one pane
 
