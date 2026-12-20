@@ -1137,6 +1137,7 @@ async fn wait_for_work<S: AsyncEventSource, M>(
     exec: &mut TokioCommandExecutor<M>,
     inbox: Option<&mut crate::MessageInbox<M>>,
     ticker: Option<std::pin::Pin<&mut tokio::time::Sleep>>,
+    writable: impl std::future::Future<Output = ()>,
 ) -> Wake<M, S::Error> {
     let input = events.next_event();
     if exec.replies.is_none() && inbox.is_none() && ticker.is_none() {
@@ -1155,6 +1156,10 @@ async fn wait_for_work<S: AsyncEventSource, M>(
     // A closed inbox disables its own arm. The tick future stays pending
     // when no interval is armed, even if there are no other live sources.
     let background = async {
+        // A queued reply or timer can otherwise reach a blocking flush
+        // just before a pointer arrives. Leave work in its source until
+        // we can submit the resulting frame. Input stays live throughout.
+        writable.await;
         match priority.next {
             Background::Command => tokio::select! {
                 biased;
@@ -1388,6 +1393,7 @@ where
             &mut exec,
             inbox.as_deref_mut(),
             ticker.as_mut().as_pin_mut(),
+            std::future::poll_fn(|cx| terminal.backend_mut().poll_frame_ready(Some(cx.waker()))),
         )
         .await
         {
@@ -1588,7 +1594,12 @@ where
         // (like the input arm). Inline mode has no channel and skips this — it
         // is byte-for-byte the pre-async loop.
         let mut more_results = false;
-        if let Some(rx) = results {
+        // Leave replies in the channel when their paint would block.
+        // A pending job keeps the normal command poll armed. Input can
+        // still interrupt that wait and run before the writer catches up.
+        if let Some(rx) =
+            results.filter(|_| terminal.backend_mut().poll_frame_ready(None).is_ready())
+        {
             let (limit, budget) = result_budget(std::mem::take(&mut after_input));
             let mut count = 0;
             let mut started = None;
@@ -1640,7 +1651,14 @@ where
         let tick_wait =
             ticker.map(|(_, deadline)| deadline.saturating_duration_since(Instant::now()));
         let commands = results.and_then(|_| exec.poll_delay());
-        let timeout = poll_timeout(tick_wait, commands, more_results);
+        let mut timeout = poll_timeout(tick_wait, commands, more_results);
+        if timeout == Some(Duration::ZERO)
+            && terminal.backend_mut().poll_frame_ready(None).is_pending()
+        {
+            // The tick is already due. Do not spin on its expired
+            // deadline while we wait for either a writer slot or input.
+            timeout = Some(OUTPUT_RECHECK);
+        }
 
         match events.poll_event(timeout).map_err(RunError::Input)? {
             Some(event) => {
@@ -1723,7 +1741,9 @@ where
                     let now = Instant::now();
                     // A command poll can time out long before the app's next
                     // tick. Drain the channel without ticking or repainting.
-                    if results.is_some() && now < *deadline {
+                    if (results.is_some() && now < *deadline)
+                        || terminal.backend_mut().poll_frame_ready(None).is_pending()
+                    {
                         continue;
                     }
                     *deadline = advance_tick(*deadline, now, *period);
@@ -2386,10 +2406,21 @@ mod tests {
     /// dropped the terminal — the same shared-handle technique the crossterm
     /// lifecycle guard's panic test uses.
     #[derive(Clone)]
-    struct SharedTestBackend(Rc<RefCell<TestBackend>>);
+    struct SharedTestBackend(Rc<RefCell<TestBackend>>, bool);
 
     impl Backend for SharedTestBackend {
         type Error = Infallible;
+
+        fn poll_frame_ready(&mut self, waker: Option<&std::task::Waker>) -> std::task::Poll<()> {
+            if std::mem::take(&mut self.1) {
+                if let Some(waker) = waker {
+                    waker.wake_by_ref();
+                }
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        }
 
         fn draw<'a, Iter>(&mut self, cells: Iter) -> Result<(), Self::Error>
         where
@@ -2428,13 +2459,31 @@ mod tests {
     }
 
     #[test]
+    fn a_full_output_queue_leaves_the_command_reply_for_the_next_turn() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(Msg::Quit)).unwrap();
+        let backend = SharedTestBackend(Rc::new(RefCell::new(TestBackend::new(8, 1))), true);
+        let app = run_core(
+            Counter::default(),
+            backend,
+            &mut TestEventSource::with_events([key('+')]),
+            &mut InlineExecutor,
+            Some(&rx),
+            None,
+        )
+        .unwrap();
+        assert_eq!(app.value, 1);
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
     fn renders_each_frame_through_the_real_loop() {
         let shared = Rc::new(RefCell::new(TestBackend::new(8, 1)));
         let mut input = TestEventSource::with_events([key('+'), key('q')]);
 
         let app = run(
             Counter::default(),
-            SharedTestBackend(Rc::clone(&shared)),
+            SharedTestBackend(Rc::clone(&shared), false),
             &mut input,
         )
         .unwrap();

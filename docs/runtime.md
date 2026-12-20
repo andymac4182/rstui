@@ -255,6 +255,17 @@ batch, so a stalled device can still block the next flush. The normal
 paint, app logic should tolerate several updates between calls to
 `view`.
 
+With coalescing enabled, a full queue also holds back new command,
+inbox and timer batches. The async runtime leaves messages in their
+queues and waits for either input or a writer wakeup. The synchronous
+loop keeps the command polling interval and checks an expired timer
+in 100 µs input waits. A due tick can still run as part of an input
+batch. This avoids entering a blocking background flush just before
+the press. Background work resumes when the writer accepts another
+frame. A blocked writer can therefore delay command completion and
+fill a bounded inbox. Check [live delivery during a stalled write](benchmarking.md#live-delivery-during-a-stalled-write)
+to measure that tradeoff.
+
 Use [per-report timing](benchmarking.md#finishing-the-drop-during-the-pause)
 to check the end of the drag handler independently of the wait before
 painting. For a custom writer, borrow `OutputThread::backend()` for the

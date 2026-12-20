@@ -51,6 +51,9 @@ os.write(1, b"\033[?1049l")
             (["--cpu"], "needs macOS and --drag-hz"),
             (["--coalesce-output"], "requires --output-thread"),
             (["--hold-drop"], "needs --hold-moves"),
+            (["--hold-live"], "requires --hold-output-ms"),
+            (["--hold-output-ms", "4", "--hold-live", "--count", "1536"], "between 100 and 1535"),
+            (["--hold-output-ms", "4", "--inbox", "--count", "1536"], "between 100 and 1535"),
             (["--hold-output-ms", "8", "--hold-moves", "8", "--hold-drop"], "at least one more ms"),
         ):
             with self.subTest(arguments=arguments), patch.object(sys, "argv", ["bench-input", *arguments]):

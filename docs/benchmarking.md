@@ -824,6 +824,82 @@ longest individual handler took 8.7 µs once dispatched. Several reports
 accumulated before the app could read them. Measure on the target host
 before choosing the output settings.
 
+#### Live delivery during a stalled write
+
+```sh
+python3 scripts/bench-input.py --hold-output-ms 12 --hold-moves 8 --hold-drop \
+  --hold-live --count 100 --output-thread --coalesce-output --check-allocations --summary
+python3 scripts/bench-input.py --hold-output-ms 12 --hold-moves 8 --hold-drop \
+  --inbox --count 100 --output-thread --coalesce-output --check-allocations --summary
+```
+
+`--hold-live` resumes the chat timer on the first drop. Add `--async`
+to use Tokio. Use `--inbox` for an independent 50,000-post/s sender.
+The driver reads only the first synchronized frame marker and gives
+the producer a 5 ms head start before the next press. It keeps the
+reader paused for the requested interval after the press. The raw CSV
+records these intervals separately as `pin_reader_lead` and
+`pin_reader_hold`. A run checks that chat is live, the correct room
+is pinned and every report reached its handler. Each inbox run also
+accounts for every accepted message and checks heap activity, including
+frames with no input.
+
+A background batch can submit a frame just as the user grabs a room.
+With the output slot already full, the submission would stop the
+entire event loop. The [runtime](runtime.md#overlap-input-with-terminal-output)
+now keeps input active and leaves background messages queued until
+there is room to submit the next frame.
+
+The table shows the median of four paired runs on the M1 Pro. Both
+builds used the same chat renderer with the label repair, one output
+slot and coalescing. Only the wait before background work changed.
+Each run measured 100 drops with a requested 12 ms pause, eight
+motions at 1 kHz per press and 1,000 event timestamps. The median
+actual pause after pressing was about 13.5 ms. Times are p99 in µs.
+
+| Source | Update before | Update after | Release handler after | Release to PTY after |
+|---|---:|---:|---:|---:|
+| Sync timer | 13,919 | 55 | 20 | 5,564 |
+| Tokio timer | 13,881 | 95 | 26 | 5,456 |
+| Inbox producer | 13,908 | 65 | 37 | 5,497 |
+
+Of 12,000 reports in each build, 11,870 took more than 1 ms before
+the change and three did afterwards. The PTY column includes the rest
+of the pause. These runs kept the handler responsive even when the
+terminal could not show the new position. Scheduling can still cause
+long delays. In an earlier trial during a build, with a 3 ms head
+start, inbox event p99 reached 7.45 ms even with the new behavior.
+
+With a continuously draining reader we also alternated four pairs
+of Tokio runs per workload. The first four rows used a single slot
+with coalescing. The last used the default direct writer as a control.
+The runs sent 1,600 motions at 1 kHz or 8,000 at 8 kHz. The medians
+below compare the same two builds as the stall test. The
+[CPU counters](#cpu-cost-of-a-continuous-drag) include worker activity
+and the release. Update p99 covers every move. PTY p99 covers the
+positions that had distinct visual feedback.
+
+| Chat drag | Instructions/report | Cycles/report | Painted moves | Update p99 (µs) | PTY p99 (µs) |
+|---|---:|---:|---:|---:|---:|
+| Timer 1 kHz | 246,279 → 266,629 | 117,489 → 131,993 | 1,600 → 1,600 | 139.2 → 217.6 | 220.0 → 279.0 |
+| Inbox 1 kHz | 350,070 → 367,232 | 168,081 → 188,933 | 1,600 → 1,600 | 49.2 → 58.7 | 104.0 → 116.0 |
+| Timer 8 kHz | 153,069 → 173,749 | 80,826 → 93,933 | 7,980 → 7,964 | 54.2 → 68.8 | 102.0 → 118.0 |
+| Inbox 8 kHz | 162,072 → 181,276 | 88,699 → 90,644 | 7,960 → 7,974 | 71.2 → 56.0 | 124.5 → 100.5 |
+| Inbox 1 kHz, direct | 311,227 → 311,671 | 146,013 → 156,674 | 1,600 → 1,600 | 54.0 → 62.5 | 98.0 → 117.5 |
+
+On an unblocked terminal the single-slot checks added 5–14% to
+instructions per report here. The 1 kHz timer case paid 78 µs more
+at p99. The direct control changed by 0.1% in instructions and 8.5 µs
+at p99. These are the costs of this first implementation. For a
+terminal that keeps up, start with the default writer.
+
+The 1 ms target includes wakeup delays. In a separate 2,000-move Tokio
+run with a single threaded slot and no coalescing, a channel drag
+reached **1.78 ms p99**. The first report in that four-report batch
+waited 3.78 ms for pickup. Each handler in the batch ran in at most
+1.1 µs. The repeat measured 274 µs p99 and still had three events
+over 1 ms. Keep the individual reports when comparing runs.
+
 #### Resizing during a drag
 
 A timer can draw at the new size before the resize signal reaches the

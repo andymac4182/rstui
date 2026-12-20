@@ -326,7 +326,7 @@ def main():
     parser.add_argument("--output-thread", action="store_true",
                         help="write terminal updates on a dedicated worker")
     parser.add_argument("--hold-output-ms", type=int,
-                        help="press another room when a drop starts writing and pause PTY reads for 0-50 ms")
+                        help="press a room during a drop repaint and pause PTY reads for 0-50 ms. With --inbox, resume delivery 5 ms before pressing")
     repeat = parser.add_mutually_exclusive_group()
     repeat.add_argument("--repeat-chars", action="store_const", const="1",
                         help="model support for repeating ASCII with CSI Ps b (REP)")
@@ -356,6 +356,8 @@ def main():
                         help="run each measured drag in a fresh process, with no warmup (default pin)")
     parser.add_argument("--observe-ms", type=int, default=0,
                         help="observe chat until this long after startup, after the first drag")
+    parser.add_argument("--hold-live", action="store_true",
+                        help="resume chat traffic 5 ms before the overlapping press during --hold-output-ms")
     parser.add_argument("--hold-moves", type=int, default=0,
                         help="send up to 32 more moves at 1 kHz while --hold-output-ms blocks the reader")
     parser.add_argument("--hold-drop", action="store_true",
@@ -385,11 +387,13 @@ def main():
         parser.error("--hold-moves needs 1 to 32 moves and at least 1 ms of --hold-output-ms per move")
     if args.hold_drop and (not args.hold_moves or args.hold_output_ms <= args.hold_moves):
         parser.error("--hold-drop needs --hold-moves and at least one more ms of --hold-output-ms")
+    if args.hold_live and args.hold_output_ms is None:
+        parser.error("--hold-live requires --hold-output-ms")
     if args.hold_output_ms is not None:
         if (args.only not in (None, "pin") or args.first_drag or args.split_mouse is not None
-                or args.check_resize or args.drag_hz is not None or args.inbox or args.repeat_chars
+                or args.check_resize or args.drag_hz is not None or args.repeat_chars
                 or not 0 <= args.hold_output_ms <= 50):
-            parser.error("--hold-output-ms needs 0 to 50 ms, uncompressed discrete pin gestures and no worker traffic")
+            parser.error("--hold-output-ms needs 0 to 50 ms, uncompressed discrete pin gestures")
         args.only = "pin"
         args.stages = True
     if args.output_thread:
@@ -433,8 +437,10 @@ def main():
     limit = min(10000, 10 * args.drag_hz) if args.drag_hz else 2000
     if args.split_mouse:
         limit = 1200
-    if args.hold_moves:
-        limit = min(limit, 12_280 // (6 + args.hold_moves))
+    if args.hold_output_ms is not None:
+        # Reserve the extra resume and pause keys in the live replay.
+        reports = 8 if args.inbox or args.hold_live else 6
+        limit = min(limit, 12_280 // (reports + args.hold_moves))
     minimum = 1 if args.first_drag else 100
     if not minimum <= args.count <= limit:
         parser.error(f"--count must be between {minimum} and {limit}")
@@ -523,7 +529,7 @@ def main():
             elif args.hold_output_ms is not None:
                 results.update(press_during_drop(
                     exe, stages, args.count, args.hold_output_ms, session_options(stages),
-                    moves=args.hold_moves, drop=args.hold_drop,
+                    moves=args.hold_moves, drop=args.hold_drop, live=args.hold_live,
                 ))
             elif name == "pin":
                 results.update(pin(exe, args.count, args.column_scroll, stages, split=args.split_mouse))

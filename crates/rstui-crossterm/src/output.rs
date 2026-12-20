@@ -401,9 +401,12 @@ mod tests {
         };
         use rstui_runtime::{App, Cmd};
 
-        // No event is immediately buffered. Each timed poll delivers the
-        // next report as if it arrived while the writer was blocked.
-        struct Pointer(u16);
+        // The first wait expires for a tick. The output slot is still
+        // full. Each subsequent timed poll delivers one pointer report.
+        struct Pointer {
+            tick_due: bool,
+            x: u16,
+        }
         impl EventSource for Pointer {
             type Error = io::Error;
 
@@ -411,15 +414,19 @@ mod tests {
                 if wait == Some(Duration::ZERO) {
                     return Ok(None);
                 }
-                self.0 += 1;
-                let kind = match self.0 {
+                if std::mem::take(&mut self.tick_due) {
+                    std::thread::sleep(wait.expect("a scheduled tick"));
+                    return Ok(None);
+                }
+                self.x += 1;
+                let kind = match self.x {
                     1 => MouseEventKind::Down(MouseButton::Left),
                     2..=9 => MouseEventKind::Drag(MouseButton::Left),
                     10 => MouseEventKind::Up(MouseButton::Left),
                     _ => return Ok(None),
                 };
                 Ok(Some(
-                    MouseEvent::new(kind, (self.0, 0).into(), KeyModifiers::NONE).into(),
+                    MouseEvent::new(kind, (self.x, 0).into(), KeyModifiers::NONE).into(),
                 ))
             }
         }
@@ -430,6 +437,16 @@ mod tests {
         }
         impl App for Drag {
             type Message = u16;
+            fn tick_rate(&self) -> Option<Duration> {
+                Some(Duration::from_millis(1))
+            }
+            fn on_tick(&self) -> Option<u16> {
+                assert_ne!(
+                    self.position, 0,
+                    "a blocked writer must not start a timer paint"
+                );
+                None
+            }
             fn on_event(&self, event: Event) -> Option<u16> {
                 match event {
                     Event::Mouse(mouse) => Some(mouse.position.x),
@@ -464,7 +481,12 @@ mod tests {
             position: 0,
             release: control,
         };
-        let result = rstui_runtime::run(app, backend, &mut Pointer(0)).unwrap();
+        let mut pointer = Pointer {
+            tick_due: true,
+            x: 0,
+        };
+        let result = rstui_runtime::run(app, backend, &mut pointer).unwrap();
+        assert!(!pointer.tick_due);
         assert_eq!(result.position, 10);
         writer.finish().unwrap();
     }

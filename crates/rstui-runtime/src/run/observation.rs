@@ -242,6 +242,7 @@ async fn ready_pointer_gets_a_turn_between_background_batches() {
                 &mut exec,
                 (mask & 2 != 0).then_some(&mut inbox),
                 timer.as_mut().as_pin_mut(),
+                std::future::ready(()),
             )
             .await;
             if mask == 0 || turn % 2 == 0 {
@@ -264,6 +265,62 @@ async fn ready_pointer_gets_a_turn_between_background_batches() {
                 index += 1;
             }
         }
+    }
+}
+
+#[cfg(feature = "async")]
+#[tokio::test(start_paused = true)]
+async fn blocked_output_keeps_background_work_queued_and_the_pointer_live() {
+    let mut priority = Priority {
+        background_first: true,
+        next: Background::Inbox,
+    };
+    let mut input = Flood(0);
+    let mut exec = TokioCommandExecutor {
+        handle: tokio::runtime::Handle::current(),
+        replies: None,
+    };
+    exec.sender().send(41).unwrap();
+    let (tx, mut inbox) = crate::MessageInbox::channel(NonZeroUsize::new(1).unwrap());
+    tx.try_send(42).unwrap();
+    let mut timer = std::pin::pin!(tokio::time::sleep(Duration::from_millis(1)));
+    tokio::time::advance(Duration::from_millis(2)).await;
+
+    // A ready message, command and tick have priority, but each would
+    // force the next paint to wait for the previous output.
+    for _ in 0..4 {
+        let wake = wait_for_work(
+            &mut priority,
+            &mut input,
+            &mut exec,
+            Some(&mut inbox),
+            Some(timer.as_mut()),
+            std::future::pending(),
+        )
+        .await;
+        assert!(matches!(wake, Wake::Input(Ok(Some(_)))));
+    }
+    assert_eq!(input.0, 4);
+
+    // A cancelled wait must not consume a message or lose the deadline.
+    // Resume the normal input/background alternation in priority order.
+    for turn in 0..5 {
+        let wake = wait_for_work(
+            &mut priority,
+            &mut input,
+            &mut exec,
+            Some(&mut inbox),
+            Some(timer.as_mut()),
+            std::future::ready(()),
+        )
+        .await;
+        assert!(matches!(
+            (turn, wake),
+            (0, Wake::Batch(42, BatchSource::Inbox))
+                | (1 | 3, Wake::Input(Ok(Some(_))))
+                | (2, Wake::Tick)
+                | (4, Wake::Batch(41, BatchSource::Commands))
+        ));
     }
 }
 
