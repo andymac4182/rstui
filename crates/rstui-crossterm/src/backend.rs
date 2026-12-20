@@ -55,8 +55,9 @@
 
 use std::io::{self, Write};
 
-#[cfg(not(windows))]
 mod ansi;
+mod snapshot;
+pub use snapshot::print_snapshot;
 #[cfg(not(windows))]
 mod runs;
 
@@ -549,71 +550,79 @@ fn write_attribute(w: &mut impl Write, attr: CtAttribute) -> io::Result<()> {
 /// reproduced rather than reinvented. rstui's [`Modifier`] has no `Sub`
 /// operator; [`Modifier::difference`] is the identical set subtraction.
 fn write_modifier_diff(from: Modifier, to: Modifier, w: &mut impl Write) -> io::Result<()> {
+    modifier_changes(from, to, |attr| write_attribute(w, attr))
+}
+
+fn modifier_changes(
+    from: Modifier,
+    to: Modifier,
+    mut emit: impl FnMut(CtAttribute) -> io::Result<()>,
+) -> io::Result<()> {
     let removed = from.difference(to);
     if removed.contains(Modifier::REVERSED) {
-        write_attribute(w, CtAttribute::NoReverse)?;
+        emit(CtAttribute::NoReverse)?;
     }
 
     // Bold and Dim are both cleared only by resetting intensity; any of the
     // two that should remain on must then be re-applied.
     let reset_intensity = removed.contains(Modifier::BOLD) || removed.contains(Modifier::DIM);
     if reset_intensity {
-        write_attribute(w, CtAttribute::NormalIntensity)?;
+        emit(CtAttribute::NormalIntensity)?;
         if to.contains(Modifier::DIM) {
-            write_attribute(w, CtAttribute::Dim)?;
+            emit(CtAttribute::Dim)?;
         }
         if to.contains(Modifier::BOLD) {
-            write_attribute(w, CtAttribute::Bold)?;
+            emit(CtAttribute::Bold)?;
         }
     }
 
     if removed.contains(Modifier::ITALIC) {
-        write_attribute(w, CtAttribute::NoItalic)?;
+        emit(CtAttribute::NoItalic)?;
     }
     if removed.contains(Modifier::UNDERLINED) {
-        write_attribute(w, CtAttribute::NoUnderline)?;
+        emit(CtAttribute::NoUnderline)?;
     }
     if removed.contains(Modifier::CROSSED_OUT) {
-        write_attribute(w, CtAttribute::NotCrossedOut)?;
+        emit(CtAttribute::NotCrossedOut)?;
     }
     if removed.contains(Modifier::HIDDEN) {
-        write_attribute(w, CtAttribute::NoHidden)?;
+        emit(CtAttribute::NoHidden)?;
     }
     let reset_blink =
         removed.contains(Modifier::SLOW_BLINK) || removed.contains(Modifier::RAPID_BLINK);
     if reset_blink {
-        write_attribute(w, CtAttribute::NoBlink)?;
+        emit(CtAttribute::NoBlink)?;
     }
 
     let added = to.difference(from);
     if added.contains(Modifier::REVERSED) {
-        write_attribute(w, CtAttribute::Reverse)?;
+        emit(CtAttribute::Reverse)?;
     }
     if added.contains(Modifier::BOLD) && !reset_intensity {
-        write_attribute(w, CtAttribute::Bold)?;
+        emit(CtAttribute::Bold)?;
     }
     if added.contains(Modifier::ITALIC) {
-        write_attribute(w, CtAttribute::Italic)?;
+        emit(CtAttribute::Italic)?;
     }
     if added.contains(Modifier::UNDERLINED) {
-        write_attribute(w, CtAttribute::Underlined)?;
+        emit(CtAttribute::Underlined)?;
     }
     if added.contains(Modifier::DIM) && !reset_intensity {
-        write_attribute(w, CtAttribute::Dim)?;
+        emit(CtAttribute::Dim)?;
     }
     if added.contains(Modifier::CROSSED_OUT) {
-        write_attribute(w, CtAttribute::CrossedOut)?;
+        emit(CtAttribute::CrossedOut)?;
     }
     if added.contains(Modifier::HIDDEN) {
-        write_attribute(w, CtAttribute::Hidden)?;
+        emit(CtAttribute::Hidden)?;
     }
     // NoBlink clears both modes. Restore a surviving mode as well.
     let blink = if reset_blink { to } else { added };
     if blink.contains(Modifier::SLOW_BLINK) {
-        write_attribute(w, CtAttribute::SlowBlink)?;
+        emit(CtAttribute::SlowBlink)?;
     }
     if blink.contains(Modifier::RAPID_BLINK) {
-        write_attribute(w, CtAttribute::RapidBlink)?;
+        emit(CtAttribute::RapidBlink)?;
     }
     Ok(())
 }

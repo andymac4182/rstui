@@ -1,7 +1,9 @@
-//! Hot ANSI primitives for Unix. Each sequence is checked against
+//! ANSI primitives for Unix terminals and portable reports. Each sequence is checked against
 //! crossterm. Write straight into the frame to avoid formatter dispatch.
 
-use super::{Color, CtAttribute, Position};
+#[cfg(not(windows))]
+use super::Position;
+use super::{Color, CtAttribute};
 
 /// Colour channels and indices are at most 255. One-based screen
 /// coordinates are at most 65,536, even for a caller supplying u16::MAX.
@@ -22,6 +24,7 @@ fn number(out: &mut Vec<u8>, n: u32) {
     out.push(b'0' + (n % 10) as u8);
 }
 
+#[cfg(not(windows))]
 #[inline]
 pub(super) fn move_to(out: &mut Vec<u8>, pos: Position) {
     out.extend_from_slice(b"\x1b[");
@@ -33,6 +36,7 @@ pub(super) fn move_to(out: &mut Vec<u8>, pos: Position) {
 
 /// Move within the same line. Use the absolute column so gaps following
 /// multibyte text do not depend on a display width calculation.
+#[cfg(not(windows))]
 #[inline]
 pub(super) fn column(out: &mut Vec<u8>, x: u16) {
     out.extend_from_slice(b"\x1b[");
@@ -103,7 +107,7 @@ pub(super) fn attribute(attr: CtAttribute) -> Option<&'static [u8]> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::super::{CtColors, MoveTo, SetAttribute, SetColors, to_crossterm_color};
     use super::*;

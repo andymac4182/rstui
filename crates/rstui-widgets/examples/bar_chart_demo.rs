@@ -33,7 +33,7 @@ fn main() {
             // Vertical bars with labels on the bottom row, auto-scaled.
             frame.render_widget(
                 BarChart::from_slice(&by_lang)
-                    .bar_width(3)
+                    .bar_width(4)
                     .bar_gap(1)
                     .bar_style(Style::new().fg(Color::Magenta))
                     .block(Block::bordered().title_str("commits")),
@@ -54,5 +54,5 @@ fn main() {
         })
         .expect("TestBackend is infallible");
 
-    print!("{}", terminal.backend());
+    rstui_crossterm::print_snapshot(terminal.backend().buffer()).expect("write preview");
 }

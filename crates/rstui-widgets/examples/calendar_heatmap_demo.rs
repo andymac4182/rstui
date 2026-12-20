@@ -17,11 +17,11 @@ use rstui_core::{Color, Constraint, Layout, Style, Terminal, TestBackend};
 use rstui_widgets::{Block, CalendarHeatmap};
 
 fn main() {
-    let mut terminal = Terminal::new(TestBackend::new(60, 12)).expect("TestBackend is infallible");
+    let mut terminal = Terminal::new(TestBackend::new(32, 17)).expect("TestBackend is infallible");
 
-    // ~12 weeks of per-day contribution counts an app's model would own.
+    // 26 weeks of per-day contribution counts an app's model would own.
     let mut days: Vec<u64> = Vec::new();
-    for i in 0..84u64 {
+    for i in 0..182u64 {
         // A deterministic pseudo-pattern: weekdays busier than weekends.
         let weekday = i % 7;
         let base = (i * 7 + 3) % 11;
@@ -35,11 +35,14 @@ fn main() {
         (0, "Mar".to_string()),
         (4, "Apr".to_string()),
         (9, "May".to_string()),
+        (13, "Jun".to_string()),
+        (17, "Jul".to_string()),
+        (22, "Aug".to_string()),
     ];
 
     terminal
         .draw(|frame| {
-            let [top, bottom] = Layout::vertical([Constraint::Length(10), Constraint::Length(2)])
+            let [top, bottom] = Layout::vertical([Constraint::Length(10), Constraint::Length(7)])
                 .areas(frame.area());
 
             // The default green GitHub ramp, with weekday + month labels;
@@ -71,5 +74,5 @@ fn main() {
         })
         .expect("TestBackend is infallible");
 
-    print!("{}", terminal.backend());
+    rstui_crossterm::print_snapshot(terminal.backend().buffer()).expect("write preview");
 }

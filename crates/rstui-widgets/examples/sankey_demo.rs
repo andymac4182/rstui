@@ -47,5 +47,5 @@ fn main() {
         })
         .expect("TestBackend is infallible");
 
-    print!("{}", terminal.backend());
+    rstui_crossterm::print_snapshot(terminal.backend().buffer()).expect("write preview");
 }

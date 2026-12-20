@@ -179,7 +179,7 @@ mod scroll_pane;
 pub mod shell;
 pub mod signal;
 
-pub use backend::CrosstermBackend;
+pub use backend::{CrosstermBackend, print_snapshot};
 pub use event::from_crossterm;
 pub use event_source::CrosstermEventSource;
 pub use lifecycle::{LifecycleOptions, TerminalGuard};

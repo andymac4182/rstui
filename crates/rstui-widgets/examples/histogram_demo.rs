@@ -15,7 +15,7 @@ use rstui_core::{Color, Constraint, Layout, Style, Terminal, TestBackend};
 use rstui_widgets::{Block, Histogram, HistogramBucket, Percentile};
 
 fn main() {
-    let mut terminal = Terminal::new(TestBackend::new(44, 10)).expect("TestBackend is infallible");
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).expect("TestBackend is infallible");
 
     // The synthetic per-bucket latency counts an app's model would own.
     let latency = [
@@ -23,7 +23,7 @@ fn main() {
         HistogramBucket::new(31, "≤10"),
         HistogramBucket::new(42, "≤25"),
         HistogramBucket::new(19, "≤50"),
-        HistogramBucket::new(6, "≤99"),
+        HistogramBucket::new(3, "≤99"),
     ];
 
     // The p50/p95/p99 markers a reducer would compute alongside the buckets.
@@ -35,14 +35,14 @@ fn main() {
 
     terminal
         .draw(|frame| {
-            let [auto, capped] = Layout::horizontal([Constraint::Length(22), Constraint::Fill(1)])
+            let [auto, capped] = Layout::horizontal([Constraint::Length(30), Constraint::Fill(1)])
                 .areas(frame.area());
 
             // Auto-scaled distribution with the percentile markers overlaid.
             frame.render_widget(
                 Histogram::new(&latency)
-                    .bar_width(3)
-                    .bar_gap(1)
+                    .bar_width(4)
+                    .bar_gap(2)
                     .bar_style(Style::new().fg(Color::Magenta))
                     .percentiles(&markers)
                     .block(Block::bordered().title_str("latency ms")),
@@ -54,8 +54,8 @@ fn main() {
             frame.render_widget(
                 Histogram::new(&latency)
                     .max(Some(60))
-                    .bar_width(2)
-                    .bar_gap(0)
+                    .bar_width(4)
+                    .bar_gap(2)
                     .bar_style(Style::new().fg(Color::Blue))
                     .percentiles(&markers)
                     .block(Block::bordered().title_str("latency /60")),
@@ -64,5 +64,5 @@ fn main() {
         })
         .expect("TestBackend is infallible");
 
-    print!("{}", terminal.backend());
+    rstui_crossterm::print_snapshot(terminal.backend().buffer()).expect("write preview");
 }

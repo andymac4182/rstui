@@ -69,11 +69,13 @@ fn main() {
                 StackedBarChart::from_slice(&series)
                     .mode(StackMode::Stacked)
                     .direction(BarChartDirection::Horizontal)
+                    .bar_width(1)
+                    .bar_gap(0)
                     .block(Block::bordered().title_str("horizontal stacked")),
                 bottom,
             );
         })
         .expect("TestBackend is infallible");
 
-    print!("{}", terminal.backend());
+    rstui_crossterm::print_snapshot(terminal.backend().buffer()).expect("write preview");
 }

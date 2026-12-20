@@ -59,7 +59,7 @@ futures-util = { version = "0.3", optional = true, default-features = false }
 # dev-dependency never enters this crate's *published* dependency graph, so
 # ADR 0001/0002 ("the backend crate's runtime deps stay minimal,
 # `rstui-core` stays dependency-free") is preserved — `text_input_e2e` is
-# still core-only. Acyclic: `rstui-widgets` depends only on `rstui-core`,
-# never on `rstui-crossterm`. `version` + `path` satisfy the
+# still core-only. The two crates can use each other for examples.
+# The only runtime dependency of `rstui-widgets` remains `rstui-core`. `version` + `path` satisfy the
 # `crate_dep_versions_match_workspace` xtask guard.
 rstui-widgets = { path = "../rstui-widgets", version = "0.0.1" }

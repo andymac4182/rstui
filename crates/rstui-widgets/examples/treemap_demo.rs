@@ -16,16 +16,16 @@ use rstui_core::{Color, Style, Terminal, TestBackend};
 use rstui_widgets::{Block, Treemap, TreemapTile};
 
 fn main() {
-    let mut terminal = Terminal::new(TestBackend::new(48, 14)).expect("TestBackend is infallible");
+    let mut terminal = Terminal::new(TestBackend::new(78, 18)).expect("TestBackend is infallible");
 
     // The per-directory byte totals an app's model would own.
     let usage = [
         TreemapTile::new(420, Color::Blue, "target"),
         TreemapTile::new(180, Color::Green, ".git"),
-        TreemapTile::new(96, Color::Magenta, "node_modules"),
+        TreemapTile::new(96, Color::Magenta, "vendor"),
         TreemapTile::new(40, Color::Cyan, "src"),
         TreemapTile::new(22, Color::Yellow, "docs"),
-        TreemapTile::new(11, Color::Red, "assets"),
+        TreemapTile::new(20, Color::Red, "img"),
     ];
 
     terminal
@@ -40,5 +40,5 @@ fn main() {
         })
         .expect("TestBackend is infallible");
 
-    print!("{}", terminal.backend());
+    rstui_crossterm::print_snapshot(terminal.backend().buffer()).expect("write preview");
 }

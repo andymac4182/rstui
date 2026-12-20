@@ -51,6 +51,29 @@ cargo xtask record widgets --only=combobox_demo,virtual_table_demo,shortcut_reco
 cargo xtask record e2e --check
 ```
 
+### Print a chart or a report
+
+The chart examples use the same headless buffers as the tests. On a
+terminal, `rstui::terminal::print_snapshot(terminal.backend().buffer())?`
+writes the styled cells as ordinary lines. It leaves the cursor below the
+report and keeps the terminal in cooked mode. A pipe or `NO_COLOR` selects
+plain text. Set `FORCE_COLOR=3` to keep truecolor when capturing output.
+
+```sh
+cargo run --quiet -p rstui-widgets --example treemap_demo
+cargo run --quiet -p rstui-widgets --example treemap_demo > report.txt
+FORCE_COLOR=3 cargo run --quiet -p rstui-widgets --example treemap_demo > report.ansi
+```
+
+For repeated reports, reuse a `CrosstermBackend`, set its color level,
+then call [`write_snapshot`](../crates/rstui-crossterm/src/backend/snapshot.rs)
+and flush the writer as needed. The encoder reuses its storage. The
+[400×120 allocation test](../scripts/components/report.rs) warms both
+the encoder and its destination, then changes the first row on every write.
+Each row includes trailing spaces. Hidden cells turn into spaces, and
+control characters turn into replacement characters. Print outside a
+running full-screen application so its next diff still describes the screen.
+
 ### Record the inbox and chat examples
 
 Run these standalone tapes from the workspace root with the release
