@@ -209,17 +209,26 @@ RSTUI_OUTPUT_THREAD=1 cargo run --release -p rstui-kitchen-sink --features async
 ```
 
 Use this when profiling shows that previous writes delay input.
-It adds a thread, a handoff per batch and two 128 KiB byte buffers
-at startup. Larger frames can grow either buffer. Only one frame
-can be in flight. The next submission waits for it, preserving the
-order of every terminal diff and bounding the backlog. A sustained
-slow reader can still stall the app. The shell waits for terminal
-setup, drains restoration on exit and propagates a late device error
-if the application loop otherwise succeeded.
+It adds a thread and a handoff per batch.
+The default queue allows one frame in flight. The shell reserves
+two 128 KiB byte buffers at startup. A larger frame can grow either
+buffer. To absorb a short pause during a drag, also set
+`RSTUI_OUTPUT_FRAMES` to a value from 1 to 32. Out-of-range or
+invalid values use one frame. Each additional slot reserves another
+128 KiB. A deeper queue can leave the display further behind the
+model. Use the [slow reader replay](benchmarking.md#continued-motion-while-the-terminal-is-blocked)
+to choose the smallest depth that handles your bursts.
+
+When the queue fills, the next submission waits for a free slot.
+All diffs reach the writer in order. A sustained slow reader can
+still stall the app. The shell waits for terminal setup, drains
+restoration on exit and propagates a late device error if the
+application loop otherwise succeeded.
 
 The same mechanism is available as
 [`rstui::terminal::OutputThread`](../crates/rstui-crossterm/src/output.rs)
-over your own `Write + Send + 'static` destination. A flush submits a
+over your own `Write + Send + 'static` destination. Use `new` for one
+slot or `with_frames` to specify the limit. A flush submits a
 batch to this queue. Use `drain` to wait for the physical writer and
 `finish` to join the worker and recover the writer.
 [Observer measurements](#observe-input-worker-results-and-ticks) through

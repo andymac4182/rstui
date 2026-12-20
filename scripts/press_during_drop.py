@@ -7,7 +7,7 @@ from input_stages import monotonic_ns
 from pty_session import run_session
 
 
-def press_during_drop(binary, stages, count, hold_ms, options):
+def press_during_drop(binary, stages, count, hold_ms, options, moves=0):
     """Pause the reader at the start of a 400×120 two-room repaint."""
     arrivals = []
     holds = []
@@ -26,16 +26,33 @@ def press_during_drop(binary, stages, count, hold_ms, options):
             # puts the next press in a new input batch. The device may
             # buffer the entire output or stall partway through it.
             begin_frame()
-            sent = send(pointer(5, 7, "press"))
-            if hold_ms:
-                time.sleep(hold_ms / 1000)
-            holds.append(monotonic_ns() - sent)
-            arrived = wait_for(lambda v: "PINNED  # engineering" in v.line(2)
-                               and "Drag to the right half" in v.line(-1))
-            if arrived <= sent or "PAUSED" not in screen.line(0):
-                raise RuntimeError("Missing fresh press after channel drop")
-            arrivals.append(arrived - sent)
-            stages.record("pin_after_drop", sent, arrived, 1, expected=["press"])
+            writes = [send(pointer(5, 7, "press"))]
+            for n in range(1, moves + 1):
+                # Keep a fixed 1 kHz schedule even if the host wakes late.
+                until = writes[0] + n * 1_000_000
+                while monotonic_ns() < until:
+                    pass
+                writes.append(send(pointer(250 + n, 80, "move")))
+            remaining = writes[0] + hold_ms * 1_000_000 - monotonic_ns()
+            if remaining > 0:
+                time.sleep(remaining / 1e9)
+            holds.append(monotonic_ns() - writes[0])
+
+            def matches(view):
+                if "PINNED  # engineering" not in view.line(2):
+                    return False
+                if moves:
+                    return view.line(80).startswith("PIN # design", 251 + moves)
+                return "Drag to the right half" in view.line(-1)
+
+            arrived = wait_for(matches)
+            if arrived <= writes[-1] or "PAUSED" not in screen.line(0):
+                raise RuntimeError("Missing fresh drag after channel drop")
+            arrivals.append(arrived - writes[-1])
+            if moves:
+                stages.record_gesture("pin_follow", writes, arrived, ["press"] + ["drag"] * moves)
+            else:
+                stages.record("pin_after_drop", writes[0], arrived, 1, expected=["press"])
             send(pointer(16, 21, "drop"))
             wait_for("p unpin", -1)
             send(b"p")
@@ -43,4 +60,4 @@ def press_during_drop(binary, stages, count, hold_ms, options):
         send(b"q")
 
     run_session(binary, [], drive, minimum=2 + count * 6, with_frame_start=True, **options)
-    return {"pin_after_drop": arrivals, "pin_reader_hold": holds}
+    return {"pin_follow" if moves else "pin_after_drop": arrivals, "pin_reader_hold": holds}

@@ -1,4 +1,4 @@
-//! Optional single-frame pipeline for terminal output.
+//! Optional bounded pipeline for terminal output.
 
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -9,17 +9,18 @@ struct Returned {
     result: io::Result<()>,
 }
 
-/// A frame queue with one worker and **at most one submitted frame**
-/// outstanding. This lets an input loop update the model while the last
+/// A bounded frame queue with one writer. By default at most one frame
+/// is outstanding. This lets the input loop update the model while a
 /// terminal write is blocked. A slow terminal still limits presentation.
 ///
 /// Writing stages bytes on the calling thread. [`Write::flush`] publishes
-/// the staged frame to the queue, waiting for any earlier write to
-/// complete. It measures handoff to the worker. Use [`Self::drain`] to
-/// wait for the underlying writer, including its own flush. The worker
+/// the staged frame to the queue. It waits for an earlier write only
+/// when the queue is full. Use [`Self::drain`] to wait for the underlying
+/// writer, including its own flush. The worker
 /// writes in order and never discards intermediate terminal diffs.
 ///
-/// The queue uses two reusable byte buffers. Reserve for the largest frame
+/// The queue uses one reusable byte buffer per slot plus the staging
+/// buffer. By default this is two buffers. Reserve for the largest frame
 /// you expect. A larger frame can grow either buffer. Drop joins the
 /// worker and waits for submitted writes. To include any unsubmitted
 /// bytes and observe late errors use [`Self::finish`].
@@ -36,9 +37,10 @@ struct Returned {
 /// ```
 pub struct OutputThread<W> {
     staged: Vec<u8>,
-    // Only a returned buffer allows a new submission. While the worker
-    // has one, the UI can fill the other without touching a lock.
-    spare: Option<Vec<u8>>,
+    // The worker and both channels share exactly `limit` buffers.
+    // Staging can run concurrently with any submitted terminal writes.
+    spares: Vec<Vec<u8>>,
+    limit: usize,
     send: Option<SyncSender<Vec<u8>>>,
     back: Receiver<Returned>,
     worker: Option<JoinHandle<W>>,
@@ -51,9 +53,28 @@ impl<W: Write + Send + 'static> OutputThread<W> {
     /// # Errors
     ///
     /// Returns the OS error if the worker thread could not be created.
-    pub fn new(mut writer: W, capacity: usize) -> io::Result<Self> {
-        let (send, input) = mpsc::sync_channel::<Vec<u8>>(1);
-        let (done, back) = mpsc::sync_channel(1);
+    pub fn new(writer: W, capacity: usize) -> io::Result<Self> {
+        Self::with_frames(writer, capacity, 1)
+    }
+
+    /// Allow up to `frames` outstanding submissions, including the one
+    /// currently being written. Each buffer starts with `capacity` bytes.
+    ///
+    /// Use a small queue when an occasional large write blocks several
+    /// input reports. A deeper queue costs memory and allows more latency
+    /// between the state and the screen when a terminal is persistently
+    /// slow. Terminal diffs stay ordered and are never dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] unless `frames` is 1 to 32,
+    /// or the OS error if the worker thread could not be created.
+    pub fn with_frames(mut writer: W, capacity: usize, frames: usize) -> io::Result<Self> {
+        if !(1..=32).contains(&frames) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let (send, input) = mpsc::sync_channel::<Vec<u8>>(frames);
+        let (done, back) = mpsc::sync_channel(frames);
         let worker = thread::Builder::new()
             .name("rstui-output".into())
             .spawn(move || {
@@ -70,7 +91,8 @@ impl<W: Write + Send + 'static> OutputThread<W> {
             })?;
         Ok(Self {
             staged: Vec::with_capacity(capacity),
-            spare: Some(Vec::with_capacity(capacity)),
+            spares: (0..frames).map(|_| Vec::with_capacity(capacity)).collect(),
+            limit: frames,
             send: Some(send),
             back,
             worker: Some(worker),
@@ -85,8 +107,8 @@ impl<W> OutputThread<W> {
         io::ErrorKind::BrokenPipe.into()
     }
 
-    // The worker has a one-slot return channel. There can never be
-    // two outstanding sends, so joining without another receive is safe.
+    // The return channel holds all outstanding buffers, so joining
+    // without another receive cannot block a worker returning a buffer.
     fn close(&mut self) -> io::Result<W> {
         drop(self.send.take());
         self.worker
@@ -96,14 +118,29 @@ impl<W> OutputThread<W> {
             .map_err(|_| self.stopped())
     }
 
-    fn collect(&mut self) -> io::Result<()> {
-        if self.spare.is_none() {
-            let returned = self.back.recv().map_err(|_| self.stopped())?;
-            self.spare = Some(returned.bytes);
+    // Block only until a spare is available, or until the writer is
+    // idle when draining. Pick up late errors from earlier frames even
+    // when there are still free slots.
+    fn collect(&mut self, drain: bool) -> io::Result<()> {
+        let mut first = None;
+        while self.spares.len() < self.limit {
+            let returned = if drain || self.spares.is_empty() {
+                self.back.recv().map_err(|_| self.stopped())?
+            } else {
+                match self.back.try_recv() {
+                    Ok(frame) => frame,
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => return Err(self.stopped()),
+                }
+            };
+            self.spares.push(returned.bytes);
             if let Err(error) = returned.result {
                 self.failure.get_or_insert(error.kind());
-                return Err(error);
+                first.get_or_insert(error);
             }
+        }
+        if let Some(error) = first {
+            return Err(error);
         }
         self.failure.map_or(Ok(()), |kind| Err(kind.into()))
     }
@@ -116,7 +153,7 @@ impl<W> OutputThread<W> {
     /// visible even if cleanup previously ignored a flush error.
     pub fn drain(&mut self) -> io::Result<()> {
         let submitted = self.flush();
-        let completed = self.collect();
+        let completed = self.collect(true);
         submitted.and(completed)
     }
 
@@ -141,8 +178,8 @@ impl<W> Write for OutputThread<W> {
         if self.staged.is_empty() {
             return self.failure.map_or(Ok(()), |kind| Err(kind.into()));
         }
-        let completed = self.collect();
-        let Some(spare) = self.spare.take() else {
+        let completed = self.collect(false);
+        let Some(spare) = self.spares.pop() else {
             return Err(self.stopped());
         };
         let bytes = std::mem::replace(&mut self.staged, spare);
@@ -194,12 +231,12 @@ mod tests {
         let (started, observer) = mpsc::sync_channel(1);
         let (control, release) = mpsc::sync_channel(1);
         let mut q = OutputThread::new(Gated { started, release }, 128).unwrap();
-        let buffers = [q.staged.as_ptr(), q.spare.as_ref().unwrap().as_ptr()];
+        let buffers = [q.staged.as_ptr(), q.spares[0].as_ptr()];
         q.write_all(&[0; 128]).unwrap();
         for i in 0..64 {
             q.flush().unwrap();
             assert_eq!(observer.recv_timeout(WAIT).unwrap(), i);
-            assert!(q.spare.is_none());
+            assert!(q.spares.is_empty());
             assert_eq!(q.staged.as_ptr(), buffers[usize::from(i + 1) % 2]);
             if i < 63 {
                 q.write_all(&[i + 1; 128]).unwrap();
@@ -208,7 +245,7 @@ mod tests {
             control.send(()).unwrap();
         }
         q.drain().unwrap();
-        assert!(q.spare.is_some());
+        assert_eq!(q.spares.len(), 1);
         q.finish().unwrap();
     }
 
@@ -327,5 +364,79 @@ mod tests {
             q.flush().unwrap();
             assert_eq!(q.finish().err().unwrap().kind(), kind);
         }
+    }
+
+    #[test]
+    fn a_full_queue_waits_for_one_write_and_recycles_all_buffers() {
+        let (started, observer) = mpsc::sync_channel(32);
+        let (control, release) = mpsc::sync_channel(32);
+        let mut q = OutputThread::with_frames(Gated { started, release }, 128, 32).unwrap();
+        let mut initial = q.spares.iter().map(Vec::as_ptr).collect::<Vec<_>>();
+        initial.push(q.staged.as_ptr());
+        for byte in 0..32 {
+            q.write_all(&[byte; 128]).unwrap();
+            q.flush().unwrap();
+        }
+        // No writer has been released. The 33rd frame can be staged,
+        // but submitting it needs a buffer back from the first frame.
+        assert!(q.spares.is_empty());
+        assert_eq!(observer.recv_timeout(WAIT).unwrap(), 0);
+        q.write_all(&[32; 128]).unwrap();
+        control.send(()).unwrap();
+        q.flush().unwrap();
+        assert_eq!(q.staged.as_ptr(), initial[32]);
+        for byte in 1..=32 {
+            assert_eq!(observer.recv_timeout(WAIT).unwrap(), byte);
+            control.send(()).unwrap();
+        }
+        q.drain().unwrap();
+        assert_eq!(q.spares.len(), 32);
+        for bytes in &q.spares {
+            assert!(bytes.is_empty());
+            assert!(initial.contains(&bytes.as_ptr()));
+        }
+        q.finish().unwrap();
+    }
+
+    #[test]
+    fn queue_depth_bounds_are_checked_before_allocation() {
+        for frames in [0, 33, usize::MAX] {
+            let result = OutputThread::with_frames(io::sink(), usize::MAX, frames);
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[test]
+    fn errors_in_a_deeper_queue_still_drain_the_restore() {
+        let writer = FailOnce::default();
+        let buf = writer.restore.clone();
+        let mut q = OutputThread::with_frames(writer, 64, 4).unwrap();
+        q.write_all(b"frame").unwrap();
+        q.flush().unwrap();
+        // The device error can surface on any following flush.
+        for message in [b"next".as_slice(), b"restore"] {
+            q.write_all(message).unwrap();
+            if let Err(error) = q.flush() {
+                assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+            }
+        }
+        assert_eq!(q.finish().err().unwrap().kind(), io::ErrorKind::WriteZero);
+        assert_eq!(&*buf.lock().unwrap(), b"nextrestore");
+    }
+
+    #[test]
+    fn drop_waits_for_all_submitted_bytes_even_when_the_queue_is_full() {
+        let writer = FailOnce {
+            failed: true,
+            ..Default::default()
+        };
+        let buf = writer.restore.clone();
+        let mut q = OutputThread::with_frames(writer, 16, 8).unwrap();
+        for i in 0..8 {
+            q.write_all(&[i]).unwrap();
+            q.flush().unwrap();
+        }
+        drop(q);
+        assert_eq!(&*buf.lock().unwrap(), &[0, 1, 2, 3, 4, 5, 6, 7]);
     }
 }

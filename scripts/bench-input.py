@@ -323,7 +323,7 @@ def main():
     parser.add_argument("--count", type=int, default=300, help="measured samples per action")
     parser.add_argument("--csv", type=Path, help="write every sample in nanoseconds")
     parser.add_argument("--output-thread", action="store_true",
-                        help="let a worker write one frame while handling new input")
+                        help="write terminal updates on a dedicated worker")
     parser.add_argument("--hold-output-ms", type=int,
                         help="press another room when a drop starts writing and pause PTY reads for 0-50 ms")
     parser.add_argument("--repeat-chars", action="store_true", help="model support for CSI Ps b (REP)")
@@ -351,7 +351,18 @@ def main():
                         help="run each measured drag in a fresh process, with no warmup (default pin)")
     parser.add_argument("--observe-ms", type=int, default=0,
                         help="observe chat until this long after startup, after the first drag")
+    parser.add_argument("--hold-moves", type=int, default=0,
+                        help="send up to 32 more moves at 1 kHz while --hold-output-ms blocks the reader")
+    parser.add_argument("--output-frames", type=int,
+                        help="allow up to this many frames in flight with --output-thread (1 to 32)")
     args = parser.parse_args()
+    os.environ.pop("RSTUI_OUTPUT_FRAMES", None)
+    if args.output_frames is not None:
+        if not args.output_thread or not 1 <= args.output_frames <= 32:
+            parser.error("--output-frames requires --output-thread and a depth from 1 to 32")
+        os.environ["RSTUI_OUTPUT_FRAMES"] = str(args.output_frames)
+    if args.hold_moves and (args.hold_output_ms is None or not 1 <= args.hold_moves <= min(args.hold_output_ms, 32)):
+        parser.error("--hold-moves needs 1 to 32 moves and at least 1 ms of --hold-output-ms per move")
     if args.hold_output_ms is not None:
         if (args.only not in (None, "pin") or args.first_drag or args.split_mouse is not None
                 or args.check_resize or args.drag_hz is not None or args.inbox or args.repeat_chars
@@ -362,7 +373,7 @@ def main():
     if args.output_thread:
         args.stages = True
         os.environ["RSTUI_OUTPUT_THREAD"] = "1"
-        print("One frame can be in flight. Submit times end at worker handoff. PTY times include delivery.")
+        print(f"In-flight frame limit {args.output_frames or 1}. Submit times end at worker handoff. PTY times include delivery.")
     else:
         os.environ.pop("RSTUI_OUTPUT_THREAD", None)
     if args.first_drag:
@@ -400,6 +411,8 @@ def main():
     limit = min(10000, 10 * args.drag_hz) if args.drag_hz else 2000
     if args.split_mouse:
         limit = 1200
+    if args.hold_moves:
+        limit = min(limit, 12_280 // (6 + args.hold_moves))
     minimum = 1 if args.first_drag else 100
     if not minimum <= args.count <= limit:
         parser.error(f"--count must be between {minimum} and {limit}")
@@ -473,7 +486,7 @@ def main():
             elif name == "chat":
                 results[name] = chat(exe, args.count, args.column_scroll, stages)
             elif args.hold_output_ms is not None:
-                results.update(press_during_drop(exe, stages, args.count, args.hold_output_ms, session_options(stages)))
+                results.update(press_during_drop(exe, stages, args.count, args.hold_output_ms, session_options(stages), args.hold_moves))
             elif name == "pin":
                 results.update(pin(exe, args.count, args.column_scroll, stages, split=args.split_mouse))
             else:

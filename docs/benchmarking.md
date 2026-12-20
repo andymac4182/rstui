@@ -632,6 +632,50 @@ positions. Median time through the PTY was 56 µs with direct writes
 and 62 µs with the output worker. The terminal still needs time to
 parse and display those bytes.
 
+#### Continued motion while the terminal is blocked
+
+```sh
+python3 scripts/bench-input.py --hold-output-ms 12 --hold-moves 8 --count 100 \
+  --check-allocations --summary --output-thread --output-frames 9
+```
+
+`--hold-moves` follows the press above with up to 32 drag reports
+on a fixed 1 kHz schedule. Reserve at least one millisecond of pause
+per move. This test checks that the first room is pinned and the
+second room's drag preview appears at its last requested coordinate.
+It validates the order and timestamps of all motion handlers,
+including those sharing a repaint. In the `pin_follow` row the event
+columns include the press and all moves, timed from their own writes.
+The batch and PTY columns start at the last move so the intentional
+spacing between reports does not count as input lag.
+
+With eight moves and 100 gestures per depth on the M1 Pro, all modes
+processed all 900 timed events without heap calls at 400×120. Each
+trial requested a 12 ms pause. Median actual holds ranged from 13.07
+to 14.02 ms.
+
+| Output | Event p50 (µs) | Event p99 (µs) | Events over 1 ms | Final move to PTY p99 (µs) |
+|---|---:|---:|---:|---:|
+| Direct | 10,332 | 14,372 | 900 | 6,907 |
+| 1 frame | 9,370 | 13,516 | 800 | 7,068 |
+| 2 frames | 8,360 | 12,443 | 700 | 6,958 |
+| 4 frames | 6,351 | 10,425 | 500 | 6,934 |
+| 8 frames | 31 | 6,438 | 100 | 7,078 |
+| 9 frames | 31 | 38 | 0 | 7,046 |
+| 16 frames | 20 | 55 | 0 | 7,073 |
+
+Nine slots accommodate the outstanding drop, the press and seven
+intermediate positions before the final handler runs. When the next
+submission fills the queue the runtime waits for space. This keeps
+input processing responsive through a brief stall. It cannot speed
+up a blocked device. A larger queue can increase the age of the
+displayed frame under sustained load.
+
+The [runtime option](runtime.md#overlap-input-with-terminal-output)
+defaults to one slot when enabled. The direct writer remains the
+default. `cargo xtask bench --check-input --output-thread` checks the
+nine-slot case above on both runtimes as well as the single press.
+
 #### Resizing during a drag
 
 A timer can draw at the new size before the resize signal reaches the

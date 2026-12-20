@@ -151,6 +151,32 @@ os.write(1, b"\033[?1049l")
         with self.assertRaisesRegex(RuntimeError, "already saw"):
             DRIVER["measure"](Screen(), None, None, 0, [(b"x", "old")])
 
+    def test_gesture_across_held_frames_uses_each_report_timestamp(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "follow.csv"
+            header = ("frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,"
+                      "bracket_ns,event_kinds,event_starts_ns,event_updates_ns\n")
+            path.write_text(header + "1,1,1,12000,13000,14000,51000,1,press,12000,13000\n"
+                            "2,2,1,52000,57000,58000,66000,1,drag drag,52000 56000,54000 57000\n")
+            tags = ["press", "drag", "drag"]
+
+            def example(writes, kinds=tags):
+                stages = InputStages(path, check_events=True)
+                stages.record_gesture("pin_follow", writes, 68000, kinds)
+                return stages.totals()
+
+            data = example([9000, 26000, 43000])
+            self.assertEqual(data["pin_follow_event_update"], [4000, 28000, 14000])
+            self.assertEqual(data["pin_follow_update"], [14000])
+            self.assertEqual(data["pin_follow_ready"], [15000])
+            self.assertEqual(data["pin_follow_flush"], [23000])
+            with self.assertRaisesRegex(ValueError, "Invalid gesture"):
+                example([9000, 43000, 26000])
+            with self.assertRaisesRegex(RuntimeError, "preceded"):
+                example([9000, 54000, 62000])
+            with self.assertRaisesRegex(RuntimeError, "Expected"):
+                example([9000, 26000, 43000], tags[::-1])
+
     def test_split_burst_tracks_first_report_and_last_update(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "batches.csv"

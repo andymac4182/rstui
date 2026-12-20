@@ -208,7 +208,12 @@ impl LiveOutput {
             && stdout.is_terminal()
             && std::env::var("RSTUI_OUTPUT_THREAD").is_ok_and(|v| v == "1")
         {
-            crate::OutputThread::new(stdout, 128 * 1024)
+            let frames = std::env::var("RSTUI_OUTPUT_FRAMES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|n| (1..=32).contains(n))
+                .unwrap_or(1);
+            crate::OutputThread::with_frames(stdout, 128 * 1024, frames)
                 .map(Self::Threaded)
                 .map_err(RunError::Backend)
         } else {

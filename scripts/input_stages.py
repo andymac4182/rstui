@@ -168,7 +168,14 @@ class InputStages:
         return counts
 
     def record(self, action, sent, arrived, reports=1, *, resumed=None, expected=None):
-        self.steps.append((action, sent, arrived, reports, resumed, expected))
+        self.steps.append((action, sent, arrived, reports, resumed, expected, None))
+
+    def record_gesture(self, action, writes, arrived, expected):
+        """Time each report separately and the last write to matching feedback."""
+        if (not writes or list(writes) != sorted(writes) or writes[-1] >= arrived
+                or len(writes) != len(expected)):
+            raise ValueError("Invalid gesture reports or write times")
+        self.steps.append((action, writes[0], arrived, len(writes), None, expected, tuple(writes)))
 
     def batches(self):
         with self.path.open(newline="") as trace:
@@ -191,7 +198,8 @@ class InputStages:
         resolution = round(time.clock_getres(time.CLOCK_MONOTONIC) * 1e9)
         results = {}
         end = 0
-        for step, (stage, sent, arrived, reports, resumed, expected) in enumerate(self.steps):
+        for step, item in enumerate(self.steps):
+            stage, sent, arrived, reports, resumed, expected, writes = item
             first = bisect_left(times, sent - resolution - 1000, lo=end)
             i = first
             resize = stage.startswith("board_resize_") and batches and "event_kinds" in batches[0]
@@ -235,6 +243,22 @@ class InputStages:
                 results.setdefault(stage + "_after_gap", []).append(max(0, last["updated_ns"] - resumed))
             if not last["produced"] or (not resize and last["ready_ns"] > arrived + resolution + 1000):
                 raise RuntimeError(f"Missing {stage} update before verified screen change")
+            if writes is not None:
+                # Multiple writes may share a redraw. Time each update
+                # from its own report, then time the final feedback from
+                # the last write. Never charge intentional gaps as delay.
+                stamps = iter(writes)
+                for b in batches[first:end]:
+                    if "event_starts_ns" not in b:
+                        raise RuntimeError("Rebuild with per-event timing to measure gestures")
+                    for j, start in enumerate(b["event_starts_ns"]):
+                        write = next(stamps)
+                        if start + resolution + 1000 < write:
+                            raise RuntimeError(f"Input preceded the corresponding {stage} write")
+                        record_event(results, stage, b, j, write)
+                for phase, key in (("update", "updated_ns"), ("ready", "ready_ns"), ("flush", "finished_ns")):
+                    results.setdefault(f"{stage}_{phase}", []).append(max(0, last[key] - writes[-1]))
+                continue
             # A writer can return from flush after the PTY read completes.
             # Keep those two boundaries independent.
             for phase, stamp in (("decoded", times[first]), ("update", last["updated_ns"]),

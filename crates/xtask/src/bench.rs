@@ -251,6 +251,19 @@ fn check_input(root: &Path, threaded: bool) -> ExitCode {
                 "backpressure.csv",
                 &["--count", "200", "--hold-output-ms", "4"][..],
             ),
+            (
+                "backpressure-motion.csv",
+                &[
+                    "--count",
+                    "100",
+                    "--hold-output-ms",
+                    "12",
+                    "--hold-moves",
+                    "8",
+                    "--output-frames",
+                    "9",
+                ][..],
+            ),
             ("motion.csv", &["--count", "2000", "--drag-hz", "1000"][..]),
             (
                 "table.csv",
@@ -282,8 +295,8 @@ fn check_input(root: &Path, threaded: bool) -> ExitCode {
             ),
         ] {
             // The direct backend deliberately waits for a complete
-            // terminal write, so a forced 4 ms stall exceeds its target.
-            if !threaded && file == "backpressure.csv" {
+            // terminal write, so the forced stalls exceed its target.
+            if !threaded && file.starts_with("backpressure") {
                 continue;
             }
             // Worker delivery uses the async driver only.
