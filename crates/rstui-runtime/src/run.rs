@@ -600,6 +600,12 @@ pub enum FrameCause {
 /// and the initial render precede observation. The ordinary entry points
 /// collect no extra timing data.
 pub trait FrameObserver {
+    /// Called once after the initial draw succeeds, before polling for
+    /// input or processing worker completions. This is a good point to
+    /// sample counters so the first event excludes terminal setup and
+    /// app initialization. The initial draw has no batch or frame number.
+    fn on_initial_frame(&mut self) {}
+
     /// Called once per batch, including skipped repaints.
     fn on_frame(&mut self, metrics: &FrameMetrics);
 
@@ -1171,6 +1177,9 @@ where
     let init = app.init();
     let mut running = settle(&mut app, init, DEFAULT_COMMAND_BUDGET, &mut exec) == Settled::Running;
     render(&mut terminal, &app).map_err(RunError::Backend)?;
+    if let Some(observer) = frames.observer.as_deref_mut() {
+        observer.on_initial_frame();
+    }
 
     // Rebuilt only when `tick_rate` toggles/retunes (not every iteration), so
     // the cadence is a stable wall-clock schedule input does not reset —
@@ -1368,6 +1377,9 @@ where
     let init = app.init();
     let mut running = settle(&mut app, init, DEFAULT_COMMAND_BUDGET, exec) == Settled::Running;
     render(&mut terminal, &app).map_err(RunError::Backend)?;
+    if let Some(observer) = frames.observer.as_deref_mut() {
+        observer.on_initial_frame();
+    }
 
     // The next scheduled tick, armed only while the app asks to be ticked
     // (`App::tick_rate` is `Some`). This `Instant` is the *live loop's* own

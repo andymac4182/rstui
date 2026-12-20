@@ -242,6 +242,28 @@ event. The Frames inspector shows those timings for one batch. For
 a burst over multiple batches use the external trace to measure from
 the first write through the final visible response.
 
+#### Allocations from terminal input through redraw
+
+```sh
+python3 scripts/bench-input.py --check-allocations --count 420 --p99-update-ms 1
+python3 scripts/bench-input.py --check-allocations --drag-hz 1000 --count 2000
+```
+
+The allocation check enables the [input observer](devtools.md#match-state-changes-to-external-input)
+and checks **all traced input batches**, including warmup, the first
+report, split bursts and exit. It rejects absent counters, heap growth
+and any allocation or free even if the net change is zero. Resize
+playback runs in a separate process and checks the display, without
+a heap budget. Growing a terminal buffer can allocate.
+
+The synchronous shell now prepares crossterm's queue after entering
+raw mode, before drawing. Its zero-time poll leaves pending events
+queued. On the M1 Pro the first input in the reader and board used to
+include 20 allocator calls and 13,408 bytes of lazy queue setup. Preparing
+the queue moved that work to startup. Direct users can call
+`CrosstermEventSource::prepare()` once. The async source owns a
+separate event stream.
+
 #### Continuous pointer motion
 
 ```sh
@@ -277,6 +299,54 @@ a redraw. The script prints the number of distinct positions that were
 painted. For a distribution across many releases, use the ordinary
 `--only board` or `--only pin` test instead. Both tests end at the PTY
 reader and exclude a graphical terminal's display refresh.
+
+The CSV includes a second set of timings for every **distinct painted
+motion**. Join these by sample number within a gesture. Release and
+superseded reports stay in the original per-report measurements.
+
+| Suffix after `board_stream` or `pin_stream` | Interval |
+|---|---|
+| `_dispatch` | First write in this batch to the first decoded event |
+| `_busy` | Portion of dispatch time before the prior batch finished, including ticks |
+| `_pickup` | Remaining dispatch time, including scheduling, PTY transport and decoding |
+| `_handle` | First decoded event through all handlers and immediate commands |
+| `_settle` | End of handlers to state ready, including any due tick |
+| `_draw` | State ready through terminal flush |
+| `_view`, `_backend` | App's view and remaining draw work respectively |
+| `_latest_update` | **Last** motion write in the batch to end of handlers |
+| `_latest` | Last motion write to matching terminal bytes |
+
+The ordinary `--stages` test exposes the same breakdown. It labels
+dispatch `_decoded`. For a burst split across draws, busy and pickup
+refer to the first event. Handler, settlement, view and backend times
+are summed over all its batches, excluding gaps between them.
+
+A busy interval can include a scheduling pause. The driver and the
+application run in separate processes. A PTY reader can receive the
+last bytes just before the application records completion of the
+flush. Do not subtract their percentiles to infer display latency.
+
+An allocation-checked 400×120 M1 Pro replay with `--count 420`
+counted 19,391 reports in 5,291 input batches with zero allocations
+and zero frees, including startup interactions and exit. The 420
+measured board moves reached app state at 46 µs p99. Pinned drops
+took 101 µs p99. In the five slowest pin drops by update time, the
+median time waiting for prior work was 105 µs. Median pickup took
+2 µs and handling took under 1 µs in those same five samples.
+
+Separate continuous runs with allocation counting enabled measured
+all writes to handler completion and the latest position to matching
+terminal bytes. Each row is one run. Load matters, particularly at
+lower event rates where the receiver can sleep between updates.
+
+| Gesture | Requested Hz | Sent/s | Distinct positions | All updates p99 (µs) | Latest PTY p99 (µs) |
+|---|---:|---:|---:|---:|---:|
+| Board | 125 | 124 | 100 / 100 | 338 | 788 |
+| Pin channel | 125 | 122 | 100 / 100 | 941 | 1,182 |
+| Board | 1,000 | 1,000 | 2,000 / 2,000 | 35 | 92 |
+| Pin channel | 1,000 | 998 | 1,999 / 2,000 | 53 | 186 |
+| Board | 8,000 | 7,902 | 7,908 / 8,000 | 156 | 172 |
+| Pin channel | 8,000 | 7,936 | 7,916 / 8,000 | 131 | 178 |
 
 At `f720092`, one 400×120 M1 Pro run at 1,000 Hz delivered 2,000
 motions per app. The board painted 1,997 positions and chat painted

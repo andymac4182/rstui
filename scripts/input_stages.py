@@ -8,12 +8,58 @@ def monotonic_ns():
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
 
 
+def frame_phases(sent, batches):
+    """Break down a batch or a burst sharing a single initial write time."""
+    dispatch = max(0, batches[0]["received_ns"] - sent)
+    phases = {
+        "dispatch": dispatch,
+        "handle": sum(b["updated_ns"] - b["received_ns"] for b in batches),
+        "settle": sum(b["ready_ns"] - b["updated_ns"] for b in batches),
+        "draw": sum(b["finished_ns"] - b["ready_ns"] for b in batches),
+    }
+    # Only recent binaries expose observer boundaries and view duration.
+    if any("previous_end_ns" in b or "view_ns" in b for b in batches):
+        for b in batches:
+            if (not 0 <= b.get("previous_end_ns", -1) <= b["received_ns"]
+                    or not 0 <= b.get("view_ns", -1) <= b["finished_ns"] - b["ready_ns"]):
+                raise RuntimeError(f"Invalid frame phases at batch {b['frame']}")
+        busy = max(0, batches[0]["previous_end_ns"] - sent)
+        view = sum(b["view_ns"] for b in batches)
+        phases.update(busy=busy, pickup=dispatch - busy, view=view, backend=phases["draw"] - view)
+    return phases
+
+
 class InputStages:
     """Match a PTY write and verified frame to every intervening Rust input batch."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, check_allocations=False):
         self.path = path
         self.steps = []
+        self.check_allocations = check_allocations
+        self.checked_batches = 0
+        self.checked_reports = 0
+        self.last_frame = -1
+
+    def audit(self, action, batch):
+        """Include first use, warmup, every part of a split burst and exit."""
+        fields = ("allocations", "allocated_bytes", "deallocations", "net_live_bytes")
+        if not all(k in batch for k in fields):
+            raise RuntimeError(f"Missing allocation counters for {action}. Rebuild the input examples")
+        if batch["frame"] <= self.last_frame:
+            raise RuntimeError(f"Input frame counted twice for {action}")
+        if any(batch[key] for key in fields):
+            detail = ", ".join(f"{key}={batch[key]}" for key in fields)
+            raise RuntimeError(f"Heap activity in {action} frame {batch['frame']}, {detail}")
+        self.last_frame = batch["frame"]
+        self.checked_batches += 1
+        self.checked_reports += batch["events"]
+
+    def report(self, name):
+        if self.check_allocations:
+            if not self.checked_batches:
+                raise RuntimeError(f"No {name} input batches checked")
+            print(f"{name} checked {self.checked_batches} input batches, {self.checked_reports} reports, "
+                  "0 allocations, 0 allocated bytes, 0 deallocations")
 
     def record(self, action, sent, arrived, reports=1):
         self.steps.append((action, sent, arrived, reports))
@@ -25,6 +71,9 @@ class InputStages:
         times = [b["received_ns"] for b in batches]
         if times != sorted(times):
             raise RuntimeError("Input trace is out of order")
+        if self.check_allocations:
+            for batch in batches:
+                self.audit(self.path.stem, batch)
         return batches
 
     def totals(self):
@@ -56,4 +105,10 @@ class InputStages:
             for phase, stamp in (("decoded", times[first]), ("update", last["updated_ns"]),
                                  ("ready", last["ready_ns"]), ("flush", last["finished_ns"])):
                 results.setdefault(f"{stage}_{phase}", []).append(max(0, stamp - sent))
+            phases = frame_phases(sent, batches[first:end])
+            if "view" in phases:
+                # _decoded already records this interval.
+                del phases["dispatch"]
+                for key, value in phases.items():
+                    results.setdefault(f"{stage}_{key}", []).append(value)
         return results

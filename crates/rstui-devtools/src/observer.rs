@@ -164,6 +164,10 @@ impl<'a> DevToolsAdapter<'a> {
 }
 
 impl FrameObserver for DevToolsAdapter<'_> {
+    fn on_initial_frame(&mut self) {
+        self.meter.prev_alloc.set(alloc::snapshot());
+    }
+
     fn on_frame(&mut self, metrics: &FrameMetrics) {
         self.meter.record(metrics);
     }

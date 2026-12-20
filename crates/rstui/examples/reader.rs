@@ -3,6 +3,11 @@
 use rstui::{core::Backend, prelude::*};
 use std::{error::Error, ffi::OsString};
 
+#[cfg(unix)]
+#[global_allocator]
+static ALLOCATOR: rstui_devtools::alloc::CountingAllocator =
+    rstui_devtools::alloc::CountingAllocator::system();
+
 const GUIDE: &str = "# Reading in rstui
 
 Jump to [history](#history) or [saving a session](#saving-a-session).
@@ -262,7 +267,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut trace = rstui_devtools::InputTrace::new(4096, || {
             let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
             now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128
-        });
+        })
+        .with_frame_times()
+        .with_allocations();
         let app = rstui::run_with_observer(reader, &mut trace)?;
         trace.write_csv(std::io::BufWriter::new(out))?;
         app

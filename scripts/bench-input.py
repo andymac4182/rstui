@@ -263,12 +263,16 @@ def main():
     parser.add_argument("--check-resize", action="store_true", help="exercise live resizes during a drag")
     parser.add_argument("--drag-hz", type=int,
                         help="send continuous board and pin motion at 125 to 8000 Hz and measure every report")
+    parser.add_argument("--check-allocations", action="store_true",
+                        help="enable stages and reject any heap activity in traced input batches, including warmup")
     parser.add_argument("--stages", action="store_true",
                         help="also measure PTY write to decoded input, handler completion, ready state and flush")
     parser.add_argument("--p99-update-ms", type=float, help="enable stages and enforce p99 through the last handler")
     parser.add_argument("--p99-ms", type=float, help="fail if any action exceeds this p99 in ms")
     parser.add_argument("--bin-dir", type=Path, help="use a directory with prebuilt binaries")
     args = parser.parse_args()
+    if args.check_allocations:
+        args.stages = True
     if args.drag_hz is not None:
         if not 125 <= args.drag_hz <= 8000 or args.only not in (None, "board", "pin"):
             parser.error("--drag-hz needs 125 to 8000 Hz and supports only board and pin")
@@ -303,11 +307,11 @@ def main():
         for name, exe in (("markdown", reader), ("chat", campfire), ("board", gallery), ("pin", pins)):
             if exe is None:
                 continue
-            stages = InputStages(Path(d) / (name + ".csv")) if args.stages else None
+            stages = (InputStages(Path(d) / (name + ".csv"), check_allocations=args.check_allocations)
+                      if args.stages else None)
             if args.drag_hz:
                 results.update(continuous_drag(exe, name, args.count, args.drag_hz, args.column_scroll, stages))
-                continue
-            if name == "markdown":
+            elif name == "markdown":
                 results[name] = markdown(exe, Path(d), args.count, args.column_scroll, stages)
             elif name == "chat":
                 results[name] = chat(exe, args.count, args.column_scroll, stages)
@@ -316,7 +320,9 @@ def main():
             else:
                 results.update(board(exe, args.count, args.column_scroll, stages))
             if stages:
-                results.update(stages.totals())
+                if not args.drag_hz:
+                    results.update(stages.totals())
+                stages.report(name)
     failed = []
     for name, times in results.items():
         ordered = sorted(times)

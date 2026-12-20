@@ -45,11 +45,54 @@ class InputTests(unittest.TestCase):
                 "burst_decoded": [2000], "burst_update": [7000],
                 "burst_ready": [8000], "burst_flush": [11000],
             })
+            path.write_text(
+                "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns,previous_end_ns,view_ns\n"
+                "2,12,1,12000,13000,14000,15000,40,10500,700\n"
+                "3,20,1,16000,17000,18000,21000,40,15070,2200\n"
+            )
+            self.assertEqual(stages.totals(), {
+                "burst_decoded": [2000], "burst_update": [7000],
+                "burst_ready": [8000], "burst_flush": [11000],
+                "burst_busy": [500], "burst_pickup": [1500],
+                "burst_handle": [2000], "burst_settle": [2000],
+                "burst_draw": [4000], "burst_view": [2900], "burst_backend": [1100],
+            })
             for count in (31, 33):
                 stages = InputStages(path)
                 stages.record("burst", 10000, 20000, count)
                 with self.assertRaises(RuntimeError):
                     stages.totals()
+
+    def test_allocation_check_includes_warmup_and_split_bursts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "batches.csv"
+            header = "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns"
+            row = "2,3,1,12000,13000,14000,15000,40"
+            path.write_text(f"{header}\n{row}\n")
+            stages = InputStages(path, check_allocations=True)
+            stages.record("move", 10000, 22000, 3)
+            with self.assertRaisesRegex(RuntimeError, "Missing allocation counters"):
+                stages.totals()
+            for delta in ["0,0,0,0", "1,0,0,0", "0,3,0,0", "0,0,1,0", "0,0,0,-1", "early"]:
+                early = "1,1,1,0" if delta == "early" else "0,0,0,0"
+                move = "0,0,0,0" if delta == "early" else delta
+                path.write_text(
+                    f"{header},allocations,allocated_bytes,deallocations,net_live_bytes\n"
+                    f"0,1,1,100,200,300,400,10,{early}\n"
+                    f"{row},{move}\n"
+                    "4,2,1,16000,17000,18000,21000,40,0,0,0,0\n"
+                )
+                stages = InputStages(path, check_allocations=True)
+                stages.record("burst", 10000, 22000, 5)
+                if delta == "0,0,0,0":
+                    stages.totals()
+                    self.assertEqual((stages.checked_batches, stages.checked_reports), (3, 6))
+                    with self.assertRaisesRegex(RuntimeError, "counted twice"):
+                        stages.totals()
+                else:
+                    frame = 0 if delta == "early" else 2
+                    with self.subTest(delta=delta), self.assertRaisesRegex(RuntimeError, f"batches frame {frame}"):
+                        stages.totals()
 
     def test_rejects_clock_skew_skipped_frames_and_stale_updates(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -92,6 +135,23 @@ class InputTests(unittest.TestCase):
         self.assertEqual(measured["board_stream_flush"], [3600, 2600, 3600])
         self.assertEqual(measured["board_stream"], [1800, 800, 1700])
         self.assertEqual(measured["board_stream_latest"], [800])
+        self.assertEqual(measured["board_stream_latest_update"], [400])
+        self.assertEqual(measured["board_stream_dispatch"], [400])
+        self.assertEqual(measured["board_stream_handle"], [1000])
+        self.assertEqual(measured["board_stream_settle"], [100])
+        self.assertEqual(measured["board_stream_draw"], [2100])
+        self.assertNotIn("board_stream_view", measured)
+        for previous, busy in ((9800, 0), (10250, 250)):
+            timed = [batches[1] | {"previous_end_ns": previous, "view_ns": 1800}, batches[2]]
+            values = verify("board", timed, sent, iter(frames), prior, final)
+            self.assertEqual(values["board_stream_busy"], [busy])
+            self.assertEqual(values["board_stream_pickup"], [400 - busy])
+            self.assertEqual(values["board_stream_view"], [1800])
+            self.assertEqual(values["board_stream_backend"], [300])
+        for previous, view in ((0, 2101), (0, -1), (10500, 100)):
+            timed = [batches[1] | {"previous_end_ns": previous, "view_ns": view}, batches[2]]
+            with self.assertRaisesRegex(RuntimeError, "Invalid frame phases"):
+                verify("board", timed, sent, iter(frames), prior, final)
         self.assertEqual(measured["board_stream_drop_update"], [400])
         self.assertEqual(measured["board_stream_drop"], [700])
 

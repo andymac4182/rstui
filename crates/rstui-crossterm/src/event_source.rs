@@ -129,6 +129,24 @@ impl CrosstermEventSource {
             reader: CrosstermReader,
         }
     }
+
+    /// Initialize crossterm's synchronous input queue without waiting for
+    /// a report or consuming a pending event. Use after entering raw mode,
+    /// before drawing the initial frame. The synchronous shell does this
+    /// automatically. Do not mix with an asynchronous event stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying I/O error if polling the terminal fails.
+    pub fn prepare(&mut self) -> io::Result<()> {
+        prepare_reader(&mut self.reader)
+    }
+}
+
+// Trigger the reader's one-time queue and poller setup. An available
+// event must remain queued for poll_event, including startup clicks.
+fn prepare_reader(reader: &mut impl RawEventReader) -> io::Result<()> {
+    reader.poll(Duration::ZERO).map(|_| ())
 }
 
 /// Concrete (not `#[derive]`d) so `CrosstermEventSource::default()` resolves the
@@ -262,6 +280,29 @@ mod tests {
             None
         );
         // A `false` poll must short-circuit before any read.
+        assert_eq!(src.reader.reads_made, 0);
+    }
+
+    #[test]
+    fn preparing_handles_pending_input_without_consuming_it() {
+        for pending in [false, true] {
+            let mut src = source(
+                ScriptedReader::with_reads([Ok(ct_char('k'))])
+                    .push_poll(Ok(pending))
+                    .push_poll(Ok(true)),
+            );
+            prepare_reader(&mut src.reader).unwrap();
+            assert_eq!(src.reader.reads_made, 0);
+            let key = src.poll_event(Some(Duration::ZERO)).unwrap().unwrap();
+            assert_eq!(key.as_key_press().unwrap().code, KeyCode::Char('k'));
+            assert_eq!(src.reader.reads_made, 1);
+        }
+        let mut src =
+            source(ScriptedReader::with_reads([]).push_poll(Err(io::Error::other("prepare"))));
+        assert_eq!(
+            prepare_reader(&mut src.reader).unwrap_err().to_string(),
+            "prepare"
+        );
         assert_eq!(src.reader.reads_made, 0);
     }
 

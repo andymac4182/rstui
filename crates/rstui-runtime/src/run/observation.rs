@@ -4,14 +4,20 @@ use crate::Cmd;
 use rstui_core::{Event, KeyEvent, TestBackend, TestEventSource};
 
 #[derive(Default)]
-struct Trace(Vec<(FrameCause, FrameMetrics)>);
+struct Trace(Vec<(FrameCause, FrameMetrics)>, bool);
 
 impl FrameObserver for Trace {
+    fn on_initial_frame(&mut self) {
+        assert!(!self.1 && self.0.is_empty());
+        self.1 = true;
+    }
+
     fn on_frame(&mut self, _: &FrameMetrics) {
         panic!("batch cause missing");
     }
 
     fn on_batch(&mut self, cause: FrameCause, metrics: &FrameMetrics) {
+        assert!(self.1);
         assert_eq!(metrics.frame, self.0.len() as u64);
         assert_eq!(metrics.logic + metrics.view + metrics.flush, metrics.total);
         if let FrameCause::Input(n) = cause {

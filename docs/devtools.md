@@ -364,6 +364,30 @@ for each later batch and rejects incomplete exports. CSV writing happens
 after terminal teardown. Use the [paired PTY driver](benchmarking.md#input-batch-timing)
 to check which visible change each batch produced.
 
+To count allocations as well, install [`CountingAllocator`](../crates/rstui-devtools/src/alloc.rs)
+as the program's global allocator and call `.with_allocations()` after
+`InputTrace::new`. This adds four CSV columns, `allocations`,
+`allocated_bytes`, `deallocations` and `net_live_bytes`. The optional
+`InputBatch::allocations` field carries the same deltas. Without the
+counting allocator the counters have no data.
+
+The first interval begins at `FrameObserver::on_initial_frame`, after
+the initial draw. Subsequent intervals start after each observer callback,
+including ticks, messages and command completions. Each input sample
+ends at the input callback, before clock calibration and CSV formatting.
+It includes input polling and decoding as well as the update and paint.
+Allocation totals are process-wide. Use an isolated application when
+you need to attribute the cost to one action.
+
+Call `.with_frame_times()` to include `previous_end_ns` and `view_ns`.
+The former is the end of the previous observer callback, including a
+tick or worker completion, translated onto the driver's clock. It is
+zero when unavailable. The latter is time spent in the app's view.
+Subtract it from `finished_ns - ready_ns` to get the rest of the
+draw, including the backend and terminal size query. These fields
+use the existing runtime measurements and one additional timestamp
+per batch. The default CSV retains its eight columns.
+
 The active FPS value includes skipped paints and excludes idle waits, so it describes loop
 throughput. Count `totals().produced` over wall time to measure paints.
 The Inspect tab also distinguishes input events, worker replies, queued messages and

@@ -439,7 +439,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut trace = rstui_devtools::InputTrace::new(12_288, || {
                     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
                     now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128
-                });
+                })
+                .with_frame_times()
+                .with_allocations();
                 rstui_crossterm::run_app_with_observer(Chat::new(CHANNELS), &mut trace)?;
                 trace.write_csv(std::io::BufWriter::new(out))?;
                 return Ok(());

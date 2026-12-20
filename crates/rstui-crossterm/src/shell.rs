@@ -222,7 +222,7 @@ where
     A::Message: Send + 'static,
 {
     let guard = enter(options)?;
-    run_threaded(app, guard, &mut CrosstermEventSource::new())
+    run_threaded(app, guard, &mut sync_input()?)
 }
 
 /// Run a full-screen app with up to `workers` concurrent commands.
@@ -241,7 +241,7 @@ where
     A::Message: Send + 'static,
 {
     let guard = enter(options)?;
-    rstui_runtime::run_pooled(app, guard, &mut CrosstermEventSource::new(), workers)
+    rstui_runtime::run_pooled(app, guard, &mut sync_input()?, workers)
 }
 
 /// Run with the same worker pool and terminal lifecycle as
@@ -259,13 +259,15 @@ where
     A::Message: Send + 'static,
 {
     let guard = enter(options)?;
-    rstui_runtime::run_pooled_with_observer(
-        app,
-        guard,
-        &mut CrosstermEventSource::new(),
-        workers,
-        observer,
-    )
+    rstui_runtime::run_pooled_with_observer(app, guard, &mut sync_input()?, workers, observer)
+}
+
+// crossterm creates its poller on first use. Move that work before
+// the first paint so it never delays a click on the newly visible UI.
+fn sync_input() -> Result<CrosstermEventSource, CrosstermRunError> {
+    let mut events = CrosstermEventSource::new();
+    events.prepare().map_err(RunError::Input)?;
+    Ok(events)
 }
 
 fn enter(options: LifecycleOptions) -> Result<TerminalGuard<io::Stdout>, CrosstermRunError> {
@@ -314,7 +316,7 @@ where
     A::Message: Send + 'static,
 {
     let guard = enter(LifecycleOptions::default())?;
-    let mut events = CrosstermEventSource::new();
+    let mut events = sync_input()?;
 
     run_threaded_with_observer(app, guard, &mut events, observer)
 }

@@ -1,6 +1,6 @@
 """Drive a continuous gesture with a known position for each SGR report."""
 
-from input_stages import monotonic_ns
+from input_stages import frame_phases, monotonic_ns
 from pty_session import run_session
 
 
@@ -86,6 +86,13 @@ def verify(name, batches, sent, frames, previous, destination):
             if not latest:
                 raise RuntimeError("Entire gesture collapsed into the release")
             return results
+        # Each displayed motion contributes one sample per phase.
+        # Dispatch starts at the *first* report. Latest starts at the
+        # newest report, even when several positions share this draw.
+        phases = frame_phases(sent[first], [batch])
+        phases["latest_update"] = max(0, batch["updated_ns"] - sent[end - 1])
+        for key, value in phases.items():
+            results.setdefault(name + "_stream_" + key, []).append(value)
         latest.append(delay[-1])
     raise RuntimeError("Missing drop in input trace")
 

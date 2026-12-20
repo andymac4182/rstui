@@ -1,5 +1,6 @@
 //! Correlate decoded input, reducer completion and flush with an external
 //! input driver. Only timings and counts are retained.
+use crate::alloc::{AllocDelta, AllocSnapshot, snapshot};
 use rstui_runtime::{FrameCause, FrameMetrics, FrameObserver};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
@@ -25,6 +26,14 @@ pub struct InputBatch {
     /// Width of the interval bracketing the clock read. This excludes
     /// the external clock's own resolution.
     pub bracket_ns: u128,
+    /// Process-wide allocation deltas since the preceding runtime batch.
+    /// Includes input polling and decoding. See [`InputTrace::with_allocations`].
+    pub allocations: Option<AllocDelta>,
+    /// Duration of the app's view within this draw.
+    pub view_ns: u128,
+    /// Last observation boundary before input receipt, on the same clock.
+    /// Zero when previous batch timing was disabled or no batch preceded it.
+    pub previous_end_ns: u128,
 }
 
 /// Bounded in-memory trace of input batches. Pass a monotonic clock
@@ -37,6 +46,9 @@ pub struct InputTrace<'a> {
     now_ns: fn() -> u128,
     samples: Vec<InputBatch>,
     missed: usize,
+    baseline: Option<AllocSnapshot>,
+    frame_times: bool,
+    previous_end: Option<Instant>,
     observer: Option<&'a mut dyn FrameObserver>,
 }
 
@@ -50,7 +62,41 @@ impl<'a> InputTrace<'a> {
             now_ns,
             samples: Vec::with_capacity(limit),
             missed: 0,
+            baseline: None,
+            frame_times: false,
+            previous_end: None,
             observer: None,
+        }
+    }
+
+    /// Report allocation activity through the backend flush of each input
+    /// batch. Requires [`crate::alloc::CountingAllocator`] as the global
+    /// allocator. The baseline advances after the initial render and
+    /// every batch, including ticks and worker completions.
+    /// The interval includes polling, decoding and any concurrent workers.
+    /// Use an isolated process to measure one input path.
+    #[must_use]
+    pub fn with_allocations(mut self) -> Self {
+        self.baseline = Some(snapshot());
+        self
+    }
+
+    /// Export view duration and the end of the previous runtime batch,
+    /// including ticks and worker completions. A driver can use this to
+    /// separate queueing behind prior work from waiting for a decoded
+    /// event. Adds one timestamp after each batch, after observer callbacks.
+    #[must_use]
+    pub fn with_frame_times(mut self) -> Self {
+        self.frame_times = true;
+        self
+    }
+
+    fn advance(&mut self) {
+        if self.frame_times {
+            self.previous_end = Some(Instant::now());
+        }
+        if self.baseline.is_some() {
+            self.baseline = Some(snapshot());
         }
     }
 
@@ -82,12 +128,22 @@ impl<'a> InputTrace<'a> {
         if self.missed != 0 {
             return Err(io::Error::other("input trace exceeded its batch limit"));
         }
+        let extra = if self.baseline.is_some() {
+            ",allocations,allocated_bytes,deallocations,net_live_bytes"
+        } else {
+            ""
+        };
+        let phases = if self.frame_times {
+            ",previous_end_ns,view_ns"
+        } else {
+            ""
+        };
         writeln!(
             out,
-            "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns"
+            "frame,events,produced,received_ns,updated_ns,ready_ns,finished_ns,bracket_ns{extra}{phases}"
         )?;
         for b in &self.samples {
-            writeln!(
+            write!(
                 out,
                 "{},{},{},{},{},{},{},{}",
                 b.frame,
@@ -99,6 +155,17 @@ impl<'a> InputTrace<'a> {
                 b.finished_ns,
                 b.bracket_ns
             )?;
+            if let Some(delta) = b.allocations {
+                write!(
+                    out,
+                    ",{},{},{},{}",
+                    delta.allocs, delta.bytes, delta.deallocs, delta.net_live
+                )?;
+            }
+            if self.frame_times {
+                write!(out, ",{},{}", b.previous_end_ns, b.view_ns)?;
+            }
+            writeln!(out)?;
         }
         out.flush()
     }
@@ -108,6 +175,7 @@ impl<'a> InputTrace<'a> {
             self.missed += 1;
             return;
         }
+        let allocations = self.baseline.map(|b| snapshot().delta(&b));
         // Translate the measured boundary *after* the frame. Polling
         // the external clock never adds time to the recorded reducer
         // or draw. Retry a wide bracket caused by preemption.
@@ -135,21 +203,35 @@ impl<'a> InputTrace<'a> {
             ready_ns: received_ns + metrics.logic.as_nanos(),
             finished_ns: received_ns + metrics.total.as_nanos(),
             bracket_ns,
+            allocations,
+            view_ns: metrics.view.as_nanos(),
+            previous_end_ns: self.previous_end.map_or(0, |end| {
+                received_ns.saturating_sub(start.saturating_duration_since(end).as_nanos())
+            }),
         });
     }
 }
 
 impl FrameObserver for InputTrace<'_> {
+    fn on_initial_frame(&mut self) {
+        if let Some(observer) = self.observer.as_deref_mut() {
+            observer.on_initial_frame();
+        }
+        self.advance();
+    }
+
     fn on_frame(&mut self, metrics: &FrameMetrics) {
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.on_frame(metrics);
         }
+        self.advance();
     }
 
     fn on_batch(&mut self, cause: FrameCause, metrics: &FrameMetrics) {
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.on_batch(cause, metrics);
         }
+        self.advance();
     }
 
     fn on_input_batch(&mut self, received: Instant, handled: Duration, metrics: &FrameMetrics) {
@@ -157,6 +239,7 @@ impl FrameObserver for InputTrace<'_> {
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.on_input_batch(received, handled, metrics);
         }
+        self.advance();
     }
 }
 #[cfg(test)]
@@ -179,6 +262,52 @@ mod tests {
     }
 
     #[test]
+    fn allocation_columns_are_opt_in_and_the_initial_draw_is_forwarded() {
+        #[derive(Default)]
+        struct Ready(bool);
+        impl FrameObserver for Ready {
+            fn on_initial_frame(&mut self) {
+                self.0 = true;
+            }
+            fn on_frame(&mut self, _: &FrameMetrics) {
+                assert!(self.0);
+            }
+        }
+        for (enabled, timed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut ready = Ready::default();
+            let mut trace = InputTrace::new(2, || 1_000_000_000).with_observer(&mut ready);
+            if enabled {
+                trace = trace.with_allocations();
+            }
+            if timed {
+                trace = trace.with_frame_times();
+            }
+            let mut source = TestEventSource::with_events([Event::from(KeyEvent::char('i'))]);
+            run_with_observer(Probe, TestBackend::new(4, 1), &mut source, &mut trace).unwrap();
+            assert_eq!(trace.samples()[0].allocations.is_some(), enabled);
+            let batch = trace.samples()[0];
+            assert!(batch.previous_end_ns <= batch.received_ns);
+            assert_eq!(batch.previous_end_ns > 0, timed);
+            assert!(batch.view_ns <= batch.finished_ns - batch.ready_ns);
+            let mut out = Vec::new();
+            trace.write_csv(&mut out).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert_eq!(
+                text.contains("allocations,allocated_bytes,deallocations,net_live_bytes"),
+                enabled
+            );
+            assert_eq!(text.contains("previous_end_ns,view_ns"), timed);
+            for line in text.lines() {
+                assert_eq!(
+                    line.split(',').count(),
+                    8 + 4 * usize::from(enabled) + 2 * usize::from(timed)
+                );
+            }
+            assert!(ready.0);
+        }
+    }
+
+    #[test]
     fn first_event_to_update_and_flush_share_the_original_clock() {
         let meter = crate::PerfMeter::with_capacity(4);
         let mut devtools = crate::DevToolsAdapter::new(&meter);
@@ -189,6 +318,7 @@ mod tests {
         let [b] = trace.samples() else {
             panic!("expected one input batch")
         };
+        assert!(b.allocations.is_none());
         assert!(b.produced);
         assert_eq!(b.events, 1);
         assert!(
@@ -204,6 +334,8 @@ mod tests {
             assert_eq!(session.phase(crate::Phase::InputHandler).median, handler);
             assert_eq!(session.totals().handler_frames, 1);
             assert_eq!(b.ready_ns - b.received_ns, frame.update.as_nanos());
+            assert_eq!(b.previous_end_ns, 0);
+            assert_eq!(b.view_ns, frame.view.as_nanos());
             assert_eq!(b.finished_ns - b.received_ns, frame.total.as_nanos());
         });
         let mut out = Vec::new();
