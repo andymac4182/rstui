@@ -11,7 +11,7 @@ throughput, output volume and instructions per frame.
 | Profile | Widgets at zero | Render samples | Draw samples | Mean calls per draw | Mean bytes per draw |
 |---|---:|---:|---:|---:|---:|
 | Previous profile at `522a628` | 118 / 132 | 18,140 | 3,260 | 37.12 | 11,750 |
-| Current without a shared render cache | 170 / 171 | 27,520 | 4,260 | 4.10 | 867 |
+| Current without a shared render cache | 171 / 171 | 27,520 | 4,260 | 0.00 | 0 |
 | Warmed render cache, demo sizes | 171 / 171 | 27,520 | 4,260 | 0 | 0 |
 | Warmed render cache, 400×120 | 171 / 171 | 65,620 | 4,260 | 0 | 0 |
 
@@ -407,10 +407,25 @@ checks that the app leaves the alternate screen.
 | `Mermaid`, `Structurizr`, `JsonCanvas`, `Diagram` | Reuse layout and raster work with matching source, style and geometry. |
 | `Conversation`, `Message`, `Tool` | Borrow message content and reuse prepared Markdown and structured text. Keep completed messages stable. |
 
-Only `Markdown` still allocated in the `--cold` profile at the demo sizes.
-In this profile the driver disables the shared render cache. An individual
-fixture can still supply prepared state, so this profile does not measure
-application startup.
+All 171 widgets and the terminal draw recorded zero allocations at the
+demo sizes, including the `--cold` profile. That flag disables the shared
+render cache. Some examples supply prepared state, so this check excludes
+constructing data and allocating the terminal itself.
+
+The [Markdown checks](../scripts/components/prepared.rs) also render both
+demos directly at eight sizes with four scroll offsets, including a
+position beyond the document. They compare glyphs, colors, modifiers,
+row counts, link positions and targets with a prepared document. Use
+`with_link_at` to inspect a URL during the callback without copying it
+to a new string. `link_activation_at` returns an owned destination.
+
+A [changing message](../crates/rstui-devtools/tests/prepared.rs) with
+a reference link, tasks, a quote, a table and a flowchart took 51.1 µs
+per frame on the M1 Pro at 400×120. This includes pointer lookup and a
+complete memory-backend draw. The first of 1,000 frames took 62.4 µs.
+The p99 was 81.9 µs, with zero allocations across all frames. For
+[short documents](widgets/rich-rendering.md#markdown), the direct path
+uses bounded inline storage with a heap fallback.
 
 ### Count the first draw after preparing data
 
@@ -607,7 +622,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `Option` | 20 | 20 | 0 | 0 | 0 | 0 | 0.21 |
 | `Span` | 340 | 3,640 | 0 | 0 | 0 | 0 | 0.03 |
 | `String` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
-| `Terminal::draw` | 4,260 | 4,260 | 987 | 731 | 0 | 0 | 4.47 |
+| `Terminal::draw` | 4,260 | 4,260 | 987 | 0 | 0 | 0 | 4.47 |
 | `Text` | 20 | 20 | 0 | 0 | 0 | 0 | 0.10 |
 
 ### rstui-devtools
@@ -699,7 +714,7 @@ time per warm call refer to the demo dimensions. A dash marks a new widget.
 | `LineChart` | 20 | 20 | 0 | 0 | 0 | 0 | 2.30 |
 | `List` | 140 | 140 | 0 | 0 | 0 | 0 | 0.28 |
 | `LogStream` | 20 | 20 | 0 | 0 | 0 | 0 | 2.41 |
-| `Markdown` | 500 | 500 | 986 | 731 | 0 | 0 | 0.51 |
+| `Markdown` | 500 | 500 | 986 | 0 | 0 | 0 | 0.51 |
 | `MaskedInput` | 20 | 20 | 0 | 0 | 0 | 0 | 0.12 |
 | `Menu` | 20 | 20 | 0 | 0 | 0 | 0 | 0.59 |
 | `Mermaid` | 1,040 | 140 | 99 | 0 | 0 | 0 | 1.00 |

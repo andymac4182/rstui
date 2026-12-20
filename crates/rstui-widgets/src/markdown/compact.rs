@@ -11,7 +11,7 @@ use super::{
 };
 use rstui_core::Cell;
 
-const LIMIT: usize = 2048;
+pub(super) const LIMIT: usize = 2048;
 
 fn lines(src: &str) -> impl Iterator<Item = &str> {
     src.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l))
@@ -88,7 +88,10 @@ impl Output<'_> {
         if i >= usize::from(area.height) {
             return None;
         }
-        Some((Rect::new(area.x, area.y + i as u16, area.width, 1), buf))
+        Some((
+            Rect::new(area.x, area.y.checked_add(i as u16)?, area.width, 1),
+            buf,
+        ))
     }
 
     fn wrapped(&mut self, cells: &[(char, Style)]) {
@@ -97,7 +100,7 @@ impl Output<'_> {
                 let skip = usize::from(buf.area().x.saturating_sub(row.x));
                 let width = (b - a) as u16;
                 for (cell, &(ch, style)) in buf
-                    .row_slice_mut(row.y, row.x..row.x + width)
+                    .row_slice_mut(row.y, row.x..row.x.saturating_add(width))
                     .iter_mut()
                     .zip(cells[a..b].iter().skip(skip))
                 {
@@ -212,6 +215,7 @@ fn render<const N: usize>(md: &Markdown<'_>, mut out: Output<'_>) -> usize {
             Style::new(),
             &md.theme,
             &chars,
+            0,
             &mut |c, style| {
                 let style = if let Some(h) = level {
                     style.patch(md.theme.heading).fg(md.theme.heading_color(h))
@@ -303,10 +307,15 @@ fn emit(
     style: Style,
     theme: &MarkdownTheme,
     source: &[char],
+    depth: usize,
     put: &mut impl FnMut(char, Style),
 ) {
     loop {
-        let pair = find_emph_tok(atoms);
+        let pair = if depth < super::MAX_NESTING {
+            find_emph_tok(atoms)
+        } else {
+            None
+        };
         for atom in &atoms[..pair.map_or(atoms.len(), |t| t.0)] {
             match *atom {
                 Atom::Lit(c) | Atom::Delim(c) => put(c, style),
@@ -326,6 +335,7 @@ fn emit(
             emphasis_style(theme, style, n, delimiter),
             theme,
             source,
+            depth + 1,
             put,
         );
         atoms = &atoms[close + n..];
@@ -371,6 +381,26 @@ mod tests {
                 panic!("{src:?} width={w} scroll={y} at {i}: {a:?}, expected {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn wrapped_rows_at_the_coordinate_limit_do_not_wrap() {
+        // A literal Rect can extend beyond the normal constructor's clamp.
+        let area = Rect {
+            x: u16::MAX - 2,
+            y: u16::MAX - 2,
+            width: 60,
+            height: 12,
+        };
+        let mut buf = Buffer::empty(Rect::new(area.x, area.y, 2, 2));
+        Markdown::new("hello\n\nnext\n\nlast").render(area, &mut buf);
+        assert_eq!(
+            buf.cells()
+                .iter()
+                .map(|cell| cell.symbol)
+                .collect::<String>(),
+            "he  "
+        );
     }
 
     #[test]

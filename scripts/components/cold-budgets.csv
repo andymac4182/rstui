@@ -45,7 +45,7 @@ rstui-core,Line,0
 rstui-core,Option,0
 rstui-core,Span,0
 rstui-core,String,0
-rstui-core,Terminal::draw,731
+rstui-core,Terminal::draw,0
 rstui-core,Text,0
 rstui-devtools,DevTools,0
 rstui-devtools,Inspector,0
@@ -112,7 +112,7 @@ rstui-widgets,KeymapView,0
 rstui-widgets,LineChart,0
 rstui-widgets,List,0
 rstui-widgets,LogStream,0
-rstui-widgets,Markdown,731
+rstui-widgets,Markdown,0
 rstui-widgets,MaskedInput,0
 rstui-widgets,Menu,0
 rstui-widgets,Mermaid,0

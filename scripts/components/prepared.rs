@@ -63,10 +63,40 @@ fn prepared() {
         let pos = region.rect.position();
         for widget in [&raw, &borrowed] {
             assert_eq!(widget.link_at(pos, area), Some(region.index));
+            let target = ["#ask", "#reply"][region.index];
+            assert_eq!(widget.with_link_at(pos, area, |i, url| (i, url == target)), Some((region.index,true)));
             assert_eq!(widget.link_at(area.position(), area), None);
         }
     }
     check_allocations(start, "Mermaid::link_at");
+    // These are ordinary borrowed-source widgets. Include layout, focus,
+    // clipping and hit testing. Only the comparison document is prepared.
+    for source in [markdown_demo::DOC, markdown_links_demo::DOC] {
+        for (w,h) in [(1,2),(6,4),(25,7),(48,11),(60,16),(85,32),(137,55),(400,120)] {
+            let rect=Rect::new(0,0,w,h);
+            let md=Markdown::new(source).diagrams(true).focused_link(1);
+            let document=md.prepare(w);
+            let mut actual=Buffer::empty(rect);
+            let mut expected=Buffer::empty(rect);
+            for top in [0,document.line_count()/2,document.line_count().saturating_sub(1),usize::MAX] {
+                actual.reset();
+                expected.reset();
+                document.view(top).render(rect,&mut expected);
+                let start=snapshot();
+                let view=md.clone().scroll_rows(top);
+                assert_eq!(view.line_count(w),document.line_count());
+                for region in document.link_regions(rect,top) {
+                    assert_eq!(view.link_at(region.rect.position(),rect),Some(region.index));
+                    let target = document.links()[region.index].href.as_ref();
+                    let hit = view.with_link_at(region.rect.position(), rect, |i, url| (i, url == target));
+                    assert_eq!(hit, Some((region.index,true)));
+                }
+                view.render(rect,&mut actual);
+                check_allocations(start,"Markdown direct");
+                assert_eq!(expected.cells(),actual.cells(),"Markdown {w}x{h} offset {top}");
+            }
+        }
+    }
     replay!(Mermaid::new(mermaid_demo::DIAGRAMS[0].1));
     replay!(Structurizr::new(structurizr_demo::WORKSPACE));
     replay!(JsonCanvas::new(json_canvas_demo::CANVAS));

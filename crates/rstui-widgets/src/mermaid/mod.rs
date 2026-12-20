@@ -813,6 +813,20 @@ impl<'a> Mermaid<'a> {
         self.hit(position, area).map(|(index, _)| index)
     }
 
+    /// Visit the index and borrowed destination of a clickable flowchart
+    /// node without copying the URL. A miss returns `None` without invoking
+    /// the visitor. See [`crate::Markdown::with_link_at`] for the same pattern
+    /// with Markdown links.
+    pub fn with_link_at<T>(
+        &self,
+        position: Position,
+        area: Rect,
+        visit: impl FnOnce(usize, &str) -> T,
+    ) -> Option<T> {
+        let (index, href) = self.hit(position, area)?;
+        Some(visit(index, href))
+    }
+
     fn hit(&self, position: Position, area: Rect) -> Option<(usize, &str)> {
         let inner = self.block.as_ref().map_or(area, |block| block.inner(area));
         if !inner.contains(position) {

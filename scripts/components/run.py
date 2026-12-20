@@ -73,7 +73,7 @@ def prepare(source, folder, repeats):
         if package not in ("rstui-widgets", "rstui-keymap", "rstui-code", "rstui-ai", "rstui-jsonui", "rstui-theme", "rstui-devtools"):
             continue
         src = path.read_text()
-        for constant in ("CANVAS", "WORKSPACE", "DIAGRAMS"):
+        for constant in ("CANVAS", "WORKSPACE", "DIAGRAMS", "DOC"):
             src = src.replace(f"\nconst {constant}:", f"\npub(super) const {constant}:")
         if path.stem == "theme_picker_demo":
             # The save/load demo touches a file. Only exercise its view.

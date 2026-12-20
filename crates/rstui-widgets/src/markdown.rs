@@ -27,6 +27,8 @@
 //! - block quotes (`>`), nesting recursively, drawn with a `│ ` rail
 //! - bullet (`-`/`*`/`+`) and ordered (`1.`/`1)`) lists, including nested
 //!   lists and multi-line items via indentation
+//! - Up to 48 nested list or quote levels and 48 inline levels. Deeper
+//!   markers stay visible as text to bound stack use on streamed input.
 //! - thematic breaks (`---`/`***`/`___`)
 //! - GFM pipe tables with a `:`-aligned delimiter row, drawn as a
 //!   width-fitted box-drawing grid with per-column alignment
@@ -84,7 +86,12 @@ mod compact;
 mod document;
 mod examples;
 mod extensions;
+mod fragments;
 mod ink;
+mod refs;
+mod rich;
+mod scan;
+mod tokens;
 pub use examples::{ExampleHit, ExampleMode, ExampleTabs, MarkdownExamples};
 pub use extensions::{Callout, DocumentTask, Frontmatter};
 mod outline;
@@ -281,10 +288,10 @@ impl<'a> Markdown<'a> {
     /// Prefer borrowed rendering of short, frequently changing bodies.
     /// Suitable for an in-progress message or a live command preview. The
     /// shared [`crate::RenderCache`] normally retains entire sources for
-    /// repeated draws. While streaming, supported paragraphs, headings and
-    /// fenced code up to 2,048 UTF-8 bytes bypass that cache. Longer inputs
-    /// and richer documents use the normal path. An explicit [`Self::cache`]
-    /// always takes precedence.
+    /// repeated draws. Streaming renders up to 2,048 UTF-8 bytes directly,
+    /// including references, tables, lists, code and embedded diagrams.
+    /// Long inputs and documents with an explicit diagram cache use the
+    /// ordinary layout path. An explicit [`Self::cache`] takes precedence.
     #[must_use]
     pub fn streaming(mut self, enabled: bool) -> Self {
         self.streaming = enabled;
@@ -423,9 +430,9 @@ impl<'a> Markdown<'a> {
         }
         match self.cached_lines(width) {
             Some(rows) => rows.len(),
-            None => {
-                compact::layout(self, width, None).unwrap_or_else(|| self.layout_lines(width).len())
-            }
+            None => compact::layout(self, width, None)
+                .or_else(|| rich::layout(self, width, None))
+                .unwrap_or_else(|| self.layout_lines(width).len()),
         }
     }
 
@@ -460,7 +467,7 @@ impl<'a> Markdown<'a> {
         let cache = match self.cache {
             Some(cache) => cache,
             None => {
-                if self.streaming && compact::supported(self) {
+                if self.streaming && (compact::supported(self) || rich::supports(self)) {
                     return None;
                 }
                 scoped = crate::RenderCache::resource::<MarkdownCache>()?;
@@ -514,6 +521,7 @@ impl<'a> Markdown<'a> {
             &self.theme,
             &defs,
             index.as_mut(),
+            0,
         );
         let mut rows = Vec::new();
         let mut context = LayoutContext {
@@ -573,12 +581,41 @@ impl<'a> Markdown<'a> {
     /// (no caller-side index/`links()` desync).
     #[must_use]
     pub fn link_at(&self, position: Position, area: Rect) -> Option<usize> {
+        self.with_link_at(position, area, |index, _| index)
+    }
+
+    /// Resolve a pointer position and inspect its target without copying the
+    /// URL or building an owned [activation](crate::link::LinkActivation).
+    /// Calls `visit` exactly once for a hit and never for a miss. The
+    /// destination is borrowed for the call, including resolved references.
+    /// For repeated hits on a large document, prepare the layout once and
+    /// use [`MarkdownDocument::link_at`] with [`MarkdownDocument::links`].
+    ///
+    /// ```
+    /// use rstui_core::{Position, Rect};
+    /// use rstui_widgets::Markdown;
+    /// let text = Markdown::new("See [ticket](#42)");
+    /// let ticket = text.with_link_at(Position::new(4, 0), Rect::new(0, 0, 40, 2),
+    ///     |_, href| href.strip_prefix('#')?.parse::<u64>().ok());
+    /// assert_eq!(ticket.flatten(), Some(42));
+    /// ```
+    pub fn with_link_at<T>(
+        &self,
+        position: Position,
+        area: Rect,
+        visit: impl FnOnce(usize, &str) -> T,
+    ) -> Option<T> {
         let inner = self.inner(area);
         if !inner.contains(position) {
             return None;
         }
-        self.prepare(inner.width)
-            .link_at(position, inner, self.scroll)
+        if rich::supports(self) {
+            let hit = rich::hit(self, position, inner)?;
+            return Some(visit(hit.index, hit.href.as_str()));
+        }
+        let doc = self.prepare(inner.width);
+        let index = doc.link_at(position, inner, self.scroll)?;
+        Some(visit(index, doc.links()[index].href.as_ref()))
     }
 
     /// Resolve a click `position` straight to the
@@ -607,13 +644,10 @@ impl<'a> Markdown<'a> {
         position: Position,
         area: Rect,
     ) -> Option<crate::link::LinkActivation> {
-        let inner = self.inner(area);
-        if !inner.contains(position) {
-            return None;
-        }
-        let doc = self.prepare(inner.width);
-        let index = doc.link_at(position, inner, self.scroll)?;
-        Some(doc.links()[index].activate(index))
+        self.with_link_at(position, area, |index, href| crate::link::LinkActivation {
+            index,
+            href: href.to_owned(),
+        })
     }
 }
 
@@ -675,6 +709,9 @@ impl Widget for Markdown<'_> {
             Some(rows) => rows,
             None => {
                 if compact::layout(&self, inner.width, Some((inner, buf))).is_some() {
+                    return;
+                }
+                if rich::layout(&self, inner.width, Some((inner, buf))).is_some() {
                     return;
                 }
                 fresh = self.layout_lines(inner.width);
@@ -803,8 +840,11 @@ fn blocks_into(
     theme: &MarkdownTheme,
     defs: &LinkDefs,
 ) -> Vec<MdBlock> {
-    blocks_indexed(src, links, focused, theme, defs, None)
+    blocks_indexed(src, links, focused, theme, defs, None, 0)
 }
+
+// Keep a bounded stack even for arbitrarily many nested, streamed markers.
+const MAX_NESTING: usize = 48;
 
 fn blocks_indexed(
     src: &str,
@@ -813,6 +853,7 @@ fn blocks_indexed(
     theme: &MarkdownTheme,
     defs: &LinkDefs,
     mut index: Option<&mut document::SourceIndex<'_>>,
+    depth: usize,
 ) -> Vec<MdBlock> {
     let lines: Vec<&str> = src
         .split('\n')
@@ -827,192 +868,96 @@ fn blocks_indexed(
         if i == lines.len() {
             break;
         }
-        let line = lines[i];
-        let trimmed = line.trim_start();
-
-        if trimmed.is_empty() {
-            i += 1;
-            continue;
-        }
-
-        if let Some((fence, info)) = fence_open(trimmed) {
-            i += 1;
-            let mut body = Vec::new();
-            while i < lines.len() {
-                let l = lines[i];
-                if fence_close(l.trim_start(), fence) {
-                    i += 1;
-                    break;
-                }
-                body.push(l.to_owned());
-                i += 1;
-            }
-            let lang = info.split_whitespace().next().unwrap_or("").to_owned();
-            out.push(MdBlock::Code { lines: body, lang });
-            continue;
-        }
-
-        // Indented code block: ≥4 leading spaces at block start. Checked
-        // before thematic/heading/quote/list so a 4-space indent makes those
-        // literal code (CommonMark), and exactly 4 spaces are stripped so the
-        // code keeps its own relative indentation.
-        if line.len() - trimmed.len() >= 4 {
-            let mut body = Vec::new();
-            while i < lines.len() {
-                let l = lines[i];
-                if l.trim().is_empty() {
-                    body.push(String::new());
-                    i += 1;
-                } else if l.len() - l.trim_start().len() >= 4 {
-                    body.push(l.chars().skip(4).collect());
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-            while body.last().is_some_and(String::is_empty) {
-                body.pop();
-            }
-            out.push(MdBlock::Code {
-                lines: body,
-                lang: String::new(),
-            });
-            continue;
-        }
-
-        if let Some((label, head)) = extensions::footnote(line) {
-            let key = normalize_ref(label);
-            let mut text = format!("**^{label}**  {head}");
-            i += 1;
-            while i < lines.len() && lines[i].starts_with("    ") {
-                text.push(' ');
-                text.push_str(lines[i].trim_start());
-                i += 1;
-            }
-            out.push(MdBlock::Footnote {
-                key,
-                body: inline(&text, links, focused, theme, defs),
-            });
-            continue;
-        }
-
-        if is_thematic_break(trimmed) {
-            out.push(MdBlock::Rule);
-            i += 1;
-            continue;
-        }
-
-        if let Some(level) = atx_heading_level(trimmed) {
-            let text = atx_heading_text(trimmed, level);
-            out.push(MdBlock::Heading {
+        let mut spans = |text: &str| inline(text, links, focused, theme, defs);
+        let block = match scan::take(&lines, &mut i, depth) {
+            scan::Part::Blank => continue,
+            scan::Part::Rule => MdBlock::Rule,
+            scan::Part::Heading(level, text) => MdBlock::Heading {
                 level,
-                spans: inline(text, links, focused, theme, defs),
-            });
-            i += 1;
-            continue;
-        }
-
-        if trimmed.starts_with('>') {
-            let mut quoted = Vec::new();
-            while i < lines.len() {
-                let t = lines[i].trim_start();
-                if t.starts_with('>') {
-                    quoted.push(strip_quote_marker(t));
-                    i += 1;
-                } else if t.is_empty() {
-                    break;
-                } else {
-                    // Lazy continuation: a non-blank, non-`>` line still
-                    // belongs to the quote paragraph (CommonMark laziness).
-                    quoted.push(lines[i].to_owned());
-                    i += 1;
+                spans: spans(text),
+            },
+            scan::Part::Paragraph(level, parts) => {
+                let text = scan::join::<256>(parts, ' ', true);
+                let spans = spans(&text);
+                match level {
+                    Some(level) => MdBlock::Heading { level, spans },
+                    None => MdBlock::Paragraph(spans),
                 }
             }
-            let note = quoted.first().and_then(|s| Callout::parse(s));
-            let inner = &quoted[usize::from(note.is_some())..];
-            out.push(MdBlock::Quote(
-                note,
-                blocks_into(&inner.join("\n"), links, focused, theme, defs),
-            ));
-            continue;
-        }
-
-        if starts_table(&lines, i) {
-            let aligns = table_delim_aligns(lines[i + 1]).expect("starts_table verified it");
-            let ncols = aligns.len();
-            let mut header = Vec::with_capacity(ncols);
-            for c in normalize_row(split_table_row(line), ncols) {
-                header.push(inline(&c, links, focused, theme, defs));
+            scan::Part::Code {
+                lang,
+                lines,
+                indented,
+            } => MdBlock::Code {
+                lang: lang.to_owned(),
+                lines: lines
+                    .iter()
+                    .map(|&l| if indented { scan::indented_line(l) } else { l }.to_owned())
+                    .collect(),
+            },
+            scan::Part::Footnote { label, head, more } => MdBlock::Footnote {
+                key: normalize_ref(label),
+                body: spans(&scan::footnote(label, head, more)),
+            },
+            scan::Part::Quote(chunk) => {
+                let (note, quoted) = scan::quote(chunk);
+                MdBlock::Quote(
+                    note,
+                    blocks_indexed(
+                        &quoted.join("\n"),
+                        links,
+                        focused,
+                        theme,
+                        defs,
+                        None,
+                        depth + 1,
+                    ),
+                )
             }
-            i += 2;
-            let mut rows = Vec::new();
-            while i < lines.len() {
-                let row = lines[i];
-                let t = row.trim();
-                if t.is_empty() || !t.contains('|') || table_delim_aligns(row).is_some() {
-                    break;
-                }
-                let mut cells = Vec::with_capacity(ncols);
-                for c in normalize_row(split_table_row(row), ncols) {
-                    cells.push(inline(&c, links, focused, theme, defs));
-                }
-                rows.push(cells);
-                i += 1;
-            }
-            out.push(MdBlock::Table {
-                aligns,
-                header,
-                rows,
-            });
-            continue;
-        }
-
-        if let Some(marker) = list_marker(line) {
-            let (block, next) = parse_list(&lines, i, marker, links, focused, theme, defs);
-            out.push(block);
-            i = next;
-            continue;
-        }
-
-        // Paragraph: gather following lines until a blank line or a line that
-        // begins a different construct. Soft breaks join with a space. A
-        // `===`/`---`-only line right after paragraph text is a setext
-        // heading underline (it takes priority over a thematic break in that
-        // position, per CommonMark) and turns the paragraph into a heading.
-        let mut buf = String::new();
-        let mut setext = None;
-        while i < lines.len() {
-            let l = lines[i];
-            let t = l.trim_start();
-            if !buf.is_empty() {
-                if let Some(level) = setext_level(t) {
-                    setext = Some(level);
-                    i += 1; // consume the underline
-                    break;
+            scan::Part::List(first) => {
+                let (items, loose) = scan::list(&lines, &mut i, first);
+                let items = items
+                    .iter()
+                    .map(|item| {
+                        let body = item.body(&lines);
+                        MdItem {
+                            task: item.task,
+                            blocks: blocks_indexed(
+                                &body.join("\n"),
+                                links,
+                                focused,
+                                theme,
+                                defs,
+                                None,
+                                depth + 1,
+                            ),
+                        }
+                    })
+                    .collect();
+                MdBlock::List {
+                    ordered: first.ordered.is_some(),
+                    start: first.ordered.unwrap_or(1),
+                    items,
+                    loose,
                 }
             }
-            if t.is_empty()
-                || is_thematic_break(t)
-                || extensions::footnote(l).is_some()
-                || atx_heading_level(t).is_some()
-                || fence_open(t).is_some()
-                || t.starts_with('>')
-                || list_marker(l).is_some()
-                || starts_table(&lines, i)
-            {
-                break;
+            scan::Part::Table(table) => {
+                let aligns = scan::alignments(table[1]).expect("verified delimiter");
+                let mut row = |line: &str| {
+                    let mut out = Vec::with_capacity(aligns.len());
+                    scan::cells(line, aligns.len(), |_, cell| out.push(spans(cell)));
+                    out
+                };
+                let header = row(table[0]);
+                let rows = table[2..].iter().map(|line| row(line)).collect();
+                MdBlock::Table {
+                    aligns: aligns.to_vec(),
+                    header,
+                    rows,
+                }
             }
-            if !buf.is_empty() {
-                buf.push(' ');
-            }
-            buf.push_str(t);
-            i += 1;
-        }
-        let spans = inline(&buf, links, focused, theme, defs);
-        out.push(match setext {
-            Some(level) => MdBlock::Heading { level, spans },
-            None => MdBlock::Paragraph(spans),
-        });
+        };
+        out.push(block);
     }
     out
 }
@@ -1069,113 +1014,6 @@ fn list_marker(line: &str) -> Option<ListMarker> {
     } else {
         None
     }
-}
-
-/// Parses one whole list starting at `lines[start]`. Returns the block and the
-/// index of the first line after it. Items collect their own marker line plus
-/// any following lines indented past the marker (nested lists, lazy
-/// continuation), which are recursively parsed as block content.
-fn parse_list(
-    lines: &[&str],
-    start: usize,
-    first: ListMarker,
-    links: &mut Vec<Link<'static>>,
-    focused: Option<usize>,
-    theme: &MarkdownTheme,
-    defs: &LinkDefs,
-) -> (MdBlock, usize) {
-    let ordered = first.ordered.is_some();
-    let list_start = first.ordered.unwrap_or(1);
-    let mut items: Vec<MdItem> = Vec::new();
-    let mut loose = false;
-    let mut i = start;
-    while i < lines.len() {
-        let Some(m) = list_marker(lines[i]) else {
-            break;
-        };
-        if m.indent != first.indent || m.ordered.is_some() != ordered {
-            break;
-        }
-        // The item body: text after the marker, then continuation lines that
-        // are blank or indented at least to the content column.
-        let content_col = m.indent + m.width;
-        let mut body = Vec::new();
-        let head = &lines[i][lines[i].len().min(content_col)..];
-        let marker = extensions::task(head);
-        let task = marker.map(|(checked, _)| TaskMarker {
-            checked,
-            line: i,
-            column: content_col + 1,
-            byte: None,
-        });
-        body.push(marker.map_or(head, |(_, label)| label).to_owned());
-        i += 1;
-        let mut saw_blank = false;
-        let mut interior_blank = false;
-        let mut end_list = false;
-        while i < lines.len() {
-            let l = lines[i];
-            if l.trim().is_empty() {
-                saw_blank = true;
-                body.push(String::new());
-                i += 1;
-                continue;
-            }
-            let lead = l.len() - l.trim_start().len();
-            if lead >= content_col {
-                // Content resuming after a blank means the item has
-                // blank-separated blocks — that makes the whole list loose.
-                if saw_blank {
-                    interior_blank = true;
-                }
-                body.push(l[content_col.min(l.len())..].to_owned());
-                i += 1;
-            } else if list_marker(l).is_some() {
-                break;
-            } else if saw_blank {
-                // A non-indented line after a blank starts a new block: it
-                // ends this item *and* the list (no lazy continuation across
-                // a paragraph break — that is what made `---` get swallowed).
-                end_list = true;
-                break;
-            } else {
-                // Lazy paragraph continuation of the current item.
-                body.push(l.trim_start().to_owned());
-                i += 1;
-            }
-        }
-        while body.last().is_some_and(|s| s.is_empty()) {
-            body.pop();
-        }
-        let item_blocks = blocks_into(&body.join("\n"), links, focused, theme, defs);
-        // CommonMark looseness: a blank line *between* this item's blocks
-        // (`interior_blank`), or *between* this item and a following sibling
-        // marker, makes the whole list loose. A blank that merely ends the
-        // list, or a trailing blank before EOF, stays tight — and a nested
-        // sub-list with no blank line before it is still tight.
-        let next_is_sibling = i < lines.len()
-            && list_marker(lines[i])
-                .is_some_and(|m| m.indent == first.indent && m.ordered.is_some() == ordered);
-        if interior_blank || (saw_blank && !end_list && next_is_sibling) {
-            loose = true;
-        }
-        items.push(MdItem {
-            blocks: item_blocks,
-            task,
-        });
-        if end_list {
-            break;
-        }
-    }
-    (
-        MdBlock::List {
-            ordered,
-            start: list_start,
-            items,
-            loose,
-        },
-        i,
-    )
 }
 
 /// `Some(((fence_char, length), info))` if `trimmed` opens a fenced code block.
@@ -1247,91 +1085,6 @@ fn setext_level(t: &str) -> Option<u8> {
     }
 }
 
-/// Drops a `>` quote marker and the single optional space after it.
-fn strip_quote_marker(trimmed: &str) -> String {
-    let rest = &trimmed[1..];
-    rest.strip_prefix(' ').unwrap_or(rest).to_owned()
-}
-
-/// A GFM pipe table starts at `lines[i]` iff that line has a `|` and the next
-/// line is a valid alignment delimiter row. Requiring the delimiter row is
-/// what keeps an ordinary `a | b` paragraph from being misread as a table.
-fn starts_table(lines: &[&str], i: usize) -> bool {
-    i + 1 < lines.len()
-        && lines[i].contains('|')
-        && !lines[i].trim().is_empty()
-        && table_delim_aligns(lines[i + 1]).is_some()
-}
-
-/// Parses a table delimiter row into per-column [`Alignment`]s, or `None` if
-/// it is not one. Each cell must be `-`s with an optional leading/trailing `:`
-/// (`:--`=left, `:-:`=center, `--:`=right, `---`=left default).
-fn table_delim_aligns(line: &str) -> Option<Vec<Alignment>> {
-    if !line.contains('|') && !line.contains('-') {
-        return None;
-    }
-    let cells = split_table_row(line);
-    if cells.is_empty() {
-        return None;
-    }
-    let mut aligns = Vec::with_capacity(cells.len());
-    for cell in &cells {
-        let c = cell.trim();
-        if c.is_empty() || !c.contains('-') || !c.chars().all(|ch| ch == '-' || ch == ':') {
-            return None;
-        }
-        let left = c.starts_with(':');
-        let right = c.ends_with(':');
-        // A `:` may only sit at the ends: the middle is all dashes.
-        if c[usize::from(left)..c.len() - usize::from(right)]
-            .chars()
-            .any(|ch| ch != '-')
-        {
-            return None;
-        }
-        aligns.push(match (left, right) {
-            (true, true) => Alignment::Center,
-            (false, true) => Alignment::Right,
-            _ => Alignment::Left,
-        });
-    }
-    Some(aligns)
-}
-
-/// Splits one table row into trimmed cell strings: a single optional leading
-/// and trailing `|` is dropped, the row is split on unescaped `|`, and `\|`
-/// is unescaped to a literal pipe.
-fn split_table_row(line: &str) -> Vec<String> {
-    let mut s = line.trim();
-    s = s.strip_prefix('|').unwrap_or(s);
-    if s.ends_with('|') && !s.ends_with("\\|") {
-        s = &s[..s.len() - 1];
-    }
-    let mut cells = Vec::new();
-    let mut cur = String::new();
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' && chars.peek() == Some(&'|') {
-            cur.push('|');
-            chars.next();
-        } else if c == '|' {
-            cells.push(cur.trim().to_owned());
-            cur = String::new();
-        } else {
-            cur.push(c);
-        }
-    }
-    cells.push(cur.trim().to_owned());
-    cells
-}
-
-/// Pads a row with empty cells (or truncates extras) so it has exactly `ncols`
-/// cells — GFM's rule for ragged rows.
-fn normalize_row(mut cells: Vec<String>, ncols: usize) -> Vec<String> {
-    cells.resize(ncols, String::new());
-    cells
-}
-
 // ---------------------------------------------------------------------------
 // Inline parser
 // ---------------------------------------------------------------------------
@@ -1374,15 +1127,14 @@ enum InlineTok {
 /// is emphasis, `***`/`___` is both, matched non-greedily and recursively so
 /// `**a *b* c**` nests. `_` does not open or close inside a word so
 /// `snake_case` is left alone.
-/// Plain-text + default-theme inline parse: used to derive a link's registry
-/// label (markup stripped) and by the inline unit tests.
+#[cfg(test)]
 fn parse_inline(text: &str) -> Vec<Span<'static>> {
     inline_spans_and_links(text, 0, None, &MarkdownTheme::default(), &LinkDefs::new())
         .0
         .spans
 }
 
-/// Like [`parse_inline`] but also returns the links it contains, in order,
+/// Returns the spans and links in reading order,
 /// and flags the one whose *document* index (`base` + its local position)
 /// equals `focused` so it renders with the focus style. The registry label
 /// is the link's *rendered plain text* (markup stripped), which is what a
@@ -1394,31 +1146,44 @@ fn inline_spans_and_links(
     theme: &MarkdownTheme,
     defs: &LinkDefs,
 ) -> (Inline, Vec<Link<'static>>) {
-    let resolved = resolve_refs(text, defs);
-    let prepared = prepare_html(&resolved);
-    let mut toks = lex_inline(&prepared);
+    let chars = refs::prepare(text, !defs.is_empty(), |key| {
+        defs.get(key).map(String::as_str)
+    });
+    let mut toks = owned_tokens(&chars);
     let mut links = Vec::new();
     for t in &mut toks {
         if let InlineTok::Link {
-            label,
             href,
             focused: is_focused,
             index,
+            ..
         } = t
         {
-            *index = Some(base + links.len());
-            let plain: String = parse_inline(label)
-                .iter()
-                .map(|s| s.content.as_ref())
-                .collect();
-            if focused == Some(base + links.len()) {
-                *is_focused = true;
-            }
-            links.push(Link::new(plain, href.clone()));
+            let i = base + links.len();
+            *index = Some(i);
+            *is_focused = focused == Some(i);
+            links.push(Link::new("", std::mem::take(href)));
         }
     }
     let mut out = Inline::default();
-    render_toks(&toks, Style::new(), theme, &mut out);
+    render_toks(&toks, Style::new(), theme, &mut out, 0);
+    // Reuse the rendered ranges. Re-parsing every label here used to
+    // rebuild a complete inner link registry for each level of nesting.
+    let mut chars = out.spans.iter().flat_map(|span| span.content.chars());
+    let mut current = 0;
+    for link in &out.links {
+        // take(0) would not advance the skip iterator.
+        if link.cells.is_empty() {
+            continue;
+        }
+        let text: String = chars
+            .by_ref()
+            .skip(link.cells.start - current)
+            .take(link.cells.len())
+            .collect();
+        current = link.cells.end;
+        links[link.index - base].label = Cow::Owned(text);
+    }
     (out, links)
 }
 
@@ -1429,461 +1194,50 @@ type LinkDefs = std::collections::BTreeMap<String, String>;
 
 /// CommonMark label matching is case-insensitive and whitespace-collapsed.
 fn normalize_ref(label: &str) -> String {
-    label
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    refs::normalized(label.chars()).as_str().to_owned()
 }
 
-/// Parses a link reference definition line — `[label]: dest "optional title"`
-/// with ≤3 leading spaces — into `(label, dest)`, or `None`.
-fn parse_def_line(line: &str) -> Option<(String, String)> {
-    let indent = line.len() - line.trim_start().len();
-    if indent > 3 {
-        return None;
-    }
-    let s = line.trim_start();
-    if !s.starts_with('[') {
-        return None;
-    }
-    let chars: Vec<char> = s.chars().collect();
-    let mut j = 1;
-    while j < chars.len() && chars[j] != ']' {
-        if chars[j] == '\\' && j + 1 < chars.len() {
-            j += 1;
-        }
-        j += 1;
-    }
-    if j >= chars.len() || chars.get(j + 1) != Some(&':') {
-        return None;
-    }
-    let label: String = chars[1..j].iter().collect();
-    if label.trim().is_empty() {
-        return None;
-    }
-    let rest: String = chars[j + 2..].iter().collect();
-    let rest = rest.trim();
-    let dest = rest.split_whitespace().next()?;
-    let dest = dest
-        .strip_prefix('<')
-        .and_then(|d| d.strip_suffix('>'))
-        .unwrap_or(dest);
-    if dest.is_empty() {
-        return None;
-    }
-    Some((label, dest.to_owned()))
-}
-
-/// Scans link reference definitions out of `src`, returning the def map and
-/// the source with definition lines blanked so they never render.
 fn collect_defs(src: &str) -> (LinkDefs, Cow<'_, str>) {
-    let skip = extensions::frontmatter(src).map_or(0, |f| f.lines);
-    if skip == 0 && !src.contains('[') && !src.contains('\r') {
+    if !src.contains('[') && !src.contains('\r') && extensions::frontmatter(src).is_none() {
         return (LinkDefs::new(), Cow::Borrowed(src));
     }
+    let mut kept = Vec::new();
     let mut defs = LinkDefs::new();
-    let mut kept: Vec<&str> = Vec::new();
-    let mut fence: Option<(char, usize)> = None;
-    for (line_no, raw) in src.split('\n').enumerate() {
-        if line_no < skip {
-            kept.push("");
-            continue;
-        }
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let trimmed = line.trim_start();
-        // Definitions inside a fenced code block are code, not definitions.
-        match fence {
-            Some(f) if fence_close(trimmed, f) => fence = None,
-            Some(_) => {}
-            None => {
-                if let Some((f, _)) = fence_open(trimmed) {
-                    fence = Some(f);
-                } else if let Some((label, _)) = extensions::footnote(line) {
-                    let id = normalize_ref(label);
-                    defs.entry(format!("^{id}"))
-                        .or_insert_with(|| format!("#fn:{id}"));
-                } else if let Some((label, dest)) = parse_def_line(line) {
-                    defs.entry(normalize_ref(&label)).or_insert(dest);
-                    kept.push("");
-                    continue;
-                }
-            }
-        }
-        kept.push(line);
-    }
+    refs::collect(
+        src,
+        |line| kept.push(line),
+        |label, dest| {
+            defs.entry(label.as_str().to_owned())
+                .or_insert_with(|| dest.as_str().to_owned());
+        },
+    );
     (defs, Cow::Owned(kept.join("\n")))
 }
 
-/// Rewrites reference links/images — full `[t][label]`, collapsed `[t][]`,
-/// shortcut `[t]`, and their `![...]` image forms — into ordinary inline
-/// `[t](dest)` when the label resolves in `defs`. Unresolved references and
-/// inline `[t](url)` links are copied through untouched (CommonMark: an
-/// unknown reference renders literally); code spans pass verbatim.
-fn resolve_refs<'a>(text: &'a str, defs: &LinkDefs) -> Cow<'a, str> {
-    if defs.is_empty() || !text.contains('[') {
-        return Cow::Borrowed(text);
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let n = chars.len();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < n {
-        let c = chars[i];
-        if c == '`' {
-            let fence = chars[i..].iter().take_while(|&&x| x == '`').count();
-            if let Some(close) = find_backtick_run(&chars, i + fence, fence) {
-                out.extend(chars[i..close + fence].iter());
-                i = close + fence;
-                continue;
-            }
-        }
-        if c == '\\' && i + 1 < n {
-            out.push(c);
-            out.push(chars[i + 1]);
-            i += 2;
-            continue;
-        }
-        let bang = c == '!' && chars.get(i + 1) == Some(&'[');
-        if c == '[' || bang {
-            let open = if bang { i + 1 } else { i };
-            if let Some((text_inner, label, next)) = scan_reference(&chars, open) {
-                let key = normalize_ref(if label.is_empty() {
-                    &text_inner
-                } else {
-                    &label
-                });
-                if let Some(dest) = defs.get(&key) {
-                    if bang {
-                        out.push('!');
-                    }
-                    out.push('[');
-                    out.push_str(&text_inner);
-                    out.push_str("](");
-                    out.push_str(dest);
-                    out.push(')');
-                    i = next;
-                    continue;
-                }
-            }
-        }
-        out.push(c);
-        i += 1;
-    }
-    Cow::Owned(out)
-}
-
-/// Scans a `[text]` then optional `[label]` starting at `chars[open] == '['`.
-/// Returns `(text, label, next)` where an absent/empty `[label]` yields an
-/// empty `label` (shortcut/collapsed). `None` if `[text]` is unbalanced or is
-/// immediately an inline link (`](`), which the lexer handles instead.
-fn scan_reference(chars: &[char], open: usize) -> Option<(String, String, usize)> {
-    let n = chars.len();
-    let mut j = open + 1;
-    let mut depth = 1;
-    while j < n {
-        match chars[j] {
-            '\\' if j + 1 < n => j += 2,
-            '[' => {
-                depth += 1;
-                j += 1;
-            }
-            ']' => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-                j += 1;
-            }
-            _ => j += 1,
-        }
-    }
-    if depth != 0 {
-        return None;
-    }
-    let text: String = chars[open + 1..j].iter().collect();
-    // `](` is an inline link — leave it for the lexer.
-    if chars.get(j + 1) == Some(&'(') {
-        return None;
-    }
-    if chars.get(j + 1) == Some(&'[') {
-        let mut k = j + 2;
-        let mut d = 1;
-        while k < n {
-            match chars[k] {
-                '\\' if k + 1 < n => k += 2,
-                '[' => {
-                    d += 1;
-                    k += 1;
-                }
-                ']' => {
-                    d -= 1;
-                    if d == 0 {
-                        break;
-                    }
-                    k += 1;
-                }
-                _ => k += 1,
-            }
-        }
-        if d != 0 {
-            return None;
-        }
-        let label: String = chars[j + 2..k].iter().collect();
-        Some((text, label, k + 1))
-    } else {
-        Some((text, String::new(), j + 1))
-    }
-}
-
-/// Terminal HTML "passthrough" at the inline layer, applied before lexing:
-///
-/// - named and numeric (`&#dd;` / `&#xhh;`) entities are decoded to their
-///   characters;
-/// - `<!-- … -->` comments are removed;
-/// - `<b>`/`<strong>` → `**`, `<i>`/`<em>` → `*`, `<code>` → `` ` ``,
-///   `<br>`/`<br/>` → a hard line break, so the existing emphasis/code engine
-///   renders them;
-/// - every other tag is stripped (its text content is kept);
-/// - inline code spans pass through verbatim (HTML is never interpreted
-///   inside code), backslash escapes are preserved, and `<…>` autolinks are
-///   left for the lexer.
-fn prepare_html(text: &str) -> Cow<'_, str> {
-    if !text.contains(['<', '&']) {
-        return Cow::Borrowed(text);
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let n = chars.len();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < n {
-        let c = chars[i];
-        if c == '`' {
-            let fence = chars[i..].iter().take_while(|&&x| x == '`').count();
-            if let Some(close) = find_backtick_run(&chars, i + fence, fence) {
-                out.extend(chars[i..close + fence].iter());
-                i = close + fence;
-                continue;
-            }
-        }
-        if c == '\\' && i + 1 < n {
-            out.push(c);
-            out.push(chars[i + 1]);
-            i += 2;
-            continue;
-        }
-        if c == '&' {
-            if let Some((decoded, len)) = decode_entity(&chars, i) {
-                out.push_str(&decoded);
-                i += len;
-                continue;
-            }
-        }
-        if c == '<' {
-            if scan_autolink(&chars, i).is_some() {
-                out.push(c);
-                i += 1;
-                continue;
-            }
-            if chars[i..].starts_with(&['<', '!', '-', '-']) {
-                let mut j = i + 4;
-                while j + 2 < n && !(chars[j] == '-' && chars[j + 1] == '-' && chars[j + 2] == '>')
-                {
-                    j += 1;
-                }
-                i = if j + 2 < n { j + 3 } else { n };
-                continue;
-            }
-            if let Some((repl, len)) = map_html_tag(&chars, i) {
-                out.push_str(repl);
-                i += len;
-                continue;
-            }
-        }
-        out.push(c);
-        i += 1;
-    }
-    Cow::Owned(out)
-}
-
-/// Decodes an HTML entity beginning at `chars[i] == '&'`. Returns the decoded
-/// text and the number of `char`s consumed (including `&` and `;`), or `None`
-/// if it is not a well-formed entity (then `&` is a literal).
-fn decode_entity(chars: &[char], i: usize) -> Option<(String, usize)> {
-    let n = chars.len();
-    let semi = (i + 1..n.min(i + 33)).find(|&k| chars[k] == ';')?;
-    let body: String = chars[i + 1..semi].iter().collect();
-    let len = semi - i + 1;
-    if let Some(num) = body.strip_prefix('#') {
-        let code = if let Some(hex) = num.strip_prefix(['x', 'X']) {
-            u32::from_str_radix(hex, 16).ok()?
-        } else {
-            num.parse::<u32>().ok()?
-        };
-        let ch = char::from_u32(code)?;
-        return Some((ch.to_string(), len));
-    }
-    let decoded = match body.as_str() {
-        "amp" => "&",
-        "lt" => "<",
-        "gt" => ">",
-        "quot" => "\"",
-        "apos" => "'",
-        "nbsp" => "\u{00a0}",
-        "copy" => "©",
-        "reg" => "®",
-        "trade" => "™",
-        "mdash" => "—",
-        "ndash" => "–",
-        "hellip" => "…",
-        "laquo" => "«",
-        "raquo" => "»",
-        "lsquo" => "‘",
-        "rsquo" => "’",
-        "ldquo" => "“",
-        "rdquo" => "”",
-        "deg" => "°",
-        "plusmn" => "±",
-        "times" => "×",
-        "divide" => "÷",
-        "micro" => "µ",
-        "para" => "¶",
-        "sect" => "§",
-        "middot" => "·",
-        "bull" => "•",
-        "dagger" => "†",
-        "Dagger" => "‡",
-        "frac12" => "½",
-        "frac14" => "¼",
-        "frac34" => "¾",
-        "sup2" => "²",
-        "sup3" => "³",
-        "larr" => "←",
-        "rarr" => "→",
-        "uarr" => "↑",
-        "darr" => "↓",
-        "harr" => "↔",
-        "infin" => "∞",
-        "ne" => "≠",
-        "le" => "≤",
-        "ge" => "≥",
-        "equiv" => "≡",
-        "asymp" => "≈",
-        "euro" => "€",
-        "pound" => "£",
-        "yen" => "¥",
-        "cent" => "¢",
-        "check" => "✓",
-        "cross" => "✗",
-        "star" => "★",
-        "hearts" => "♥",
-        _ => return None,
-    };
-    Some((decoded.to_owned(), len))
-}
-
-/// Maps an HTML tag beginning at `chars[i] == '<'` to its markdown
-/// replacement (`""` strips an unrecognised but well-formed tag, keeping its
-/// inner text). Returns the replacement and `char`s consumed, or `None` if
-/// this is not a well-formed tag (then `<` is a literal).
-fn map_html_tag(chars: &[char], i: usize) -> Option<(&'static str, usize)> {
-    let n = chars.len();
-    let mut j = i + 1;
-    if j < n && chars[j] == '/' {
-        j += 1;
-    }
-    let name_start = j;
-    while j < n && chars[j].is_ascii_alphanumeric() {
-        j += 1;
-    }
-    if j == name_start {
-        return None; // `<` not followed by a tag name
-    }
-    let name: String = chars[name_start..j].iter().collect();
-    // Skip to the closing `>` (attributes/`/` are ignored).
-    let close = (j..n).find(|&k| chars[k] == '>')?;
-    let len = close - i + 1;
-    let repl = match name.to_ascii_lowercase().as_str() {
-        "b" | "strong" => "**",
-        "i" | "em" => "*",
-        "code" => "`",
-        "br" => "\n",
-        _ => "",
-    };
-    Some((repl, len))
-}
-
-/// Lexes `text` into [`InlineTok`]s: backslash escapes and code spans are
-/// resolved here (highest precedence), so what remains for emphasis resolution
-/// is an unambiguous stream of literals and active delimiters.
 fn lex_inline(text: &str) -> Vec<InlineTok> {
-    let chars: Vec<char> = text.chars().collect();
+    let chars: crate::inline_vec::InlineVec<_, 96> = text.chars().collect();
+    owned_tokens(&chars)
+}
+
+fn owned_tokens(chars: &[char]) -> Vec<InlineTok> {
+    use tokens::Token;
     let mut toks = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\\' && i + 1 < chars.len() && chars[i + 1].is_ascii_punctuation() {
-            toks.push(InlineTok::Lit(chars[i + 1]));
-            i += 2;
-            continue;
-        }
-        if c == '`' {
-            let fence = chars[i..].iter().take_while(|&&c| c == '`').count();
-            if let Some(close) = find_backtick_run(&chars, i + fence, fence) {
-                let raw: String = chars[i + fence..close].iter().collect();
-                toks.push(InlineTok::Code(trim_code_span(&raw)));
-                i = close + fence;
-                continue;
-            }
-            // An unmatched backtick run is literal text.
-            toks.extend(std::iter::repeat_n(InlineTok::Lit('`'), fence));
-            i += fence;
-            continue;
-        }
-        if c == '!' && chars.get(i + 1) == Some(&'[') {
-            // An image is link syntax with a `!` sigil: `![alt](src)`.
-            if let Some((alt, _src, next)) = scan_link(&chars, i + 1) {
-                toks.push(InlineTok::Image { alt });
-                i = next;
-                continue;
-            }
-        }
-        if c == '[' {
-            if let Some((label, href, next)) = scan_link(&chars, i) {
-                toks.push(InlineTok::Link {
-                    label,
-                    href,
-                    focused: false,
-                    index: None,
-                });
-                i = next;
-                continue;
-            }
-        }
-        if c == '<' {
-            if let Some((target, next)) = scan_autolink(&chars, i) {
-                let href = if is_email(&target) {
-                    format!("mailto:{target}")
-                } else {
-                    target.clone()
-                };
-                toks.push(InlineTok::Link {
-                    label: target,
-                    href,
-                    focused: false,
-                    index: None,
-                });
-                i = next;
-                continue;
-            }
-        }
-        toks.push(if matches!(c, '*' | '_' | '~') {
-            InlineTok::Delim(c)
-        } else {
-            InlineTok::Lit(c)
-        });
-        i += 1;
-    }
+    tokens::lex(chars, |token| {
+        toks.push(match token {
+            Token::Lit(c) => InlineTok::Lit(c),
+            Token::Delim(c) => InlineTok::Delim(c),
+            Token::Code(text) => InlineTok::Code(text.iter().collect()),
+            Token::Image(text) => InlineTok::Image {
+                alt: text.iter().collect(),
+            },
+            Token::Link { label, dest, email } => InlineTok::Link {
+                label: label.iter().collect(),
+                href: tokens::href(dest, email).as_str().to_owned(),
+                focused: false,
+                index: None,
+            },
+        })
+    });
     toks
 }
 
@@ -1905,120 +1259,6 @@ fn find_backtick_run(chars: &[char], from: usize, len: usize) -> Option<usize> {
     None
 }
 
-/// Scans `[label](href)` starting at `chars[i] == '['`. Returns the raw label,
-/// the cleaned href, and the index just past the `)`, or `None` if the shape
-/// is incomplete (then `[` is treated as a literal). Brackets and parens are
-/// balanced; `\]`/`\)` are escaped; an optional `"title"` and `<…>` wrapper on
-/// the destination are dropped. Link labels do not contain another link.
-fn scan_link(chars: &[char], i: usize) -> Option<(String, String, usize)> {
-    let n = chars.len();
-    let mut j = i + 1;
-    let mut depth = 1;
-    while j < n {
-        match chars[j] {
-            '\\' if j + 1 < n => j += 2,
-            '[' => {
-                depth += 1;
-                j += 1;
-            }
-            ']' => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-                j += 1;
-            }
-            _ => j += 1,
-        }
-    }
-    if depth != 0 || j + 1 >= n || chars[j + 1] != '(' {
-        return None;
-    }
-    let label: String = chars[i + 1..j].iter().collect();
-    let mut k = j + 2;
-    let mut pdepth = 1;
-    while k < n {
-        match chars[k] {
-            '\\' if k + 1 < n => k += 2,
-            '(' => {
-                pdepth += 1;
-                k += 1;
-            }
-            ')' => {
-                pdepth -= 1;
-                if pdepth == 0 {
-                    break;
-                }
-                k += 1;
-            }
-            _ => k += 1,
-        }
-    }
-    if pdepth != 0 {
-        return None;
-    }
-    let dest: String = chars[j + 2..k].iter().collect();
-    let dest = dest.trim();
-    // Drop an optional `"title"`: the href is the first whitespace-free run.
-    let href = dest.split_whitespace().next().unwrap_or("");
-    let href = href
-        .strip_prefix('<')
-        .and_then(|h| h.strip_suffix('>'))
-        .unwrap_or(href);
-    Some((label, href.to_owned(), k + 1))
-}
-
-/// Scans an `<scheme:…>` / `<email>` autolink at `chars[i] == '<'`. Returns
-/// the inner target and the index past `>`, or `None` if it is not a valid
-/// autolink (no spaces/controls; an absolute scheme or an email shape).
-fn scan_autolink(chars: &[char], i: usize) -> Option<(String, usize)> {
-    let n = chars.len();
-    let mut j = i + 1;
-    while j < n && chars[j] != '>' {
-        if chars[j].is_whitespace() || chars[j] == '<' {
-            return None;
-        }
-        j += 1;
-    }
-    if j >= n {
-        return None;
-    }
-    let inner: String = chars[i + 1..j].iter().collect();
-    let scheme_uri = inner.split_once(':').is_some_and(|(s, _)| {
-        !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-')
-    });
-    if scheme_uri || is_email(&inner) {
-        Some((inner, j + 1))
-    } else {
-        None
-    }
-}
-
-/// A minimal `local@domain.tld` shape check for autolink emails.
-fn is_email(s: &str) -> bool {
-    match s.split_once('@') {
-        Some((local, domain)) => {
-            !local.is_empty()
-                && domain.contains('.')
-                && !domain.starts_with('.')
-                && !domain.ends_with('.')
-        }
-        None => false,
-    }
-}
-
-/// One leading and one trailing space are stripped from a code span iff it is
-/// space-padded on both sides and not all spaces (CommonMark rule).
-fn trim_code_span(s: &str) -> String {
-    if s.len() >= 2 && s.starts_with(' ') && s.ends_with(' ') && s.chars().any(|c| c != ' ') {
-        s[1..s.len() - 1].to_owned()
-    } else {
-        s.to_owned()
-    }
-}
-
 fn emphasis_style(theme: &MarkdownTheme, base: Style, need: usize, delimiter: char) -> Style {
     match need {
         _ if delimiter == '~' => base.add_modifier(Modifier::CROSSED_OUT),
@@ -2033,19 +1273,34 @@ fn emphasis_style(theme: &MarkdownTheme, base: Style, need: usize, delimiter: ch
 /// Finds the first balanced delimiter pair, emits the literal text before it,
 /// recurses into the emphasised inner slice with the patched style, then
 /// advances over the remainder without growing the stack for sibling spans.
-fn render_toks(mut toks: &[InlineTok], base: Style, theme: &MarkdownTheme, out: &mut Inline) {
+fn render_toks(
+    mut toks: &[InlineTok],
+    base: Style,
+    theme: &MarkdownTheme,
+    out: &mut Inline,
+    depth: usize,
+) {
+    if depth >= MAX_NESTING {
+        return emit_literal(toks, base, theme, out, depth);
+    }
     while let Some((open, need, close, delimiter)) = find_emph_tok(toks) {
-        emit_literal(&toks[..open], base, theme, out);
+        emit_literal(&toks[..open], base, theme, out, depth);
         let style = emphasis_style(theme, base, need, delimiter);
-        render_toks(&toks[open + need..close], style, theme, out);
+        render_toks(&toks[open + need..close], style, theme, out, depth + 1);
         toks = &toks[close + need..];
     }
-    emit_literal(toks, base, theme, out);
+    emit_literal(toks, base, theme, out, depth);
 }
 
 /// Emits a delimiter-free token slice as styled spans: literals (and inert
 /// stray delimiters) become text under `base`; a code token is its own span.
-fn emit_literal(toks: &[InlineTok], base: Style, theme: &MarkdownTheme, out: &mut Inline) {
+fn emit_literal(
+    toks: &[InlineTok],
+    base: Style,
+    theme: &MarkdownTheme,
+    out: &mut Inline,
+    depth: usize,
+) {
     let mut buf = String::new();
     for t in toks {
         match t {
@@ -2074,9 +1329,8 @@ fn emit_literal(toks: &[InlineTok], base: Style, theme: &MarkdownTheme, out: &mu
                 } else {
                     base.patch(theme.link)
                 };
-                let inner = lex_inline(label);
                 let start = out.len;
-                render_toks(&inner, link_style, theme, out);
+                render_label(label, link_style, theme, out, depth);
                 if let Some(index) = index {
                     out.links.push(InlineLink {
                         index: *index,
@@ -2091,13 +1345,20 @@ fn emit_literal(toks: &[InlineTok], base: Style, theme: &MarkdownTheme, out: &mu
                 // The bitmap can't render in a terminal; the alt text stands
                 // in for it, distinctly styled (and itself inline-parsed so
                 // emphasis inside alt text still works).
-                let inner = lex_inline(alt);
-                render_toks(&inner, base.patch(theme.image), theme, out);
+                render_label(alt, base.patch(theme.image), theme, out, depth);
             }
         }
     }
     if !buf.is_empty() {
         out.push(Span::styled(buf, base));
+    }
+}
+
+fn render_label(text: &str, style: Style, theme: &MarkdownTheme, out: &mut Inline, depth: usize) {
+    if depth < MAX_NESTING {
+        render_toks(&lex_inline(text), style, theme, out, depth + 1);
+    } else {
+        out.push(Span::styled(text.to_owned(), style));
     }
 }
 
@@ -2701,6 +1962,30 @@ fn clip_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
     out
 }
 
+fn padding(pad: usize, align: Alignment) -> (usize, usize) {
+    match align {
+        Alignment::Left => (0, pad),
+        Alignment::Right => (pad, 0),
+        Alignment::Center => (pad / 2, pad - pad / 2),
+    }
+}
+
+fn fit_widths(colw: &mut [usize], avail: usize) {
+    let natural: usize = colw.iter().sum();
+    if natural > avail {
+        let sum = natural.max(1);
+        for w in colw.iter_mut() {
+            *w = (*w * avail / sum).max(1);
+        }
+        // Flooring can leave us a hair over; trim the widest deterministically.
+        while colw.iter().sum::<usize>() > avail {
+            let max = *colw.iter().max().unwrap();
+            let i = colw.iter().position(|&w| w == max).unwrap();
+            colw[i] -= 1;
+        }
+    }
+}
+
 /// The display width of a cell: the `char` count across its spans.
 /// Clips/pads a cell's spans to exactly `colw` columns under `align`. Padding
 /// is unstyled spaces so only the text carries the cell's own styling.
@@ -2711,11 +1996,7 @@ fn fit_cell(spans: &[Span<'static>], colw: usize, align: Alignment) -> (Vec<Span
         .collect();
     cells.truncate(colw);
     let pad = colw - cells.len();
-    let (left, right) = match align {
-        Alignment::Left => (0, pad),
-        Alignment::Right => (pad, 0),
-        Alignment::Center => (pad / 2, pad - pad / 2),
-    };
+    let (left, right) = padding(pad, align);
     let mut row: Vec<(char, Style)> = Vec::with_capacity(colw);
     row.extend((0..left).map(|_| (' ', Style::new())));
     row.extend(cells);
@@ -2757,20 +2038,7 @@ fn layout_table(
         })
         .collect();
     let avail = width - overhead;
-    let natural: usize = colw.iter().sum();
-    if natural > avail {
-        let sum = natural.max(1);
-        for w in &mut colw {
-            *w = (*w * avail / sum).max(1);
-        }
-        // Flooring can leave us a hair over; trim the widest deterministically.
-        while colw.iter().sum::<usize>() > avail {
-            let max = *colw.iter().max().unwrap();
-            let i = colw.iter().position(|&w| w == max).unwrap();
-            colw[i] -= 1;
-        }
-    }
-
+    fit_widths(&mut colw, avail);
     let rule = |left: char, mid: char, right: char| -> Line<'static> {
         let mut s = String::new();
         s.push(left);
@@ -2902,6 +2170,27 @@ fn append_groups(out: &mut Vec<Span<'static>>, cells: &[(char, Style)]) {
 mod tests {
     use super::*;
     use rstui_core::Position;
+
+    #[test]
+    fn empty_link_does_not_shift_later_labels() {
+        let links = Markdown::new("pre []() [é中](a) [**hello**](b)").links();
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[0].label, "");
+        assert_eq!(links[1].label, "é中");
+        assert_eq!(links[2].label, "hello");
+    }
+
+    #[test]
+    fn nested_labels_are_bounded_and_keep_the_outer_target() {
+        let deep = format!("{}visible{}", "[".repeat(2000), "](target)".repeat(2000));
+        let links = Markdown::new(&deep).links();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].href, "target");
+        assert!(links[0].label.contains("visible"));
+        assert!(links[0].label.contains("]("));
+        let quoted = format!("{}abc", "> ".repeat(2000));
+        assert!(Markdown::new(&quoted).prepare(120).line_count() > 0);
+    }
 
     #[test]
     fn short_plain_rows_match_full_layout_even_on_styled_backgrounds() {

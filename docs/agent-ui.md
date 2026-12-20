@@ -502,8 +502,11 @@ without retaining a separate rendered document for every partial answer.
 Set the part's state to `StreamState::Done` when the text is complete
 to allow reuse of its layout. Use a transcript for large stable histories.
 The inline limit of 2,048 bytes applies to the formatted body, including
-headings and code fences. Display of a larger answer still works. It can
-allocate during formatting and layout.
+headings and code fences. Short answers can contain links, tables,
+nested lists, callouts and diagrams. Formatting or layout can allocate
+for a larger answer or when a temporary list exceeds its inline capacity.
+Use `Markdown::with_link_at` to inspect a clickable destination without
+copying it into an owned URL.
 
 ## Scroll a prepared conversation or tool result
 

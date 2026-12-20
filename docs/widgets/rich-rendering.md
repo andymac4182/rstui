@@ -36,14 +36,40 @@ rows are memoised by `(source, width)` — the first frame at a width
 misses and computes them (byte-identical), every later frame is an `O(1)`
 lookup (a Mermaid+Structurizr doc went 4.70 ms → 31 µs, restoring 60 fps).
 
-For frequently changing input such as a live answer or command preview,
-use `Markdown::new(text).streaming(true)`. Short paragraphs, headings,
-rules, emphasis, inline code and highlighted fences can draw directly from
-up to 2,048 UTF-8 bytes. The same path counts wrapped rows. This avoids
-retaining each partial answer as a separate entry in the shared render
-cache. It also works automatically when there is no cache. An explicit
-`.cache(&cache)` takes precedence. Longer bodies, links, tables, lists,
-quotes and embedded diagrams still use the full document renderer.
+For a live answer or command preview, use
+`Markdown::new(text).streaming(true)`. Up to 2,048 UTF-8 bytes can
+draw and count rows directly without adding every partial answer to
+the shared render cache. This also works automatically outside a cache.
+Paragraphs, headings and highlighted code have a short path. Links,
+footnotes, quotes, lists, tables and diagram fences can use the same
+grammar as a prepared document, rendering one block at a time. The
+grammar handles 48 nested list or quote levels and 48 levels of inline
+markup. Deeper markers become literal text.
+
+Small inputs use inline storage. A high number of tokens, rows, links
+or table columns can grow the temporary lists. Longer sources and an
+explicit diagram cache use the ordinary layout path. An explicit
+`.cache(&cache)` takes precedence over streaming.
+
+For hover or click handling, `with_link_at` on both Markdown and Mermaid
+visits just the matching index and URL. The callback can inspect the
+target without allocating a URL string. For example, resolve an issue
+number from the label under the pointer.
+
+```rust
+use rstui_core::{Position, Rect};
+use rstui_widgets::Markdown;
+
+let body = Markdown::new("See [ticket](#42)");
+let ticket = body.with_link_at(Position::new(4, 0), Rect::new(0, 0, 40, 2),
+    |_, url| url.strip_prefix('#')?.parse::<u64>().ok());
+assert_eq!(ticket.flatten(), Some(42));
+```
+
+A miss returns `None` without calling the visitor. Use
+`link_activation_at` to retain an owned URL beyond the callback.
+For repeated hits on a long document, reuse `MarkdownDocument::link_at`
+and borrow the corresponding `links()[index].href`.
 
 For a scrolling document, keep a `MarkdownCache` in the model and attach
 it with `.cache(&cache)` on each draw. The key includes the exact source

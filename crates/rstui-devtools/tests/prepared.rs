@@ -87,6 +87,56 @@ fn direct_messages() {
 #[test]
 fn fresh_draw_and_scroll() {
     direct_messages();
+    // Exercise changing, linked Markdown with the diagram inside the
+    // viewport. The pointer position is in screen coordinates after scroll.
+    let content = r#"# Inbox
+Open the [review][id] for **changes**.
+
+- [x] received
+- [ ] reply
+
+> An *inline* preview.
+
+| State | Owner |
+| :--- | ---: |
+| Ready | @me |
+
+~~~mermaid
+graph TD
+A[Review] -->|check| B{OK?}
+B --> C[Post]
+~~~
+
+[id]: https://example.com/review"#;
+    let update = content.replace("Ready", "Queued").replace("Post", "Hold");
+    let sources = [content, update.as_str()];
+    let viewport = rstui_core::Rect::new(0, 0, WIDTH, HEIGHT);
+    let points = [0, 1].map(|i| {
+        Markdown::new(sources[i])
+            .diagrams(true)
+            .focused_link(0)
+            .scroll_rows(i)
+            .link_regions(viewport)[0]
+            .rect
+            .position()
+    });
+    frames("Markdown + hit", |f, i| {
+        let index = i % 2;
+        let md = Markdown::new(sources[index])
+            .streaming(true)
+            .diagrams(true)
+            .focused_link(0)
+            .scroll_rows(index);
+        let area = f.area();
+        assert_eq!(
+            md.with_link_at(points[index], area, |n, url| (
+                n,
+                url == "https://example.com/review"
+            )),
+            Some((0, true))
+        );
+        f.render_widget(md, area);
+    });
     // A changing flowchart needs both click geometry and the new raster.
     // Count both from source, even on the first draw of the new diagram.
     let chart = "graph TD\nsubgraph Work queue\nA[Agent] -->|run| B{Tool?}\nB --> C[Result]\nB --> D[Retry]\nend\nD --> A\nstyle C fill:#86efac\nclick C \"#reply\"";
