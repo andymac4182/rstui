@@ -26,11 +26,11 @@
 //! area, no bars, an all-zero series, a value above the ceiling (clamped), and
 //! an area too narrow/short for the bars or labels are all safe clips/no-ops —
 //! never a panic. An optional framing [`Block`] follows the
-//! container-widget convention; per-bar value labels and stacked/grouped series
-//! are deliberately deferred additive follow-ups, not smuggled into this slice.
+//! container-widget convention. Use [`crate::StackedBarChart`] for grouped
+//! or stacked series.
 
 use crate::widget_data::Items;
-use rstui_core::{Buffer, Line, Rect, Style, Widget};
+use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
 
@@ -217,151 +217,95 @@ impl<'a> BarChart<'a> {
     }
 }
 
-/// The number of eighths a `value` fills of a `span`-cell axis against
-/// `ceiling` (rounded to the nearest eighth; `ceiling` is already `>= 1`).
-fn eighths(value: u64, ceiling: u64, span: u16) -> u64 {
-    let clamped = u128::from(value.min(ceiling));
-    let total = u128::from(span) * 8;
-    ((clamped * total + u128::from(ceiling) / 2) / u128::from(ceiling)) as u64
+/// A chart cell identified by its index in the borrowed input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BarHit {
+    /// Category label slot, including its padding.
+    Label(usize),
+    /// Filled cell in a single-series bar.
+    Bar(usize),
+    /// Visible cell of a stack or grouped series.
+    Segment {
+        /// Index in the input bars.
+        bar: usize,
+        /// Index within the category's segment list.
+        segment: usize,
+    },
+}
+
+impl BarHit {
+    /// Category index for all target types.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Bar(i) | Self::Label(i) => i,
+            Self::Segment { bar, .. } => bar,
+        }
+    }
+}
+
+impl BarChart<'_> {
+    fn bands(&self, inner: Rect) -> bar_fill::Bands {
+        bar_fill::Bands::new(
+            inner,
+            self.direction,
+            self.bar_width,
+            self.bar_gap,
+            self.bars.iter().map(|bar| bar.label.width()),
+        )
+    }
+
+    fn ceiling(&self) -> u64 {
+        self.max
+            .or_else(|| self.bars.iter().map(|b| b.value).max())
+            .unwrap_or(0)
+            .max(1)
+    }
+
+    /// Return the input index of a painted bar or its label slot.
+    /// The unused part of a bar, inter-category gaps and borders have
+    /// no target. Pass the same area used for rendering.
+    #[must_use]
+    pub fn hit_test(&self, area: Rect, point: Position) -> Option<BarHit> {
+        let inner = bar_fill::chart_inner(area, self.block.as_ref());
+        let (index, band) = self.bands(inner).at(point)?;
+        let bar = self.bars.get(index)?;
+        if band.is_label(point) {
+            return Some(BarHit::Label(index));
+        }
+        let end = band.eighths(bar.value, self.ceiling());
+        band.covers(point, 0, end).then_some(BarHit::Bar(index))
+    }
 }
 
 impl Widget for BarChart<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
-        let BarChart {
-            bars,
-            direction,
-            max,
-            bar_width,
-            bar_gap,
-            block,
-            style,
-            bar_style,
-            label_style,
-        } = self;
-
-        // The block (if any) frames the content and reserves the inner area.
-        let mut inner = match &block {
-            Some(b) => b.inner(area),
-            None => area,
-        };
-        if let Some(b) = block {
+        let inner = bar_fill::chart_inner(area, self.block.as_ref());
+        if let Some(b) = self.block.take() {
             b.render(area, buf);
         }
-        inner.width = inner.right() - inner.x;
-        inner.height = inner.bottom() - inner.y;
         if inner.intersection(buf.area()).is_empty() {
             return;
         }
-
-        // Base fills the content area so a background covers the whole pane.
-        buf.set_style(inner, style);
-        if bars.is_empty() {
+        buf.set_style(inner, self.style);
+        if self.bars.is_empty() {
             return;
         }
 
-        // The ceiling: the caller's, or the largest value, never below 1 so
-        // the scale math is total (an all-zero series then renders empty).
-        let ceiling = max
-            .or_else(|| bars.iter().map(|b| b.value).max())
-            .unwrap_or(0)
-            .max(1);
-        let bar_w = bar_width.max(1);
-        let bar_glyph = style.patch(bar_style);
-
-        match direction {
-            BarChartDirection::Vertical => {
-                // The bottom inner row is the label row (when there is more
-                // than one row); bars rise in the rows above it.
-                let label_row = inner.height > 1;
-                let bar_rows = inner.height.saturating_sub(u16::from(label_row));
-                let label_y = inner.bottom().saturating_sub(1);
-                let right = inner.right();
-
-                let mut x0 = inner.left();
-                for bar in &bars {
-                    if x0 >= right {
-                        break;
-                    }
-                    let total_e = eighths(bar.value, ceiling, bar_rows);
-                    let full = (total_e / 8) as u16;
-                    let rem = (total_e % 8) as u16;
-                    let group_right = x0.saturating_add(bar_w).min(right);
-
-                    bar_fill::vertical(
-                        buf,
-                        Rect::new(x0, inner.top(), group_right - x0, bar_rows),
-                        0,
-                        full,
-                        rem,
-                        bar_glyph,
-                    );
-
-                    // Label centred under the bar group, clipped to it.
-                    if label_row {
-                        let lw = bar.label.width().min(usize::from(bar_w)) as u16;
-                        let lx = x0.saturating_add((bar_w - lw) / 2);
-                        bar_fill::label(
-                            buf,
-                            &bar.label,
-                            style.patch(label_style),
-                            lx,
-                            label_y,
-                            group_right,
-                        );
-                    }
-                    x0 = group_right.saturating_add(bar_gap);
-                }
-            }
-            BarChartDirection::Horizontal => {
-                // A left label column, at most half the width, sized to the
-                // longest label; bars fill the rest.
-                let longest = bars
-                    .iter()
-                    .map(|b| b.label.width())
-                    .max()
-                    .unwrap_or(0)
-                    .min(usize::from(u16::MAX)) as u16;
-                let label_w = longest.min(inner.width / 2);
-                let bar_x0 = inner.left().saturating_add(label_w);
-                let bar_cols = inner.width.saturating_sub(label_w);
-                let bottom = inner.bottom();
-
-                let mut y0 = inner.top();
-                for bar in &bars {
-                    if y0 >= bottom {
-                        break;
-                    }
-                    let total_e = eighths(bar.value, ceiling, bar_cols);
-                    let full = (total_e / 8) as u16;
-                    let rem = (total_e % 8) as u16;
-                    let group_bottom = y0.saturating_add(bar_w).min(bottom);
-
-                    bar_fill::horizontal(
-                        buf,
-                        Rect::new(bar_x0, y0, bar_cols, group_bottom - y0),
-                        0,
-                        full,
-                        rem,
-                        bar_glyph,
-                    );
-
-                    // Label in the left column on the group's first row.
-                    if label_w > 0 {
-                        bar_fill::label(
-                            buf,
-                            &bar.label,
-                            style.patch(label_style),
-                            inner.left(),
-                            y0,
-                            inner.left().saturating_add(label_w),
-                        );
-                    }
-                    y0 = group_bottom.saturating_add(bar_gap);
-                }
-            }
+        let bands = self.bands(inner);
+        let ceiling = self.ceiling();
+        let ink = self.style.patch(self.bar_style);
+        let labels = self.style.patch(self.label_style);
+        for (index, bar) in self.bars.iter().enumerate() {
+            let Some(band) = bands.band(index) else {
+                break;
+            };
+            let end = band.eighths(bar.value, ceiling);
+            band.paint(buf, 0, end, ink);
+            band.label(buf, &bar.label, labels);
         }
     }
 }
@@ -369,7 +313,6 @@ impl Widget for BarChart<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstui_core::Position;
     use rstui_core::{Color, Modifier, Span};
 
     /// Renders `widget` into a fresh `width`×`height` buffer and returns the

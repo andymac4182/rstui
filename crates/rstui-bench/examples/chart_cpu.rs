@@ -339,6 +339,32 @@ fn run() {
         FunnelStage::new(2_110, "Trials"),
         FunnelStage::new(640, "Paid"),
     ];
+    use rstui_widgets::{StackMode, StackedBar, StackedBarChart};
+    let stack = [
+        ("API", 84, 23, 4),
+        ("DB", 34, 15, 51),
+        ("App", 51, 34, 41),
+        ("Web", 12, 46, 13),
+        ("Job", 26, 50, 3),
+    ]
+    .map(|(name, a, b, c)| {
+        StackedBar::new(
+            name,
+            vec![(a, Color::Blue), (b, Color::Yellow), (c, Color::Green)],
+        )
+    });
+    use rstui_widgets::{Histogram, HistogramBucket, Percentile};
+    let buckets = [46, 63, 79, 88, 92, 67, 44, 39].map(|n| HistogramBucket::new(n, "ms"));
+    let percentiles = [Percentile::new(0.5, "p50"), Percentile::new(0.9, "p90")];
+    let cell_width = if mode == "heat_wide" { 8 } else { 1 };
+    let columns = usize::from(area.width.div_ceil(cell_width));
+    let values = if mode.starts_with("heat") {
+        (0..columns * usize::from(area.height))
+            .map(|i| ((53 * i + 17) % 1000) as f64)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let distribution = |mean: f64| {
         (0..64)
             .map(|i| {
@@ -405,6 +431,36 @@ fn run() {
                     .bar_width((axis / 5).saturating_sub(1).max(1))
                     .bar_style(Style::new().fg(Color::Blue))
                     .render(area, &mut buf);
+            }
+            "stacked" | "stacked_h" | "grouped" | "grouped_h" => {
+                let (dir, axis) = if mode.ends_with("_h") {
+                    (BarChartDirection::Horizontal, area.height)
+                } else {
+                    (BarChartDirection::Vertical, area.width)
+                };
+                let kind = if mode.starts_with("stacked") {
+                    StackMode::Stacked
+                } else {
+                    StackMode::Grouped
+                };
+                StackedBarChart::from_slice(black_box(&stack))
+                    .mode(kind)
+                    .direction(dir)
+                    .bar_width((axis / 5).saturating_sub(1).max(1))
+                    .render(area, &mut buf);
+            }
+            "histogram" => Histogram::new(black_box(&buckets))
+                .bar_width((area.width / 8).saturating_sub(1).max(1))
+                .percentiles(&percentiles)
+                .bar_style(Style::new().fg(Color::Blue))
+                .render(area, &mut buf),
+            "heat" | "heat_rgb" | "heat_wide" => {
+                rstui_widgets::Heatmap::new(black_box(&values), columns)
+                    .cell_width(cell_width)
+                    .glyph_ramp(mode == "heat")
+                    .low_color(Color::Rgb(12, 45, 63))
+                    .high_color(Color::Rgb(240, 51, 80))
+                    .render(area, &mut buf)
             }
             "waterfall" | "waterfall_h" => Waterfall::from_slice(black_box(&steps))
                 .direction(if mode == "waterfall" {

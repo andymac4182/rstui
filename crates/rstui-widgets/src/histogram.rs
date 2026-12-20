@@ -47,9 +47,10 @@ use rstui_core::{Buffer, Line, Position, Rect, Style, Widget};
 
 use crate::block::Block;
 
-/// The eight bottom-aligned block elements, `1/8` … `8/8` tall (the same
-/// vertical ramp [`BarChart`](crate::BarChart) fills its vertical bars with).
-const VERTICAL_EIGHTHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+use crate::{
+    BarChartDirection,
+    bar_fill::{self, Bands},
+};
 
 /// The vertical-bar glyph a [`Percentile`] marker column is drawn with.
 const MARKER_GLYPH: char = '│';
@@ -269,52 +270,120 @@ impl<'a> Histogram<'a> {
         self.label_style = style;
         self
     }
-}
 
-/// The number of eighths a `value` fills of a `span`-cell axis against
-/// `ceiling` (rounded to the nearest eighth; `ceiling` is already `>= 1`).
-fn eighths(value: u64, ceiling: u64, span: u16) -> u64 {
-    let clamped = u128::from(value.min(ceiling));
-    let total = u128::from(span) * 8;
-    ((clamped * total + u128::from(ceiling) / 2) / u128::from(ceiling)) as u64
-}
+    fn ceiling(&self) -> u64 {
+        self.max
+            .or_else(|| self.buckets.iter().map(|b| b.count).max())
+            .unwrap_or_default()
+            .max(1)
+    }
 
-/// Stamps `line` left-to-right from `x0` on row `y`, clipped at `right`, with
-/// `base` beneath the line→span cascade.
-fn stamp_line(buf: &mut Buffer, line: &Line, base: Style, x0: u16, y: u16, right: u16) {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    'line: for span in &line.spans {
-        let style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                break 'line;
+    fn bands(&self, inner: Rect) -> Bands {
+        Bands::new(
+            inner,
+            BarChartDirection::Vertical,
+            self.bar_width,
+            self.bar_gap,
+            std::iter::empty(),
+        )
+    }
+
+    fn markers(
+        &self,
+        bands: Bands,
+    ) -> impl DoubleEndedIterator<Item = (usize, usize, Rect, u16)> + '_ {
+        let total = if self.percentiles.is_empty() {
+            0
+        } else {
+            self.buckets.iter().map(|b| u128::from(b.count)).sum()
+        };
+        self.percentiles
+            .iter()
+            .enumerate()
+            .filter_map(move |(marker, pct)| {
+                if total == 0 {
+                    return None;
+                }
+                let bucket = percentile_bucket(self.buckets, pct.fraction, total);
+                let plot = bands.band(bucket)?.plot();
+                let width = pct.label.width();
+                let label = if width <= usize::from(plot.width) {
+                    width as u16
+                } else {
+                    0
+                };
+                Some((marker, bucket, plot, label))
+            })
+    }
+
+    /// Resolve the topmost visible marker, filled bar or boundary label slot
+    /// at `point`. Pass the same outer `area` used to render the histogram.
+    #[must_use]
+    pub fn hit_test(&self, area: Rect, point: Position) -> Option<HistogramHit> {
+        let bands = self.bands(bar_fill::chart_inner(area, self.block.as_ref()));
+        let (index, band) = bands.at(point)?;
+        let bucket = self.buckets.get(index)?;
+        if band.is_label(point) {
+            return Some(HistogramHit::Label(index));
+        }
+        let plot = band.plot();
+        if point.x == plot.x || point.y == plot.y {
+            for (marker, target, _, label) in self.markers(bands).rev() {
+                if target == index && (point.x == plot.x || point.x - plot.x < label) {
+                    return Some(HistogramHit::Percentile {
+                        bucket: index,
+                        marker,
+                    });
+                }
             }
-            buf.set_cell(Position::new(x, y), ch, style);
-            x = x.saturating_add(1);
+        }
+        let end = band.eighths(bucket.count, self.ceiling());
+        band.covers(point, 0, end)
+            .then_some(HistogramHit::Bar(index))
+    }
+}
+
+/// Input indices under the pointer in a [`Histogram`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistogramHit {
+    /// The filled portion of a bucket.
+    Bar(usize),
+    /// The slot for the bucket boundary label.
+    Label(usize),
+    /// A vertical marker or its text, including on an otherwise empty bar.
+    Percentile {
+        /// Index in the bucket slice.
+        bucket: usize,
+        /// Index in the percentile slice.
+        marker: usize,
+    },
+}
+
+impl HistogramHit {
+    /// Index of the input bucket.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Bar(i) | Self::Label(i) | Self::Percentile { bucket: i, .. } => i,
         }
     }
 }
 
-/// The index of the bucket whose running cumulative count first reaches
-/// `fraction` of `total` (`total` is already `>= 1`; `fraction` clamped to
-/// `0..=1`).
-fn percentile_bucket(buckets: &[HistogramBucket], fraction: f64, total: u64) -> usize {
+/// Common percentiles through six decimal places use exact integer ranks.
+/// Split before multiplying so even a distribution of full u64 buckets fits.
+/// Other fractions retain the floating point nearest-rank convention.
+fn percentile_bucket(buckets: &[HistogramBucket], fraction: f64, total: u128) -> usize {
+    const SCALE: u128 = 1_000_000;
     let fraction = fraction.clamp(0.0, 1.0);
-    // The integer threshold the cumulative count must reach: ceil(f * total),
-    // computed in u128 so the multiply never overflows and floats never decide
-    // the index.
-    let scaled = (fraction * total as f64).ceil();
-    let threshold = if scaled <= 0.0 {
-        0
-    } else if scaled >= total as f64 {
-        total
+    let units = (fraction * SCALE as f64).round() as u128;
+    let threshold = if units as f64 / SCALE as f64 == fraction {
+        (total / SCALE) * units + ((total % SCALE) * units).div_ceil(SCALE)
     } else {
-        scaled as u64
+        (fraction * total as f64).ceil() as u128
     };
-    let mut cumulative: u64 = 0;
+    let mut cumulative = 0u128;
     for (i, bucket) in buckets.iter().enumerate() {
-        cumulative = cumulative.saturating_add(bucket.count);
+        cumulative += u128::from(bucket.count);
         if cumulative >= threshold {
             return i;
         }
@@ -323,140 +392,39 @@ fn percentile_bucket(buckets: &[HistogramBucket], fraction: f64, total: u64) -> 
 }
 
 impl Widget for Histogram<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
-        let Histogram {
-            buckets,
-            percentiles,
-            max,
-            bar_width,
-            bar_gap,
-            block,
-            style,
-            bar_style,
-            label_style,
-        } = self;
-
-        // The block (if any) frames the content and reserves the inner area.
-        let inner = match &block {
-            Some(b) => b.inner(area),
-            None => area,
-        };
-        if let Some(b) = block {
-            b.render(area, buf);
+        let inner = bar_fill::chart_inner(area, self.block.as_ref());
+        if let Some(block) = self.block.take() {
+            block.render(area, buf);
         }
-        if inner.is_empty() {
+        if inner.intersection(buf.area()).is_empty() {
             return;
         }
-
-        // Base fills the content area so a background covers the whole pane.
-        buf.set_style(inner, style);
-        if buckets.is_empty() {
-            return;
-        }
-
-        // The ceiling: the caller's, or the largest count, never below 1 so
-        // the scale math is total (an all-zero distribution renders empty).
-        let ceiling = max
-            .or_else(|| buckets.iter().map(|b| b.count).max())
-            .unwrap_or(0)
-            .max(1);
-        let bar_w = bar_width.max(1);
-        let bar_glyph = style.patch(bar_style);
-
-        // The bottom inner row is the label row (when there is more than one
-        // row); bars rise in the rows above it.
-        let label_row = inner.height > 1;
-        let bar_rows = inner.height.saturating_sub(u16::from(label_row));
-        let label_y = inner.bottom().saturating_sub(1);
-        let right = inner.right();
-
-        // Each bucket's column origin, recorded so a percentile marker can land
-        // on the same column the bar occupies.
-        let mut x0 = inner.left();
-        for bucket in buckets {
-            if x0 >= right {
+        buf.set_style(inner, self.style);
+        let bands = self.bands(inner);
+        let ceiling = self.ceiling();
+        let ink = self.style.patch(self.bar_style);
+        let labels = self.style.patch(self.label_style);
+        for (index, bucket) in self.buckets.iter().enumerate() {
+            let Some(band) = bands.band(index) else {
                 break;
-            }
-            let total_e = eighths(bucket.count, ceiling, bar_rows);
-            let full = (total_e / 8) as u16;
-            let rem = (total_e % 8) as u16;
-            let group_right = x0.saturating_add(bar_w).min(right);
-
-            for x in x0..group_right {
-                // Full blocks from the baseline up.
-                for r in 0..full {
-                    let y = inner.top().saturating_add(bar_rows - 1 - r);
-                    buf.set_cell(Position::new(x, y), '█', bar_glyph);
-                }
-                // One fractional boundary cell above the full run.
-                if rem > 0 && full < bar_rows {
-                    let y = inner.top().saturating_add(bar_rows - 1 - full);
-                    buf.set_cell(
-                        Position::new(x, y),
-                        VERTICAL_EIGHTHS[(rem - 1) as usize],
-                        bar_glyph,
-                    );
-                }
-            }
-
-            // Boundary label centred under the bar group, clipped to it.
-            if label_row {
-                let lw = (bucket.label.width() as u16).min(bar_w);
-                let lx = x0.saturating_add((bar_w - lw) / 2);
-                stamp_line(
-                    buf,
-                    &bucket.label,
-                    style.patch(label_style),
-                    lx,
-                    label_y,
-                    group_right,
-                );
-            }
-            x0 = group_right.saturating_add(bar_gap);
+            };
+            band.paint(buf, 0, band.eighths(bucket.count, ceiling), ink);
+            band.label(buf, &bucket.label, labels);
         }
-
-        // Percentile marker overlay: a vertical column at the bucket whose
-        // running cumulative count first crosses the fraction. A zero total
-        // means no markers (the distribution is empty).
-        let total: u64 = buckets
-            .iter()
-            .fold(0u64, |acc, b| acc.saturating_add(b.count));
-        if total == 0 || percentiles.is_empty() {
-            return;
-        }
-        for percentile in percentiles {
-            let idx = percentile_bucket(buckets, percentile.fraction, total);
-            // Only buckets that actually fit on screen were drawn; skip a
-            // marker whose bucket was clipped past the right edge.
-            let marker_style = style.patch(percentile.style);
-            let stride = usize::from(bar_w) + usize::from(bar_gap);
-            let dx = u16::try_from(idx.saturating_mul(stride)).unwrap_or(u16::MAX);
-            let mx = inner.left().saturating_add(dx);
-            if mx >= right {
-                continue;
-            }
-            // The marker spans the bar rows only; the label row stays the
-            // boundary labels'.
-            for r in 0..bar_rows {
-                let y = inner.top().saturating_add(r);
-                buf.set_cell(Position::new(mx, y), MARKER_GLYPH, marker_style);
-            }
-            // The label sits on the top row when it fits within the bar group.
-            if percentile.label.width() > 0 && bar_rows > 0 {
-                let group_right = mx.saturating_add(bar_w).min(right);
-                if percentile.label.width() as u16 <= group_right.saturating_sub(mx) {
-                    stamp_line(
-                        buf,
-                        &percentile.label,
-                        marker_style,
-                        mx,
-                        inner.top(),
-                        group_right,
-                    );
-                }
+        for (i, _, plot, width) in self.markers(bands) {
+            let marker = &self.percentiles[i];
+            let style = self.style.patch(marker.style);
+            buf.paint_region(
+                Rect::new(plot.x, plot.y, 1, plot.height),
+                MARKER_GLYPH,
+                style,
+            );
+            if width > 0 {
+                bar_fill::label(buf, &marker.label, style, plot.x, plot.y, plot.right());
             }
         }
     }
@@ -702,5 +670,70 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 2));
         Histogram::new(&buckets).render(Rect::new(0, 0, 0, 0), &mut buf);
         assert!(buf.cells().iter().all(|c| c.symbol == ' '));
+    }
+
+    #[test]
+    fn ranks_keep_counts_above_u64_and_the_last_sample_at_the_boundary() {
+        let b = |n| HistogramBucket::new(n, "");
+        let m = u64::MAX;
+        for (left, right, median) in [(m, m, 0), (m - 1, m, 1), (m, m - 1, 0)] {
+            let buckets = [b(left), b(right), b(0)];
+            let total = u128::from(left) + u128::from(right);
+            assert_eq!(percentile_bucket(&buckets, 0.5, total), median);
+            assert_eq!(percentile_bucket(&buckets, 0.95, total), 1);
+            assert_eq!(percentile_bucket(&buckets, 1.0, total), 1);
+            assert_eq!(percentile_bucket(&buckets, f64::NAN, total), 0);
+        }
+        let mut hundred = vec![b(m); 100];
+        let all = u128::from(m) * 100;
+        assert_eq!(percentile_bucket(&hundred, 0.99, all), 98);
+        hundred[0].count -= 1;
+        assert_eq!(percentile_bucket(&hundred, 0.99, all - 1), 99);
+    }
+
+    #[test]
+    fn boundary_labels_markers_and_partial_bars_use_the_same_hit_geometry() {
+        let buckets = [
+            HistogramBucket::new(u64::MAX, "a"),
+            HistogramBucket::new(u64::MAX, "b"),
+            HistogramBucket::new(u64::MAX / 4, "c"),
+        ];
+        let pcts = [
+            Percentile::new(0.5, "p50"),
+            Percentile::new(0.7, "x"),
+            Percentile::new(0.99, "clip"),
+        ];
+        let hist = Histogram::new(&buckets)
+            .percentiles(&pcts)
+            .bar_width(3)
+            .bar_gap(1)
+            .block(Block::bordered());
+        let area = Rect::new(43, 17, 13, 8);
+        let hit = |x, y| hist.hit_test(area, Position::new(area.x + x, area.y + y));
+        let pct = |bucket, marker| Some(HistogramHit::Percentile { bucket, marker });
+        assert_eq!(hit(0, 1), None);
+        assert_eq!(hit(1, 1), Some(HistogramHit::Bar(0)));
+        assert_eq!(hit(4, 3), None);
+        assert_eq!(hit(5, 1), pct(1, 1));
+        assert_eq!(hit(5, 2), pct(1, 1));
+        assert_eq!(hit(6, 1), pct(1, 0));
+        assert_eq!(hit(6, 2), Some(HistogramHit::Bar(1)));
+        assert_eq!(hit(9, 1), pct(2, 2));
+        assert_eq!(hit(10, 1), None);
+        assert_eq!(hit(10, 4), Some(HistogramHit::Bar(2)));
+        assert_eq!(hit(10, 6), Some(HistogramHit::Label(2)));
+        let mut buf = Buffer::empty(area);
+        hist.render(area, &mut buf);
+        let row = |y| {
+            buf.cells()
+                .chunks(13)
+                .nth(y)
+                .unwrap()
+                .iter()
+                .map(|c| c.symbol)
+                .collect::<String>()
+        };
+        assert_eq!(row(1), "│███ x50 │  │");
+        assert_eq!(row(4), "│███ │██ │▂▂│");
     }
 }

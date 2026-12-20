@@ -99,6 +99,13 @@ def prepare(source, folder, repeats):
                               "\n".join(p.read_text() for p in states if p.exists()))
         modules.append(extra)
         runs.append('("additional-states", additional_states as fn()),')
+    if (crates / "rstui-widgets/src/bar_fill/tests.rs").exists():
+        modules.append((HERE / "distributions.rs").read_text())
+        runs.extend([
+            '("dense-glyphs", dense_heatmap::<true> as fn()),',
+            '("dense-rgb", dense_heatmap::<false> as fn()),',
+            '("dense-histogram", dense_histogram as fn()),',
+        ])
     modules.append((HERE / "prepared.rs").read_text())
     runs.append('("supplement", supplement as fn()),')
     body = """
@@ -193,6 +200,7 @@ fn main() {
                                 ("../rstui-runtime/src/differential.rs", "replay"),
                                 ("src/bar_fill.rs", "bar_draws"),
                                 ("src/canvas/pixels.rs", "canvas_pixels"),
+                                ("src/bar_fill/tests.rs", "bar_hits"),
                                 ("src/form_state/schema/conditions.rs", "conditional"),
                                 ("../rstui/src/json_form/decode/objects.rs", "json_nested"),
                                 ("src/diagram_view.rs", "diagram_layers"),

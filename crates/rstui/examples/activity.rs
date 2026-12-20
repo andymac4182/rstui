@@ -244,6 +244,19 @@ impl Archive {
         );
     }
 
+    fn histogram(&self) -> BarChart<'_> {
+        BarChart::from_slice(&self.events.histogram)
+            .direction(BarChartDirection::Horizontal)
+            .bar_width(1)
+            .bar_gap(0)
+            .bar_style(ACCENT)
+            .block(
+                Block::bordered()
+                    .title_str(" Events by hour / selected day ")
+                    .bottom_title_str(" Click a bar to filter "),
+            )
+    }
+
     fn click(&mut self, pos: Position, panes: Panes) {
         let picker = DateRangePicker::new(&self.range).focused(self.editing);
         if let Some(hit) = picker.hit(panes.range, Rect::from_size(self.size), pos) {
@@ -255,9 +268,8 @@ impl Archive {
             return;
         }
         self.editing = false;
-        let plot = Block::bordered().inner(panes.chart);
-        if plot.contains(pos) && pos.y - plot.y < 24 {
-            self.hour(Some(pos.y - plot.y));
+        if let Some(hit) = self.histogram().hit_test(panes.chart, pos) {
+            self.hour(Some(hit.index() as u16));
             return;
         }
         match self.table().target(panes.table, pos) {
@@ -390,19 +402,7 @@ impl App for Archive {
         );
         frame.render_widget(self.table(), p.table);
         if !p.chart.is_empty() {
-            frame.render_widget(
-                BarChart::from_slice(&self.events.histogram)
-                    .direction(BarChartDirection::Horizontal)
-                    .bar_width(1)
-                    .bar_gap(0)
-                    .bar_style(ACCENT)
-                    .block(
-                        Block::bordered()
-                            .title_str(" Events by hour / selected day ")
-                            .bottom_title_str(" Click a bar to filter "),
-                    ),
-                p.chart,
-            );
+            frame.render_widget(self.histogram(), p.chart);
         }
         let tips = if self.editing {
             "Arrows  Adjust   PgUp/Dn  Page   Tab  Next   Enter  Apply   Esc  Cancel or leave   q  Quit"
@@ -469,6 +469,14 @@ fn hour_boundaries_are_sorted_and_clicks_isolate_the_expected_day() {
     let mut app = Archive::new(Size::new(400, 120));
     let pane = app.panes(app.size);
     let chart = Block::bordered().inner(pane.chart);
+    // The first hour is short. Clicking to its right leaves the log alone.
+    let empty = MouseEvent::new(
+        MouseEventKind::Down(MouseButton::Left),
+        Position::new(chart.right() - 1, chart.y),
+        KeyModifiers::NONE,
+    );
+    let _ = app.update(Event::Mouse(empty));
+    assert_eq!(app.model.len(), TOTAL);
     let click = MouseEvent::new(
         MouseEventKind::Down(MouseButton::Left),
         Position::new(chart.x, chart.y + 12),

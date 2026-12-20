@@ -41,16 +41,11 @@
 use crate::widget_data::Items;
 use rstui_core::{Buffer, Color, Line, Position, Rect, Style, Widget};
 
-use crate::bar_chart::BarChartDirection;
 use crate::block::Block;
-
-/// The eight bottom-aligned block elements for **vertical** bars, `1/8` …
-/// `8/8`.
-const VERTICAL_EIGHTHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-
-/// The eight left-aligned block elements for **horizontal** bars, `1/8` …
-/// `8/8` (the same ramp [`Gauge`](crate::Gauge) fills its bar with).
-const HORIZONTAL_EIGHTHS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+use crate::{
+    bar_chart::{BarChartDirection, BarHit},
+    bar_fill,
+};
 
 /// How a [`StackedBarChart`]'s segments share a category slot.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -242,284 +237,137 @@ impl<'a> StackedBarChart<'a> {
     }
 }
 
-/// The number of eighths a `value` fills of a `span`-cell axis against
-/// `ceiling` (rounded to the nearest eighth; `ceiling` is already `>= 1`).
-fn eighths(value: u64, ceiling: u64, span: u16) -> u64 {
-    let clamped = u128::from(value.min(ceiling));
-    let total = u128::from(span) * 8;
-    ((clamped * total + u128::from(ceiling) / 2) / u128::from(ceiling)) as u64
+impl StackedBarChart<'_> {
+    fn bands(&self, inner: Rect) -> bar_fill::Bands {
+        bar_fill::Bands::new(
+            inner,
+            self.direction,
+            self.bar_width,
+            self.bar_gap,
+            self.bars.iter().map(|bar| bar.label.width()),
+        )
+    }
+
+    fn ceiling(&self) -> u64 {
+        self.max
+            .or_else(|| match self.mode {
+                StackMode::Stacked => self
+                    .bars
+                    .iter()
+                    .map(|b| {
+                        b.segments
+                            .iter()
+                            .fold(0u64, |acc, &(v, _)| acc.saturating_add(v))
+                    })
+                    .max(),
+                StackMode::Grouped => self
+                    .bars
+                    .iter()
+                    .flat_map(|b| b.segments.iter().map(|s| s.0))
+                    .max(),
+            })
+            .unwrap_or_default()
+            .max(1)
+    }
+
+    /// Return the label or the segment that painted this cell. At a
+    /// fractional stack boundary, the last visible color owns the cell.
+    /// Padding within a label slot selects its category. Borders, gaps
+    /// and unfilled bar cells return `None`.
+    #[must_use]
+    pub fn hit_test(&self, area: Rect, point: Position) -> Option<BarHit> {
+        let inner = bar_fill::chart_inner(area, self.block.as_ref());
+        let (index, band) = self.bands(inner).at(point)?;
+        let bar = self.bars.get(index)?;
+        if band.is_label(point) {
+            return Some(BarHit::Label(index));
+        }
+        let mut found = None;
+        visit(
+            self.mode,
+            band,
+            bar,
+            self.ceiling(),
+            |piece, lo, hi, segment, _| {
+                if piece.covers(point, lo, hi) {
+                    found = Some(BarHit::Segment {
+                        bar: index,
+                        segment,
+                    });
+                }
+            },
+        );
+        found
+    }
 }
 
-/// Stamps `line` left-to-right from `x0` on row `y`, clipped at `right`, with
-/// `base` beneath the line→span cascade.
-fn stamp_line(buf: &mut Buffer, line: &Line, base: Style, x0: u16, y: u16, right: u16) {
-    let line_base = base.patch(line.style);
-    let mut x = x0;
-    'line: for span in &line.spans {
-        let style = line_base.patch(span.style);
-        for ch in span.content.chars() {
-            if x >= right {
-                break 'line;
+// Each segment and its range in eighths, in paint order. A sub-cell
+// boundary may affect the same terminal cell as the next segment.
+fn visit(
+    mode: StackMode,
+    band: bar_fill::Band,
+    bar: &StackedBar<'_>,
+    ceiling: u64,
+    mut draw: impl FnMut(bar_fill::Band, u64, u64, usize, Color),
+) {
+    match mode {
+        StackMode::Stacked => {
+            let mut acc = 0u64;
+            let mut lo = 0;
+            for (i, &(value, color)) in bar.segments.iter().enumerate() {
+                acc = acc.saturating_add(value);
+                let hi = band.eighths(acc, ceiling);
+                if hi > lo {
+                    draw(band, lo, hi, i, color);
+                    lo = hi;
+                }
+                if acc >= ceiling {
+                    break;
+                }
             }
-            buf.set_cell(Position::new(x, y), ch, style);
-            x = x.saturating_add(1);
+        }
+        StackMode::Grouped => {
+            for (i, &(value, color)) in bar.segments.iter().enumerate() {
+                let Some(piece) = band.member(i, bar.segments.len()) else {
+                    break;
+                };
+                let hi = band.eighths(value, ceiling);
+                if hi > 0 {
+                    draw(piece, 0, hi, i, color);
+                }
+            }
         }
     }
 }
 
-/// The sum of a bar's segment values, saturating (never overflows the scale).
-fn segment_sum(bar: &StackedBar) -> u64 {
-    bar.segments
-        .iter()
-        .fold(0u64, |acc, &(v, _)| acc.saturating_add(v))
-}
-
 impl Widget for StackedBarChart<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
-        let StackedBarChart {
-            bars,
-            mode,
-            direction,
-            max,
-            bar_width,
-            bar_gap,
-            block,
-            style,
-            label_style,
-        } = self;
-
-        // The block (if any) frames the content and reserves the inner area.
-        let inner = match &block {
-            Some(b) => b.inner(area),
-            None => area,
-        };
-        if let Some(b) = block {
+        let inner = bar_fill::chart_inner(area, self.block.as_ref());
+        if let Some(b) = self.block.take() {
             b.render(area, buf);
         }
-        if inner.is_empty() {
+        if inner.intersection(buf.area()).is_empty() {
+            return;
+        }
+        buf.set_style(inner, self.style);
+        if self.bars.is_empty() {
             return;
         }
 
-        // Base fills the content area so a background covers the whole pane.
-        buf.set_style(inner, style);
-        if bars.is_empty() {
-            return;
-        }
-
-        // The ceiling: the caller's, else by mode — the largest stack sum
-        // (stacked) or the largest single segment (grouped). Never below 1 so
-        // the scale math is total (an all-zero series then renders empty).
-        let ceiling = max
-            .or_else(|| match mode {
-                StackMode::Stacked => bars.iter().map(segment_sum).max(),
-                StackMode::Grouped => bars
-                    .iter()
-                    .flat_map(|b| b.segments.iter().map(|&(v, _)| v))
-                    .max(),
-            })
-            .unwrap_or(0)
-            .max(1);
-        let bar_w = bar_width.max(1);
-
-        match direction {
-            BarChartDirection::Vertical => {
-                let label_row = inner.height > 1;
-                let bar_rows = inner.height.saturating_sub(u16::from(label_row));
-                let label_y = inner.bottom().saturating_sub(1);
-                let right = inner.right();
-
-                let mut x0 = inner.left();
-                for bar in &bars {
-                    if x0 >= right {
-                        break;
-                    }
-                    let group_right = x0.saturating_add(bar_w).min(right);
-
-                    match mode {
-                        StackMode::Stacked => {
-                            // Segments accumulate up the bar; each band runs
-                            // from the previous cumulative eighth to the new
-                            // one, its boundary cell a fractional glyph.
-                            let mut acc = 0u64;
-                            for &(value, color) in &bar.segments {
-                                let lo_e = eighths(acc.min(ceiling), ceiling, bar_rows);
-                                acc = acc.saturating_add(value);
-                                let hi_e = eighths(acc.min(ceiling), ceiling, bar_rows);
-                                if hi_e <= lo_e {
-                                    continue;
-                                }
-                                let seg_style = style.fg(color);
-                                let full = (hi_e / 8) as u16;
-                                let rem = (hi_e % 8) as u16;
-                                let lo_full = (lo_e / 8) as u16;
-                                for x in x0..group_right {
-                                    for r in lo_full..full {
-                                        let y = inner.top().saturating_add(bar_rows - 1 - r);
-                                        buf.set_cell(Position::new(x, y), '█', seg_style);
-                                    }
-                                    if rem > 0 && full < bar_rows {
-                                        let y = inner.top().saturating_add(bar_rows - 1 - full);
-                                        buf.set_cell(
-                                            Position::new(x, y),
-                                            VERTICAL_EIGHTHS[(rem - 1) as usize],
-                                            seg_style,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        StackMode::Grouped => {
-                            // Segments are adjacent thin sub-bars sharing the
-                            // slot, each scaled independently against ceiling.
-                            let n = bar.segments.len().max(1) as u16;
-                            let sub_w = (bar_w / n).max(1);
-                            let mut sx = x0;
-                            for &(value, color) in &bar.segments {
-                                if sx >= group_right {
-                                    break;
-                                }
-                                let sub_right = sx.saturating_add(sub_w).min(group_right);
-                                let total_e = eighths(value, ceiling, bar_rows);
-                                let full = (total_e / 8) as u16;
-                                let rem = (total_e % 8) as u16;
-                                let seg_style = style.fg(color);
-                                for x in sx..sub_right {
-                                    for r in 0..full {
-                                        let y = inner.top().saturating_add(bar_rows - 1 - r);
-                                        buf.set_cell(Position::new(x, y), '█', seg_style);
-                                    }
-                                    if rem > 0 && full < bar_rows {
-                                        let y = inner.top().saturating_add(bar_rows - 1 - full);
-                                        buf.set_cell(
-                                            Position::new(x, y),
-                                            VERTICAL_EIGHTHS[(rem - 1) as usize],
-                                            seg_style,
-                                        );
-                                    }
-                                }
-                                sx = sub_right;
-                            }
-                        }
-                    }
-
-                    if label_row {
-                        let lw = (bar.label.width() as u16).min(bar_w);
-                        let lx = x0.saturating_add((bar_w - lw) / 2);
-                        stamp_line(
-                            buf,
-                            &bar.label,
-                            style.patch(label_style),
-                            lx,
-                            label_y,
-                            group_right,
-                        );
-                    }
-                    x0 = group_right.saturating_add(bar_gap);
-                }
-            }
-            BarChartDirection::Horizontal => {
-                let longest = bars.iter().map(|b| b.label.width()).max().unwrap_or(0) as u16;
-                let label_w = longest.min(inner.width / 2);
-                let bar_x0 = inner.left().saturating_add(label_w);
-                let bar_cols = inner.width.saturating_sub(label_w);
-                let bottom = inner.bottom();
-                let bar_right = inner.right();
-
-                let mut y0 = inner.top();
-                for bar in &bars {
-                    if y0 >= bottom {
-                        break;
-                    }
-                    let group_bottom = y0.saturating_add(bar_w).min(bottom);
-
-                    match mode {
-                        StackMode::Stacked => {
-                            let mut acc = 0u64;
-                            for &(value, color) in &bar.segments {
-                                let lo_e = eighths(acc.min(ceiling), ceiling, bar_cols);
-                                acc = acc.saturating_add(value);
-                                let hi_e = eighths(acc.min(ceiling), ceiling, bar_cols);
-                                if hi_e <= lo_e {
-                                    continue;
-                                }
-                                let seg_style = style.fg(color);
-                                let full = (hi_e / 8) as u16;
-                                let rem = (hi_e % 8) as u16;
-                                let lo_full = (lo_e / 8) as u16;
-                                for y in y0..group_bottom {
-                                    for c in lo_full..full {
-                                        let x = bar_x0.saturating_add(c);
-                                        if x >= bar_right {
-                                            break;
-                                        }
-                                        buf.set_cell(Position::new(x, y), '█', seg_style);
-                                    }
-                                    if rem > 0 && full < bar_cols {
-                                        let x = bar_x0.saturating_add(full);
-                                        if x < bar_right {
-                                            buf.set_cell(
-                                                Position::new(x, y),
-                                                HORIZONTAL_EIGHTHS[(rem - 1) as usize],
-                                                seg_style,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        StackMode::Grouped => {
-                            let n = bar.segments.len().max(1) as u16;
-                            let sub_h = (bar_w / n).max(1);
-                            let mut sy = y0;
-                            for &(value, color) in &bar.segments {
-                                if sy >= group_bottom {
-                                    break;
-                                }
-                                let sub_bottom = sy.saturating_add(sub_h).min(group_bottom);
-                                let total_e = eighths(value, ceiling, bar_cols);
-                                let full = (total_e / 8) as u16;
-                                let rem = (total_e % 8) as u16;
-                                let seg_style = style.fg(color);
-                                for y in sy..sub_bottom {
-                                    for c in 0..full {
-                                        let x = bar_x0.saturating_add(c);
-                                        if x >= bar_right {
-                                            break;
-                                        }
-                                        buf.set_cell(Position::new(x, y), '█', seg_style);
-                                    }
-                                    if rem > 0 && full < bar_cols {
-                                        let x = bar_x0.saturating_add(full);
-                                        if x < bar_right {
-                                            buf.set_cell(
-                                                Position::new(x, y),
-                                                HORIZONTAL_EIGHTHS[(rem - 1) as usize],
-                                                seg_style,
-                                            );
-                                        }
-                                    }
-                                }
-                                sy = sub_bottom;
-                            }
-                        }
-                    }
-
-                    if label_w > 0 {
-                        stamp_line(
-                            buf,
-                            &bar.label,
-                            style.patch(label_style),
-                            inner.left(),
-                            y0,
-                            inner.left().saturating_add(label_w),
-                        );
-                    }
-                    y0 = group_bottom.saturating_add(bar_gap);
-                }
-            }
+        let bands = self.bands(inner);
+        let ceiling = self.ceiling();
+        let labels = self.style.patch(self.label_style);
+        for (index, bar) in self.bars.iter().enumerate() {
+            let Some(band) = bands.band(index) else {
+                break;
+            };
+            visit(self.mode, band, bar, ceiling, |piece, lo, hi, _, color| {
+                piece.paint(buf, lo, hi, self.style.fg(color));
+            });
+            band.label(buf, &bar.label, labels);
         }
     }
 }

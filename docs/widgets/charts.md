@@ -412,7 +412,15 @@ StackedBarChart::new(impl IntoIterator<Item = StackedBar>)
 .mode(StackMode) .direction(BarChartDirection) .max(Option<u64>)
 .bar_width(u16) .bar_gap(u16) .block(Block) .style(Style) .label_style(Style)
 StackedBarChart::from_slice(&[StackedBar])
+.hit_test(area, position) -> Option<BarHit>
 ```
+
+A visible segment returns `BarHit::Segment { bar, segment }` with both
+input indices. If two segments overlap at a cell boundary, the visible
+color determines which segment receives the click. Label slots return
+`BarHit::Label(bar)`. Both horizontal and vertical layouts use the same
+geometry for painting and pointer events. For a grouped chart wider than
+the terminal, leading segments remain visible and the rest are clipped.
 
 **Demo:** `cargo run -p rstui-widgets --example stacked_bar_chart_demo`
 

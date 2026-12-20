@@ -64,7 +64,7 @@ def main():
     suite.add_argument("--tables", action="store_true", help="count virtual table instructions including buffer reset")
     suite.add_argument("--calendar", action="store_true", help="count day, week and month drawing instructions including buffer reset")
     suite.add_argument("--pixels", action="store_true", help="count sparse and dense Canvas layers, scatter and Sankey drawing")
-    suite.add_argument("--shapes", action="store_true", help="count funnel, bar, waterfall, violin and mixed-marker scatter drawing")
+    suite.add_argument("--shapes", action="store_true", help="count funnel, bar, histogram, heatmap, waterfall, violin and scatter drawing")
     suite.add_argument("--charts", action="store_true", help="count chart drawing instructions including buffer reset")
     suite.add_argument("--text", action="store_true", help="measure text rows, labels, word wrap and indexed log jumps")
     suite.add_argument("--documents", action="store_true", help="compare prepared and opaque Markdown and diff scrolling")
@@ -144,7 +144,10 @@ def main():
         if args.pixels:
             workloads = [("chart_cpu", [case]) for case in ("layered", "solid", "scatter", "sankey", "pixels", "rows")]
         if args.shapes:
-            workloads = [("chart_cpu", [case]) for case in ("funnel", "bars", "bars_h", "waterfall", "waterfall_h", "violin", "violin_h", "scatter")]
+            workloads = [("chart_cpu", [case]) for case in ("funnel", "bars", "bars_h", "stacked", "stacked_h",
+                          "grouped", "grouped_h", "waterfall", "waterfall_h",
+                          "histogram", "heat", "heat_rgb", "heat_wide",
+                          "violin", "violin_h", "scatter")]
         if args.charts:
             workloads = [("chart_cpu", [case]) for case in
                          ("bullet", "vertical", "pie", "donut", "sankey")]

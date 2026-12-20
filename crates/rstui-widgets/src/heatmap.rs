@@ -260,16 +260,8 @@ impl<'a> Heatmap<'a> {
 /// Maps `t` (already clamped to `0.0..=1.0`) to one of the five
 /// `SHADES` indices (`0` = blank track, `4` = full block).
 fn shade_index(t: f64) -> usize {
-    // Nearest of the five steps: round, then clamp so NaN/inf-safe inputs
-    // (already pre-clamped) can never index out of bounds.
-    let scaled = t * 4.0 + 0.5;
-    if scaled <= 0.0 {
-        0
-    } else if scaled >= 4.0 {
-        4
-    } else {
-        scaled as usize
-    }
+    // The normalized input is finite and clamped to the unit interval.
+    (t * 4.0 + 0.5) as usize
 }
 
 /// One channel of a linear lerp between `a` and `b` at fraction `t`
@@ -277,14 +269,7 @@ fn shade_index(t: f64) -> usize {
 fn lerp_channel(a: u8, b: u8, t: f64) -> u8 {
     let lo = f64::from(a);
     let hi = f64::from(b);
-    let v = lo + (hi - lo) * t + 0.5;
-    if v <= 0.0 {
-        0
-    } else if v >= 255.0 {
-        255
-    } else {
-        v as u8
-    }
+    (lo + (hi - lo) * t + 0.5) as u8
 }
 
 /// The lerped colour for fraction `t` (`0.0..=1.0`) between `low` and `high`.
@@ -309,181 +294,169 @@ fn lerp_color(low: Color, high: Color, t: f64) -> Color {
     }
 }
 
-/// Stamps `text` left-to-right from `x0` on row `y`, clipped at `right`, with
-/// `style`.
-fn stamp_str(buf: &mut Buffer, text: &str, style: Style, x0: u16, y: u16, right: u16) {
-    let mut x = x0;
-    for ch in text.chars() {
-        if x >= right {
-            break;
+impl Heatmap<'_> {
+    // Reserve the label bands before limiting the grid to the data columns.
+    // Keep the row extent so column labels always align to the bottom.
+    fn grid(&self, inner: Rect) -> Rect {
+        let gutter = self
+            .row_labels
+            .unwrap_or_default()
+            .iter()
+            .map(|s| s.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(usize::from(inner.width / 2)) as u16;
+        let width = self
+            .cols
+            .saturating_mul(usize::from(self.cell_width.max(1)));
+        Rect::new(
+            inner.x + gutter,
+            inner.y,
+            width.min(usize::from(inner.width - gutter)) as u16,
+            inner.height - u16::from(self.col_labels.is_some() && inner.height > 1),
+        )
+    }
+
+    /// Return the index into the input slice for the cell under `point`.
+    /// A widened cell has one target. Borders, labels and empty padding
+    /// after the final value have none. Use the original outer chart area.
+    #[must_use]
+    pub fn hit_test(&self, area: Rect, point: Position) -> Option<usize> {
+        let grid = self.grid(crate::bar_fill::chart_inner(area, self.block.as_ref()));
+        if !grid.contains(point) {
+            return None;
         }
-        buf.set_cell(Position::new(x, y), ch, style);
-        x = x.saturating_add(1);
+        let col = usize::from((point.x - grid.x) / self.cell_width.max(1));
+        let index = usize::from(point.y - grid.y)
+            .checked_mul(self.cols)?
+            .checked_add(col)?;
+        (index < self.values.len()).then_some(index)
+    }
+
+    fn domain(&self) -> (f64, f64) {
+        if let (Some(lo), Some(hi)) = (self.min, self.max) {
+            return (lo, hi);
+        }
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for &v in self.values {
+            if v.is_finite() {
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+        (self.min.unwrap_or(lo), self.max.unwrap_or(hi))
     }
 }
 
 impl Widget for Heatmap<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+    fn render(mut self, area: Rect, buf: &mut Buffer) {
         if area.is_empty() {
             return;
         }
-        let Heatmap {
-            values,
-            cols,
-            min,
-            max,
-            glyph_ramp,
-            low_color,
-            high_color,
-            cell_width,
-            row_labels,
-            col_labels,
-            block,
-            style,
-            label_style,
-        } = self;
-
-        // The block (if any) frames the content and reserves the inner area.
-        let inner = match &block {
-            Some(b) => b.inner(area),
-            None => area,
-        };
-        if let Some(b) = block {
-            b.render(area, buf);
+        let inner = crate::bar_fill::chart_inner(area, self.block.as_ref());
+        if let Some(block) = self.block.take() {
+            block.render(area, buf);
         }
-        if inner.is_empty() {
+        let clip = inner.intersection(buf.area());
+        if clip.is_empty() {
+            return;
+        }
+        buf.set_style(inner, self.style);
+        if self.cols == 0 || self.values.is_empty() {
             return;
         }
 
-        // Base fills the content area so a background covers the whole pane.
-        buf.set_style(inner, style);
-        if cols == 0 || values.is_empty() {
-            return;
-        }
-
-        // Row count: ceil(len / cols); the final row may be short and is then
-        // padded with empty cells.
-        let rows = values.len().div_ceil(cols);
-
-        // The range: the caller's, or the data extremes. A degenerate range
-        // (min == max, all-equal data, or a single value) maps every cell to
-        // the lowest intensity rather than dividing by zero.
-        let lo = min.unwrap_or_else(|| {
-            values
-                .iter()
-                .copied()
-                .filter(|v| v.is_finite())
-                .fold(f64::INFINITY, f64::min)
-        });
-        let hi = max.unwrap_or_else(|| {
-            values
-                .iter()
-                .copied()
-                .filter(|v| v.is_finite())
-                .fold(f64::NEG_INFINITY, f64::max)
-        });
-        let span = hi - lo;
-        // A non-positive or non-finite span (min == max, all-equal data, a
-        // single value, or no finite data) maps every cell to the floor
-        // rather than dividing by zero.
-        let usable_span = span.is_finite() && span > 0.0;
-
-        let cell_w = cell_width.max(1);
-        let label_glyph = style.patch(label_style);
-
-        // A left gutter for row labels, at most half the width, sized to the
-        // longest label; omitted entirely when no labels are set.
-        let gutter_w = match row_labels {
-            Some(labels) => {
-                let longest = labels.iter().map(|s| s.chars().count()).max().unwrap_or(0);
-                (longest as u16).min(inner.width / 2)
-            }
-            None => 0,
-        };
-        // A bottom row for column labels; omitted when no labels are set or
-        // there is only one row to draw.
-        let has_col_row = col_labels.is_some() && inner.height > 1;
-
-        let grid_x0 = inner.left().saturating_add(gutter_w);
-        let grid_right = inner.right();
-        let grid_top = inner.top();
-        let grid_bottom = inner.bottom().saturating_sub(u16::from(has_col_row));
-
-        // Only the rows that fit can ever be drawn, so cap the loop there:
-        // this keeps the row index small enough that the flat-slice offset
-        // and the `u16` row coordinate can never overflow.
-        let drawable_rows = rows.min(usize::from(grid_bottom.saturating_sub(grid_top)));
-        for r in 0..drawable_rows {
-            let y = grid_top.saturating_add(r as u16);
-            if y >= grid_bottom {
-                break;
-            }
-
-            // The optional row-label gutter on this grid row.
-            if gutter_w > 0 {
-                if let Some(label) = row_labels.and_then(|l| l.get(r)) {
-                    stamp_str(
-                        buf,
-                        label,
-                        label_glyph,
-                        inner.left(),
-                        y,
-                        inner.left().saturating_add(gutter_w),
-                    );
-                }
-            }
-
-            let mut x = grid_x0;
-            for c in 0..cols {
-                if x >= grid_right {
+        let grid = self.grid(inner);
+        let width = self.cell_width.max(1);
+        let ink = self.style.patch(self.label_style);
+        if let Some(labels) = self
+            .col_labels
+            .filter(|_| grid.height < inner.height && clip.bottom() > grid.bottom())
+        {
+            let mut x = grid.x;
+            for label in labels.iter().take(self.cols) {
+                if x >= grid.right() {
                     break;
                 }
-                // Checked offset: an out-of-range or overflowing index is a
-                // padded empty cell, never a panic or wrap.
-                let value = r
-                    .checked_mul(cols)
-                    .and_then(|base| base.checked_add(c))
-                    .and_then(|idx| values.get(idx))
-                    .copied();
-                // A short final row (no value) is a padded empty cell; a
-                // non-finite value also maps to the floor.
-                let t = match value {
-                    Some(v) if v.is_finite() && usable_span => ((v - lo) / span).clamp(0.0, 1.0),
-                    _ => 0.0,
-                };
-
-                let block_right = x.saturating_add(cell_w).min(grid_right);
-                if glyph_ramp {
-                    let glyph = SHADES[shade_index(t)];
-                    for bx in x..block_right {
-                        buf.set_cell(Position::new(bx, y), glyph, style);
-                    }
-                } else {
-                    let bg = lerp_color(low_color, high_color, t);
-                    let cell_style = style.bg(bg);
-                    for bx in x..block_right {
-                        buf.set_cell(Position::new(bx, y), ' ', cell_style);
-                    }
-                }
-                x = block_right;
+                buf.set_str_clipped(
+                    Position::new(x, grid.bottom()),
+                    width.min(grid.right() - x),
+                    label,
+                    ink,
+                );
+                x = x.saturating_add(width);
             }
         }
 
-        // The optional column-label row beneath the grid, each label aligned
-        // to its cell and clipped to the cell width.
-        if has_col_row {
-            let label_y = inner.bottom().saturating_sub(1);
-            if let Some(labels) = col_labels {
-                let mut x = grid_x0;
-                for c in 0..cols {
-                    if x >= grid_right {
-                        break;
+        let visible = grid.intersection(clip);
+        let data_rows = self.values.len().div_ceil(self.cols);
+        let bottom = clip.bottom().min(grid.bottom()).min(
+            grid.y
+                .saturating_add(u16::try_from(data_rows).unwrap_or(u16::MAX)),
+        );
+        if clip.y >= bottom {
+            return;
+        }
+        if let Some(labels) = self.row_labels.filter(|_| clip.x < grid.x) {
+            for y in clip.y..bottom {
+                if let Some(label) = labels.get(usize::from(y - grid.y)) {
+                    buf.set_str_clipped(Position::new(inner.x, y), grid.x - inner.x, label, ink);
+                }
+            }
+        }
+        if visible.is_empty() {
+            return;
+        }
+        let (lo, hi) = self.domain();
+        let span = hi - lo;
+        let usable = span.is_finite() && span > 0.;
+        let level = |value: f64| {
+            if usable && value.is_finite() {
+                ((value - lo) / span).clamp(0., 1.)
+            } else {
+                0.
+            }
+        };
+        let offset = visible.x - grid.x;
+        let start = usize::from(offset / width);
+        let first = usize::from(width - offset % width);
+        for y in clip.y..bottom {
+            let base = usize::from(y - grid.y) * self.cols;
+            let end = base.saturating_add(self.cols).min(self.values.len());
+            let row = self.values[base..end].get(start..).unwrap_or_default();
+            let cells = buf.row_slice_mut(y, visible.x..visible.right());
+            // A full one-cell row needs neither padding nor run boundaries.
+            if width == 1 && row.len() >= cells.len() {
+                if self.glyph_ramp {
+                    for (cell, &value) in cells.iter_mut().zip(row) {
+                        cell.symbol = SHADES[shade_index(level(value))];
                     }
-                    let block_right = x.saturating_add(cell_w).min(grid_right);
-                    if let Some(label) = labels.get(c) {
-                        stamp_str(buf, label, label_glyph, x, label_y, block_right);
+                } else {
+                    for (cell, &value) in cells.iter_mut().zip(row) {
+                        cell.symbol = ' ';
+                        cell.bg = lerp_color(self.low_color, self.high_color, level(value));
                     }
-                    x = block_right;
+                }
+                continue;
+            }
+            // The first and last cell can both be clipped mid-block. A
+            // short final data row still paints the low end of the ramp.
+            let (head, tail) = cells.split_at_mut(first.min(cells.len()));
+            let runs = std::iter::once(head).chain(tail.chunks_mut(usize::from(width)));
+            for (i, run) in runs.enumerate() {
+                let t = row.get(i).copied().map_or(0., level);
+                if self.glyph_ramp {
+                    let glyph = SHADES[shade_index(t)];
+                    for cell in run {
+                        cell.symbol = glyph;
+                    }
+                } else {
+                    let bg = lerp_color(self.low_color, self.high_color, t);
+                    for cell in run {
+                        cell.symbol = ' ';
+                        cell.bg = bg;
+                    }
                 }
             }
         }
@@ -780,5 +753,64 @@ mod tests {
             lines(Heatmap::new(&values, 2).min(Some(0.0)).max(Some(8.0)), 2, 2),
             " ▒\n █\n"
         );
+    }
+
+    #[test]
+    fn clipped_and_widened_cells_keep_their_labels_colors_and_input_indices() {
+        let area = Rect::new(8, 9, 20, 6);
+        let values = [0.0, 1.0, f64::NAN, 3.0, 4.0, f64::INFINITY, 6.0];
+        let rows = ["α", "ββ"];
+        let columns = ["mon", "tu", "we", "th"];
+        for width in [1, 2, 3, 5, 30, u16::MAX] {
+            for ramp in [false, true] {
+                let chart = Heatmap::new(&values, 4)
+                    .cell_width(width)
+                    .glyph_ramp(ramp)
+                    .low_color(Color::Rgb(0, 4, 200))
+                    .high_color(Color::Rgb(255, 100, 0))
+                    .block(Block::bordered())
+                    .row_labels(&rows)
+                    .col_labels(&columns)
+                    .style(Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD));
+                let mut whole = Buffer::empty(area);
+                chart.clone().render(area, &mut whole);
+                for point in area.positions() {
+                    let col = (point.x.saturating_sub(11)) / width;
+                    let row = point.y.saturating_sub(10);
+                    let i = usize::from(row) * 4 + usize::from(col);
+                    let inside =
+                        (11..27).contains(&point.x) && (10..13).contains(&point.y) && col < 4;
+                    assert_eq!(
+                        chart.hit_test(area, point),
+                        (inside && i < values.len()).then_some(i)
+                    );
+                    let tile = Rect::new(point.x, point.y, 3, 2).intersection(area);
+                    let mut clipped = Buffer::empty(tile);
+                    chart.clone().render(area, &mut clipped);
+                    for p in tile.positions() {
+                        assert_eq!(
+                            whole.get(p),
+                            clipped.get(p),
+                            "width {width}, tile {tile:?}, p {p:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_stride_or_label_cannot_wrap_into_another_hit_target() {
+        let area = Rect::new(65527, 65530, 16, 15);
+        let long = "X".repeat(65536);
+        let labels = [long.as_str()];
+        let chart = Heatmap::new(&[1., 2.], usize::MAX).row_labels(&labels);
+        let mut buf = Buffer::empty(area.intersection(area));
+        chart.clone().render(area, &mut buf);
+        assert_eq!(chart.hit_test(area, Position::new(65530, 65530)), None);
+        assert_eq!(chart.hit_test(area, Position::new(65531, 65530)), Some(0));
+        assert_eq!(chart.hit_test(area, Position::new(65532, 65531)), None);
+        assert_eq!(chart.hit_test(area, Position::new(65533, 65530)), None);
+        assert_eq!(buf.get(Position::new(65532, 65530)).unwrap().symbol, '█');
     }
 }

@@ -123,7 +123,15 @@ Labelled value bars (vertical or horizontal) with sub-cell precision.
 BarChart::new(bars: impl IntoIterator)
 .max(Option<u64>) .direction(BarChartDirection) .bar_gap(u16) .bar_width(u16)
 BarChart::from_slice(&[Bar])
+.hit_test(area, position) -> Option<BarHit>
 ```
+
+Pass the original chart area. A filled bar, including the fractional
+edge, returns `BarHit::Bar(index)`. The label slot returns
+`BarHit::Label(index)`. Borders, gaps and space beyond the filled value
+return `None`. Use `hit.index()` for the input category. The
+[activity example](../../crates/rstui/examples/activity.rs) uses this
+to filter a table by hour.
 
 **Demo:** `cargo run -p rstui-widgets --example bar_chart_demo`
 

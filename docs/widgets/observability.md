@@ -57,7 +57,14 @@ Heatmap::new(values: &[f64], cols: usize)
 .glyph_ramp(bool) .low_color(Color) .high_color(Color)
 .cell_width(u16) .row_labels(&[&str]) .col_labels(&[&str])
 .label_style(Style) .style(Style) .block(Block)
+.hit_test(area, point) -> Option<usize>
 ```
+
+Pass the outer area used for rendering. Every column in a widened cell
+returns the same flat input index. The label bands, border and padding
+in a short row return `None`. Missing cells still display the floor of
+the scale. For large datasets, pass explicit bounds to skip scanning
+off-screen values for the minimum and maximum.
 
 **Demo:** `cargo run -p rstui-widgets --example heatmap_demo`
 
@@ -80,11 +87,20 @@ sub-cell ramp).
 Histogram::new(buckets: &[HistogramBucket])
 .max(Option<u64>) .bar_width(u16) .bar_gap(u16)
 .percentiles(&[Percentile])
+.hit_test(area, point) -> Option<HistogramHit>
 .bar_style(Style) .label_style(Style) .style(Style) .block(Block)
 
 HistogramBucket::new(count: u64, label: impl Into<Line>)
 Percentile::new(fraction: f64, label: impl Into<Line>) .style(Style)
 ```
+
+Use `hit.index()` for the bucket under the pointer. `HistogramHit::Bar`
+includes the fractional edge, `Label` covers its boundary label slot and
+`Percentile { bucket, marker }` identifies the topmost visible marker or
+its text. The marker index refers to the input percentile slice. The
+histogram sums counts in `u128` and computes common percentile ranks
+through six decimal places with integer arithmetic. This keeps the
+median and p99 correct when the total exceeds `u64::MAX`.
 
 **Demo:** `cargo run -p rstui-widgets --example histogram_demo`
 

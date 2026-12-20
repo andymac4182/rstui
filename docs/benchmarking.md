@@ -759,6 +759,50 @@ a second pass without storing intermediate spans. Horizontal violins
 sample a strip of columns once, then skip empty runs and paint solid runs
 together. The tests compare cropped and complete output at screen edges.
 
+### Stacked and grouped bars
+
+The `--shapes` driver above also measures five categories with three
+segments per category. Both orientations share the label slots, clipped
+bar bounds and eighth-cell rounding with hit testing. Each band fills
+one rectangular region and its fractional edge. The grouped layout
+keeps the source count at full precision even for 65,536 segments.
+[The interaction check](../scripts/components/bar_hits.rs) alternates
+stacked and grouped views, rotates the axes and checks point targets
+on three charts with zero allocations from the first draw.
+
+These are median instructions per draw across five alternating runs
+of 1,000 frames on the M1 Pro at 400×120, including buffer reset.
+
+| Layout | Before | After | Change |
+|---|---:|---:|---:|
+| Individual, vertical | 217,844 | 217,760 | within 0.1% |
+| Individual, horizontal | 209,322 | 209,331 | within 0.1% |
+| Stacked, vertical | 2,547,510 | 228,821 | -91.0% |
+| Stacked, horizontal | 2,432,785 | 224,432 | -90.8% |
+| Grouped, vertical | 1,315,515 | 199,850 | -84.8% |
+| Grouped, horizontal | 1,183,188 | 184,506 | -84.4% |
+
+### Histograms and heatmaps
+
+In the same `--shapes` suite the heatmap scans the input once for the
+range, clips by row and writes each visible run into the buffer. For
+a histogram the bars share the rectangular fills above. Only a chart
+with percentile markers needs a cumulative distribution. These are
+median instructions per draw, including buffer reset, across five
+alternating 1,000-frame runs at 400×120 on the M1 Pro.
+
+| Workload | Before | After | Reduction |
+|---|---:|---:|---:|
+| Eight buckets, p50 and p90 | 2,252,030 | 224,918 | 90.0% |
+| 48,000 readings, shade ramp | 6,867,800 | 1,358,012 | 80.2% |
+| 48,000 readings, RGB | 8,415,613 | 2,466,973 | 70.7% |
+| 6,000 readings, eight columns per value, RGB | 3,662,512 | 888,305 | 75.7% |
+
+The [component checks](../scripts/components/distributions.rs) also
+time full terminal draws with both dense ramps and a separate histogram
+of 100 large buckets. The pointer probe exercises fractional bars, chart
+labels, percentile markers and padding in a short row.
+
 ### Canvas layers and pixel rows
 
 ```sh
