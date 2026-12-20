@@ -570,6 +570,18 @@ supported by the terminal.
 | Drop with REP | 4,024,147 | 2,539,356 | 304 µs | 231 µs | 2,572 |
 | Unpin with REP | 4,144,132 | 2,654,092 | 282 µs | 248 µs | 2,175 |
 
+A second change in [the ANSI encoder](../crates/rstui-crossterm/src/backend/runs.rs)
+checks a long run of unstyled spaces with a truecolor background.
+If the new background differs, the old glyph and foreground cannot
+affect whether the cell changed. The normal scanner takes over on
+a possible match or any style change. In a separate 120-cycle test
+using the same gesture, median instructions per drop fell from 3,021,692
+to 1,924,482. Unpin fell from 3,091,740 to 2,013,860. Median time to
+the matching drop frame fell from 455 to 417 µs. The output was
+unchanged with and without REP. Four alternating trials of Markdown,
+chat and eight drag gestures put the largest instruction increase at
+0.04% for scrolling Markdown.
+
 Use [the live drag test](#dragging-while-a-worker-delivers-chat-messages)
 to include incoming posts and scheduler delays.
 

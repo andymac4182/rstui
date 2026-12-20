@@ -265,6 +265,35 @@ pub(super) fn full(previous: &Buffer, current: &Buffer, emit: &mut Emit<'_>) -> 
     )
 }
 
+// A newly exposed pane often starts with a long run of plain spaces
+// on a new background. Match its RGB channels together. A different
+// background is sufficient to prove a change, regardless of the old
+// glyph or attributes. Stop at the first uncertainty so the general
+// scan below still decides whether to bridge a short unchanged gap.
+#[inline(never)]
+fn changed_blanks(first: &Cell, row: &[Cell], prior: &[Cell], exposed: bool) -> usize {
+    let Cell {
+        symbol: ' ',
+        fg: Color::Reset,
+        bg: Color::Rgb(r, g, b),
+        modifier: rstui_core::Modifier::EMPTY,
+    } = *first
+    else {
+        return 0;
+    };
+    let same_bg = |c: &Cell| matches!(c.bg, Color::Rgb(x,y,z) if [x,y,z] == [r,g,b]);
+    row.iter()
+        .zip(prior)
+        .take_while(|&(new, old)| {
+            new.symbol == ' '
+                && new.fg == Color::Reset
+                && new.modifier == rstui_core::Modifier::EMPTY
+                && same_bg(new)
+                && (exposed || !same_bg(old))
+        })
+        .count()
+}
+
 pub(super) fn scan<'a>(rows: impl Iterator<Item = Row<'a>>, emit: &mut Emit<'_>) -> io::Result<()> {
     let mut runs = [EMPTY_RUN; LIMIT];
     let mut text = [0; TEXT];
@@ -335,6 +364,13 @@ pub(super) fn scan<'a>(rows: impl Iterator<Item = Row<'a>>, emit: &mut Emit<'_>)
             if !ascii {
                 x += 1;
                 continue;
+            }
+            if cell.symbol == ' ' && row.len() - x >= 12 {
+                let stop = row.len().min(x + TEXT - bytes);
+                let extra = changed_blanks(cell, &row[x + 1..stop], &prior[x + 1..stop], exposed);
+                text[bytes..bytes + extra].fill(b' ');
+                bytes += extra;
+                x += extra;
             }
             text[bytes] = cell.symbol as u8;
             // Look ahead by at most four unchanged cells. Commit through the
@@ -835,6 +871,76 @@ mod tests {
         assert!(writes > 0);
         assert_eq!(surface.cells(), next.cells());
         assert_eq!(last, expected_last);
+    }
+
+    #[test]
+    fn blank_runs_stop_at_styles_gaps_and_scratch_boundaries() {
+        let fill = Cell {
+            bg: Color::Rgb(11, 12, 13),
+            ..Cell::EMPTY
+        };
+        for width in [
+            11,
+            12,
+            13,
+            400,
+            TEXT as u16,
+            TEXT as u16 + 1,
+            TEXT as u16 * 2 + 25,
+        ] {
+            let area = Rect::new(7, 2, width, 3);
+            let mut prior = Buffer::empty(area);
+            let mut next = Buffer::empty(area);
+            for y in area.y..area.bottom() {
+                let row = area.x..area.right();
+                let old = prior.row_slice_mut(y, row.clone());
+                let new = next.row_slice_mut(y, row);
+                new.fill(fill);
+                // Differ in only one channel at a time. An unchanged
+                // suffix must not move the final cursor.
+                old.fill(Cell {
+                    bg: match y {
+                        2 => Color::Rgb(0, 12, 13),
+                        3 => Color::Rgb(11, 0, 13),
+                        _ => Color::Rgb(11, 12, 0),
+                    },
+                    ..Cell::EMPTY
+                });
+                if width >= 108 {
+                    new[9].fg = Color::Black;
+                    new[20].symbol = 'x';
+                    new[33].modifier = Modifier::BOLD;
+                    old[48..52].fill(fill);
+                    old[68..76].fill(fill);
+                    old[90] = Cell {
+                        symbol: '?',
+                        ..fill
+                    };
+                    new[107].bg = Color::Rgb(12, 11, 13);
+                }
+                old[usize::from(width) - 4..].fill(fill);
+            }
+            for exposed in [false, true] {
+                let mut actual = if exposed {
+                    Buffer::empty(area)
+                } else {
+                    prior.clone()
+                };
+                let end = area.right() - if exposed { 1 } else { 5 };
+                let rows = (area.y..area.bottom()).map(|y| Row {
+                    pos: Position::new(area.x, y),
+                    current: next.row_slice(y, area.x..area.right()),
+                    prior: prior.row_slice(y, area.x..area.right()),
+                    exposed,
+                });
+                apply_scan(
+                    &mut actual,
+                    &next,
+                    Some(Position::new(end, area.bottom() - 1)),
+                    rows,
+                );
+            }
+        }
     }
 
     #[test]
