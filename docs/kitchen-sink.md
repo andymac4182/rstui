@@ -63,6 +63,9 @@ channel full. Add `--hot` after the mode to deliver a post to the open
 channel every frame, e.g. `-- --unpaced --hot`. Use `-- --unpaced --split` for the same load with
 `#general` pinned beside `#team-9999` on a wide display. Use
 `-- --check --split` for the allocation and timing check.
+Run `-- --soak --split` for
+[a longer history check](benchmarking.md#sustained-chat-delivery)
+with five million messages, verifying ordering after repeated eviction.
 [Benchmarking](benchmarking.md#frame-budgets) explains
 which work the counters include.
 

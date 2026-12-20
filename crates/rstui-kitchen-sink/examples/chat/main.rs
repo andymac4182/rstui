@@ -1,8 +1,10 @@
 //! A local, simulated chat workspace. Run with --bench for an unpaced
-//! full-screen load test, or --check to enforce the warmed-up frame budgets.
+//! full-screen load test, --check for the warmed frame budgets or --soak
+//! for 5 million deliveries with message and history verification.
 
 #[path = "../measurement/mod.rs"]
 mod measurement;
+mod soak;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -17,6 +19,7 @@ use rstui_runtime::{App, Cmd, Event, FRAME_BUDGET, Frame};
 #[cfg(test)]
 use rstui_runtime::Harness;
 
+const BATCH: usize = 50;
 const CHANNELS: usize = 10_000;
 // A 120-row Mac terminal shows 113 messages, with space to page back.
 const HISTORY: usize = 128;
@@ -399,12 +402,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             rstui_crossterm::run_app(Chat::new(CHANNELS))?;
             return Ok(());
         }
-        Some("--bench" | "--check") => None,
+        Some("--bench" | "--check" | "--soak") => None,
         Some("--unpaced") => Some(Duration::ZERO),
         Some("--paced") => Some(FRAME_BUDGET),
-        _ => return Err("expected --bench, --check, --paced or --unpaced".into()),
+        _ => return Err("expected --bench, --check, --soak, --paced or --unpaced".into()),
     };
-    const BATCH: usize = 50;
     let mut chat = Chat::new(CHANNELS);
     // Fill even the coldest channels so every measured insertion evicts.
     chat.ingest(CHANNELS * (HISTORY + 1));
@@ -432,6 +434,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(chat.received - start, BATCH as u64);
         }
     };
+    if mode.as_deref() == Some("--soak") {
+        soak::run(chat, hot, advance);
+        return Ok(());
+    }
     let report = measurement::run(
         chat,
         period,

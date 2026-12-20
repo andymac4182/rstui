@@ -117,6 +117,40 @@ The refresh rate of the display limits visible frames. Pacing targets
 one redraw per millisecond to give the CPU time to sleep and to limit
 output. Ordinary apps can wait for input, data or timers when idle.
 
+### Sustained chat delivery
+
+```sh
+export RSTUI_BENCH_SIZE=400x120 RSTUI_CHECK_FRAMES=1
+cargo run --release -p rstui-kitchen-sink --example chat -- --soak
+cargo run --release -p rstui-kitchen-sink --example chat -- --soak --hot
+cargo run --release -p rstui-kitchen-sink --example chat -- --soak --split
+```
+
+The [chat test](../crates/rstui-kitchen-sink/examples/chat/soak.rs) fills
+all 10,000 rooms to capacity before warmup so every new message evicts
+an old one. Each run then processes 100,000 updates of 50 simulated
+messages and draws one 400×120 memory frame per update. A separate
+round-robin cursor checks the destination, ID, author and text of each
+delivery. The last pass checks all 1,280,000 retained IDs in order
+and each room's unread count.
+Every room must have received at least three full histories.
+
+| Load | Minimum per room | Messages/s including live checks | Update and draw FPS | p99 |
+|---|---:|---:|---:|---:|
+| Distributed | 499 | 802,511 | 16,818 | 136 µs |
+| Active room each frame | 489 | 511,082 | 10,592 | 279 µs |
+| Pinned and active rooms | 489 | 472,600 | 9,790 | 494 µs |
+
+All three runs on the M1 Pro counted zero allocations and zero growth
+bytes across dispatch, draw and per-message checks after warmup.
+Setup allocates the histories, an independent ID ring and timing storage.
+Throughput includes the checks after each update. FPS and p99 time
+just the update and draw. Both exclude the final history comparison. An earlier split-screen
+run during compilation had a 1.75 ms p99. Run this check on a quiet
+machine to limit scheduling delays.
+These tests measure the local UI and simulation. To include terminal
+encoding and backpressure, use the PTY tests above.
+
 ### Key to matching screen update
 
 ```sh

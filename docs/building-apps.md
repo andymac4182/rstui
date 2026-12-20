@@ -89,9 +89,13 @@ cargo test
 RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check
 RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check --hot
 RSTUI_BENCH_SIZE=400x120 cargo run --release -- --check --split
+RSTUI_BENCH_SIZE=400x120 cargo run --release -- --soak --split
 ```
 
-Run `cargo run --release` without options for the interactive app. See
+Add `--soak` as the first argument in place of `--check` for
+[five million verified deliveries](benchmarking.md#sustained-chat-delivery)
+over 100,000 frames. Run `cargo run --release` without options for the
+interactive app. See
 [Campfire](kitchen-sink.md) for controls and the local simulation.
 
 ### Add the facade by hand
