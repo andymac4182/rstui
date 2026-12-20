@@ -538,6 +538,32 @@ to finish their handlers. At 8 kHz during other benchmarks, update
 p99 reached 1.35 ms and PTY p99 reached 3.17 ms. Use both per-report
 and latest-position measurements to spot contention.
 
+#### Pinning and unpinning a channel
+
+The transcript uses fixed columns and clips long bodies. When a room
+narrows after a drop, the left pane can copy visible immutable posts
+and repaint the right margin. On unpin it can reuse those posts only
+if the narrower pane had room for every possible message. A different
+room, a hidden tail, a missing previous frame or an overlapping drag
+label can require a fresh draw. The [chat tests](../crates/rstui-kitchen-sink/examples/chat/tests.rs)
+compare every cell against a fresh render around the clipping boundary.
+
+This comparison used 60 paused 400×120 pin and unpin cycles per mode on
+the M1 Pro. It measured child instructions and elapsed time from a PTY
+write until the matching frame arrived. Each pair sent the same number
+of bytes. The optional [REP escape](#compressing-repeated-text) must be
+supported by the terminal.
+
+| Gesture | Median instructions before | After | Median time before | After | Bytes |
+|---|---:|---:|---:|---:|---:|
+| Drop channel | 4,481,122 | 2,990,726 | 615 µs | 521 µs | 23,584 |
+| Unpin | 4,616,558 | 3,089,557 | 653 µs | 513 µs | 23,292 |
+| Drop with REP | 4,024,147 | 2,539,356 | 304 µs | 231 µs | 2,572 |
+| Unpin with REP | 4,144,132 | 2,654,092 | 282 µs | 248 µs | 2,175 |
+
+Use [the live drag test](#dragging-while-a-worker-delivers-chat-messages)
+to include incoming posts and scheduler delays.
+
 #### Resizing during a drag
 
 A timer can draw at the new size before the resize signal reaches the

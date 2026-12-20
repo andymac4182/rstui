@@ -445,3 +445,76 @@ fn delivery_draw_after_resize_rejects_the_old_pin_gesture() {
     assert_eq!(h.app().pinned, None);
     assert!(h.app().drag.is_none());
 }
+
+#[test]
+fn changing_pane_width_keeps_only_the_common_message_columns() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    use rstui_core::{Terminal, TestBackend};
+
+    let long = "d".repeat(BODY_BYTES);
+    let utf8 = "aβ".repeat(BODY_BYTES);
+    // At 283 the left pane is one cell too narrow to guarantee that
+    // all bodies fit. At 284 it fits exactly, including its right pad.
+    for (width, height) in [
+        (180, 9),
+        (181, 18),
+        (282, 33),
+        (283, 42),
+        (284, 42),
+        (285, 43),
+        (400, 120),
+    ] {
+        let mut app = Chat::new(10);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut reference = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let edge = pointer::divider(width);
+        let y = height / 2;
+        for i in 0..height {
+            app.receive(0, 2, if i % 2 == 0 { &long } else { &utf8 });
+        }
+
+        let mut check = |app: &Chat| {
+            terminal.draw(|f| app.view(f)).unwrap();
+            let pane = app.pane.take();
+            let label = app.label.take();
+            let controls = app.controls.take();
+            reference.draw(|f| app.view(f)).unwrap();
+            app.pane.set(pane);
+            app.label.set(label);
+            app.controls.set(controls);
+            let fast = terminal.backend().buffer().cells();
+            let full = reference.backend().buffer().cells();
+            if let Some(i) = fast.iter().zip(full).position(|(a, b)| a != b) {
+                assert_eq!(fast[i], full[i], "{width}x{height} cell {i}");
+            }
+        };
+        check(&app);
+        // Commit directly from above the active messages, astride the
+        // divider and entirely to its right. Also scroll between paints.
+        for x in [41, edge - 10, edge, width - 2] {
+            for changed in [false, true] {
+                for event in [
+                    mouse(Down(Left), 5, 6),
+                    mouse(Drag(Left), x, y),
+                    mouse(Up(Left), edge, y),
+                ] {
+                    if let Some(msg) = app.on_event(event) {
+                        let _ = app.update(msg);
+                    }
+                    if changed && app.pinned.is_some() {
+                        app.receive(0, 3, &long);
+                    }
+                    check(&app);
+                }
+                assert_eq!(app.pinned, Some(2));
+                let _ = app.key(KeyCode::Char('p'));
+                if changed {
+                    app.receive(0, 4, &utf8);
+                }
+                check(&app);
+                assert_eq!(app.pinned, None);
+            }
+        }
+    }
+}

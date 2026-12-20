@@ -28,6 +28,11 @@ fn emph(color: Color) -> Style {
 // only a pane touching the old label needs to skip history reuse.
 const LABEL_WIDTH: usize = 24;
 
+// Keep the no-clipping proof in copy_posts tied to the text layout.
+const INSET: u16 = 2;
+const BODY_COLUMN: u16 = 17;
+const RIGHT_PAD: u16 = 1;
+
 pub(super) struct Underlay {
     rect: Rect,
     cells: [Cell; LABEL_WIDTH],
@@ -339,8 +344,10 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
     // can then skip it while scrolling the other pane independently.
     if !restored {
         if let Some(old) = covered {
-            for key in &mut previous {
-                if key.is_some_and(|pane| old.rect.intersects(pane.area)) {
+            for (key, area) in previous.iter_mut().zip(panes) {
+                // A label wholly inside the new right pane cannot cover
+                // any of the old columns retained on the left.
+                if key.is_some_and(|pane| old.rect.intersects(pane.area.intersection(area))) {
                     *key = None;
                 }
             }
@@ -414,9 +421,28 @@ pub(super) fn draw(app: &Chat, frame: &mut Frame<'_>) {
 // the visible range identifies the entire shared prefix of the new rows.
 // A switch, resize, scroll, clear or eviction falls back to a full redraw.
 fn copy_posts(app: &Chat, frame: &mut Frame<'_>, old: PaneKey, new: PaneKey) -> u16 {
-    if old.active != new.active || old.scroll != 0 || new.scroll != 0 || old.area != new.area {
+    if old.active != new.active
+        || old.scroll != 0
+        || new.scroll != 0
+        || old.area.position() != new.area.position()
+        || old.area.height != new.area.height
+    {
         return 0;
     }
+    // Messages have fixed columns, no wrapping and a one-cell right
+    // margin. Pinning clips the old rows. On unpin we can recover the
+    // whole message only if even the longest body fit in the split view.
+    let width = if old.area.width == new.area.width {
+        new.area.width
+    } else if old.area.width > new.area.width {
+        new.area.width - RIGHT_PAD
+    } else if usize::from(old.area.width)
+        >= usize::from(INSET + BODY_COLUMN + RIGHT_PAD) + super::BODY_BYTES
+    {
+        old.area.width
+    } else {
+        return 0;
+    };
     let Some(last) = old.last else {
         return 0;
     };
@@ -427,8 +453,19 @@ fn copy_posts(app: &Chat, frame: &mut Frame<'_>, old: PaneKey, new: PaneKey) -> 
     };
     let rows = (count - shift) as u16;
     let y = new.area.bottom() - 1 - count as u16;
-    let source = Rect::new(new.area.x, y + shift as u16, new.area.width, rows);
+    let source = Rect::new(new.area.x, y + shift as u16, width, rows);
     if frame.copy_previous(source, Position::new(new.area.x, y)) {
+        if width < new.area.width {
+            // Only the active pane changes width on a pin or unpin.
+            // Newly exposed padding also erases the old divider.
+            frame.buffer_mut().fill_region(
+                Rect::new(new.area.x + width, y, new.area.width - width, rows),
+                Cell {
+                    bg: BACK,
+                    ..Cell::EMPTY
+                },
+            );
+        }
         rows
     } else {
         0
@@ -445,8 +482,8 @@ fn transcript(
     reused: u16,
 ) {
     let h = c.area.height;
-    let x = rail + 2;
-    let width = w - x - 1;
+    let x = rail + INSET;
+    let width = w - x - RIGHT_PAD;
     let background = if pinned { RAIL } else { BACK };
     if reused == 0 {
         c.fill(rail, 1, w - rail, h - 3, background);
@@ -520,9 +557,9 @@ fn transcript(
             );
             c.put(x + 10, y, 6, emph(tint), format_args!("{name}"));
             c.put(
-                x + 17,
+                x + BODY_COLUMN,
                 y,
-                width - 17,
+                width - BODY_COLUMN,
                 fg(INK),
                 format_args!("{}", post.text()),
             );
