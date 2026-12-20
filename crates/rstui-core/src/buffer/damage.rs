@@ -453,12 +453,26 @@ impl Damage {
         self.rows[usize::from((y - area.y) >> self.y)] |= mask;
     }
 
-    // Dense frames cost less as a single contiguous span. Returning None
-    // always selects the full scan, including mixed tracked/untracked pairs.
-    pub(super) fn plain_layer(&self) -> bool {
-        self.layer.is_some() && self.tint == Style::new() && self.panel.is_none()
+    // A thin overlay (a cursor or divider) is cheapest to emit cell
+    // by cell. Wide overlays benefit from finding adjacent glyphs in
+    // the row before mapping each cell to a position. Ignore the outer
+    // bands, which include cached-layer margins on most frames.
+    pub(super) fn sparse_layer(&self, height: u16) -> bool {
+        if self.layer.is_none() || self.tint != Style::new() || self.panel.is_some() {
+            return false;
+        }
+        if !self.enabled() {
+            return true;
+        }
+        let last = usize::from(height.saturating_sub(1) >> self.y);
+        !self.rows[1..last.max(1)].iter().any(|&bits| {
+            let pairs = bits & (bits >> 1);
+            pairs & (pairs >> 2) != 0
+        })
     }
 
+    // Dense frames cost less as a single contiguous span. Returning None
+    // always selects the full scan, including mixed tracked/untracked pairs.
     pub(super) fn ranges(mut self, old: &Self, area: Rect, threshold: u32) -> Option<Spans> {
         if !self.enabled()
             || !old.enabled()
@@ -1288,6 +1302,27 @@ mod tests {
             }
             assert!(hints > 8, "did not skip clean tiles at {area:?}");
         }
+    }
+
+    #[test]
+    fn wide_and_sparse_overlays_on_the_same_layer_match_exact_changes() {
+        let area = Rect::new(11, 7, 400, 120);
+        let mut layer = Buffer::filled(area, Cell::new('.'));
+        layer.finish_layer();
+        let overlay = |band| {
+            let mut frame = Buffer::frame(area);
+            frame.copy_layer(&layer);
+            frame.paint_region(Rect::new(11, 7, 400, 1), '═', Style::new());
+            frame.paint_region(Rect::new(11, 126, 400, 1), '═', Style::new());
+            frame.paint_region(band, '─', Style::new().fg(Color::Blue));
+            frame
+        };
+        let thin = overlay(Rect::new(43, 22, 1, 70));
+        let wide = overlay(Rect::new(29, 22, 300, 1));
+        assert!(thin.comparison_ranges(&wide).is_none());
+        assert!(wide.comparison_ranges(&thin).is_some());
+        verify_pair(&thin, &wide);
+        verify_pair(&wide, &thin);
     }
 
     #[test]

@@ -713,6 +713,35 @@ per transfer across five runs on the same Mac.
 | Month | 4,316,262 | 2,627,003 | 39.1% |
 | Agenda | 4,213,545 | 2,097,840 | 50.2% |
 
+For wide changes on an otherwise stationary layer, the backend now
+finds runs of identical line and block characters in each row. It
+emits their UTF-8 bytes together, counts columns independently and stops
+at a style change or an unchanged cell. Narrow dividers keep the sparse
+cell path. This works with ordinary synchronized output and does not
+need the terminal's repeat-character extension.
+
+The next comparison isolates **one pointer motion** during a live drag.
+Each of five alternating pairs used 20 warmups and 260 measured moves at
+400×120 on the M1 Pro, with the same application, trace and PTY driver
+before and after the row change. Each move waited for its own visible
+result. Times run from the write to the matching frame read at the PTY.
+Numbers are medians across runs.
+
+| View | Instructions before | After | PTY median before → after | PTY p99 before → after |
+|---|---:|---:|---:|---:|
+| Day | 1,034,483 | 765,789 | 103 → 81 µs | 191 → 166 µs |
+| Week | 388,880 | 358,404 | 47 → 45 µs | 96 → 85 µs |
+| Month | 743,084 | 622,628 | 92 → 85 µs | 166 → 128 µs |
+| Agenda | 534,382 | 504,060 | 53 → 52 µs | 89 → 73 µs |
+| Grid reorder | 307,026 | 307,381 | 42 → 42 µs | 49 → 53 µs |
+| Grid divider | 499,988 | 500,085 | 62 → 63 µs | 93 → 139 µs |
+
+Day view used 26% fewer instructions and month view 16% fewer.
+The grid paths used essentially the same number of instructions. Their
+tail latencies rose in these trials, particularly the divider. OS
+scheduling, terminal emulation and display refresh can all affect
+latency beyond the work counted here.
+
 The renderer tracks changes to cached layers, horizontal rules and the
 exposed part of a moving panel. The backend compares the resulting row
 ranges and can group single-cell vertical borders by style. In a separate

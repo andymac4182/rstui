@@ -1,4 +1,4 @@
-//! Coalesce adjacent ASCII cells of one style. On dense RGB tables and
+//! Coalesce adjacent ASCII cells of one style and repeated line glyphs. On dense RGB tables and
 //! split views a few styles can alternate hundreds of times per frame.
 //! Within a synchronized update we can visit disjoint runs by style.
 //! Keep both ends in place for cursor parity. No state survives a draw.
@@ -99,7 +99,9 @@ fn link(runs: &mut [Run<'_>]) -> bool {
     true
 }
 
-type Emit<'a> = dyn FnMut(Position, &Cell, &[u8]) -> io::Result<()> + 'a;
+// The offset of the last cell is measured in columns, independent of
+// the UTF-8 byte length. An empty slice emits one cell from its symbol.
+type Emit<'a> = dyn FnMut(Position, &Cell, &[u8], u16) -> io::Result<()> + 'a;
 
 fn flush(runs: &mut [Run<'_>], text: &[u8], sorted: bool, emit: &mut Emit<'_>) -> io::Result<()> {
     let linked = sorted && link(runs);
@@ -109,7 +111,12 @@ fn flush(runs: &mut [Run<'_>], text: &[u8], sorted: bool, emit: &mut Emit<'_>) -
         let end = runs
             .get(index + 1)
             .map_or(text.len(), |r| usize::from(r.offset));
-        emit(run.pos, run.cell, &text[start..end])?;
+        emit(
+            run.pos,
+            run.cell,
+            &text[start..end],
+            (end - start).saturating_sub(1) as u16,
+        )?;
         index = if linked {
             usize::from(run.next)
         } else {
@@ -143,7 +150,7 @@ pub(super) fn clustered<'a>(
                 sorted && surface.is_some(),
                 emit,
             )?;
-            emit(pos, cell, &[])?;
+            emit(pos, cell, &[], 0)?;
             (n, bytes, sorted) = (0, 0, true);
             continue;
         }
@@ -276,8 +283,32 @@ fn scan<'a>(
                 // Don't discard a whole group of style links at the
                 // first Unicode glyph after a run of rows.
                 flush(&mut runs[..n], &text[..bytes], true, emit)?;
-                emit(pos, cell, &[])?;
                 (n, bytes) = (0, 0);
+                if matches!(cell.symbol, '\u{2500}'..='\u{259f}') && row.get(x + 1) == Some(cell) {
+                    // A repeated horizontal rule is a run of identical,
+                    // three-byte glyphs. Preserve its UTF-8 spelling and
+                    // never speculate across an unchanged or styled cell.
+                    let count = row[x + 1..]
+                        .iter()
+                        .zip(&prior[x + 1..])
+                        .take(TEXT / 3 - 1)
+                        .take_while(|(new, old)| *new == cell && *old != cell)
+                        .count()
+                        + 1;
+                    if count > 1 {
+                        cell.symbol.encode_utf8(&mut text[..3]);
+                        let mut size = 3;
+                        while size < 3 * count {
+                            let more = size.min(3 * count - size);
+                            text.copy_within(..more, size);
+                            size += more;
+                        }
+                        emit(pos, cell, &text[..size], (count - 1) as u16)?;
+                        x += count;
+                        continue;
+                    }
+                }
+                emit(pos, cell, &[], 0)?;
                 x += 1;
                 continue;
             }
@@ -358,7 +389,7 @@ mod tests {
         clustered(
             input.iter().map(|(p, c)| (*p, c)),
             None,
-            &mut |pos, cell, text| {
+            &mut |pos, cell, text, _| {
                 if text.is_empty() {
                     output.push((pos, *cell));
                 }
@@ -443,10 +474,14 @@ mod tests {
             let a = Cell::new('a');
             let b = Cell::new('b');
             let mut output = Vec::new();
-            clustered([(from, &a), (to, &b)], surface, &mut |position, _, text| {
-                output.push((position.x, text.to_vec()));
-                Ok(())
-            })
+            clustered(
+                [(from, &a), (to, &b)],
+                surface,
+                &mut |position, _, text, _| {
+                    output.push((position.x, text.to_vec()));
+                    Ok(())
+                },
+            )
             .unwrap();
             output
         };
@@ -486,7 +521,7 @@ mod tests {
         *next.get_mut(end).unwrap() = Cell::new('✓');
         for rows in [true, false] {
             let mut changes = Vec::new();
-            let mut emit = |pos: Position, cell: &Cell, _: &[u8]| {
+            let mut emit = |pos: Position, cell: &Cell, _: &[u8], _: u16| {
                 changes.push((pos, *cell));
                 Ok(())
             };
@@ -521,7 +556,7 @@ mod tests {
         let mut old = last.clone();
         old.get_mut(Position::new(19, 9)).unwrap().fg = Color::Cyan;
         let mut output = Vec::new();
-        partial(&old, &view, Rect::new(15, 9, 2, 1), &mut |p, _, text| {
+        partial(&old, &view, Rect::new(15, 9, 2, 1), &mut |p, _, text, _| {
             output.push((p.x, text.to_vec()));
             Ok(())
         })
@@ -566,7 +601,7 @@ mod tests {
             let mut prev = Color::Reset;
             let mut styles = 0;
             let mut count = 0;
-            let mut emit = |pos: Position, style: &Cell, text: &[u8]| {
+            let mut emit = |pos: Position, style: &Cell, text: &[u8], _: u16| {
                 if prev != style.fg {
                     prev = style.fg;
                     styles += 1;
@@ -648,7 +683,7 @@ mod tests {
             let mut patched = old.clone();
             let mut cursor = None;
             let mut emitted = Vec::new();
-            partial(&old, &view, covered, &mut |start, style, text| {
+            partial(&old, &view, covered, &mut |start, style, text, _| {
                 if text.is_empty() {
                     emitted.push(start);
                 }
@@ -673,11 +708,89 @@ mod tests {
         }
         let mut view = old.clone();
         *view.get_mut(Position::new(41, 47)).unwrap() = Cell::new('x');
-        let err = partial(&old, &view, Rect::new(43, 47, 2, 1), &mut |_, _, _| {
+        let err = partial(&old, &view, Rect::new(43, 47, 2, 1), &mut |_, _, _, _| {
             Err(io::Error::other("test write"))
         })
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn repeated_rules_respect_utf8_width_style_unchanged_cells_and_batch_edges() {
+        let area = Rect::new(9, 4, (TEXT * 2) as u16, 3);
+        let mut old = Buffer::filled(area, Cell::new('.'));
+        let mut next = Buffer::filled(area, Cell::new('─'));
+        for (y, glyph) in [(4, '─'), (5, '═'), (6, '█')] {
+            next.row_slice_mut(y, area.x..area.right())
+                .fill(Cell::new(glyph));
+            *old.get_mut(Position::new(30, y)).unwrap() = Cell::new(glyph);
+            next.get_mut(Position::new(37, y)).unwrap().bg = Color::Blue;
+            for (i, symbol) in ['A', '界', '界', '⣿', '│', 'b'].into_iter().enumerate() {
+                next.get_mut(Position::new(44 + i as u16, y))
+                    .unwrap()
+                    .symbol = symbol;
+            }
+        }
+        let mut out = old.clone();
+        let mut chunks = 0;
+        let mut last = None;
+        full(&old, &next, &mut |pos, cell, text, offset| {
+            let mut single = [0; 4];
+            let spelling = if text.is_empty() {
+                cell.symbol.encode_utf8(&mut single)
+            } else {
+                std::str::from_utf8(text).unwrap()
+            };
+            assert_eq!(spelling.chars().count(), usize::from(offset) + 1);
+            if !text.is_ascii() {
+                assert!(spelling.chars().all(|c| c == cell.symbol));
+                assert!(matches!(cell.symbol, '─' | '═' | '█'));
+                assert!(text.len() <= TEXT);
+                if text.len() == TEXT / 3 * 3 {
+                    chunks += 1;
+                }
+            }
+            for (i, symbol) in spelling.chars().enumerate() {
+                let p = Position::new(pos.x + i as u16, pos.y);
+                let value = Cell { symbol, ..*cell };
+                assert_eq!(Some(&value), next.get(p));
+                assert_ne!(Some(&value), out.get(p));
+                *out.get_mut(p).unwrap() = value;
+                last = Some(p);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(chunks >= 3);
+        assert_eq!(
+            last,
+            Some(Position::new(area.right() - 1, area.bottom() - 1))
+        );
+        assert_eq!(out.cells(), next.cells());
+    }
+
+    #[test]
+    fn rule_followed_by_adjacent_and_distant_text_has_identical_wire_cursor_moves() {
+        let area = Rect::new(0, 0, 160, 4);
+        let prev = Buffer::empty(area);
+        let mut next = prev.clone();
+        for (y, symbol) in [(1, '─'), (2, '█')] {
+            next.row_slice_mut(y, 2..123).fill(Cell::new(symbol));
+            next.get_mut(Position::new(123, y)).unwrap().symbol = 'a';
+            next.get_mut(Position::new(133, y)).unwrap().symbol = 'z';
+        }
+        for repeat in [true, false] {
+            let backend = || {
+                CrosstermBackend::new(Vec::new())
+                    .with_scroll_regions(true)
+                    .with_repeat_chars(repeat)
+            };
+            let mut grouped = backend();
+            let mut scalar = backend();
+            grouped.draw_diff(&prev, &next).unwrap();
+            scalar.draw(next.diff_iter(&prev)).unwrap();
+            assert_eq!(grouped.writer(), scalar.writer());
+        }
     }
 
     #[test]

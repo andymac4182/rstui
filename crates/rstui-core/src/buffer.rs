@@ -841,7 +841,7 @@ impl Buffer {
         previous: &Self,
     ) -> Option<impl Iterator<Item = std::ops::Range<usize>>> {
         let area = self.area;
-        if area != previous.area || self.damage.plain_layer() {
+        if area != previous.area || self.damage.sparse_layer(area.height) {
             return None;
         }
         area.x.checked_add(area.width)?;

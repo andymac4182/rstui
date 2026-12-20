@@ -290,7 +290,11 @@ impl<W: Write> CrosstermBackend<W> {
             let _ = (surface, partial);
             false
         };
-        let mut emit = |pos: Position, cell: &Cell, text: &[u8]| -> io::Result<()> {
+        let mut emit = |pos: Position,
+                        cell: &Cell,
+                        text: &[u8],
+                        last_offset: u16|
+         -> io::Result<()> {
             // Lazily open a synchronized update on the first changed cell, so
             // the whole repaint is presented atomically. Doing it here (not in
             // `flush`) keeps the invariant below: an empty diff never enters
@@ -343,17 +347,13 @@ impl<W: Write> CrosstermBackend<W> {
                 }
                 // A wide glyph, combining mark or control makes the next
                 // relative column ambiguous until an absolute address.
-                known_column = (!adjacent || known_column)
-                    && (!text.is_empty() || matches!(cell.symbol, ' '..='~'));
+                known_column = (!adjacent || known_column) && matches!(cell.symbol, ' '..='~');
             }
             #[cfg(windows)]
             if !adjacent {
                 queue!(self.frame, MoveTo(pos.x, pos.y))?;
             }
-            last_pos = Some(Position::new(
-                pos.x + text.len().saturating_sub(1) as u16,
-                pos.y,
-            ));
+            last_pos = Some(Position::new(pos.x + last_offset, pos.y));
 
             if cell.modifier != modifier {
                 write_modifier_diff(modifier, cell.modifier, &mut self.frame)?;
@@ -388,7 +388,7 @@ impl<W: Write> CrosstermBackend<W> {
             // to avoid a formatter and command dispatch for every glyph.
             if !text.is_empty() {
                 #[cfg(not(windows))]
-                if self.repeat_chars && text.len() >= 8 {
+                if self.repeat_chars && text.len() >= 8 && cell.symbol.is_ascii() {
                     ansi::repeat(&mut self.frame, text);
                     return Ok(());
                 }
@@ -412,7 +412,7 @@ impl<W: Write> CrosstermBackend<W> {
             }
         } else {
             for (pos, cell) in cells() {
-                emit(pos, cell, &[])?;
+                emit(pos, cell, &[], 0)?;
             }
         }
 
