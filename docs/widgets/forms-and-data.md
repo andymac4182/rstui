@@ -329,12 +329,9 @@ DataTable::new(&[DataColumn], &[DataRow], &[VisualRow], &DataTableState)
 data_table::project(&[DataColumn], &[DataRow], &DataTableState) -> Vec<VisualRow>
 DataTableState::{sort_keys, set_sort_keys, push_sort, clear_sort,
                  grouped_by, set_group_by, group_direction,
-                 toggle_group_direction,
-                 reorder_column}  // hit→Header(col) drag-reorder; remaps
-                                  // sort/group + in-flight edit
-DataRow::move_cell(from, to)      // cells are POSITIONAL: a reorder must move
-                                  // the column slice + EVERY row + reorder_column
-                                  // (all the same remove+insert)
+                 toggle_group_direction, move_column, reorder_column}
+DataColumn::cell_index(position)  // backing index after a display move
+DataRow::move_cell(from, to)      // physical relocation of one cell
 CellSelectState::{open, close, move_highlight, reveal, choose}
 DataTable::virtualized(&dyn CellSource, &TableModel) -> VirtualTable
 ```
@@ -400,12 +397,40 @@ for the measured action sequences.
 The [Data Grid screen](../../crates/rstui-kitchen-sink/src/screens/data_grid.rs)
 uses `hit` on press and release. While dragging it draws just the source
 and target highlights over the cached table using `header_rect`. Both
-`header_rect` and `cell_rect` skip scrolled-out columns. A drop moves
-the column, calls `move_cell` on each row and calls
-`DataTableState::reorder_column`. Sort keys and grouping follow the
-moved columns. The derived row indices stay valid because the filter
-searches all columns. Use `DataColumn::header` for labels in the new
-order. A click sorts and a drag to empty space cancels.
+`header_rect` and `cell_rect` skip scrolled-out columns.
+
+A drop calls `DataTableState::move_column`. Moving a column visits
+only the headers between the two positions and the active sort keys.
+The original records stay in place. Grouping, sorting and the editor
+follow the moved field. A draft or highlighted choice remains open
+until the user confirms it. The current row projection stays valid because
+the filter searches every cell. A click sorts and a drop onto empty
+space cancels the gesture.
+
+```rust
+use rstui_widgets::{DataColumn, DataRow, DataTableState};
+
+let mut columns = ["Room", "Unread", "Topic"].map(DataColumn::new);
+let mut rows = [DataRow::text(["design", "3", "Review"])];
+let mut state = DataTableState::new();
+assert!(state.move_column(&mut columns, 2, 0));
+
+// Positions from hit testing and editing refer to the displayed order.
+let position = 0;
+let cell = columns[position].cell_index(position);
+rows[0].set_text(cell, "Release");
+assert_eq!(rows[0].cell_text(2).as_deref(), Some("Release"));
+```
+
+Keep the moved columns for later calls to `DataTable::new`,
+`DataProjection::rebuild` and `ProjectionCache::with_rows`.
+After an in-place **data edit**, rebuild the projection or clear
+the cache as usual. Use `DataColumn::header` for the label at the
+new position. To physically reorganize the underlying data instead,
+start with positional columns, move each row's cells and the column
+definitions together, and call `DataTableState::reorder_column`.
+Applying both methods would move the data twice. See the
+[100,000-row comparison](../benchmarking.md#moving-a-column-in-a-large-table).
 
 Use [VirtualTable](#virtualtable) for a borrowed, typed cell source with stable IDs and two-axis scrolling. `DataTable::virtualized` is a convenience constructor for that widget.
 

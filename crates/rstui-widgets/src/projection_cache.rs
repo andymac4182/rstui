@@ -33,6 +33,8 @@ struct ProjKey {
     rows_ptr: usize,
     rows_len: usize,
     cols_len: usize,
+    // The same key can move to a different display position while
+    // the rows and their intrinsic field order remain unchanged.
     sort: Vec<(usize, SortDirection)>,
     filter: String,
     group_by: Option<usize>,
@@ -55,7 +57,7 @@ impl ProjKey {
         self.same_rows(rows)
             && self.cols_len == columns.len()
             && self.filter == state.filter()
-            && self.group_by == state.grouped_by()
+            && self.group_by == state.group_field(columns)
     }
 
     fn can_reorder(
@@ -69,12 +71,12 @@ impl ProjKey {
                 .sort
                 .iter()
                 .map(|k| k.0)
-                .eq(state.sort_keys().iter().map(|k| k.0))
+                .eq(state.sort_fields(columns).map(|k| k.0))
     }
 
     fn matches(&self, columns: &[DataColumn], rows: &[DataRow], state: &DataTableState) -> bool {
         self.same_source(columns, rows, state)
-            && self.sort == state.sort_keys()
+            && self.sort.iter().copied().eq(state.sort_fields(columns))
             && self.group_dir == state.group_direction()
             && &self.collapsed[..self.count] == state.collapsed()
     }
@@ -84,10 +86,10 @@ impl ProjKey {
         self.rows_len = rows.len();
         self.cols_len = columns.len();
         self.sort.clear();
-        self.sort.extend_from_slice(state.sort_keys());
+        self.sort.extend(state.sort_fields(columns));
         self.filter.clear();
         self.filter.push_str(state.filter());
-        self.group_by = state.grouped_by();
+        self.group_by = state.group_field(columns);
         self.group_dir = state.group_direction();
         self.count = state.collapsed().len();
         if self.collapsed.len() < self.count {

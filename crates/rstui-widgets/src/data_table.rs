@@ -266,6 +266,8 @@ pub enum SortDirection {
 /// cell in it. A column is not editable by default.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataColumn<'a> {
+    // The original one-based cell index after a display-only move.
+    source: Option<std::num::NonZeroUsize>,
     header: Line<'a>,
     width: Constraint,
     editable: bool,
@@ -277,11 +279,20 @@ impl<'a> DataColumn<'a> {
     /// [`Fill(1)`](Constraint::Fill) share of the width, not editable.
     pub fn new(header: impl Into<Line<'a>>) -> Self {
         Self {
+            source: None,
             header: header.into(),
             width: Constraint::Fill(1),
             editable: false,
             field: CellField::Text,
         }
+    }
+
+    /// Index in the backing [`DataRow`] given this column's current position.
+    /// Pass the display index returned by [`DataTable::hit`] or
+    /// [`DataTableState::editing`]. Until a column is moved they coincide.
+    #[must_use]
+    pub fn cell_index(&self, position: usize) -> usize {
+        self.source.map_or(position, |i| i.get() - 1)
     }
 
     /// Title as displayed, without the active sort indicator. Useful for
@@ -527,16 +538,13 @@ impl<'a> DataRow<'a> {
         self.cells.len()
     }
 
-    /// Move this row's cell from index `from` to `to`, keeping the cell
-    /// aligned with a reordered column.
+    /// Physically move a backing cell from `from` to `to`. For a positional
+    /// table apply the same permutation to each row and the column slice,
+    /// then call [`DataTableState::reorder_column`]. An out-of-range `from`
+    /// or identical positions leave this row unchanged.
     ///
-    /// Cells are **positional** ([`cell`](Self::cell) is `cells[column]`),
-    /// so a column reorder is only correct if *every* row's cells are
-    /// permuted the **same way** as the [`DataColumn`] slice (and
-    /// [`DataTableState::reorder_column`] for the index-keyed state) —
-    /// otherwise the data shows under the wrong header. The exact same
-    /// `remove`+`insert` `reorder_column` assumes. Total: an out-of-range
-    /// `from`, or `from == to`, is a no-op.
+    /// For a drag, [`DataTableState::move_column`] moves only the display
+    /// columns. Keep the backing cells in place when using that method.
     pub fn move_cell(&mut self, from: usize, to: usize) {
         if from == to || from >= self.cells.len() {
             return;
@@ -873,35 +881,93 @@ impl DataTableState {
         self.group_by = column;
     }
 
-    /// Reorder the columns: the column at visual index `from` moves to
-    /// `to`, and every column-indexed piece of state (the sort keys and
-    /// [`group_by`](Self::set_group_by)) is remapped so it keeps pointing at
-    /// the **same column** afterwards.
+    // The index any *other* column lands on after one `remove`+`insert`.
+    fn after_move(i: usize, from: usize, to: usize) -> usize {
+        if i == from {
+            to
+        } else if from < to && i > from && i <= to {
+            i - 1
+        } else if from > to && i >= to && i < from {
+            i + 1
+        } else {
+            i
+        }
+    }
+
+    /// Move a header and its cells without touching the row data.
     ///
-    /// `DataTable` does not own the column slice — the caller does (it is
-    /// passed to [`project`]/[`DataTable::new`] each frame). So a
-    /// drag-reorder driven by [`hit`](DataTable::hit) returning
-    /// [`Header(i)`](DataTableHit::Header) is: the caller moves the column
-    /// in its own `Vec` (`let c = cols.remove(from); cols.insert(to, c);`)
-    /// **and** calls this, so the active sort/grouping follow the column
-    /// rather than the slot. `from == to` (or out of range) is a total
-    /// no-op.
+    /// Remaps sorting, grouping and the active editor. Hits and edits refer
+    /// to display positions. Use [`DataColumn::cell_index`] when reading or
+    /// writing a [`DataRow`] outside the widget. The current projection stays
+    /// valid because the same source fields are used for each key.
+    ///
+    /// Returns false for a move to the same or an invalid position. Uses no
+    /// heap storage and visits only the affected columns and sort keys.
+    /// Keep the resulting column slice for subsequent draws and moves.
+    /// Calling [`DataRow::move_cell`] as well would move values twice.
+    ///
+    /// ```
+    /// use rstui_widgets::{DataColumn, DataRow, DataTableState};
+    /// let mut columns = ["Room", "Topic", "Users"].map(DataColumn::new);
+    /// let mut row = DataRow::text(["design", "Reviews", "7"]);
+    /// let mut state = DataTableState::new();
+    /// state.begin_edit(0, 1);
+    /// assert!(state.move_column(&mut columns, 1, 0));
+    /// let (_, position) = state.commit_edit().unwrap();
+    /// assert_eq!(position, 0);
+    /// let cell = columns[position].cell_index(position);
+    /// row.set_text(cell, "Launch");
+    /// assert_eq!(row.cell_text(1).as_deref(), Some("Launch"));
+    /// ```
+    pub fn move_column(&mut self, columns: &mut [DataColumn<'_>], from: usize, to: usize) -> bool {
+        if from == to || from.max(to) >= columns.len() {
+            return false;
+        }
+        let first = from.min(to);
+        let moving = &mut columns[first..=from.max(to)];
+        for (offset, column) in moving.iter_mut().enumerate() {
+            let prior = first + offset;
+            let cell = column.cell_index(prior);
+            // A trip back to the original slot restores the positional
+            // representation, including equality with fresh columns.
+            column.source = if cell == Self::after_move(prior, from, to) {
+                None
+            } else {
+                std::num::NonZeroUsize::new(cell + 1)
+            };
+        }
+        if from < to {
+            moving.rotate_left(1);
+        } else {
+            moving.rotate_right(1);
+        }
+        self.reorder_column(from, to);
+        true
+    }
+
+    pub(crate) fn group_field(&self, columns: &[DataColumn<'_>]) -> Option<usize> {
+        let i = self.grouped_by()?;
+        Some(columns.get(i)?.cell_index(i))
+    }
+
+    pub(crate) fn sort_fields<'a>(
+        &'a self,
+        columns: &'a [DataColumn<'_>],
+    ) -> impl Iterator<Item = (usize, SortDirection)> + 'a {
+        self.sort_keys()
+            .iter()
+            .map(|&(i, dir)| (columns.get(i).map_or(i, |column| column.cell_index(i)), dir))
+    }
+
+    /// Remap the sort, grouping and editing positions after the caller
+    /// physically reorders both the column definitions and every row.
+    /// The caller must supply valid positions. Use [`Self::move_column`]
+    /// for a display-only move that leaves the backing rows untouched.
     pub fn reorder_column(&mut self, from: usize, to: usize) {
         if from == to {
             return;
         }
-        // The index any *other* column lands on after one `remove`+`insert`.
-        let remap = |i: usize| -> usize {
-            if i == from {
-                to
-            } else if from < to && i > from && i <= to {
-                i - 1
-            } else if from > to && i >= to && i < from {
-                i + 1
-            } else {
-                i
-            }
-        };
+        let remap = |i| Self::after_move(i, from, to);
         for key in &mut self.sort {
             key.0 = remap(key.0);
         }
@@ -1875,6 +1941,7 @@ impl Widget for DataTable<'_> {
                             continue;
                         }
                         let column = self.columns.get(ci);
+                        let cell = column.map_or(ci, |col| col.cell_index(ci));
                         let editable = column.is_some_and(DataColumn::is_editable);
                         let editing_here = self.state.is_editing(*source, ci);
                         let cell_area = Rect::new(rect.x, y, cell_w, 1);
@@ -1897,14 +1964,14 @@ impl Widget for DataTable<'_> {
                             // no longer allocates a `String` per cell/frame.
                             Some(CellField::Checkbox) => {
                                 Checkbox::plain("")
-                                    .checked(row.truthy(ci))
+                                    .checked(row.truthy(cell))
                                     .focused(editing_here)
                                     .style(base)
                                     .render(cell_area, buf);
                             }
                             Some(CellField::Switch) => {
                                 Switch::new()
-                                    .on(row.truthy(ci))
+                                    .on(row.truthy(cell))
                                     .focused(editing_here)
                                     .style(base)
                                     .render(cell_area, buf);
@@ -1915,7 +1982,16 @@ impl Widget for DataTable<'_> {
                                 // a single overlay after the body so it floats
                                 // over the rows below (and `hit` resolves
                                 // clicks against that same panel geometry).
-                                stamp_data_cell(buf, row, ci, rect, inner.right(), y, row_base, hl);
+                                stamp_data_cell(
+                                    buf,
+                                    row,
+                                    cell,
+                                    rect,
+                                    inner.right(),
+                                    y,
+                                    row_base,
+                                    hl,
+                                );
                                 let mx = rect
                                     .x
                                     .saturating_add(rect.width.saturating_sub(1))
@@ -1940,7 +2016,7 @@ impl Widget for DataTable<'_> {
                                     stamp_data_cell(
                                         buf,
                                         row,
-                                        ci,
+                                        cell,
                                         rect,
                                         inner.right(),
                                         y,
@@ -3168,6 +3244,145 @@ mod tests {
             );
         }
         // Reaching here proves no operation panicked for any input.
+    }
+
+    #[test]
+    fn moving_headers_keeps_query_and_edit_state_on_the_original_cells() {
+        let mut cols = ["City", "Team", "Name", "Active"].map(DataColumn::new);
+        let mut physical = cols.clone();
+        let rows = [
+            DataRow::text(["Oslo", "B", "Zoë", "true"]),
+            DataRow::text(["Oslo", "A", "Kai", "false"]),
+            DataRow::text(["Tokyo", "B", "Lee", "true"]),
+            DataRow::text(["Tokyo", "B", "Sana", "false"]),
+            DataRow::text(["Oslo", "A", "Abe", "false"]),
+        ];
+        let mut moved = rows.clone();
+        let mut state = DataTableState::new();
+        state.set_group_by(Some(1));
+        state.set_sort_keys([
+            (0, SortDirection::Descending),
+            (2, SortDirection::Ascending),
+        ]);
+        state.begin_edit(3, 2);
+        let cache = crate::ProjectionCache::new();
+        let original = project(&cols, &rows, &state);
+        cache.with_rows(&cols, &rows, &state, |v| assert_eq!(v, original));
+        let mut ids = [0, 1, 2, 3];
+        for (from, to) in [
+            (1, 0),
+            (3, 2),
+            (0, 3),
+            (1, 2),
+            (3, 0),
+            (0, 2),
+            (2, 1),
+            (2, 3),
+        ] {
+            assert!(state.move_column(&mut cols, from, to));
+            if from < to {
+                ids[from..=to].rotate_left(1);
+                physical[from..=to].rotate_left(1);
+            } else {
+                ids[to..=from].rotate_right(1);
+                physical[to..=from].rotate_right(1);
+            }
+            for row in &mut moved {
+                row.move_cell(from, to);
+            }
+            let (_, editing) = state.editing().unwrap();
+            assert_eq!(cols[editing].cell_index(editing), 2);
+            for (i, &id) in ids.iter().enumerate() {
+                assert_eq!(cols[i].cell_index(i), id);
+            }
+            assert_eq!(project(&cols, &rows, &state), original);
+            cache.with_rows(&cols, &rows, &state, |v| assert_eq!(v, original));
+            let mut changed = state.clone();
+            for n in 0..5 {
+                match n {
+                    0 => changed.toggle_collapse("B"),
+                    1 => changed.toggle_group_direction(),
+                    2 => changed.set_sort_keys([
+                        (3, SortDirection::Ascending),
+                        (1, SortDirection::Descending),
+                    ]),
+                    3 => changed.set_group_by(Some(0)),
+                    _ => changed.set_filter("Oslo"),
+                };
+                let canonical = project(&physical, &moved, &changed);
+                assert_eq!(project(&cols, &rows, &changed), canonical);
+                cache.with_rows(&cols, &rows, &changed, |v| assert_eq!(v, canonical));
+            }
+        }
+        let saved = cols.clone();
+        let edit = state.editing();
+        for (a, b) in [(0, 0), (usize::MAX, 0), (2, 4)] {
+            assert!(!state.move_column(&mut cols, a, b));
+            assert_eq!(saved, cols);
+            assert_eq!(edit, state.editing());
+        }
+    }
+
+    #[test]
+    fn projection_cache_distinguishes_a_display_slot_from_its_cell_index() {
+        let mut cols = ["A", "B"].map(DataColumn::new);
+        let rows = [DataRow::text(["Y", "A"]), DataRow::text(["A", "Y"])];
+        let mut order = DataTableState::new();
+        let mut state = DataTableState::new();
+        state.set_sort(Some((0, SortDirection::Ascending)));
+        let cache = crate::ProjectionCache::new();
+        let saved = cols.clone();
+        let original = project(&cols, &rows, &state);
+        cache.with_rows(&cols, &rows, &state, |v| assert_eq!(v, original));
+        // A second caller is still sorting by display position zero.
+        // Swapping headers changed the field that position refers to.
+        assert!(order.move_column(&mut cols, 0, 1));
+        let moved = project(&cols, &rows, &state);
+        assert_ne!(moved, original);
+        cache.with_rows(&cols, &rows, &state, |v| assert_eq!(v, moved));
+        state.set_group_by(Some(1));
+        let grouped = project(&cols, &rows, &state);
+        cache.with_rows(&cols, &rows, &state, |v| assert_eq!(v, grouped));
+        order.move_column(&mut cols, 1, 0);
+        assert_eq!(cols, saved);
+        let restored = project(&cols, &rows, &state);
+        assert_ne!(restored, grouped);
+        cache.with_rows(&cols, &rows, &state, |v| assert_eq!(v, restored));
+    }
+
+    #[test]
+    fn a_display_move_matches_physically_rotating_text_and_controls() {
+        let mut columns = [
+            DataColumn::new("Name"),
+            DataColumn::new("Enabled").field(CellField::Checkbox),
+            DataColumn::new("Kind").field(CellField::select(["a", "b"])),
+            DataColumn::new("Remote").field(CellField::Switch),
+        ];
+        let rows = [
+            DataRow::text(["Zoë", "false", "a", "true"]),
+            DataRow::new(["Lee", "true", "b", "false"]),
+        ];
+        let mut state = DataTableState::new();
+        let mut physical = columns.clone();
+        let mut moved = rows.clone();
+        state.select(Some(1));
+        for (from, to) in [(0, 3), (2, 0), (1, 3), (3, 2), (0, 3), (1, 0)] {
+            assert!(state.move_column(&mut columns, from, to));
+            if from < to {
+                physical[from..=to].rotate_left(1);
+            } else {
+                physical[to..=from].rotate_right(1);
+            }
+            for r in &mut moved {
+                r.move_cell(from, to);
+            }
+            let visual = project(&columns, &rows, &state);
+            for width in [9, 27, 72, 121] {
+                let expected = grid(DataTable::new(&physical, &moved, &visual, &state), width, 4);
+                let actual = grid(DataTable::new(&columns, &rows, &visual, &state), width, 4);
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     #[test]

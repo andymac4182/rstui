@@ -2,6 +2,9 @@
 //! `cargo bench -p rstui-kitchen-sink --bench pointer`
 //! Add `-- --gestures` for column drags, resizes and calendar moves.
 //! The external PTY check in scripts/bench-input.py also includes transport.
+//! Use `-- --move-headers` for the state change alone on 100,000 rows.
+#[path = "pointer/columns.rs"]
+mod columns;
 #[path = "pointer/gesture.rs"]
 mod gesture;
 #[path = "pointer/samples.rs"]
@@ -324,9 +327,16 @@ fn main() {
     let counters = std::env::var_os("RSTUI_BENCH_CPU").is_some();
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let has = |flag: &str| args.iter().any(|s| s == flag);
+    if has("--move-headers") || has("--move-cells") {
+        columns::measure(has("--move-cells"), counters);
+        return;
+    }
     let gestures = has("--gestures");
     let filter_backend = has("--memory") || has("--ansi") || has("--xterm");
     let filter_motion = Gesture::ALL.iter().any(|(name, _)| has(name));
+    if gestures && !counters && !filter_backend && !filter_motion {
+        columns::measure(false, false);
+    }
     let mut ran = false;
     let mut samples = samples::Samples::new();
     let mut passed = true;

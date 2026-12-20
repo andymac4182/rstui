@@ -50,6 +50,7 @@ def main():
     suite.add_argument("--input", action="store_true", help="count keyboard dispatch, form edits and request completion without drawing")
     suite.add_argument("--windows", action="store_true", help="compare ordered table windows with full scans")
     suite.add_argument("--queries", action="store_true", help="measure cache reads, evictions and live graph updates")
+    suite.add_argument("--column-moves", action="store_true", help="compare two ways of moving columns across 100,000 rows")
     suite.add_argument("--pointer", action="store_true", help="measure a complete Kanban card transfer at 400x120")
     suite.add_argument("--gestures", nargs="*", metavar="NAME",
                        choices=("column","divider","drawer","day","week","month","agenda"),
@@ -74,7 +75,7 @@ def main():
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("requires macOS and a positive run count")
     batched = args.input or args.queries or args.windows or args.delivery
-    transfer = args.pointer or args.gestures is not None
+    transfer = args.pointer or args.gestures is not None or args.column_moves
     specialized = any((batched, transfer, args.documents, args.source, args.strips, args.text, args.telemetry, args.network,
                        args.plots, args.tables, args.calendar, args.draw, args.charts, args.shapes, args.pixels))
     if specialized and (args.basic or args.terminal):
@@ -93,7 +94,7 @@ def main():
         if grids != ["400x120"]:
             parser.error("the pointer replay uses a fixed 400x120 grid")
         targets = ["-p", "rstui-kitchen-sink", "--bench", "pointer"]
-    if batched:
+    if batched or args.column_moves:
         grids = ["n/a"]
     if args.input:
         targets = ["-p", "rstui-devtools", "--features", "keymap,ai", "--example", "input_cpu"]
@@ -131,6 +132,8 @@ def main():
             workloads.append(("chat", ["--bench", "--split"]))
             workloads.append(("chat", ["--bench", "--pin"]))
             workloads.append(("chat", ["--bench", "--pin-hot"]))
+        if args.column_moves:
+            workloads = [("pointer", [mode]) for mode in ("--move-headers", "--move-cells")]
         if args.gestures is not None:
             motions = args.gestures or ("column", "divider", "drawer", "day", "week", "month", "agenda")
             workloads = [("pointer", ["--" + backend, "--gestures", motion])
@@ -191,7 +194,7 @@ def main():
             label = " ".join(flags if specialized else [name, *flags[1:]])
             if args.gestures is not None:
                 label = flags[2] + "-" + flags[0].removeprefix("--")
-            if args.pointer:
+            if args.pointer or args.column_moves:
                 label = flags[0].removeprefix("--")
             if args.telemetry or args.network or args.queries or args.windows or args.delivery:
                 label = flags[0].split("-", 3)[-1]

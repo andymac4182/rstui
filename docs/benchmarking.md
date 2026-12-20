@@ -1535,6 +1535,45 @@ The probe uses existing frame timestamps and writes samples after
 measurement. Like the PTY trace, elapsed time includes any intervals
 where the process was descheduled.
 
+#### Moving a column in a large table
+
+The [data grid](widgets/forms-and-data.md#moving-columns) changes the
+display order on release. The [column move](../crates/rstui-widgets/src/data_table.rs)
+visits the headers between the source and destination and the active
+sort keys. It leaves the source rows and the projection in place.
+
+```sh
+cargo bench -p rstui-kitchen-sink --bench pointer -- --move-headers
+cargo bench -p rstui-kitchen-sink --bench pointer -- --move-cells
+python3 scripts/bench-cpu.py --column-moves --runs 9
+```
+
+This isolates the state change for six columns and 100,000 rows.
+Each trial alternates between the first and last positions 1,000 times
+while checking an active edit, two sort keys, grouping and a sampled
+record. The table reports the median of nine paired runs on an M1 Pro,
+alternating which method ran first. CPU counts include the timer,
+loop and correctness checks.
+
+| Drop action | p50 ns | p99 ns | Instructions per move | Cycles per move | Heap calls |
+|---|---:|---:|---:|---:|---:|
+| Move the cells in every row | 812,625 | 893,291 | 11,102,646 | 2,424,289 | 0 |
+| Move the headers and remap keys | 41 | 42 | 886 | 415 | 0 |
+
+The faster samples approach the clock resolution. Use the instruction
+counts to compare the two implementations at this scale. Both methods
+still need a separate redraw. The ordinary gesture suite checks the
+display move against the frame budget. Physical movement is a
+comparison for apps that must change their backing order.
+
+In an earlier small-table run, one PTY release took 1,073 µs, with
+1,048 µs inside the handler. In six more runs all 12,000 moves finished
+within 1 ms and the releases took 37–52 µs. A separate in-process Xterm
+run saw a drop p99 of 1,317 µs through redraw. Ten repeats ranged
+from 105 to 150 µs. Neither observation establishes the cause of those
+delays. Use the [per-frame samples](#inspect-a-slow-gesture-in-the-event-loop)
+to separate them from the cost that grows with the number of rows.
+
 #### Reducing work while moving the drawer
 
 The gallery keeps the dimmed body in its panel cache for a stationary

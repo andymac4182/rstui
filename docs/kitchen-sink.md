@@ -156,7 +156,7 @@ Enter opens Calendar even though Data Display mentions calendars.
 | 6 | Containers | `Block`, `Card`, `Grid`, `SplitPane`, `Divider`, `Align`, `ScrollView`, `Scrollbar` |
 | 7 | Rich Text | `Paragraph`, `Markdown` (its §10 **embeds** a `Mermaid` flowchart + a `Structurizr` C4 model inline via `Markdown::diagrams`), `Mermaid`, `Structurizr` (C4), `JsonCanvas` (explicit placement) |
 | 8 | Colour Lab | ANSI / 256-indexed / RGB truecolor / modifiers |
-| 9 | Data Grid | `DataTable` — sort, filter, group, virtualized scroll, mouse hit-testing, in-cell editing |
+| 9 | Data Grid | Sort, filter, group, scroll, edit cells and [move columns](widgets/forms-and-data.md#moving-columns) |
 | 10 | Big Grid | `VirtualGrid` generates visible cells in a 1,000,000 × 100 grid. Try `End` and `PgUp`. |
 | 11 | Chat | Channels, threads and a composer. Use [Campfire](#chat) for high traffic. |
 | 12 | Mail | Mailboxes, messages and a reading pane |
@@ -290,6 +290,7 @@ editor). They have app-scale coverage in
 | `Enter` / `Space` | Activate / toggle / confirm |
 | `f` | Traces screen: toggle the span waterfall ⇄ flame graph |
 | `s` `o` `c` `/` `e` `G` | Data Grid: sort · group · collapse · filter · edit cell · `G` opens the modal group/sort config panel (`[` `]` pick the active column) |
+| Data Grid mouse | Drag a header to reorder columns or a gap to resize them. An open edit follows its field. Press Enter to save. |
 | `:` | Filter commands, then press `Enter` to jump. Use `Ctrl+K` or `⌘K` in a text-entry screen. |
 | `?` | Help overlay — the **live** keymap (reverse-looked-up, follows remaps) |
 | `g`, or `?`→`k` | Settings drawer. Drag the left edge to resize it. Escape during the drag restores its width. The keymap manager uses the shared [`KeymapView`](widgets/overlays-and-control.md#keymapview) widget (capture-to-rebind, disable, theme). `?`→`k` is the universal gateway, the same two keystrokes in every rstui app |

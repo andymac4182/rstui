@@ -150,6 +150,12 @@ impl State {
         }
     }
 
+    fn cell_index(&self, column: usize) -> usize {
+        self.columns
+            .get(column)
+            .map_or(column, |c| c.cell_index(column))
+    }
+
     /// Activate the selected cell's control, dispatching on its field kind:
     /// checkbox → toggle, dropdown → open, editable text → begin edit.
     fn activate(&mut self) -> ScreenOutcome {
@@ -157,12 +163,13 @@ impl State {
             return ScreenOutcome::ignored();
         };
         let col = self.active_col;
+        let cell = self.cell_index(col);
         match self.columns.get(col).map(DataColumn::cell_field) {
             Some(CellField::Checkbox) => {
                 let now = !self.rows[src]
-                    .cell_text(col)
+                    .cell_text(cell)
                     .is_some_and(|v| cell_truthy(&v));
-                self.rows[src].set_text(col, if now { "true" } else { "false" });
+                self.rows[src].set_text(cell, if now { "true" } else { "false" });
                 self.reproject();
                 ScreenOutcome::with_toast(
                     rstui_widgets::ToastLevel::Info,
@@ -171,7 +178,7 @@ impl State {
             }
             Some(CellField::Select(options)) => {
                 let cur = self.rows[src]
-                    .cell_text(col)
+                    .cell_text(cell)
                     .and_then(|value| options.iter().position(|x| *x == value));
                 self.grid.begin_edit(src, col);
                 self.choice.open(cur);
@@ -179,7 +186,7 @@ impl State {
             }
             _ if self.columns.get(col).is_some_and(DataColumn::is_editable) => {
                 self.edit.clear();
-                if let Some(seed) = self.rows[src].cell_text(col) {
+                if let Some(seed) = self.rows[src].cell_text(cell) {
                     self.edit.insert_str(&seed);
                 }
                 self.grid.begin_edit(src, col);
@@ -215,7 +222,8 @@ impl State {
             (self.columns.get(col).map(DataColumn::cell_field), picked)
         {
             if let Some(value) = options.get(index) {
-                self.rows[src].set_text(col, value);
+                let cell = self.cell_index(col);
+                self.rows[src].set_text(cell, value);
                 let message = format_inline!("role = {value}");
                 self.reproject();
                 return ScreenOutcome::with_toast(rstui_widgets::ToastLevel::Success, message);
@@ -230,7 +238,8 @@ impl State {
             return ScreenOutcome::ignored();
         };
         self.grid.commit_edit();
-        self.rows[src].set_text(col, self.edit.value());
+        let cell = self.cell_index(col);
+        self.rows[src].set_text(cell, self.edit.value());
         self.reproject();
         ScreenOutcome::with_toast(rstui_widgets::ToastLevel::Success, "cell updated")
     }
@@ -524,15 +533,10 @@ impl State {
             }
             return ScreenOutcome::consumed();
         }
-        self.choice.close();
-        self.grid.cancel_edit();
-        let column = self.columns.remove(from);
-        self.columns.insert(to, column);
-        for row in &mut self.rows {
-            row.move_cell(from, to);
-        }
-        self.grid.reorder_column(from, to);
-        self.active_col = to;
+        self.grid.move_column(&mut self.columns, from, to);
+        // Keep the draft and any open choice on the same source cell,
+        // even when another header crosses the edited column.
+        self.active_col = self.grid.editing().map_or(to, |(_, col)| col);
         // The keys follow their cells and the filter searches every
         // column. The projected data indices and group rows stay valid.
         ScreenOutcome::with_toast(
@@ -729,6 +733,7 @@ mod tests {
         s.grid.select(Some(1));
         s.reproject();
         let rows = s.visual.rows().to_vec();
+        let source = s.rows.clone();
         let selected = s.selected_source();
         for (from, to) in [(2, 0), (1, 3), (3, 0), (0, 2), (2, 1)] {
             let (press, release) = (header(&s, from), header(&s, to));
@@ -738,6 +743,14 @@ mod tests {
             assert!(matches!(s.col_drag, Some(ColumnDrag::Move{over:Some(t),..}) if t == to));
             assert!(s.on_release(release, area()).toast.is_some());
             assert_eq!(s.label(to), label);
+            assert_eq!(s.rows, source);
+            assert_eq!(
+                s.cell_index(to),
+                ["name", "role", "team", "active"]
+                    .iter()
+                    .position(|&n| n == label)
+                    .unwrap()
+            );
             assert_eq!(s.label(s.grid.grouped_by().unwrap()), "team");
             assert_eq!(s.label(s.grid.sort().unwrap().0), "name");
             assert_eq!(s.visual.rows(), rows);
@@ -749,6 +762,75 @@ mod tests {
         assert!(s.grid.grouped_by().is_none());
         s.on_key(KeyCode::Char('o'));
         assert_eq!(s.label(s.grid.grouped_by().unwrap()), "team");
+    }
+
+    #[test]
+    fn moving_headers_keeps_the_draft_and_dropdown_on_their_source_cells() {
+        fn move_header(s: &mut State, from: usize, to: usize) {
+            let (start, end) = (header(s, from), header(s, to));
+            assert!(s.on_press(start, area()).handled);
+            assert!(s.on_pointer_drag(end, area()).handled);
+            assert!(s.on_release(end, area()).toast.is_some());
+        }
+
+        let mut s = State::new();
+        s.grid.select(Some(0));
+        assert!(s.activate().handled);
+        assert!(s.on_key(KeyCode::Char('!')).handled);
+        move_header(&mut s, 0, 2);
+        assert_eq!(s.grid.editing(), Some((0, 2)));
+        assert_eq!(s.active_col, 2);
+        assert_eq!(s.edit.value(), "Ada!");
+        assert_eq!(s.rows[0].cell_text(0).as_deref(), Some("Ada"));
+        assert!(s.on_key(KeyCode::Enter).handled);
+        assert_eq!(s.rows[0].cell_text(0).as_deref(), Some("Ada!"));
+
+        // Move "active" across the open "role" dropdown.
+        s.active_col = 0;
+        assert!(s.activate().handled);
+        assert!(s.on_key(KeyCode::Down).handled);
+        move_header(&mut s, 3, 0);
+        assert!(s.choice.is_open());
+        assert_eq!(s.choice.highlight(), 1);
+        assert_eq!(s.grid.editing(), Some((0, 1)));
+        assert_eq!(s.active_col, 1);
+        // Move the open dropdown itself to the last position.
+        move_header(&mut s, 1, 3);
+        assert_eq!(s.grid.editing(), Some((0, 3)));
+        assert_eq!(s.active_col, 3);
+        assert!(s.on_key(KeyCode::Enter).handled);
+        assert_eq!(s.rows[0].cell_text(1).as_deref(), Some("Designer"));
+        assert_eq!(s.rows[0].cell_text(3).as_deref(), Some("true"));
+        assert!(!s.choice.is_open());
+        assert_eq!(s.grid.editing(), None);
+        assert_eq!(s.visual.rows(), project(&s.columns, &s.rows, &s.grid));
+    }
+
+    #[test]
+    fn dropped_fields_edit_their_original_row_cells() {
+        let mut s = State::new();
+        s.grid.select(Some(0));
+        // [name, role, team, active] -> [active, name, role, team].
+        assert!(s.grid.move_column(&mut s.columns, 3, 0));
+        s.active_col = 0;
+        assert!(s.activate().handled);
+        assert_eq!(s.rows[0].cell_text(3).as_deref(), Some("false"));
+        s.active_col = 1;
+        assert!(s.activate().handled);
+        assert_eq!(s.edit.value(), "Ada");
+        s.edit.clear();
+        s.edit.insert_str("Renée");
+        assert!(s.commit_edit().handled);
+        s.active_col = 2;
+        assert!(s.activate().handled);
+        assert!(s.pick_option(1).handled);
+        for (column, expected) in ["Renée", "Designer", "Platform", "false"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(s.rows[0].cell_text(column).as_deref(), Some(expected));
+        }
+        assert_eq!(s.visual.rows(), project(&s.columns, &s.rows, &s.grid));
     }
 
     #[test]

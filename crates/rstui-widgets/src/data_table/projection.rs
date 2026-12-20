@@ -51,24 +51,30 @@ enum OrderChange {
     Sort,
 }
 
+#[derive(Debug)]
+struct SortField {
+    cell: usize,
+    width: usize,
+}
+
 #[derive(Debug, Default)]
 struct Keys {
     text: String,
     offsets: Vec<usize>,
-    widths: Vec<usize>,
+    fields: Vec<SortField>,
     digits: Vec<u16>,
     scratch: Vec<usize>,
 }
 
 impl Keys {
-    fn push(&mut self, row: Option<&DataRow>, sort: &[(usize, SortDirection)]) {
-        for (width, &(column, _)) in self.widths.iter_mut().zip(sort) {
+    fn push(&mut self, row: Option<&DataRow>) {
+        for field in &mut self.fields {
             let start = self.text.len();
             self.offsets.push(start);
             if let Some(row) = row {
-                append_text(row, column, &mut self.text);
+                append_text(row, field.cell, &mut self.text);
             }
-            *width = (*width).max(self.text.len() - start);
+            field.width = field.width.max(self.text.len() - start);
         }
     }
 
@@ -86,7 +92,7 @@ impl Keys {
         let (mut input, mut output) = (&mut *order, self.scratch.as_mut_slice());
         let mut swapped = false;
         for (col, &(_, direction)) in sort.iter().enumerate().rev() {
-            for offset in (0..self.widths[col]).rev() {
+            for offset in (0..self.fields[col].width).rev() {
                 let mut counts = [0usize; 257];
                 for (&slot, digit) in input.iter().zip(&mut self.digits) {
                     let k = slot * sort.len() + col;
@@ -173,7 +179,7 @@ impl Keys {
         if sort.is_empty() {
             return;
         }
-        if order.len() >= 2048 && self.widths.iter().sum::<usize>() <= 24 {
+        if order.len() >= 2048 && self.fields.iter().map(|f| f.width).sum::<usize>() <= 24 {
             self.radix_sort(order, sort);
             return;
         }
@@ -429,7 +435,7 @@ impl DataProjection {
         index: &[[u64; 3]],
     ) {
         let n = src.row_count();
-        let group = state.grouped_by().filter(|&col| col < columns.len());
+        let group = state.group_field(columns);
         let sort = state.sort_keys();
         let direct = group.is_none() && sort.is_empty();
 
@@ -445,8 +451,13 @@ impl DataProjection {
         self.kept.clear();
         self.keys.text.clear();
         self.keys.offsets.clear();
-        self.keys.widths.clear();
-        self.keys.widths.resize(sort.len(), 0);
+        // Resolve the display order once, outside the row loop.
+        self.keys.fields.clear();
+        self.keys.fields.extend(
+            state
+                .sort_fields(columns)
+                .map(|(cell, _)| SortField { cell, width: 0 }),
+        );
         self.groups.ids.clear();
         self.groups.buckets.clear();
         self.groups.sorted.clear();
@@ -470,11 +481,11 @@ impl DataProjection {
         let mut visit = |source| {
             let present = src.with_row(source, |row| {
                 if self.filter.matches(row, &mut self.cell) {
-                    self.record(source, Some(row), sort, group);
+                    self.record(source, Some(row), group);
                 }
             });
             if present.is_none() && self.filter.needle.is_empty() {
-                self.record(source, None, sort, group);
+                self.record(source, None, group);
             }
         };
         if check {
@@ -515,13 +526,16 @@ impl DataProjection {
         if self.groups.sorted.is_empty() && old_sort.is_empty() {
             return;
         }
-        let new_sort = state.sort_keys();
-        let change = if old_sort == new_sort {
-            OrderChange::Same
-        } else if old_sort[..old_sort.len() - 1] == new_sort[..new_sort.len() - 1] {
-            OrderChange::FlipLast
-        } else {
-            OrderChange::Sort
+        // The cache matched the underlying cell IDs. A moved column
+        // may have a new display index with the very same direction.
+        let changed = old_sort
+            .iter()
+            .zip(state.sort_keys())
+            .position(|(a, b)| a.1 != b.1);
+        let change = match changed {
+            None => OrderChange::Same,
+            Some(i) if i + 1 == old_sort.len() => OrderChange::FlipLast,
+            Some(_) => OrderChange::Sort,
         };
         for (key, id) in &mut self.groups.sorted {
             let bucket = &self.groups.buckets[*id];
@@ -577,18 +591,12 @@ impl DataProjection {
         }
     }
 
-    fn record(
-        &mut self,
-        source: usize,
-        row: Option<&DataRow>,
-        sort: &[(usize, SortDirection)],
-        group: Option<usize>,
-    ) {
-        if group.is_none() && sort.is_empty() {
+    fn record(&mut self, source: usize, row: Option<&DataRow>, group: Option<usize>) {
+        if group.is_none() && self.keys.fields.is_empty() {
             self.rows.push(VisualRow::Data { source });
             return;
         }
-        self.keys.push(row, sort);
+        self.keys.push(row);
         let id = if let Some(column) = group {
             let label = row.map_or("", |r| {
                 r.group
