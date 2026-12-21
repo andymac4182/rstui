@@ -168,11 +168,16 @@ pub(super) async fn run() {
             tokio::task::yield_now().await;
             // The UI has yielded with neither source ready. Both will
             // be ready at its next poll. Time starts at motion enqueue.
+            // Register before publishing every burst, including warmup.
+            // Otherwise only a split burst waits on an empty Notify,
+            // and the first such wait can allocate a mutex on macOS.
+            let mut drained = std::pin::pin!(signals.drained.notified());
+            assert!(!drained.as_mut().enable());
             tx.try_send_batch([Message::Data; BURST]).unwrap();
             signals.trace.lock().unwrap().queued = Instant::now();
             signals.report.notify_one(); // drag
             signals.painted.notified().await;
-            signals.drained.notified().await;
+            drained.await;
             signals.report.notify_one(); // release
             signals.painted.notified().await;
         }

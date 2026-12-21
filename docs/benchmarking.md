@@ -1959,6 +1959,16 @@ motions. Its median update p99 rose by 0.58 µs in these runs.
 These are in-process measurements. The sub-microsecond update
 excludes terminal decoding, painting and display latency.
 
+A later run exposed a 64-byte allocation in the test controller on
+macOS when the receiver needed two batches for a burst. A 2 ms delay
+after the first message reproduced it. Counting around the first
+pending `Notify` registration accounted for all 64 bytes. The controller
+now registers for completion before every send, including warmup.
+That keeps the registration path the same whether delivery takes
+one batch or several. The forced split and 20 more release runs
+(81,920 measured idle wakeups) reported zero heap operations with
+the same runtime and allocation assertions.
+
 ### Shared-memory plugin messages
 
 ```sh
