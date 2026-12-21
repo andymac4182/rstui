@@ -211,7 +211,12 @@ def stream_results(name, count, hz, stages, capture, cpu=None):
     gaps = sorted(result[name + "_stream_write_gap"])
     drawn = len(result[name + "_stream_latest"])
     if cpu is not None:
-        cpu.commit(stamps[-1] + result[name + "_stream_drop"][0], len(stamps), drawn, hz, effective)
+        updates = ()
+        if cpu.boundaries is not None:
+            updates = (result.get(name + "_stream_event_update", [])
+                       + result.get(name + "_stream_drop_event_update", []))
+        cpu.commit(stamps[-1] + result[name + "_stream_drop"][0], len(stamps), drawn, hz, effective,
+                   writes=stamps, updates=updates)
     print(f"{name} at {hz} Hz, sent {effective:.0f}/s, {drawn} positions painted, "
           f"{count - drawn} reports shared a later position or release. "
           f"Write gaps in µs p01 {gaps[count // 100 - 1] / 1e3:.0f}, p50 {gaps[count // 2] / 1e3:.0f}, "

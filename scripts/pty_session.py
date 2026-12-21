@@ -31,6 +31,7 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
     A callable marker tests the released screen and needs no coordinates.
     If supplied, cpu samples child counters at stream start and after
     reads following the release. A later replay selects the matching read.
+    Optional interval sampling also reads counters before each later write.
     This sends scheduled reports while draining output, returning write
     timestamps and an iterator over received frames for offline checks.
     With with_frame_start, begin_frame() reads only the synchronization
@@ -206,8 +207,11 @@ def run_session(binary, args, drive, *, minimum=2, server=None, column_scroll=Fa
 
         interval = round(1_000_000_000 / hz)
         due = start
+        sample = cpu.before_write if cpu is not None and cpu.boundaries is not None else None
         for report in reports:
             pump(due)
+            if sample is not None and sent:  # start() covers the first report
+                sample(pid)
             sent.append(send(report, record_read))
             if sent[-1] - due > interval // 3:
                 due = sent[-1]

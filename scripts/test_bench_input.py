@@ -49,6 +49,8 @@ os.write(1, b"\033[?1049l")
 
         for arguments, message in (
             (["--cpu"], "needs macOS and --drag-hz"),
+            (["--cpu-intervals"], "requires --csv"),
+            (["--cpu-intervals", "--csv", "run.csv"], "needs macOS and --drag-hz"),
             (["--coalesce-output"], "requires --output-thread"),
             (["--hold-drop"], "needs --hold-moves"),
             (["--hold-regrab"], "needs --hold-drop"),
@@ -91,6 +93,65 @@ os.write(1, b"\033[?1049l")
         })
         with self.assertRaisesRegex(RuntimeError, "painted motion"):
             cpu.commit(543, 10, 10, 1000, 994.5)
+
+    def test_cpu_intervals_cover_every_write_through_the_matching_release(self):
+        from mac_cpu import StreamCounters, Usage
+
+        data = iter([
+            Usage(10, 20, 10, 2, 0, 1, 3),
+            Usage(10, 20, 10, 2, 0, 16, 20),  # descheduled for a full interval
+            Usage(35, 55, 25, 6, 1, 40, 42),
+            Usage(40, 63, 28, 7, 1, 62, 64),
+            Usage(95, 95, 88, 9, 2, 75, 78),  # after the matching read
+        ])
+        cpu = StreamCounters(lambda pid: next(data), sample_intervals=True)
+        cpu.start(9, 15)
+        cpu.before_write(9)
+        cpu.before_write(9)
+        cpu.record(9, 60, 20)
+        cpu.record(9, 60, 20)
+        cpu.record(9, 72, 35)
+        with self.assertRaisesRegex(RuntimeError, "Missing write times"):
+            cpu.commit(60, 3, 1, 1000, 1000)
+        cpu.commit(60, 3, 1, 1000, 1000, writes=[6, 25, 44], updates=[26, 9, 4])
+        totals = cpu.result
+        windows = totals["intervals"]
+        self.assertEqual([r["gap_ns"] for r in windows], [19, 19, 16])
+        self.assertEqual([r["update_ns"] for r in windows], [26, 9, 4])
+        self.assertEqual(windows[0]["cycles"], 0)
+        self.assertEqual(windows[1], {
+            "report": 2, "write_offset_ns": 19, "update_ns": 9, "gap_ns": 19,
+            "sample_from_ns": -7, "sample_to_ns": 16, "start_read_ns": 4, "end_read_ns": 2,
+            "instructions": 25, "cycles": 35, "user_ns": 15, "system_ns": 4, "pageins": 1,
+        })
+        for key in ("instructions", "cycles"):
+            self.assertEqual(sum(r[key] for r in windows), totals[key])
+        self.assertEqual(windows[-1]["sample_to_ns"], 19)
+
+    def test_cpu_intervals_reject_missing_or_misaligned_samples(self):
+        from mac_cpu import intervals, Usage
+
+        first = Usage(10, 20, 1, 2, 0, 1, 3)
+        last = Usage(15, 22, 3, 3, 1, 10, 12)
+        with self.assertRaisesRegex(RuntimeError, "Missing input times"):
+            intervals([first, last], [5], 8, [])
+        with self.assertRaisesRegex(RuntimeError, "out of order"):
+            intervals([first, last], [2], 8, [1])
+        with self.assertRaisesRegex(RuntimeError, "precedes release"):
+            intervals([first, last], [5], 11, [1])
+        with self.assertRaisesRegex(RuntimeError, "moved backwards"):
+            intervals([first, last._replace(cycles=19)], [5], 8, [1])
+
+    def test_cpu_times_use_the_host_timebase(self):
+        from unittest.mock import patch
+        from mac_cpu import usage, Usage
+
+        info = [0] * 37
+        info[2], info[3], info[6], info[31], info[32] = 6, 9, 2, 1234, 5678
+        with patch("mac_cpu._timebase", return_value=(125, 3)), \
+                patch("mac_cpu._usage", return_value=info), \
+                patch("mac_cpu.time.clock_gettime_ns", side_effect=[10, 17]):
+            self.assertEqual(usage(99), Usage(1234, 5678, 250, 375, 2, 10, 17))
 
     def test_child_counters_must_advance(self):
         from mac_cpu import StreamCounters

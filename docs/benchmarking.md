@@ -329,6 +329,59 @@ number of painted positions, actual send rate and terminal bytes too.
 A slower reader can combine many moves in one repaint. Check the event
 and presentation distributions alongside the CPU numbers.
 
+##### CPU activity between pointer writes
+
+If a drag has a long update tail, repeat it on macOS with
+`--cpu-intervals`. This implies `--cpu` and requires a CSV path.
+Run it once without the flag to see how much the sampling itself
+changes the write gaps and update times.
+
+```sh
+python3 scripts/bench-input.py --async --only divider --drag-hz 1000 \
+  --count 2000 --check-allocations --summary --cpu-intervals --csv target/resize.csv
+```
+
+In `target/resize.cpu.json`, each workload has an `intervals` array.
+Match `report` to the one-based sample of `divider_stream_event_update`
+in the latency CSV. The final entry is the release. Its update time
+comes from `divider_stream_drop_event_update`.
+
+| Fields | Interpretation |
+|---|---|
+| `write_offset_ns`, `update_ns` | Time of this write relative to the first motion and delay from this write through its own handler. A coalesced report keeps its own update time. |
+| `gap_ns` | Time until the next write, or from release until the read with the verified drop. |
+| `sample_from_ns`, `sample_to_ns` | Counter sample midpoints relative to this write. Sampling starts just before a write, so the first offset is normally negative. |
+| `start_read_ns`, `end_read_ns` | Wall time around the two counter reads. A large value means the sample timing is uncertain. |
+| `user_ns`, `system_ns`, `instructions`, `cycles`, `pageins` | Changes in the child process counters between those samples. CPU time uses the Mach timebase of the host. |
+
+If an update crosses several intervals, look at the intervals that
+fall entirely inside its wait. A gap with little CPU time can indicate
+blocking or a scheduling delay. A gap with substantial activity can
+include drawing a previous frame or running another thread. The total
+can exceed one core's elapsed time. These counters cannot assign CPU
+time to an individual handler. Use the
+[per-event trace](#where-a-single-report-waited) to locate the delay.
+
+On the M1 Pro we repeated the command above eight times per
+configuration, rotating the order. Each run delivered 2,000 motions at
+a requested 1 kHz and verified the drop with zero heap calls during
+input. Times below are medians of the eight motion p99s.
+
+| Output | CPU sampling | Update p99 (µs) | PTY p99 (µs) | Moves over 1 ms through update |
+|---|---|---:|---:|---:|
+| Direct | Off | 81.6 | 212.5 | 1 / 16,000 |
+| Direct | Each write | 281.3 | 819.0 | 75 / 16,000 |
+| Worker, one slot | Each write | 95.8 | 261.5 | 48 / 16,000 |
+| Worker, one slot, coalescing | Each write | 74.7 | 220.5 | 4 / 16,000 |
+
+The unsampled direct runs all stayed below 128 µs p99. One sampled
+worker run hit 4.46 ms p99. Its slowest motion took 13.57 ms through
+update. Twelve whole intervals within that delay spanned 12.00 ms by
+sample midpoint. The process used only 57 µs of CPU during those
+intervals. The longest counter read in the same run took 2.27 ms.
+The sender and the app can both be delayed. Keep unsampled runs as
+the latency check and use sampling to investigate individual stalls.
+
 #### Async input on macOS
 
 Run the [continuous drag](#cpu-cost-of-a-continuous-drag) with

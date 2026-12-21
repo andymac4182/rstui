@@ -370,6 +370,8 @@ def main():
 
     parser.add_argument("--coalesce-output", action="store_true",
                         help="keep processing pointer reports when all --output-thread slots are busy")
+    parser.add_argument("--cpu-intervals", action="store_true",
+                        help="include macOS child activity between writes in .cpu.json (implies --cpu, needs --csv)")
     parser.add_argument("--cpu", action="store_true",
                         help="sample macOS child-process instructions and cycles across each --drag-hz stream")
 
@@ -377,6 +379,10 @@ def main():
                         help="allow up to this many frames in flight with --output-thread (1 to 32)")
     args = parser.parse_args()
     os.environ.pop("RSTUI_OUTPUT_COALESCE", None)
+    if args.cpu_intervals:
+        if not args.csv:
+            parser.error("--cpu-intervals requires --csv")
+        args.cpu = True
     if args.cpu and (sys.platform != "darwin" or args.drag_hz is None):
         parser.error("--cpu needs macOS and --drag-hz")
     if args.coalesce_output:
@@ -523,13 +529,18 @@ def main():
                 cpu = None
                 if args.cpu:
                     from mac_cpu import StreamCounters
-                    cpu = StreamCounters()
+                    cpu = StreamCounters(sample_intervals=args.cpu_intervals)
                 results.update(stream(exe, name, args.count, args.drag_hz, args.column_scroll, stages, cpu))
                 if cpu is not None:
                     cpus[name] = cpu.result
                     print(f"{name} child CPU through release, {cpu.result['instructions_per_report']:,.0f} instructions "
                           f"and {cpu.result['cycles_per_report']:,.0f} cycles/report, "
                           f"{cpu.result['terminal_bytes']:,} terminal bytes in total")
+                    if args.cpu_intervals:
+                        spans = cpu.result["intervals"]
+                        total = sum(s["user_ns"] + s["system_ns"] for s in spans)
+                        print(f"{name} across {len(spans):,} intervals, {total / 1e6:.2f} ms child CPU, "
+                              f"page-ins {sum(s['pageins'] for s in spans):,}")
             elif name == "events":
                 options = session_options(stages, {"RSTUI_THEME": "default", "RSTUI_KEYMAP": "Default"})
                 results.update(devtools(exe, stages, options, args.column_scroll))
