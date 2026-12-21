@@ -1,6 +1,9 @@
 //! A ready pointer contends with a permanently backlogged inbox and ticks.
 //! The clock starts at enqueue, before the event loop chooses its next source.
 
+#[path = "pointer_cost/idle.rs"]
+mod idle;
+
 use rstui::{
     CachedApp,
     core::{
@@ -27,11 +30,26 @@ static GLOBAL: CountingAllocator = CountingAllocator::system();
 const WARMUP: usize = 32;
 const REPORTS: usize = if cfg!(debug_assertions) { 96 } else { 4096 };
 
+fn document() -> String {
+    "### Builds\n\n- **Ready** for testing\n- Review output\n\n".repeat(300)
+}
+
 struct Trace {
     ready: bool,
     queued: Instant,
     read: Duration,
     updated: Duration,
+}
+
+impl Trace {
+    fn shared(ready: bool) -> Mutex<Self> {
+        Mutex::new(Self {
+            queued: Instant::now(),
+            read: Duration::ZERO,
+            updated: Duration::ZERO,
+            ready,
+        })
+    }
 }
 
 struct Pointer<'a> {
@@ -111,20 +129,23 @@ impl App for Live<'_> {
         Cmd::none()
     }
     fn view(&self, frame: &mut Frame<'_>) {
-        assert_eq!(frame.area(), Rect::new(0, 0, 400, 120));
-        let scroll = (self.received / 1024) % 500;
-        frame.render_widget(
-            Markdown::new(self.text.as_str()).scroll(scroll as u16),
-            frame.area(),
-        );
-        let buf = frame.buffer_mut();
-        buf.set_fmt(
-            Position::new(350, 0),
-            50,
-            format_args!("Received {}", self.received),
-            Style::new(),
-        );
-        buf.set_str_clipped(self.cursor, 9, "Moving…", Style::new());
+        paint(frame, &self.text, self.received, Some(self.cursor));
+    }
+}
+
+fn paint(frame: &mut Frame<'_>, text: &str, received: usize, cursor: Option<Position>) {
+    assert_eq!(frame.area(), Rect::new(0, 0, 400, 120));
+    let scroll = (received / 1024) % 500;
+    frame.render_widget(Markdown::new(text).scroll(scroll as u16), frame.area());
+    let buf = frame.buffer_mut();
+    buf.set_fmt(
+        Position::new(350, 0),
+        50,
+        format_args!("Received {received}"),
+        Style::new(),
+    );
+    if let Some(at) = cursor {
+        buf.set_str_clipped(at, 9, "Moving…", Style::new());
     }
 }
 
@@ -190,18 +211,13 @@ impl FrameObserver for Meter<'_> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let trace = Mutex::new(Trace {
-        ready: true,
-        queued: Instant::now(),
-        read: Duration::ZERO,
-        updated: Duration::ZERO,
-    });
+    let trace = Trace::shared(true);
     let (tx, mut inbox) = MessageInbox::channel(NonZeroUsize::MIN);
     tx.try_send(Msg::Data(0)).unwrap();
     let app = CachedApp::new(Live {
         trace: &trace,
         tx,
-        text: "### Builds\n\n- **Ready** for testing\n- Review output\n\n".repeat(300),
+        text: document(),
         received: 0,
         drags: 0,
         cursor: Position::new(10, 60),
@@ -248,19 +264,25 @@ async fn main() {
         "queued pointer: {REPORTS} reports at 400x120, {} data items and {} ticks including warmup, at most {} intervening batches, {} calls, {} bytes",
         meter.data, meter.ticks, meter.worst, cost.allocs, cost.bytes
     );
+    report(&mut meter.samples);
+    assert!(meter.worst <= 1);
+    assert_eq!(cost, HeapCounters::default());
+    idle::run().await;
+}
+
+fn report(samples: &mut [Sample]) {
+    assert_eq!(samples.len(), REPORTS);
     let mut report = |label: &str, field: fn(&Sample) -> Duration| {
-        meter.samples.sort_unstable_by_key(field);
-        let mean = meter.samples.iter().map(field).sum::<Duration>() / REPORTS as u32;
-        let median = field(&meter.samples[(REPORTS - 1) / 2]);
-        let tail = field(&meter.samples[(REPORTS * 99).div_ceil(100) - 1]);
+        samples.sort_unstable_by_key(field);
+        let mean = samples.iter().map(field).sum::<Duration>() / REPORTS as u32;
+        let median = field(&samples[(REPORTS - 1) / 2]);
+        let tail = field(&samples[(REPORTS * 99).div_ceil(100) - 1]);
         eprintln!("{label}: mean {mean:?}, p50 {median:?}, p99 {tail:?}");
         (mean, tail)
     };
     report("queue", |s| s.queue);
     report("update", |s| s.update);
     let (mean, tail) = report("frame", |s| s.total);
-    assert!(meter.worst <= 1);
-    assert_eq!(cost, HeapCounters::default());
     if std::env::var_os("RSTUI_CHECK_FRAMES").is_some() {
         assert!(mean < Duration::from_millis(1) && tail <= Duration::from_millis(1));
     }

@@ -366,6 +366,48 @@ in earlier output. A complete direct-output rerun passed with a worst
 action p99 of 375 µs. Keep failed traces when comparing revisions.
 A blocked terminal can delay even a very short input handler.
 
+#### Background traffic during a drag on macOS
+
+An empty input check on macOS now stays valid across background
+wakeups until kqueue reports readiness, the reader closes or an Escape
+deadline expires. The [Mac reader](adr/0011-async-event-loop.md#terminal-readiness)
+still checks for queued input when it starts and after delivering a
+report. If a single write spans multiple reads, it polls again until the
+decoder has a complete event or the descriptor is empty.
+
+To measure this together with [input priority after an idle wait](#input-after-an-idle-wait),
+run the following, then add `--column-scroll`, then add both
+`--output-thread --coalesce-output` to the column case.
+
+```sh
+python3 scripts/bench-input.py --inbox --drag-hz 1000 --count 2000 \
+  --cpu --check-allocations --summary
+```
+
+Each row gives medians from six alternating pairs against `e149194` on
+the M1 Pro. Chat received about 50,000 posts/s across 10,000 rooms.
+The process counters include the producer, terminal output and release.
+Times are p99 microseconds from writing a motion through its handler
+or through reading the matching PTY output. Each cell shows the earlier
+result followed by the new one.
+
+| Output | Instructions/report | Update p99 (µs) | PTY p99 (µs) | Updates over 1 ms per 12,000 |
+|---|---:|---:|---:|---:|
+| Direct | 305,474 → 264,146 | 92.5 → 71.3 | 176 → 131 | 5 → 12 |
+| Column scroll | 276,965 → 235,945 | 83.9 → 80.4 | 140 → 130 | 6 → 16 |
+| Column scroll and coalescing | 316,269 → 289,573 | 82.9 → 67.4 | 151 → 138.5 | 33 → 27 |
+
+Changing only the scheduling rule in an earlier trial increased the
+direct median from 304,755 to 315,636 instructions/report. Reusing an
+empty check removed that cost. On the final paired run all 72,000
+motions and 36 releases reached their handlers, both versions used
+zero heap operations and every post was received or accounted for in
+the queue. All 36 releases reached handler completion within 40 µs. The results
+still include long delays. One coalesced run reached 2.18 ms motion
+p99 and a 39.37 ms maximum, including 39.37 ms before dispatch and
+1.08 µs in that handler. Pickup includes transport and scheduling.
+The elapsed intervals cannot identify which thread was running.
+
 #### Compare input traces
 
 ```sh
@@ -1801,6 +1843,36 @@ All settings used zero allocations after warmup. The replay requires
 every report in order, at most one intervening background batch and
 zero allocations. The optional timing gate checks the entire interval
 from enqueue through draw.
+
+#### Input after an idle wait
+
+The same command runs a [second replay](../crates/rstui/tests/pointer_cost/idle.rs).
+After painting a press on the Markdown screen, the UI polls both
+sources with nothing to do. A controller in the same Tokio task
+publishes 64 messages and a drag before the UI's next poll. The clock
+starts at motion enqueue, after publishing the messages. Each round
+checks the new position, the release and delivery of the entire burst.
+No timer or worker race decides which source is ready first.
+
+The table gives medians of nine alternating run pairs on the M1 Pro.
+Each side measured 4,096 motions per run after 32 warmups. Each time
+is in microseconds from enqueue. The sustained comparison replays the
+continuously full inbox above with the same two builds.
+
+| Ready sources | Runtime | Update p50 | Update p99 | Frame p50 | Frame p99 |
+|---|---|---:|---:|---:|---:|
+| Simultaneous wake | `e149194` | 13.13 | 15.75 | 23.00 | 26.67 |
+| Simultaneous wake | Input first after idle | 0.33 | 0.42 | 10.21 | 11.00 |
+| Sustained | `e149194` | 13.96 | 16.04 | 23.71 | 26.50 |
+| Sustained | Input first after idle | 14.08 | 16.63 | 23.92 | 28.21 |
+
+On the earlier runtime, a message paint preceded all 36,864 motions
+on simultaneous wake. With the new rule the drag went first in all
+36,864 cases. Both builds used zero heap operations. The saturated
+test still alternated with at most one background batch between
+motions. Its median update p99 rose by 0.58 µs in these runs.
+These are in-process measurements. The sub-microsecond update
+excludes terminal decoding, painting and display latency.
 
 ### Shared-memory plugin messages
 

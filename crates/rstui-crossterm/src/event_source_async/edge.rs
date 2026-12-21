@@ -1,6 +1,7 @@
 //! Wait for Darwin TTY edges without a per-report handoff to the reader.
-//! The worker never consumes bytes. The foreground still checks the
-//! level after registering its waker, including across cancelled polls.
+//! The worker never consumes bytes. The foreground checks the level
+//! after registering its waker, then waits for an edge across cancelled
+//! input futures. A background message alone needs no new syscall.
 
 use crate::unix_input::{self, Reader, Signal, Timer};
 use crossterm::event::Event;
@@ -16,6 +17,7 @@ use std::time::Instant;
 #[derive(Debug, Default)]
 struct Shared {
     task: AtomicWaker,
+    notified: AtomicBool,
     closed: AtomicBool,
     error: Mutex<Option<io::Error>>,
     deadline: Mutex<Option<Instant>>,
@@ -41,6 +43,7 @@ impl Shared {
                         }
                     }
                     if expired || ready.input || ready.signal {
+                        self.notified.store(true, Ordering::Release);
                         self.task.wake();
                     }
                 }
@@ -58,6 +61,7 @@ pub(super) struct Watch {
     reader: Reader,
     interrupt: mio::Waker,
     armed: Option<Instant>,
+    waiting: bool,
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
 }
@@ -86,14 +90,28 @@ impl Watch {
             reader,
             interrupt,
             armed: None,
+            waiting: false,
             shared,
             worker: Some(worker),
         })
     }
 
     pub(super) fn next(&mut self, cx: &mut Context<'_>) -> Poll<Option<io::Result<Event>>> {
+        // Register even on a speculative poll. An input future can
+        // be cancelled and recreated by a different task. Clear the
+        // edge before checking the level to retain a concurrent wake.
         self.shared.task.register(cx.waker());
-        if let Some(item) = self.reader.probe() {
+        let notified = self.shared.notified.swap(false, Ordering::Acquire);
+        if self.waiting
+            && !notified
+            && !self.shared.closed.load(Ordering::Acquire)
+            && self.armed.is_none_or(|d| Instant::now() < d)
+        {
+            return Poll::Pending;
+        }
+        self.waiting = false;
+        let mut progress = false;
+        if let Some(item) = self.reader.probe_edge(&mut progress) {
             return Poll::Ready(Some(item));
         }
         if self.shared.closed.load(Ordering::Acquire) {
@@ -111,6 +129,13 @@ impl Watch {
             if let Err(e) = self.interrupt.wake() {
                 return Poll::Ready(Some(Err(e)));
             }
+        }
+        if progress {
+            // One chunk per poll. A paste, discarded CSI or a split
+            // report may leave bytes readable without another edge.
+            cx.waker().wake_by_ref();
+        } else {
+            self.waiting = true;
         }
         Poll::Pending
     }
@@ -227,6 +252,30 @@ mod tests {
         assert_eq!(
             wake.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn one_write_can_cross_a_read_boundary_without_a_second_edge() {
+        let (mut writer, input) = UnixStream::pair().unwrap();
+        let mut watch = Watch::on_fd(&input).unwrap();
+        let (active, wake) = task();
+        assert!(watch.next(&mut Context::from_waker(&active)).is_pending());
+        let body = "payload".repeat(900);
+        writer.set_nonblocking(true).unwrap();
+        // Keep the writer open. EOF must not be needed to finish the paste.
+        writer
+            .write_all(format!("\x1b[200~{body}\x1b[201~a").as_bytes())
+            .unwrap();
+        // Consume the initial edge before the first read.
+        wake.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(event(&mut watch, &active, &wake), Some(Event::Paste(body)));
+        assert_eq!(
+            event(&mut watch, &active, &wake),
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char('a'),
+                KeyModifiers::NONE,
+            )))
         );
     }
 

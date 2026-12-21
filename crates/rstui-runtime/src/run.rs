@@ -1148,6 +1148,56 @@ enum Wake<M, E> {
     Tick,
 }
 
+// Alternate sources while they stay ready. After both go idle, give
+// input the first chance on wake. A selected background source keeps
+// its priority if only the terminal writer is holding up that turn.
+#[cfg(feature = "async")]
+enum Turn<T> {
+    Input(T),
+    Work(Background),
+}
+
+#[cfg(feature = "async")]
+async fn next_turn<T>(
+    mut work_first: bool,
+    input: impl std::future::Future<Output = T>,
+    work: impl std::future::Future<Output = Background>,
+    writable: impl std::future::Future<Output = ()>,
+) -> Turn<T> {
+    use std::{future::poll_fn, pin::pin, task::Poll};
+
+    let mut input = pin!(input);
+    let mut work = pin!(work);
+    let mut writable = pin!(writable);
+    let mut queued = None;
+    poll_fn(|cx| {
+        if !work_first {
+            if let Poll::Ready(event) = input.as_mut().poll(cx) {
+                return Poll::Ready(Turn::Input(event));
+            }
+        }
+        if queued.is_none() {
+            if let Poll::Ready(next) = work.as_mut().poll(cx) {
+                queued = Some(next);
+            }
+        }
+        // Only register a writer waker for actual work. Waking for
+        // every submitted frame would add a round trip during a drag.
+        if let Some(next) = queued {
+            if writable.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Turn::Work(next));
+            }
+        }
+        if work_first {
+            work_first = queued.is_some();
+            input.as_mut().poll(cx).map(Turn::Input)
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
 #[cfg(feature = "async")]
 async fn wait_for_work<S: AsyncEventSource, M>(
     priority: &mut Priority,
@@ -1179,7 +1229,7 @@ async fn wait_for_work<S: AsyncEventSource, M>(
                 None => false,
             }
         };
-        let source = match priority.next {
+        match priority.next {
             Background::Command => tokio::select! {
                 biased;
                 true = result => Background::Command,
@@ -1198,11 +1248,11 @@ async fn wait_for_work<S: AsyncEventSource, M>(
                 true = result => Background::Command,
                 true = incoming => Background::Inbox,
             },
-        };
-        // Register a writer waker only if there is background work to
-        // paint. Otherwise every submitted frame would wake the UI task.
-        writable.await;
-        match source {
+        }
+    };
+    let wake = match next_turn(priority.background_first, input, background, writable).await {
+        Turn::Input(event) => Wake::Input(event),
+        Turn::Work(source) => match source {
             Background::Command => Wake::Batch(
                 exec.try_recv().expect("a command reply is buffered"),
                 BatchSource::Commands,
@@ -1214,20 +1264,7 @@ async fn wait_for_work<S: AsyncEventSource, M>(
                 BatchSource::Inbox,
             ),
             Background::Tick => Wake::Tick,
-        }
-    };
-    let wake = if priority.background_first {
-        tokio::select! {
-            biased;
-            work = background => work,
-            event = input => Wake::Input(event),
-        }
-    } else {
-        tokio::select! {
-            biased;
-            event = input => Wake::Input(event),
-            work = background => work,
-        }
+        },
     };
     priority.background_first = matches!(wake, Wake::Input(_));
     priority.next = match wake {
@@ -1258,9 +1295,10 @@ async fn wait_for_work<S: AsyncEventSource, M>(
 ///   [`tick_rate`](App::tick_rate) is `Some`, mapped through
 ///   [`on_tick`](App::on_tick).
 ///
-/// The first tie goes to input. Subsequent ties alternate between input
-/// and one background batch. Command completions, inbox messages and ticks
-/// rotate on background turns so every ready source gets a turn.
+/// Input wins a tie at startup or after waiting with no source ready.
+/// While input and background work stay ready, the loop alternates input
+/// with one background batch. Command completions, inbox messages and
+/// ticks rotate on background turns so every ready source gets a turn.
 /// Every arm calls the same
 /// sync `step`/`settle`/`render`, so the headless [`Harness`](crate::Harness)
 /// (which drives that same `settle`) remains the exact deterministic test of
@@ -2364,6 +2402,122 @@ mod tests {
         )
         .unwrap();
         assert!(app.ticked && app.worked, "tick fired then pooled work ran");
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn writer_backpressure_keeps_a_reserved_turn_but_allows_input() {
+        use std::{
+            cell::Cell,
+            future::{pending, poll_fn, ready},
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut idle = pin!(next_turn(true, pending::<()>(), pending(), async {
+            panic!("writer polled without background work");
+        }));
+        assert!(idle.as_mut().poll(&mut cx).is_pending());
+
+        for writable in [true, false] {
+            let drag = Cell::new(false);
+            let output = Cell::new(false);
+            let signal = |value: &Cell<bool>| {
+                if value.get() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            };
+            let mut wait = pin!(next_turn(
+                true,
+                poll_fn(|_| signal(&drag)),
+                // A second poll of this completed future would panic.
+                ready(Background::Tick),
+                poll_fn(|_| signal(&output)),
+            ));
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            drag.set(true);
+            output.set(writable);
+            let turn = wait.as_mut().poll(&mut cx);
+            if writable {
+                assert!(matches!(turn, Poll::Ready(Turn::Work(Background::Tick))));
+            } else {
+                assert!(matches!(turn, Poll::Ready(Turn::Input(()))));
+            }
+        }
+    }
+
+    #[cfg(feature = "async")]
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_wait_returns_the_first_turn_to_input() {
+        use std::future::{poll_fn, ready};
+        use std::task::Poll;
+
+        let drag = |x| {
+            Event::Mouse(rstui_core::MouseEvent::new(
+                rstui_core::MouseEventKind::Drag(rstui_core::MouseButton::Left),
+                Position::new(x, 0),
+                rstui_core::KeyModifiers::NONE,
+            ))
+        };
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut events = ScriptedAsyncSource { rx };
+        let mut exec = TokioCommandExecutor {
+            handle: tokio::runtime::Handle::current(),
+            front: None,
+            replies: None,
+        };
+        let (producer, mut inbox) =
+            crate::MessageInbox::channel(std::num::NonZeroUsize::new(1).unwrap());
+        let commands = exec.sender();
+        let mut priority = Priority::default();
+        macro_rules! next {
+            () => {
+                wait_for_work(
+                    &mut priority,
+                    &mut events,
+                    &mut exec,
+                    Some(&mut inbox),
+                    None,
+                    ready(()),
+                )
+            };
+        }
+        tx.send(drag(1)).unwrap();
+        assert!(matches!(next!().await, Wake::Input(Ok(Some(e))) if e == drag(1)));
+        // Every source goes idle, then input, replies and messages become
+        // ready on the same wake. Test the order without a wall-clock race.
+        {
+            let mut wait = std::pin::pin!(next!());
+            poll_fn(|cx| {
+                assert!(wait.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            commands.send(42).unwrap();
+            producer.try_send(101).unwrap();
+            tx.send(drag(2)).unwrap();
+            assert!(matches!(wait.await, Wake::Input(Ok(Some(e))) if e == drag(2)));
+        }
+        // Sustained load still alternates input with background batches.
+        // The next background turn advances from commands to the inbox.
+        tx.send(drag(3)).unwrap();
+        tx.send(drag(4)).unwrap();
+        assert!(matches!(
+            next!().await,
+            Wake::Batch(42, BatchSource::Commands)
+        ));
+        commands.send(43).unwrap();
+        assert!(matches!(next!().await, Wake::Input(Ok(Some(e))) if e == drag(3)));
+        assert!(matches!(
+            next!().await,
+            Wake::Batch(101, BatchSource::Inbox)
+        ));
+        assert!(matches!(next!().await, Wake::Input(Ok(Some(e))) if e == drag(4)));
+        assert_eq!(exec.try_recv(), Some(43));
+        assert!(inbox.is_empty());
     }
 
     /// A scripted [`AsyncEventSource`] backed by a tokio `mpsc`: the async

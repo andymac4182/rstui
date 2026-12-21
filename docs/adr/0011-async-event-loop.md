@@ -154,9 +154,9 @@ The worker enters its wait loop before the first frame. A pending
 select arm stores a waker in the source and updates it if a different
 task resumes the read. A notification remains ready until consumed,
 even when a timer or message wins the current turn. The wake socket
-also receives SIGWINCH through `signal-hook`. When a timer or inbox
-wakes the UI first, the foreground reader updates its waker and makes
-one nonblocking probe of the input queue. A successful read leaves the
+also receives SIGWINCH through `signal-hook`. In the portable driver,
+when a timer or inbox wakes the UI first, the foreground reader updates
+its waker and makes one nonblocking probe. A successful read leaves the
 descriptor worker armed while the UI drains pending input. The worker
 can signal readiness or closure during that drain. The reader handles
 that notification after the last buffered event. Dropping the source
@@ -167,7 +167,17 @@ by default. It stays armed between reports, avoiding a round trip to
 rearm the descriptor after every successful read. The foreground task
 registers its waker **before** checking the input level. Bytes that
 arrived before registration remain readable and later edges wake the
-task. A cancelled select leaves all pending bytes with the reader.
+task. After an empty level check, a message or timer wake can reuse the
+pending read. The task replaces its waker and checks a flag that the
+worker sets before waking it. This avoids a system call on every
+background message batch. Closure and expired deadlines still trigger
+a probe.
+
+A cancelled input future leaves the bytes and readiness with the reader.
+If the decoder consumes part of a paste or control sequence, the reader
+requests another poll until it finds an event or an empty descriptor.
+This matters when one write crosses the 4 KiB read boundary. All the
+remaining bytes can be readable without a second edge.
 A control wake changes the wait when a lone Escape needs a deadline
 and interrupts an idle worker on shutdown. On hangup, the reader drains
 the last bytes, including events spanning multiple reads.

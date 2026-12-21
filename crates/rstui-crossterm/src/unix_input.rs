@@ -138,6 +138,22 @@ impl Reader {
     }
 
     fn read(&mut self, timeout: Option<Duration>) -> io::Result<Option<Event>> {
+        self.read_with_progress(timeout, &mut false)
+    }
+
+    // Edge-triggered readers may stop probing only after an empty
+    // level check. A read can consume bytes without completing a report.
+    #[cfg(all(target_os = "macos", feature = "async"))]
+    pub(crate) fn probe_edge(&mut self, progress: &mut bool) -> Option<io::Result<Event>> {
+        self.read_with_progress(Some(Duration::ZERO), progress)
+            .transpose()
+    }
+
+    fn read_with_progress(
+        &mut self,
+        timeout: Option<Duration>,
+        progress: &mut bool,
+    ) -> io::Result<Option<Event>> {
         if let Some(item) = self.decoder.pop() {
             return Ok(Some(item));
         }
@@ -206,6 +222,7 @@ impl Reader {
                 return Ok(self.decoder.escape());
             }
             if probe || end.is_some_and(|until| Instant::now() >= until) {
+                *progress = state.input || state.signal;
                 return Ok(None);
             }
         }

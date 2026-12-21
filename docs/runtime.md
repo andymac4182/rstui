@@ -320,11 +320,17 @@ default and avoid cross-thread wakeups.
 
 ### Observe input, worker results and ticks
 
-The async loop gives the first tie to terminal input. When several
-sources stay ready, it alternates input with one background batch.
-Command results, inbox messages and ticks rotate on background turns.
-If any source is idle, the others run immediately. No turn waits for
-a quota to fill.
+When terminal input and background work are ready together at startup
+or [after an idle wait](benchmarking.md#input-after-an-idle-wait),
+the async loop handles input first. This lets a new drag update the
+cursor before painting an arriving message burst. While both stay
+ready, the loop alternates input with one background batch. Command
+results, inbox messages and ticks rotate on background turns. No turn
+waits for a quota to fill.
+
+A background turn waiting only on the writer keeps its place if
+input and writer space become available together. Input can still
+run while the writer remains blocked with coalescing enabled.
 
 Input and background batches normally stop at 1,024 items or 500 µs.
 The turn immediately after a painted input uses the shorter 64-item,
@@ -405,7 +411,10 @@ replaces it in place. When another source wins, the timer keeps its
 deadline. On a Unix TTY, a worker waits for readiness and resize
 signals while the UI thread decodes input. Pending reads survive ticks
 and worker completions. Buffered reports drain immediately. On macOS,
-raw-mode Tokio apps use kqueue to wake the UI task. Set
+raw-mode Tokio apps use kqueue to wake the UI task. After a check
+finds no input, a background update can reuse the pending read.
+A paste larger than the input buffer continues across reads without
+waiting for another keystroke. Set
 `RSTUI_KQUEUE_INPUT=0` to select the portable Unix driver. See
 [terminal readiness](adr/0011-async-event-loop.md#terminal-readiness)
 for the portable fallback and cancellation behavior.
