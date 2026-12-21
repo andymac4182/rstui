@@ -1,0 +1,14 @@
+trace,case,writer,report,event_us,whole_intervals,elapsed_inside_us,cpu_inside_us,ins_inside,pageins_inside
+agenda-2-direct2,agenda,direct,376,1914.521,0,0.0,0.0,0,0
+column-1-direct2,column,direct,1529,5969.897,0,0.0,0.0,0,0
+column-2-coal,column,coal,1337,2315.022,1,1001.0,15.083,44293,0
+column-2-coal,column,coal,1338,1336.917,0,0.0,0.0,0,0
+day-2-direct,day,direct,1460,1074.167,0,0.0,0.0,0,0
+divider-3-coal,divider,coal,1975,1277.917,0,0.0,0.0,0,0
+divider-3-coal,divider,coal,1998,3035.334,2,1999.5,0.0,0,0
+divider-3-coal,divider,coal,1999,2037.459,1,1000.0,0.0,0,0
+divider-3-coal,divider,coal,2000,1038.667,0,0.0,0.0,0,0
+drawer-0-worker,drawer,worker,1966,1984.688,0,0.0,0.0,0,0
+drawer-0-worker,drawer,worker,1967,1082.312,0,0.0,0.0,0,0
+drawer-3-direct,drawer,direct,1209,1231.375,0,0.0,0.0,0,0
+drawer-3-direct,drawer,direct,1228,1192.146,0,0.0,0.0,0,0

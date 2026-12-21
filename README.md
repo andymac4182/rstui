@@ -25,6 +25,8 @@ covers HTTP, an offline cache, durable edits and SQLite.
 | [Small persistent counter](crates/rstui/examples/tally.rs) | `cargo run -p rstui --example tally` |
 | [Markdown reader](crates/rstui/examples/reader.rs) | `cargo run -p rstui --example reader -- README.md` |
 | [Generated settings wizard](crates/rstui/examples/settings.rs) | `cargo run -p rstui --example settings` |
+| [Bounded stream of build updates](crates/rstui/examples/live.rs) | `cargo run --release -p rstui --features async --example live` |
+| [Activity log with a billion generated records](crates/rstui/examples/activity.rs) | `cargo run --release -p rstui --example activity` |
 | [Persistent chat history](crates/rstui/examples/history/main.rs) | `cargo run --release -p rstui --features sqlite --example history` |
 | [Channel totals and saved table layouts](crates/rstui/examples/traffic/main.rs) | `cargo run --release -p rstui --example traffic` |
 | [Live updates and restart](crates/rstui/examples/data_flow.rs) | `cargo run --release -p rstui --example data_flow` |
@@ -32,8 +34,9 @@ covers HTTP, an offline cache, durable edits and SQLite.
 | [Interactive gallery](docs/kitchen-sink.md) | `cargo run --release -p rstui-kitchen-sink` |
 
 See the 19 starters with `cargo xtask new --list`. Create an inbox with
-`cargo xtask new ../team-inbox inbox` or a chat project with
-`cargo xtask new ../team-chat chat`. Run
+`cargo xtask new ../team-inbox inbox`, a chat project with
+`cargo xtask new ../team-chat chat` or an async stream with
+`cargo xtask new ../my-stream live`. Run
 `cargo run --release` from the generated directory. See the
 [starter guide and manual setup](docs/building-apps.md#start-a-new-application),
 [widget catalogue](docs/widgets/README.md), [documentation](docs/README.md)
@@ -41,15 +44,36 @@ and [TanStack coverage audit](docs/tanstack-coverage.md).
 
 ## Performance
 
-The [component audit](docs/component-performance.md) checks both individual
-widget renders and complete example draws. All 171 measured implementations
-ran without allocations after warmup at demo dimensions and on 400×120
-buffers. The [streaming data test](docs/building-apps.md#keep-a-sorted-view-current)
-includes incremental sorting of a live 10,000-row table. Initial parsing,
-larger inputs, data loading and persistence can allocate. Scrolling Markdown
-at 400×120 reached a median **2,250 fps** over five unpaced runs on an M1 Pro
-with a draining pseudo-terminal. The [full-screen benchmarks](docs/benchmarking.md#full-screen-on-macos)
-cover CPU instructions, timing, output volume and the limits of this test.
+The [full-screen audit](docs/component-performance.md#400120-results-on-apple-m1-pro)
+covers 171 widgets, 482 widget cases and 153 complete draw cases. At
+400×120 the slowest widget averaged **7,109 calls/s** and the
+slowest in-memory draw averaged **9,522 fps** across both cache
+modes. All measured calls recorded zero allocations, reallocations and
+frees. Preparing data, growing buffers, parsing larger inputs and
+persistence can allocate.
+
+On an M1 Pro, unpaced [Markdown scrolling](docs/benchmarking.md#current-400120-results)
+reached a median **7,576 fps** through a draining PTY. Distributed
+chat processed **2,242,125 simulated messages/s**. Display refresh
+and emulator painting are separate. Pacing lets the app sleep between
+scheduled frames while input can still wake it. See [CPU cost by
+workload](docs/cpu-cost.csv) and the [live table updates](docs/building-apps.md#keep-a-sorted-view-current)
+with 10,000 rows.
+
+Use `cargo xtask bench --check-input` for [input and drag latency](docs/benchmarking.md#current-input-latency).
+It checks that p99 through handler completion stays at or below 1 ms and
+checks the matching terminal output separately. Add `--output-thread`
+to exercise [input during slow writes](docs/benchmarking.md#input-while-the-terminal-is-blocked).
+Add both `--output-thread --coalesce-output` to include a
+[live chat drag during a blocked repaint](docs/benchmarking.md#live-delivery-during-a-stalled-write).
+On the test Mac at 1,000 moves/s, the latest direct run took
+**72.8 µs p99** to handle a board move and **60.7 µs p99** for a
+channel drag with background delivery. Across ten full runs, 99.81% of
+reports reached handler completion within 1 ms. Eight of the 402 action
+and writer combinations exceeded that budget at pooled p99. The
+[repeat report](docs/input-pooled.csv) includes individual misses.
+To [see the live timings](docs/devtools.md#inspect-individual-input-reports),
+drag a card in the gallery, press F12 and select **3 · Events**.
 
 ## Workspace
 
@@ -603,8 +627,10 @@ measures both input latency and delivery.
 
 Run `cargo xtask bench --check-allocations` to check all 171 widgets and
 the data examples, including prepared SQLite batches and history reads.
-Run `cargo xtask bench --check-frames` to enforce a 1 ms mean and p99
-and zero heap allocations after warmup at 284×92 cells. To benchmark
+Run `cargo xtask bench --check-frames` to check runtime and application
+frames at 400×120. Run `python3 scripts/components/run.py --check-frames`
+for each widget. Both require zero heap allocations after warmup, mean
+work below 1 ms and p99 at most 1 ms. To benchmark
 the size of your full-screen terminal, run
 `python3 scripts/bench-pty.py --size current`. See the
 [full-screen results](docs/benchmarking.md#frame-budgets) and

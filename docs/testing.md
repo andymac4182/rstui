@@ -155,7 +155,9 @@ tests immediate quit during writes.
 With `--sqlite` it also checks changing channels and paging in the history app.
 [Component probes](component-performance.md) count allocations inside
 individual render calls and complete draws. They also require every
-widget to run on a 400×120 buffer with the shared cache enabled.
+widget to run on a 400×120 buffer with the shared cache enabled and
+disabled. Use `python3 scripts/components/run.py --check --check-frames`
+to test both allocation and frame time for each fixture.
 Run time-sensitive benchmarks
 separately from compilation, recording and the test suite.
 
@@ -163,6 +165,47 @@ For terminal output changes, run
 `python3 scripts/bench-pty.py --runs 1 --size 400x120 --verify-screen`.
 It compares plain and optimized ANSI streams across 1,101 frames per
 workload. Include `--size 80x24` to check the compact layout too.
+
+## Input latency and drag correctness
+
+On a quiet machine, start with a single 400×120 replay. The following
+command drags a channel across a busy chat view, checks the visible
+positions and final pin, and measures each report up to its handler.
+
+```sh
+python3 scripts/bench-input.py --inbox --drag-hz 1000 --count 2000 \
+  --check-allocations --p99-update-ms 1 --summary --csv target/chat-drag.csv
+```
+
+Run the broader suite for changes to input, rendering or scheduling.
+These commands use real pseudo-terminals. They check a 1 ms event p99,
+the screen contents and heap counters. Scheduling delays, system load
+and terminal backpressure affect elapsed time.
+
+```sh
+cargo xtask bench --check-input
+cargo xtask bench --check-input --output-thread
+cargo xtask bench --check-input --output-thread --coalesce-output
+```
+
+The last variant includes a keyboard shortcut between two drags while
+output is stalled. See [input traces](benchmarking.md#compare-input-traces)
+for the per-action CSVs and [late reports](benchmarking.md#inspect-every-input-over-1-ms)
+for individual inputs over budget. An input can finish updating the app
+before its frame reaches the terminal. The separate PTY timings end when
+the reader has the bytes that produce the matching screen.
+
+The [CI workflow](../.github/workflows/ci.yml) checks functional
+behavior and allocations in shorter replays. Run these timing checks
+locally to compare changes on the same hardware.
+
+For a deterministic test of input priority, run
+`cargo test --release -p rstui --features async --test pointer_cost`.
+The first replay keeps an inbox and a pointer ready together.
+The [second](benchmarking.md#input-after-an-idle-wait) wakes a sleeping
+UI with a drag and 64 messages at the same time. Both measure enqueue
+through handler completion and redraw, check the order of events and
+require zero heap operations after warmup.
 
 ## What runs in CI
 

@@ -10,6 +10,11 @@ SQLite, HTTP, offline recovery and bounded streams. See the
 [component audit](component-performance.md) and [TanStack coverage](tanstack-coverage.md)
 for performance and capability details.
 
+For an interactive app, try the [10,000-channel chat](../README.md#high-throughput-chat-example).
+See how to [capture a drag](composition.md#drag-an-item-between-views),
+[locate a delay](composition.md#find-what-delays-a-drag) and
+[compare input and screen latency](benchmarking.md#current-input-latency).
+
 ## Read in this order
 
 | # | Doc | What it gives you |

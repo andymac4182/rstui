@@ -1,0 +1,1170 @@
+attempt,trace,output,action,event_samples,event_p50_us,event_p95_us,event_p99_us,event_max_us,event_over_1ms,batch_p99_us,pty_samples,pty_p50_us,pty_p95_us,pty_p99_us,pty_max_us,pty_over_1ms,at_p99_busy_us,at_p99_earlier_us,at_p99_pickup_us,at_p99_handle_us
+"Direct, first run",actions.csv,direct,board_resize_240x80,5,57.542,85.647,85.647,85.647,0,85.647,5,971.0,1037.0,1037.0,1037.0,1,0.0,0.0,85.272,0.375
+"Direct, first run",actions.csv,direct,board_resize_400x120,5,43.792,60.625,60.625,60.625,0,60.625,5,1991.0,2032.0,2032.0,2032.0,5,0.0,0.0,60.417,0.208
+"Direct, first run",actions.csv,direct,markdown,420,22.3965,25.271,28.646,44.98,0,28.646,420,98.0,111.0,152.0,217.0,0,0.0,0.0,28.563,0.083
+"Direct, first run",actions.csv,direct,wheel,420,15.0735,34.146,49.751,55.854,0,49.751,420,96.0,166.0,198.0,246.0,0,0.0,0.0,49.626,0.125
+"Direct, first run",actions.csv,direct,chat,420,13.8545,28.0,47.292,95.25,0,47.292,420,58.0,82.0,122.0,145.0,0,0.0,0.0,47.208,0.084
+"Direct, first run",actions.csv,direct,board_press,420,23.48,27.521,33.042,69.792,0,33.042,420,55.0,70.0,109.0,128.0,0,0.0,0.0,32.542,0.5
+"Direct, first run",actions.csv,direct,board_move,420,22.4795,27.73,42.917,67.542,0,42.917,420,54.0,69.0,103.0,234.0,0,0.0,0.0,42.751,0.166
+"Direct, first run",actions.csv,direct,board_cross,420,22.511,27.896,33.438,55.23,0,33.438,420,55.0,72.0,84.0,156.0,0,0.0,0.0,33.272,0.166
+"Direct, first run",actions.csv,direct,board_burst,13440,39.792,57.584,66.083,87.897,0,68.542,420,81.0,114.0,135.0,179.0,0,0.0,65.458,0.375,0.25
+"Direct, first run",actions.csv,direct,board_drop,420,23.5735,27.792,34.334,52.75,0,34.334,420,74.0,97.0,147.0,1049.0,1,0.0,0.0,33.542,0.792
+"Direct, first run",actions.csv,direct,pin_press,420,19.626,38.646,47.063,122.688,0,47.063,420,59.0,93.0,121.0,167.0,0,0.0,0.0,46.979,0.084
+"Direct, first run",actions.csv,direct,pin_move,420,16.667,29.397,34.23,59.417,0,34.23,420,45.0,72.0,98.0,233.0,0,0.0,0.0,34.188,0.042
+"Direct, first run",actions.csv,direct,pin_target,420,16.865,30.687,39.167,61.938,0,39.167,420,45.0,66.0,97.0,126.0,0,0.0,0.0,39.042,0.125
+"Direct, first run",actions.csv,direct,pin_drop,420,16.7605,30.396,46.209,210.605,0,46.209,420,124.0,156.0,195.0,390.0,0,0.0,0.0,46.167,0.042
+"Direct, first run",actions.csv,direct,pin_click,840,17.313,31.855,46.459,167.333,0,46.667,420,281.0,393.0,459.0,632.0,0,43.542,0.0,2.792,0.125
+"Direct, first run",actions.csv,direct,column_press,420,9.75,13.751,25.792,35.167,0,25.792,420,46.0,61.0,81.0,158.0,0,0.0,0.0,25.042,0.75
+"Direct, first run",actions.csv,direct,column_move,420,9.386,12.25,18.771,42.188,0,18.771,420,37.0,47.0,68.0,83.0,0,0.0,0.0,17.98,0.791
+"Direct, first run",actions.csv,direct,column_drop,420,9.2815,12.75,18.104,66.896,0,18.104,420,142.0,159.0,192.0,353.0,0,0.0,0.0,16.313,1.791
+"Direct, first run",actions.csv,direct,divider_press,420,10.23,18.084,29.979,38.75,0,29.979,420,61.0,120.0,148.0,155.0,0,0.0,0.0,27.188,2.791
+"Direct, first run",actions.csv,direct,divider_move,420,9.4685,17.813,30.855,55.188,0,30.855,420,54.0,109.0,140.0,186.0,0,0.0,0.0,30.48,0.375
+"Direct, first run",actions.csv,direct,divider_drop,420,10.0105,20.271,34.876,55.438,0,34.876,420,156.0,218.0,252.0,329.0,0,0.0,0.0,34.667,0.209
+"Direct, first run",actions.csv,direct,drawer_press,420,10.729,17.125,24.917,34.458,0,24.917,420,84.0,121.0,174.0,216.0,0,0.0,0.0,24.667,0.25
+"Direct, first run",actions.csv,direct,drawer_move,420,10.542,17.917,36.334,95.271,0,36.334,420,168.0,229.0,300.0,442.0,0,0.0,0.0,36.042,0.292
+"Direct, first run",actions.csv,direct,drawer_drop,420,10.792,16.959,24.771,43.542,0,24.771,420,94.0,139.0,161.0,385.0,0,0.0,0.0,24.396,0.375
+"Direct, first run",actions.csv,direct,day_press,420,11.1045,17.875,34.021,60.042,0,34.021,420,46.0,74.0,107.0,269.0,0,0.0,0.0,32.646,1.375
+"Direct, first run",actions.csv,direct,day_move,420,9.209,13.937,24.979,40.188,0,24.979,420,68.0,103.0,134.0,293.0,0,0.0,0.0,24.646,0.333
+"Direct, first run",actions.csv,direct,day_drop,420,11.094,16.917,30.271,43.354,0,30.271,420,124.0,160.0,214.0,274.0,0,0.0,0.0,28.854,1.417
+"Direct, first run",actions.csv,direct,week_press,420,9.459,11.834,13.98,24.792,0,13.98,420,43.0,50.0,58.0,93.0,0,0.0,0.0,13.146,0.834
+"Direct, first run",actions.csv,direct,week_move,420,8.709,10.73,13.021,21.313,0,13.021,420,38.0,43.0,50.0,82.0,0,0.0,0.0,12.688,0.333
+"Direct, first run",actions.csv,direct,week_drop,420,9.521,12.063,18.792,30.75,0,18.792,420,139.0,152.0,160.0,206.0,0,0.0,0.0,17.792,1.0
+"Direct, first run",actions.csv,direct,month_press,420,10.948,22.084,44.522,114.792,0,44.522,420,59.0,106.0,188.0,317.0,0,0.0,0.0,43.522,1.0
+"Direct, first run",actions.csv,direct,month_move,420,10.042,19.521,44.542,115.854,0,44.542,420,55.0,105.0,211.0,438.0,0,0.0,0.0,43.667,0.875
+"Direct, first run",actions.csv,direct,month_drop,420,10.917,20.416,37.022,139.146,0,37.022,420,177.0,250.0,338.0,637.0,0,0.0,0.0,36.022,1.0
+"Direct, first run",actions.csv,direct,agenda_press,420,9.542,12.063,19.397,33.563,0,19.397,420,42.0,49.0,75.0,123.0,0,0.0,0.0,18.563,0.834
+"Direct, first run",actions.csv,direct,agenda_move,420,8.771,12.229,17.834,24.771,0,17.834,420,39.0,47.0,60.0,107.0,0,0.0,0.0,17.584,0.25
+"Direct, first run",actions.csv,direct,agenda_drop,420,9.8855,12.792,20.146,23.751,0,20.146,420,121.0,136.0,168.0,196.0,0,0.0,0.0,18.48,1.666
+"Direct, first run",events.csv,direct,events_press,1,46.563,46.563,46.563,46.563,0,46.563,1,111.0,111.0,111.0,111.0,0,0.0,0.0,44.688,1.875
+"Direct, first run",events.csv,direct,events_drag,300,14.042,15.605,24.397,63.48,0,24.397,300,46.0,51.0,68.0,130.0,0,0.0,0.0,24.23,0.167
+"Direct, first run",events.csv,direct,events_drop,1,16.209,16.209,16.209,16.209,0,16.209,1,92.0,92.0,92.0,92.0,0,0.0,0.0,14.5,1.709
+"Direct, first run",events.csv,direct,events_open,1,24.584,24.584,24.584,24.584,0,24.584,1,694.0,694.0,694.0,694.0,0,0.0,0.0,19.084,5.5
+"Direct, first run",events.csv,direct,events_tab,5,28.854,34.875,34.875,34.875,0,34.875,5,292.0,641.0,641.0,641.0,0,0.0,0.0,30.667,4.208
+"Direct, first run",events.csv,direct,events_close,1,30.771,30.771,30.771,30.771,0,30.771,1,726.0,726.0,726.0,726.0,0,0.0,0.0,28.48,2.291
+"Direct, first run",motion.csv,direct,board_stream,2000,29.073,40.084,55.022,208.272,0,55.022,2000,59.0,92.0,134.0,334.0,0,0.0,0.0,54.772,0.25
+"Direct, first run",motion.csv,direct,board_stream_latest,2000,29.073,40.084,55.022,208.272,0,55.022,2000,59.0,92.0,134.0,334.0,0,,,,
+"Direct, first run",motion.csv,direct,board_stream_drop,1,17.979,17.979,17.979,17.979,0,17.979,1,174.0,174.0,174.0,174.0,0,0.0,0.0,16.187,1.792
+"Direct, first run",motion.csv,direct,pin_stream,2000,10.584,40.271,89.666,603.397,0,89.666,2000,36.0,91.0,289.0,1682.0,1,0.0,0.0,88.166,1.5
+"Direct, first run",motion.csv,direct,pin_stream_latest,2000,10.584,40.271,89.666,603.397,0,89.666,2000,36.0,91.0,289.0,1682.0,1,,,,
+"Direct, first run",motion.csv,direct,pin_stream_drop,1,21.021,21.021,21.021,21.021,0,21.021,1,361.0,361.0,361.0,361.0,0,0.0,0.0,20.854,0.167
+"Direct, first run",table.csv,direct,column_stream,2000,22.219,42.73,130.458,2890.938,4,130.458,2000,57.0,98.0,210.0,4849.0,10,0.0,0.0,129.0,1.458
+"Direct, first run",table.csv,direct,column_stream_latest,1995,22.105,42.333,95.062,950.708,0,95.062,1995,57.0,95.0,194.0,1845.0,5,,,,
+"Direct, first run",table.csv,direct,column_stream_drop,1,24.167,24.167,24.167,24.167,0,24.167,1,507.0,507.0,507.0,507.0,0,0.0,0.0,16.584,7.583
+"Direct, first run",table.csv,direct,divider_stream,2000,23.48,39.958,57.25,138.73,0,57.25,2000,76.0,138.0,191.0,512.0,0,0.0,0.0,56.959,0.291
+"Direct, first run",table.csv,direct,divider_stream_latest,2000,23.48,39.958,57.25,138.73,0,57.25,2000,76.0,138.0,191.0,512.0,0,,,,
+"Direct, first run",table.csv,direct,divider_stream_drop,1,12.397,12.397,12.397,12.397,0,12.397,1,260.0,260.0,260.0,260.0,0,0.0,0.0,11.397,1.0
+"Direct, first run",calendar.csv,direct,day_stream,2000,20.1565,43.001,92.021,7157.646,12,92.021,2000,99.0,273.0,436.0,8156.0,15,0.0,0.0,81.813,10.208
+"Direct, first run",calendar.csv,direct,day_stream_latest,1990,20.115,42.063,64.376,1798.834,2,64.376,1990,99.0,273.0,312.0,8156.0,5,,,,
+"Direct, first run",calendar.csv,direct,day_stream_drop,1,27.042,27.042,27.042,27.042,0,27.042,1,270.0,270.0,270.0,270.0,0,0.0,0.0,24.917,2.125
+"Direct, first run",calendar.csv,direct,week_stream,2000,21.469,43.001,60.667,138.292,0,60.667,2000,59.0,94.0,138.0,345.0,0,0.0,0.0,59.751,0.916
+"Direct, first run",calendar.csv,direct,week_stream_latest,2000,21.469,43.001,60.667,138.292,0,60.667,2000,59.0,94.0,138.0,345.0,0,,,,
+"Direct, first run",calendar.csv,direct,week_stream_drop,1,26.542,26.542,26.542,26.542,0,26.542,1,368.0,368.0,368.0,368.0,0,0.0,0.0,17.834,8.708
+"Direct, first run",calendar.csv,direct,month_stream,2000,28.219,48.876,85.875,1949.188,2,85.875,2000,104.0,230.0,331.0,3040.0,4,0.0,0.0,85.542,0.333
+"Direct, first run",calendar.csv,direct,month_stream_latest,1996,28.167,48.875,85.021,416.042,0,85.021,1996,104.0,229.0,308.0,791.0,0,,,,
+"Direct, first run",calendar.csv,direct,month_stream_drop,1,21.334,21.334,21.334,21.334,0,21.334,1,470.0,470.0,470.0,470.0,0,0.0,0.0,13.584,7.75
+"Direct, first run",calendar.csv,direct,agenda_stream,2000,19.875,43.583,82.979,2602.855,2,82.979,2000,59.0,106.0,232.0,8801.0,7,0.0,0.0,81.188,1.791
+"Direct, first run",calendar.csv,direct,agenda_stream_latest,2000,19.875,43.583,82.979,2602.855,2,82.979,2000,59.0,106.0,232.0,8801.0,7,,,,
+"Direct, first run",calendar.csv,direct,agenda_stream_drop,1,25.542,25.542,25.542,25.542,0,25.542,1,262.0,262.0,262.0,262.0,0,0.0,0.0,17.501,8.041
+"Direct, first run",drawer.csv,direct,drawer_stream,2000,28.0315,55.25,202.209,3254.25,8,202.209,2000,153.0,310.0,837.0,6191.0,17,0.0,0.0,200.875,1.334
+"Direct, first run",drawer.csv,direct,drawer_stream_latest,1992,27.9275,53.355,134.042,917.376,0,134.042,1992,153.0,307.0,643.0,4018.0,9,,,,
+"Direct, first run",drawer.csv,direct,drawer_stream_drop,1,17.938,17.938,17.938,17.938,0,17.938,1,395.0,395.0,395.0,395.0,0,0.0,0.0,17.563,0.375
+"Direct, first run",async-actions.csv,direct,board_resize_240x80,5,85.0,101.897,101.897,101.897,0,101.897,5,1004.0,1179.0,1179.0,1179.0,3,0.0,0.0,101.647,0.25
+"Direct, first run",async-actions.csv,direct,board_resize_400x120,5,66.875,91.522,91.522,91.522,0,91.522,5,2017.0,2181.0,2181.0,2181.0,5,0.0,0.0,91.105,0.417
+"Direct, first run",async-actions.csv,direct,markdown,420,19.5425,39.563,53.98,75.709,0,53.98,420,101.0,154.0,200.0,238.0,0,0.0,0.0,53.73,0.25
+"Direct, first run",async-actions.csv,direct,wheel,420,26.021,38.979,50.834,270.021,0,50.834,420,121.0,183.0,261.0,431.0,0,0.0,0.0,50.75,0.084
+"Direct, first run",async-actions.csv,direct,chat,420,21.8235,40.167,52.438,71.73,0,52.438,420,77.0,116.0,140.0,201.0,0,0.0,0.0,52.146,0.292
+"Direct, first run",async-actions.csv,direct,board_press,420,21.24,39.354,60.812,79.021,0,60.812,420,62.0,109.0,158.0,323.0,0,0.0,0.0,60.104,0.708
+"Direct, first run",async-actions.csv,direct,board_move,420,20.573,38.063,55.271,83.313,0,55.271,420,58.0,98.0,133.0,208.0,0,0.0,0.0,55.063,0.208
+"Direct, first run",async-actions.csv,direct,board_cross,420,20.313,39.646,61.23,146.167,0,61.23,420,61.0,100.0,119.0,377.0,0,0.0,0.0,60.813,0.417
+"Direct, first run",async-actions.csv,direct,board_burst,13440,47.75,71.604,87.042,108.292,0,89.209,420,93.0,135.0,178.0,1725.0,1,0.0,86.917,0.084,0.041
+"Direct, first run",async-actions.csv,direct,board_drop,420,20.4065,41.271,54.959,169.667,0,54.959,420,78.0,135.0,206.0,1568.0,1,0.0,0.0,54.417,0.542
+"Direct, first run",async-actions.csv,direct,pin_press,420,25.011,49.958,87.896,153.334,0,87.896,420,76.0,125.0,240.0,998.0,0,0.0,0.0,85.979,1.917
+"Direct, first run",async-actions.csv,direct,pin_move,420,20.771,45.375,74.063,147.771,0,74.063,420,52.0,111.0,169.0,432.0,0,0.0,0.0,73.855,0.208
+"Direct, first run",async-actions.csv,direct,pin_target,420,20.1255,41.417,59.001,100.625,0,59.001,420,51.0,93.0,127.0,148.0,0,0.0,0.0,58.792,0.209
+"Direct, first run",async-actions.csv,direct,pin_drop,420,21.0105,42.522,55.792,85.167,0,55.792,420,139.0,196.0,246.0,326.0,0,0.0,0.0,55.5,0.292
+"Direct, first run",async-actions.csv,direct,pin_click,840,21.0735,50.626,68.479,180.48,0,68.479,420,307.0,434.0,568.0,2004.0,1,0.0,68.021,0.208,0.25
+"Direct, first run",async-actions.csv,direct,column_press,420,12.938,22.896,35.688,41.626,0,35.688,420,52.0,81.0,96.0,123.0,0,0.0,0.0,34.729,0.959
+"Direct, first run",async-actions.csv,direct,column_move,420,11.99,21.708,32.333,56.584,0,32.333,420,42.0,71.0,94.0,112.0,0,0.0,0.0,31.542,0.791
+"Direct, first run",async-actions.csv,direct,column_drop,420,12.292,33.855,45.063,57.646,0,45.063,420,153.0,192.0,221.0,249.0,0,0.0,0.0,44.063,1.0
+"Direct, first run",async-actions.csv,direct,divider_press,420,13.4585,25.272,35.709,49.667,0,35.709,420,69.0,118.0,145.0,246.0,0,0.0,0.0,34.459,1.25
+"Direct, first run",async-actions.csv,direct,divider_move,420,12.834,32.522,45.834,72.813,0,45.834,420,62.0,115.0,147.0,347.0,0,0.0,0.0,45.209,0.625
+"Direct, first run",async-actions.csv,direct,divider_drop,420,13.292,26.563,48.126,65.667,0,48.126,420,170.0,219.0,254.0,303.0,0,0.0,0.0,47.376,0.75
+"Direct, first run",async-actions.csv,direct,drawer_press,420,19.271,37.854,56.771,94.063,0,56.771,420,110.0,180.0,210.0,316.0,0,0.0,0.0,56.355,0.416
+"Direct, first run",async-actions.csv,direct,drawer_move,420,18.521,35.063,50.25,60.98,0,50.25,420,195.5,302.0,404.0,4027.0,1,0.0,0.0,49.958,0.292
+"Direct, first run",async-actions.csv,direct,drawer_drop,420,19.594,32.959,46.188,72.896,0,46.188,420,119.0,187.0,262.0,3950.0,1,0.0,0.0,45.938,0.25
+"Direct, first run",async-actions.csv,direct,day_press,420,17.573,30.021,46.021,60.438,0,46.021,420,59.0,108.0,129.0,257.0,0,0.0,0.0,44.646,1.375
+"Direct, first run",async-actions.csv,direct,day_move,420,14.5005,26.938,41.979,38419.375,1,41.979,420,79.0,134.0,185.0,38648.0,1,0.0,0.0,41.688,0.291
+"Direct, first run",async-actions.csv,direct,day_drop,420,17.4695,30.625,45.167,56.001,0,45.167,420,136.0,209.0,231.0,252.0,0,0.0,0.0,44.084,1.083
+"Direct, first run",async-actions.csv,direct,week_press,420,17.375,31.0,43.917,1993.688,1,43.917,420,64.0,117.0,140.0,2899.0,2,0.0,0.0,43.042,0.875
+"Direct, first run",async-actions.csv,direct,week_move,420,15.292,28.751,53.854,60.625,0,53.854,420,53.0,92.0,115.0,131.0,0,0.0,0.0,53.479,0.375
+"Direct, first run",async-actions.csv,direct,week_drop,420,17.6255,32.938,48.792,1694.563,1,48.792,420,177.0,245.0,410.0,5229.0,3,0.0,0.0,47.751,1.041
+"Direct, first run",async-actions.csv,direct,month_press,420,14.2295,34.438,50.667,180.042,0,50.667,420,65.0,115.0,156.0,245.0,0,0.0,0.0,50.0,0.667
+"Direct, first run",async-actions.csv,direct,month_move,420,13.136,33.501,50.917,143.646,0,50.917,420,63.0,118.0,144.0,338.0,0,0.0,0.0,50.709,0.208
+"Direct, first run",async-actions.csv,direct,month_drop,420,14.042,36.626,56.479,107.001,0,56.479,420,183.0,276.0,351.0,401.0,0,0.0,0.0,55.521,0.958
+"Direct, first run",async-actions.csv,direct,agenda_press,420,14.23,29.062,47.479,65.063,0,47.479,420,54.0,94.0,122.0,142.0,0,0.0,0.0,46.479,1.0
+"Direct, first run",async-actions.csv,direct,agenda_move,420,12.792,29.48,39.854,90.063,0,39.854,420,46.0,90.0,116.0,336.0,0,0.0,0.0,39.604,0.25
+"Direct, first run",async-actions.csv,direct,agenda_drop,420,13.719,27.813,39.771,81.833,0,39.771,420,139.0,202.0,242.0,259.0,0,0.0,0.0,27.104,12.667
+"Direct, first run",async-events.csv,direct,events_press,1,46.167,46.167,46.167,46.167,0,46.167,1,133.0,133.0,133.0,133.0,0,0.0,0.0,44.0,2.167
+"Direct, first run",async-events.csv,direct,events_drag,300,21.573,42.208,61.104,246.5,0,61.104,300,66.0,107.0,193.0,745.0,0,0.0,0.0,60.729,0.375
+"Direct, first run",async-events.csv,direct,events_drop,1,13.063,13.063,13.063,13.063,0,13.063,1,81.0,81.0,81.0,81.0,0,0.0,0.0,11.396,1.667
+"Direct, first run",async-events.csv,direct,events_open,1,35.709,35.709,35.709,35.709,0,35.709,1,1128.0,1128.0,1128.0,1128.0,1,0.0,0.0,29.584,6.125
+"Direct, first run",async-events.csv,direct,events_tab,5,30.979,45.48,45.48,45.48,0,45.48,5,309.0,737.0,737.0,737.0,0,0.0,0.0,40.23,5.25
+"Direct, first run",async-events.csv,direct,events_close,1,22.772,22.772,22.772,22.772,0,22.772,1,717.0,717.0,717.0,717.0,0,0.0,0.0,21.772,1.0
+"Direct, first run",async-motion.csv,direct,board_stream,2000,29.99,63.584,121.146,864.938,0,121.146,2000,71.0,138.0,257.0,1161.0,2,0.0,0.0,119.729,1.417
+"Direct, first run",async-motion.csv,direct,board_stream_latest,2000,29.99,63.584,121.146,864.938,0,121.146,2000,71.0,138.0,257.0,1161.0,2,,,,
+"Direct, first run",async-motion.csv,direct,board_stream_drop,1,16.334,16.334,16.334,16.334,0,16.334,1,128.0,128.0,128.0,128.0,0,0.0,0.0,14.751,1.583
+"Direct, first run",async-motion.csv,direct,pin_stream,2000,23.844,52.792,81.126,516.75,0,81.126,2000,53.0,89.0,162.0,1349.0,1,0.0,0.0,80.042,1.084
+"Direct, first run",async-motion.csv,direct,pin_stream_latest,2000,23.844,52.792,81.126,516.75,0,81.126,2000,53.0,89.0,162.0,1349.0,1,,,,
+"Direct, first run",async-motion.csv,direct,pin_stream_drop,1,19.438,19.438,19.438,19.438,0,19.438,1,313.0,313.0,313.0,313.0,0,0.0,0.0,19.147,0.291
+"Direct, first run",async-table.csv,direct,column_stream,2000,34.48,42.313,55.833,120.584,0,55.833,2000,61.0,79.0,98.0,163.0,0,0.0,0.0,54.958,0.875
+"Direct, first run",async-table.csv,direct,column_stream_latest,2000,34.48,42.313,55.833,120.584,0,55.833,2000,61.0,79.0,98.0,163.0,0,,,,
+"Direct, first run",async-table.csv,direct,column_stream_drop,1,43.417,43.417,43.417,43.417,0,43.417,1,239.0,239.0,239.0,239.0,0,0.0,0.0,14.709,28.708
+"Direct, first run",async-table.csv,direct,divider_stream,2000,36.376,138.729,798.063,1798.959,14,798.063,2000,101.0,373.0,1350.0,2563.0,32,0.0,0.0,797.355,0.708
+"Direct, first run",async-table.csv,direct,divider_stream_latest,1986,36.2615,122.979,469.709,929.084,0,469.709,1986,101.0,329.0,944.0,2563.0,18,,,,
+"Direct, first run",async-table.csv,direct,divider_stream_drop,1,30.417,30.417,30.417,30.417,0,30.417,1,296.0,296.0,296.0,296.0,0,0.0,0.0,22.417,8.0
+"Direct, first run",async-calendar.csv,direct,day_stream,2000,35.073,60.104,108.292,515.208,0,108.292,2000,123.0,277.0,419.0,1596.0,2,0.0,0.0,108.042,0.25
+"Direct, first run",async-calendar.csv,direct,day_stream_latest,2000,35.073,60.104,108.292,515.208,0,108.292,2000,123.0,277.0,419.0,1596.0,2,,,,
+"Direct, first run",async-calendar.csv,direct,day_stream_drop,1,18.626,18.626,18.626,18.626,0,18.626,1,211.0,211.0,211.0,211.0,0,0.0,0.0,12.126,6.5
+"Direct, first run",async-calendar.csv,direct,week_stream,2000,30.99,55.583,93.917,733.792,0,93.917,2000,67.0,111.0,184.0,958.0,0,0.0,0.0,91.459,2.458
+"Direct, first run",async-calendar.csv,direct,week_stream_latest,2000,30.99,55.583,93.917,733.792,0,93.917,2000,67.0,111.0,184.0,958.0,0,,,,
+"Direct, first run",async-calendar.csv,direct,week_stream_drop,1,20.479,20.479,20.479,20.479,0,20.479,1,2662.0,2662.0,2662.0,2662.0,1,0.0,0.0,18.104,2.375
+"Direct, first run",async-calendar.csv,direct,month_stream,2000,34.98,50.667,78.208,259.041,0,78.208,2000,107.0,229.0,245.0,394.0,0,0.0,0.0,77.833,0.375
+"Direct, first run",async-calendar.csv,direct,month_stream_latest,2000,34.98,50.667,78.208,259.041,0,78.208,2000,107.0,229.0,245.0,394.0,0,,,,
+"Direct, first run",async-calendar.csv,direct,month_stream_drop,1,25.417,25.417,25.417,25.417,0,25.417,1,436.0,436.0,436.0,436.0,0,0.0,0.0,18.417,7.0
+"Direct, first run",async-calendar.csv,direct,agenda_stream,2000,34.75,62.667,127.208,360.042,0,127.208,2000,70.0,134.0,251.0,788.0,0,0.0,0.0,126.833,0.375
+"Direct, first run",async-calendar.csv,direct,agenda_stream_latest,2000,34.75,62.667,127.208,360.042,0,127.208,2000,70.0,134.0,251.0,788.0,0,,,,
+"Direct, first run",async-calendar.csv,direct,agenda_stream_drop,1,18.0,18.0,18.0,18.0,0,18.0,1,231.0,231.0,231.0,231.0,0,0.0,0.0,15.5,2.5
+"Direct, first run",async-drawer.csv,direct,drawer_stream,2000,32.2085,68.229,1612.105,13307.708,27,1622.938,2000,157.0,334.0,3940.0,21888.0,37,0.0,0.0,1609.98,2.125
+"Direct, first run",async-drawer.csv,direct,drawer_stream_latest,1974,31.792,59.438,124.438,2237.563,2,124.438,1974,156.0,311.0,675.0,14491.0,11,,,,
+"Direct, first run",async-drawer.csv,direct,drawer_stream_drop,1,20.917,20.917,20.917,20.917,0,20.917,1,487.0,487.0,487.0,487.0,0,0.0,0.0,20.875,0.042
+"Direct, first run",async-inbox.csv,direct,pin_press,420,29.8125,47.729,78.313,146.208,0,78.313,420,71.0,106.0,174.0,913.0,0,0.0,0.0,77.813,0.5
+"Direct, first run",async-inbox.csv,direct,pin_move,420,26.48,37.105,48.688,90.063,0,48.688,420,53.0,81.0,119.0,162.0,0,0.0,0.0,48.521,0.167
+"Direct, first run",async-inbox.csv,direct,pin_target,420,26.2085,38.959,51.667,81.479,0,51.667,420,50.0,78.0,103.0,162.0,0,0.0,0.0,51.583,0.084
+"Direct, first run",async-inbox.csv,direct,pin_drop,420,26.25,39.772,53.854,80.167,0,53.854,420,130.0,178.0,201.0,239.0,0,0.0,0.0,52.479,1.375
+"Direct, first run",async-inbox.csv,direct,pin_click,840,26.969,37.251,50.375,86.188,0,50.375,420,280.0,379.0,430.0,620.0,0,0.0,50.208,0.084,0.083
+"Direct, first run",async-inbox-motion.csv,direct,pin_stream,2000,34.854,50.063,66.438,246.167,0,66.438,2000,56.0,80.0,108.0,296.0,0,0.0,0.0,65.605,0.833
+"Direct, first run",async-inbox-motion.csv,direct,pin_stream_latest,2000,34.854,50.063,66.438,246.167,0,66.438,2000,56.0,80.0,108.0,296.0,0,,,,
+"Direct, first run",async-inbox-motion.csv,direct,pin_stream_drop,1,16.709,16.709,16.709,16.709,0,16.709,1,435.0,435.0,435.0,435.0,0,0.0,0.0,16.542,0.167
+"Async drawer, eight isolated runs",checkdrawer182-0.csv,direct,drawer_stream,2000,35.855,66.063,152.042,5556.542,5,152.042,2000,170.0,322.0,502.0,6501.0,8,0.0,0.0,151.292,0.75
+"Async drawer, eight isolated runs",checkdrawer182-0.csv,direct,drawer_stream_latest,1996,35.844,64.771,138.938,4447.521,1,138.938,1996,170.0,321.0,473.0,6501.0,4,,,,
+"Async drawer, eight isolated runs",checkdrawer182-0.csv,direct,drawer_stream_drop,1,21.146,21.146,21.146,21.146,0,21.146,1,282.0,282.0,282.0,282.0,0,0.0,0.0,20.813,0.333
+"Async drawer, eight isolated runs",checkdrawer182-1.csv,direct,drawer_stream,2000,34.792,48.501,66.563,212.459,0,66.563,2000,130.0,251.0,309.0,573.0,0,0.0,0.0,66.396,0.167
+"Async drawer, eight isolated runs",checkdrawer182-1.csv,direct,drawer_stream_latest,2000,34.792,48.501,66.563,212.459,0,66.563,2000,130.0,251.0,309.0,573.0,0,,,,
+"Async drawer, eight isolated runs",checkdrawer182-1.csv,direct,drawer_stream_drop,1,27.23,27.23,27.23,27.23,0,27.23,1,275.0,275.0,275.0,275.0,0,0.0,0.0,26.48,0.75
+"Async drawer, eight isolated runs",checkdrawer182-2.csv,direct,drawer_stream,2000,25.323,107.625,403.708,4144.25,4,403.708,2000,156.0,491.0,881.0,4898.0,15,0.0,0.0,403.458,0.25
+"Async drawer, eight isolated runs",checkdrawer182-2.csv,direct,drawer_stream_latest,1996,25.2815,106.709,384.709,1070.146,1,384.709,1996,156.0,480.0,873.0,4898.0,11,,,,
+"Async drawer, eight isolated runs",checkdrawer182-2.csv,direct,drawer_stream_drop,1,69.0,69.0,69.0,69.0,0,69.0,1,530.0,530.0,530.0,530.0,0,0.0,0.0,67.875,1.125
+"Async drawer, eight isolated runs",checkdrawer182-3.csv,direct,drawer_stream,2000,35.271,51.938,77.542,140.771,0,77.542,2000,138.0,256.0,308.0,1496.0,1,0.0,0.0,76.458,1.084
+"Async drawer, eight isolated runs",checkdrawer182-3.csv,direct,drawer_stream_latest,2000,35.271,51.938,77.542,140.771,0,77.542,2000,138.0,256.0,308.0,1496.0,1,,,,
+"Async drawer, eight isolated runs",checkdrawer182-3.csv,direct,drawer_stream_drop,1,23.563,23.563,23.563,23.563,0,23.563,1,468.0,468.0,468.0,468.0,0,0.0,0.0,23.313,0.25
+"Async drawer, eight isolated runs",checkdrawer182-4.csv,direct,drawer_stream,2000,21.647,49.104,96.021,986.479,0,96.021,2000,123.0,266.0,358.0,2016.0,3,0.0,0.0,95.437,0.584
+"Async drawer, eight isolated runs",checkdrawer182-4.csv,direct,drawer_stream_latest,1999,21.647,49.104,96.021,661.938,0,96.021,1999,123.0,266.0,358.0,2016.0,2,,,,
+"Async drawer, eight isolated runs",checkdrawer182-4.csv,direct,drawer_stream_drop,1,14.647,14.647,14.647,14.647,0,14.647,1,243.0,243.0,243.0,243.0,0,0.0,0.0,14.355,0.292
+"Async drawer, eight isolated runs",checkdrawer182-5.csv,direct,drawer_stream,2000,34.625,42.188,63.042,309.397,0,63.042,2000,118.0,254.0,313.0,1298.0,1,0.0,0.0,62.708,0.334
+"Async drawer, eight isolated runs",checkdrawer182-5.csv,direct,drawer_stream_latest,2000,34.625,42.188,63.042,309.397,0,63.042,2000,118.0,254.0,313.0,1298.0,1,,,,
+"Async drawer, eight isolated runs",checkdrawer182-5.csv,direct,drawer_stream_drop,1,16.334,16.334,16.334,16.334,0,16.334,1,289.0,289.0,289.0,289.0,0,0.0,0.0,16.125,0.209
+"Async drawer, eight isolated runs",checkdrawer182-6.csv,direct,drawer_stream,2000,34.75,40.188,50.458,94.708,0,50.458,2000,118.0,193.0,294.0,458.0,0,0.0,0.0,50.042,0.416
+"Async drawer, eight isolated runs",checkdrawer182-6.csv,direct,drawer_stream_latest,2000,34.75,40.188,50.458,94.708,0,50.458,2000,118.0,193.0,294.0,458.0,0,,,,
+"Async drawer, eight isolated runs",checkdrawer182-6.csv,direct,drawer_stream_drop,1,22.333,22.333,22.333,22.333,0,22.333,1,336.0,336.0,336.0,336.0,0,0.0,0.0,22.0,0.333
+"Async drawer, eight isolated runs",checkdrawer182-7.csv,direct,drawer_stream,2000,37.032,63.458,123.396,505.334,0,123.396,2000,170.0,314.0,525.0,1552.0,2,0.0,0.0,122.355,1.041
+"Async drawer, eight isolated runs",checkdrawer182-7.csv,direct,drawer_stream_latest,2000,37.032,63.458,123.396,505.334,0,123.396,2000,170.0,314.0,525.0,1552.0,2,,,,
+"Async drawer, eight isolated runs",checkdrawer182-7.csv,direct,drawer_stream_drop,1,15.521,15.521,15.521,15.521,0,15.521,1,310.0,310.0,310.0,310.0,0,0.0,0.0,15.313,0.208
+"Direct, second run",actions.csv,direct,board_resize_240x80,5,69.584,187.105,187.105,187.105,0,187.105,5,1139.0,2159.0,2159.0,2159.0,3,0.0,0.0,186.646,0.459
+"Direct, second run",actions.csv,direct,board_resize_400x120,5,66.313,763.833,763.833,763.833,0,763.833,5,2378.0,11855.0,11855.0,11855.0,5,0.0,0.0,760.833,3.0
+"Direct, second run",actions.csv,direct,markdown,420,14.396,23.98,31.563,37.167,0,31.563,420,90.0,114.0,146.0,178.0,0,0.0,0.0,31.438,0.125
+"Direct, second run",actions.csv,direct,wheel,420,15.4375,30.167,34.438,49.021,0,34.438,420,130.0,158.0,197.0,248.0,0,0.0,0.0,34.313,0.125
+"Direct, second run",actions.csv,direct,chat,420,14.021,25.501,32.813,47.646,0,32.813,420,58.0,78.0,92.0,131.0,0,0.0,0.0,32.688,0.125
+"Direct, second run",actions.csv,direct,board_press,420,15.3965,26.626,66.271,1024.709,1,66.271,420,50.0,65.0,149.0,1113.0,1,0.0,0.0,64.437,1.834
+"Direct, second run",actions.csv,direct,board_move,420,14.657,26.626,39.626,77.792,0,39.626,420,48.0,67.0,149.0,365.0,0,0.0,0.0,39.459,0.167
+"Direct, second run",actions.csv,direct,board_cross,420,14.688,24.751,69.271,124.021,0,69.271,420,49.0,64.0,150.0,215.0,0,0.0,0.0,68.896,0.375
+"Direct, second run",actions.csv,direct,board_burst,13440,40.979,48.771,88.396,159.75,0,96.271,420,82.0,97.0,198.0,270.0,0,0.0,87.313,0.792,0.291
+"Direct, second run",actions.csv,direct,board_drop,420,15.125,26.75,70.292,429.979,0,70.292,420,64.0,95.0,200.0,538.0,0,0.0,0.0,69.084,1.208
+"Direct, second run",actions.csv,direct,pin_press,420,16.8965,33.958,42.375,68.647,0,42.375,420,56.0,78.0,107.0,299.0,0,0.0,0.0,42.208,0.167
+"Direct, second run",actions.csv,direct,pin_move,420,14.8445,26.396,35.292,153.938,0,35.292,420,41.0,61.0,114.0,281.0,0,0.0,0.0,35.209,0.083
+"Direct, second run",actions.csv,direct,pin_target,420,15.24,25.292,33.729,62.855,0,33.729,420,40.0,59.0,85.0,94.0,0,0.0,0.0,33.688,0.041
+"Direct, second run",actions.csv,direct,pin_drop,420,15.438,25.272,31.562,134.334,0,31.562,420,121.5,146.0,176.0,883.0,0,0.0,0.0,31.396,0.166
+"Direct, second run",actions.csv,direct,pin_click,840,15.4275,29.667,48.604,58.771,0,48.604,420,268.5,343.0,431.0,525.0,0,45.854,2.542,0.125,0.083
+"Direct, second run",actions.csv,direct,column_press,420,10.9065,20.813,38.542,47.73,0,38.542,420,49.0,90.0,127.0,226.0,0,0.0,0.0,37.626,0.916
+"Direct, second run",actions.csv,direct,column_move,420,10.542,18.771,44.147,145.937,0,44.147,420,41.0,72.0,96.0,205.0,0,0.0,0.0,43.438,0.709
+"Direct, second run",actions.csv,direct,column_drop,420,10.292,20.583,38.813,60.521,0,38.813,420,148.0,195.0,222.0,289.0,0,0.0,0.0,37.938,0.875
+"Direct, second run",actions.csv,direct,divider_press,420,12.7815,21.375,37.125,264.251,0,37.125,420,72.0,127.0,173.0,1184.0,1,0.0,0.0,36.167,0.958
+"Direct, second run",actions.csv,direct,divider_move,420,11.9895,18.084,30.792,142.48,0,30.792,420,64.0,109.0,175.0,286.0,0,0.0,0.0,30.5,0.292
+"Direct, second run",actions.csv,direct,divider_drop,420,13.032,20.792,38.688,58.5,0,38.688,420,166.0,220.0,262.0,938.0,0,0.0,0.0,38.104,0.584
+"Direct, second run",actions.csv,direct,drawer_press,420,11.1255,19.187,44.709,218.875,0,44.709,420,86.0,142.0,182.0,3515.0,1,0.0,0.0,43.959,0.75
+"Direct, second run",actions.csv,direct,drawer_move,420,11.073,18.834,38.397,265.084,0,38.397,420,159.0,256.0,319.0,1731.0,1,0.0,0.0,37.48,0.917
+"Direct, second run",actions.csv,direct,drawer_drop,420,11.271,19.896,34.354,914.896,0,34.354,420,96.0,154.0,190.0,1519.0,1,0.0,0.0,32.729,1.625
+"Direct, second run",actions.csv,direct,day_press,420,11.323,22.854,54.063,72.521,0,54.063,420,47.5,103.0,149.0,324.0,0,0.0,0.0,51.688,2.375
+"Direct, second run",actions.csv,direct,day_move,420,9.6355,19.271,31.792,78.397,0,31.792,420,71.0,153.0,227.0,596.0,0,0.0,0.0,31.625,0.167
+"Direct, second run",actions.csv,direct,day_drop,420,11.2295,23.563,43.542,77.084,0,43.542,420,126.0,218.0,385.0,571.0,0,0.0,0.0,25.792,17.75
+"Direct, second run",actions.csv,direct,week_press,420,10.875,21.0,38.563,63.73,0,38.563,420,49.0,91.0,130.0,266.0,0,0.0,0.0,37.688,0.875
+"Direct, second run",actions.csv,direct,week_move,420,9.907,20.771,42.167,50.063,0,42.167,420,41.0,78.0,96.0,289.0,0,0.0,0.0,42.001,0.166
+"Direct, second run",actions.csv,direct,week_drop,420,10.907,21.021,45.5,56.855,0,45.5,420,150.0,218.0,252.0,345.0,0,0.0,0.0,44.542,0.958
+"Direct, second run",actions.csv,direct,month_press,420,9.5525,16.729,20.23,62.333,0,20.23,420,52.0,82.0,108.0,152.0,0,0.0,0.0,19.646,0.584
+"Direct, second run",actions.csv,direct,month_move,420,8.782,15.584,27.896,56.917,0,27.896,420,51.0,80.0,104.0,169.0,0,0.0,0.0,27.729,0.167
+"Direct, second run",actions.csv,direct,month_drop,420,9.698,16.333,23.229,81.104,0,23.229,420,164.0,219.0,285.0,456.0,0,0.0,0.0,19.938,3.291
+"Direct, second run",actions.csv,direct,agenda_press,420,10.021,16.042,22.937,33.605,0,22.937,420,44.0,63.0,84.0,115.0,0,0.0,0.0,21.729,1.208
+"Direct, second run",actions.csv,direct,agenda_move,420,9.167,14.417,19.709,40.396,0,19.709,420,39.0,56.0,81.0,99.0,0,0.0,0.0,19.709,0.0
+"Direct, second run",actions.csv,direct,agenda_drop,420,10.0525,16.667,27.167,55.313,0,27.167,420,126.0,165.0,210.0,288.0,0,0.0,0.0,25.876,1.291
+"Direct, second run",events.csv,direct,events_press,1,28.292,28.292,28.292,28.292,0,28.292,1,106.0,106.0,106.0,106.0,0,0.0,0.0,25.417,2.875
+"Direct, second run",events.csv,direct,events_drag,300,13.73,24.896,31.625,35.001,0,31.625,300,47.0,70.0,101.0,106.0,0,0.0,0.0,31.375,0.25
+"Direct, second run",events.csv,direct,events_drop,1,17.062,17.062,17.062,17.062,0,17.062,1,92.0,92.0,92.0,92.0,0,0.0,0.0,15.354,1.708
+"Direct, second run",events.csv,direct,events_open,1,29.521,29.521,29.521,29.521,0,29.521,1,702.0,702.0,702.0,702.0,0,0.0,0.0,24.271,5.25
+"Direct, second run",events.csv,direct,events_tab,5,24.646,40.833,40.833,40.833,0,40.833,5,278.0,648.0,648.0,648.0,0,0.0,0.0,36.208,4.625
+"Direct, second run",events.csv,direct,events_close,1,17.896,17.896,17.896,17.896,0,17.896,1,762.0,762.0,762.0,762.0,0,0.0,0.0,16.896,1.0
+"Direct, second run",motion.csv,direct,board_stream,2000,24.188,43.73,129.459,6541.729,12,129.459,2000,59.0,105.0,551.0,9181.0,16,0.0,0.0,129.125,0.334
+"Direct, second run",motion.csv,direct,board_stream_latest,1989,23.938,42.125,77.021,1768.709,1,77.021,1989,59.0,102.0,193.0,5181.0,5,,,,
+"Direct, second run",motion.csv,direct,board_stream_drop,1,16.042,16.042,16.042,16.042,0,16.042,1,123.0,123.0,123.0,123.0,0,0.0,0.0,14.375,1.667
+"Direct, second run",motion.csv,direct,pin_stream,2000,19.23,40.354,57.062,319.708,0,57.062,2000,44.0,79.0,158.0,1075.0,1,0.0,0.0,56.396,0.666
+"Direct, second run",motion.csv,direct,pin_stream_latest,2000,19.23,40.354,57.062,319.708,0,57.062,2000,44.0,79.0,158.0,1075.0,1,,,,
+"Direct, second run",motion.csv,direct,pin_stream_drop,1,13.417,13.417,13.417,13.417,0,13.417,1,374.0,374.0,374.0,374.0,0,0.0,0.0,13.292,0.125
+"Direct, second run",table.csv,direct,column_stream,2000,27.3755,45.021,274.146,3700.146,10,274.146,2000,57.0,113.0,1010.0,5551.0,21,268.896,0.0,4.792,0.458
+"Direct, second run",table.csv,direct,column_stream_latest,1991,27.209,43.833,184.459,1590.855,1,184.459,1991,57.0,108.0,612.0,5551.0,12,,,,
+"Direct, second run",table.csv,direct,column_stream_drop,1,14.063,14.063,14.063,14.063,0,14.063,1,303.0,303.0,303.0,303.0,0,0.0,0.0,11.521,2.542
+"Direct, second run",table.csv,direct,divider_stream,2000,30.938,37.522,48.771,153.646,0,48.771,2000,75.0,129.0,161.0,767.0,0,0.0,0.0,48.605,0.166
+"Direct, second run",table.csv,direct,divider_stream_latest,2000,30.938,37.522,48.771,153.646,0,48.771,2000,75.0,129.0,161.0,767.0,0,,,,
+"Direct, second run",table.csv,direct,divider_stream_drop,1,13.98,13.98,13.98,13.98,0,13.98,1,222.0,222.0,222.0,222.0,0,0.0,0.0,12.855,1.125
+"Direct, second run",calendar.csv,direct,day_stream,2000,31.167,39.458,58.147,6076.438,5,58.147,2000,96.0,273.0,287.0,7016.0,6,0.0,0.0,57.855,0.292
+"Direct, second run",calendar.csv,direct,day_stream_latest,1996,31.147,39.354,57.438,3077.354,1,57.438,1996,96.0,273.0,284.0,4016.0,2,,,,
+"Direct, second run",calendar.csv,direct,day_stream_drop,1,26.896,26.896,26.896,26.896,0,26.896,1,328.0,328.0,328.0,328.0,0,0.0,0.0,20.813,6.083
+"Direct, second run",calendar.csv,direct,week_stream,2000,26.0425,48.25,359.209,7789.813,10,359.209,2000,59.0,131.0,830.0,7978.0,17,0.0,0.0,358.584,0.625
+"Direct, second run",calendar.csv,direct,week_stream_latest,1990,25.844,47.084,199.208,827.188,0,199.208,1990,59.0,122.0,549.0,2785.0,7,,,,
+"Direct, second run",calendar.csv,direct,week_stream_drop,1,40.5,40.5,40.5,40.5,0,40.5,1,487.0,487.0,487.0,487.0,0,0.0,0.0,30.625,9.875
+"Direct, second run",calendar.csv,direct,month_stream,2000,31.167,55.604,390.271,1735.605,6,390.271,2000,114.0,276.0,1164.0,4496.0,24,380.73,9.166,0.292,0.083
+"Direct, second run",calendar.csv,direct,month_stream_latest,1988,31.1255,52.958,274.667,973.229,0,274.667,1988,114.0,260.0,826.0,2726.0,12,,,,
+"Direct, second run",calendar.csv,direct,month_stream_drop,1,18.188,18.188,18.188,18.188,0,18.188,1,572.0,572.0,572.0,572.0,0,0.0,0.0,16.23,1.958
+"Direct, second run",calendar.csv,direct,agenda_stream,2000,30.48,38.709,50.312,548.438,0,50.312,2000,59.0,80.0,124.0,598.0,0,0.0,0.0,45.479,4.833
+"Direct, second run",calendar.csv,direct,agenda_stream_latest,2000,30.48,38.709,50.312,548.438,0,50.312,2000,59.0,80.0,124.0,598.0,0,,,,
+"Direct, second run",calendar.csv,direct,agenda_stream_drop,1,23.563,23.563,23.563,23.563,0,23.563,1,247.0,247.0,247.0,247.0,0,0.0,0.0,16.938,6.625
+"Direct, second run",drawer.csv,direct,drawer_stream,2000,31.563,97.937,766.709,2790.875,15,766.709,2000,148.0,514.0,2715.0,5893.0,51,751.542,15.0,0.083,0.084
+"Direct, second run",drawer.csv,direct,drawer_stream_latest,1985,31.521,90.021,420.313,906.396,0,420.313,1985,147.0,481.0,1644.0,5893.0,36,,,,
+"Direct, second run",drawer.csv,direct,drawer_stream_drop,1,12.771,12.771,12.771,12.771,0,12.771,1,309.0,309.0,309.0,309.0,0,0.0,0.0,12.605,0.166
+"Direct, second run",async-actions.csv,direct,board_resize_240x80,5,61.479,73.105,73.105,73.105,0,73.105,5,882.0,956.0,956.0,956.0,0,0.0,0.0,72.813,0.292
+"Direct, second run",async-actions.csv,direct,board_resize_400x120,5,45.188,50.5,50.5,50.5,0,50.5,5,1927.0,2092.0,2092.0,2092.0,5,0.0,0.0,50.25,0.25
+"Direct, second run",async-actions.csv,direct,markdown,420,19.3755,29.917,59.563,108.521,0,59.563,420,97.0,121.0,177.0,254.0,0,0.0,0.0,59.396,0.167
+"Direct, second run",async-actions.csv,direct,wheel,420,20.084,38.521,42.917,73.771,0,42.917,420,109.0,163.0,199.0,321.0,0,0.0,0.0,42.708,0.209
+"Direct, second run",async-actions.csv,direct,chat,420,18.209,33.334,42.917,71.875,0,42.917,420,65.0,99.0,158.0,225.0,0,0.0,0.0,42.209,0.708
+"Direct, second run",async-actions.csv,direct,board_press,420,25.552,34.646,43.583,86.188,0,43.583,420,60.0,90.0,128.0,185.0,0,0.0,0.0,43.042,0.541
+"Direct, second run",async-actions.csv,direct,board_move,420,25.3445,31.813,42.251,64.563,0,42.251,420,58.0,80.0,104.0,145.0,0,0.0,0.0,41.876,0.375
+"Direct, second run",async-actions.csv,direct,board_cross,420,25.125,31.375,41.897,76.709,0,41.897,420,59.0,84.0,139.0,271.0,0,0.0,0.0,41.647,0.25
+"Direct, second run",async-actions.csv,direct,board_burst,13440,46.063,64.563,77.959,97.397,0,80.146,420,91.0,122.0,141.0,243.0,0,0.0,77.792,0.083,0.084
+"Direct, second run",async-actions.csv,direct,board_drop,420,25.8335,34.5,50.0,72.604,0,50.0,420,78.0,116.0,150.0,234.0,0,0.0,0.0,48.125,1.875
+"Direct, second run",async-actions.csv,direct,pin_press,420,26.9895,51.562,171.667,1129.063,1,171.667,420,76.0,142.0,436.0,1207.0,1,0.0,0.0,170.583,1.084
+"Direct, second run",async-actions.csv,direct,pin_move,420,22.032,43.772,121.563,285.187,0,121.563,420,54.0,108.0,292.0,996.0,0,0.0,0.0,121.397,0.166
+"Direct, second run",async-actions.csv,direct,pin_target,420,22.3335,42.022,77.667,184.062,0,77.667,420,52.0,102.0,146.0,307.0,0,0.0,0.0,77.375,0.292
+"Direct, second run",async-actions.csv,direct,pin_drop,420,22.2715,41.771,76.563,160.521,0,76.563,420,135.0,191.0,395.0,969.0,0,0.0,0.0,76.188,0.375
+"Direct, second run",async-actions.csv,direct,pin_click,840,22.8025,41.855,92.48,226.813,0,92.48,420,307.0,439.0,989.0,3630.0,4,0.0,91.522,0.541,0.417
+"Direct, second run",async-actions.csv,direct,column_press,420,12.917,24.355,38.521,63.522,0,38.521,420,51.0,87.0,119.0,136.0,0,0.0,0.0,37.604,0.917
+"Direct, second run",async-actions.csv,direct,column_move,420,11.8335,22.626,41.583,71.458,0,41.583,420,41.0,74.0,98.0,145.0,0,0.0,0.0,40.875,0.708
+"Direct, second run",async-actions.csv,direct,column_drop,420,12.313,22.938,33.751,55.209,0,33.751,420,151.0,188.0,226.0,391.0,0,0.0,0.0,32.792,0.959
+"Direct, second run",async-actions.csv,direct,divider_press,420,13.188,24.063,32.792,94.855,0,32.792,420,66.0,125.0,164.0,303.0,0,0.0,0.0,32.084,0.708
+"Direct, second run",async-actions.csv,direct,divider_move,420,12.25,23.75,35.667,93.229,0,35.667,420,60.0,116.0,161.0,3165.0,1,0.0,0.0,35.292,0.375
+"Direct, second run",async-actions.csv,direct,divider_drop,420,12.75,27.458,41.688,272.334,0,41.688,420,158.0,232.0,323.0,1497.0,1,0.0,0.0,40.146,1.542
+"Direct, second run",async-actions.csv,direct,drawer_press,420,13.115,27.021,40.5,68.501,0,40.5,420,85.0,151.0,177.0,245.0,0,0.0,0.0,36.958,3.542
+"Direct, second run",async-actions.csv,direct,drawer_move,420,12.886,24.876,44.397,87.563,0,44.397,420,164.0,274.0,333.0,520.0,0,0.0,0.0,44.105,0.292
+"Direct, second run",async-actions.csv,direct,drawer_drop,420,14.1155,27.105,36.938,162.021,0,36.938,420,95.0,153.0,230.0,579.0,0,0.0,0.0,36.605,0.333
+"Direct, second run",async-actions.csv,direct,day_press,420,16.5005,29.271,39.251,81.105,0,39.251,420,55.0,104.0,120.0,173.0,0,0.0,0.0,36.751,2.5
+"Direct, second run",async-actions.csv,direct,day_move,420,12.8025,28.188,43.73,53.917,0,43.73,420,71.5,137.0,195.0,241.0,0,0.0,0.0,43.438,0.292
+"Direct, second run",async-actions.csv,direct,day_drop,420,16.6145,30.459,51.021,64.688,0,51.021,420,130.0,204.0,253.0,475.0,0,0.0,0.0,47.854,3.167
+"Direct, second run",async-actions.csv,direct,week_press,420,12.105,24.73,38.875,47.292,0,38.875,420,49.0,83.0,109.0,123.0,0,0.0,0.0,38.042,0.833
+"Direct, second run",async-actions.csv,direct,week_move,420,11.376,23.917,41.126,88.959,0,41.126,420,41.0,71.0,103.0,144.0,0,0.0,0.0,40.126,1.0
+"Direct, second run",async-actions.csv,direct,week_drop,420,11.865,22.23,27.459,62.834,0,27.459,420,148.0,181.0,243.0,352.0,0,0.0,0.0,25.709,1.75
+"Direct, second run",async-actions.csv,direct,month_press,420,12.1775,26.271,43.688,87.625,0,43.688,420,53.0,97.0,142.0,296.0,0,0.0,0.0,42.771,0.917
+"Direct, second run",async-actions.csv,direct,month_move,420,11.334,23.438,38.188,64.0,0,38.188,420,56.0,95.0,132.0,318.0,0,0.0,0.0,37.813,0.375
+"Direct, second run",async-actions.csv,direct,month_drop,420,12.167,24.062,38.75,79.834,0,38.75,420,161.5,242.0,286.0,647.0,0,0.0,0.0,38.0,0.75
+"Direct, second run",async-actions.csv,direct,agenda_press,420,11.9585,15.438,19.855,33.063,0,19.855,420,45.0,55.0,61.0,85.0,0,0.0,0.0,18.897,0.958
+"Direct, second run",async-actions.csv,direct,agenda_move,420,11.333,15.917,22.501,33.479,0,22.501,420,41.0,50.0,67.0,80.0,0,0.0,0.0,22.126,0.375
+"Direct, second run",async-actions.csv,direct,agenda_drop,420,12.125,18.125,28.834,47.354,0,28.834,420,124.0,142.0,160.0,259.0,0,0.0,0.0,27.667,1.167
+"Direct, second run",async-events.csv,direct,events_press,1,50.438,50.438,50.438,50.438,0,50.438,1,132.0,132.0,132.0,132.0,0,0.0,0.0,48.188,2.25
+"Direct, second run",async-events.csv,direct,events_drag,300,18.521,29.688,36.333,49.355,0,36.333,300,53.0,77.0,94.0,164.0,0,0.0,0.0,36.042,0.291
+"Direct, second run",async-events.csv,direct,events_drop,1,34.584,34.584,34.584,34.584,0,34.584,1,113.0,113.0,113.0,113.0,0,0.0,0.0,32.667,1.917
+"Direct, second run",async-events.csv,direct,events_open,1,34.896,34.896,34.896,34.896,0,34.896,1,699.0,699.0,699.0,699.0,0,0.0,0.0,29.021,5.875
+"Direct, second run",async-events.csv,direct,events_tab,5,37.188,72.0,72.0,72.0,0,72.0,5,306.0,392.0,392.0,392.0,0,0.0,0.0,67.417,4.583
+"Direct, second run",async-events.csv,direct,events_close,1,54.563,54.563,54.563,54.563,0,54.563,1,805.0,805.0,805.0,805.0,0,0.0,0.0,51.98,2.583
+"Direct, second run",async-motion.csv,direct,board_stream,2000,34.167,48.772,106.896,10060.73,14,106.896,2000,62.0,98.0,224.0,10926.0,17,0.0,0.0,104.354,2.542
+"Direct, second run",async-motion.csv,direct,board_stream_latest,1985,34.126,46.834,80.605,873.396,0,80.605,1985,62.0,94.0,155.0,1733.0,2,,,,
+"Direct, second run",async-motion.csv,direct,board_stream_drop,1,22.584,22.584,22.584,22.584,0,22.584,1,225.0,225.0,225.0,225.0,0,0.0,0.0,20.876,1.708
+"Direct, second run",async-motion.csv,direct,pin_stream,2000,22.334,64.771,616.146,1292.646,3,616.146,2000,49.0,128.0,795.0,1795.0,12,0.0,0.0,614.938,1.208
+"Direct, second run",async-motion.csv,direct,pin_stream_latest,1996,22.3235,62.501,472.334,892.0,0,472.334,1996,49.0,125.0,720.0,1484.0,8,,,,
+"Direct, second run",async-motion.csv,direct,pin_stream_drop,1,17.209,17.209,17.209,17.209,0,17.209,1,367.0,367.0,367.0,367.0,0,0.0,0.0,16.792,0.417
+"Direct, second run",async-table.csv,direct,column_stream,2000,27.3235,82.812,241.626,2469.105,2,241.626,2000,67.0,173.0,392.0,3084.0,3,0.0,0.0,239.334,2.292
+"Direct, second run",async-table.csv,direct,column_stream_latest,1997,27.292,79.271,231.792,711.438,0,231.792,1997,67.0,171.0,375.0,873.0,0,,,,
+"Direct, second run",async-table.csv,direct,column_stream_drop,1,55.354,55.354,55.354,55.354,0,55.354,1,574.0,574.0,574.0,574.0,0,0.0,0.0,22.354,33.0
+"Direct, second run",async-table.csv,direct,divider_stream,2000,30.3335,4032.792,14788.687,23322.917,200,14790.979,2000,111.0,6887.0,17887.0,33514.0,244,0.0,14788.521,0.125,0.041
+"Direct, second run",async-table.csv,direct,divider_stream_latest,1800,27.375,156.438,691.709,12793.208,2,691.709,1800,104.0,411.0,3125.0,27201.0,44,,,,
+"Direct, second run",async-table.csv,direct,divider_stream_drop,1,15.604,15.604,15.604,15.604,0,15.604,1,202.0,202.0,202.0,202.0,0,0.0,0.0,10.354,5.25
+"Direct, second run",async-calendar.csv,direct,day_stream,2000,32.3755,58.584,114.896,1529.25,2,114.896,2000,114.0,256.0,502.0,2879.0,10,0.0,0.0,112.104,2.792
+"Direct, second run",async-calendar.csv,direct,day_stream_latest,1997,32.292,58.333,109.438,660.063,0,109.438,1997,114.0,253.0,397.0,2291.0,7,,,,
+"Direct, second run",async-calendar.csv,direct,day_stream_drop,1,38.229,38.229,38.229,38.229,0,38.229,1,350.0,350.0,350.0,350.0,0,0.0,0.0,25.271,12.958
+"Direct, second run",async-calendar.csv,direct,week_stream,2000,28.8125,60.25,118.813,335.417,0,118.813,2000,66.0,140.0,262.0,661.0,0,0.0,0.0,117.604,1.209
+"Direct, second run",async-calendar.csv,direct,week_stream_latest,2000,28.8125,60.25,118.813,335.417,0,118.813,2000,66.0,140.0,262.0,661.0,0,,,,
+"Direct, second run",async-calendar.csv,direct,week_stream_drop,1,39.626,39.626,39.626,39.626,0,39.626,1,518.0,518.0,518.0,518.0,0,0.0,0.0,25.334,14.292
+"Direct, second run",async-calendar.csv,direct,month_stream,2000,32.0315,68.001,583.709,6291.938,17,583.709,2000,120.0,239.0,2747.0,8316.0,30,377.375,0.0,204.959,1.375
+"Direct, second run",async-calendar.csv,direct,month_stream_latest,1980,31.8125,62.584,129.334,1285.563,2,129.334,1980,120.0,235.0,357.0,5156.0,10,,,,
+"Direct, second run",async-calendar.csv,direct,month_stream_drop,1,21.772,21.772,21.772,21.772,0,21.772,1,342.0,342.0,342.0,342.0,0,0.0,0.0,20.105,1.667
+"Direct, second run",async-calendar.csv,direct,agenda_stream,2000,33.219,65.958,121.042,436.688,0,121.042,2000,71.0,129.0,203.0,465.0,0,0.0,0.0,120.625,0.417
+"Direct, second run",async-calendar.csv,direct,agenda_stream_latest,2000,33.219,65.958,121.042,436.688,0,121.042,2000,71.0,129.0,203.0,465.0,0,,,,
+"Direct, second run",async-calendar.csv,direct,agenda_stream_drop,1,17.313,17.313,17.313,17.313,0,17.313,1,200.0,200.0,200.0,200.0,0,0.0,0.0,14.813,2.5
+"Direct, second run",async-drawer.csv,direct,drawer_stream,2000,28.563,54.584,85.042,163.771,0,85.042,2000,137.0,242.0,337.0,640.0,0,0.0,0.0,84.584,0.458
+"Direct, second run",async-drawer.csv,direct,drawer_stream_latest,2000,28.563,54.584,85.042,163.771,0,85.042,2000,137.0,242.0,337.0,640.0,0,,,,
+"Direct, second run",async-drawer.csv,direct,drawer_stream_drop,1,18.522,18.522,18.522,18.522,0,18.522,1,292.0,292.0,292.0,292.0,0,0.0,0.0,18.272,0.25
+"Direct, second run",async-inbox.csv,direct,pin_press,420,21.3755,50.021,67.375,176.917,0,67.375,420,66.0,112.0,246.0,915.0,0,62.417,0.0,4.75,0.208
+"Direct, second run",async-inbox.csv,direct,pin_move,420,17.563,40.23,51.397,99.771,0,51.397,420,50.0,92.0,124.0,150.0,0,0.0,0.0,51.313,0.084
+"Direct, second run",async-inbox.csv,direct,pin_target,420,16.1985,38.5,60.98,83.417,0,60.98,420,48.0,93.0,121.0,123.0,0,0.0,0.0,60.813,0.167
+"Direct, second run",async-inbox.csv,direct,pin_drop,420,15.9275,36.521,52.229,78.729,0,52.229,420,128.0,178.0,227.0,299.0,0,0.0,0.0,51.938,0.291
+"Direct, second run",async-inbox.csv,direct,pin_click,840,18.2605,38.709,71.417,86.355,0,71.417,420,267.0,421.0,541.0,731.0,0,0.0,71.125,0.167,0.125
+"Direct, second run",async-inbox-motion.csv,direct,pin_stream,2000,22.521,55.771,87.751,1698.313,2,87.751,2000,51.0,97.0,187.0,2423.0,3,0.0,0.0,87.709,0.042
+"Direct, second run",async-inbox-motion.csv,direct,pin_stream_latest,1998,22.521,55.771,86.979,850.896,0,86.979,1998,51.0,97.0,186.0,1339.0,1,,,,
+"Direct, second run",async-inbox-motion.csv,direct,pin_stream_drop,1,14.979,14.979,14.979,14.979,0,14.979,1,460.0,460.0,460.0,460.0,0,0.0,0.0,14.771,0.208
+"Async divider, rotating output and sampling",load183-0-combo.csv,thread,divider_stream,2000,34.647,46.75,55.854,104.417,0,55.854,2000,84.0,127.0,149.0,357.0,0,0.0,0.0,55.646,0.208
+"Async divider, rotating output and sampling",load183-0-combo.csv,thread,divider_stream_latest,2000,34.647,46.75,55.854,104.417,0,55.854,2000,84.0,127.0,149.0,357.0,0,,,,
+"Async divider, rotating output and sampling",load183-0-combo.csv,thread,divider_stream_drop,1,75.688,75.688,75.688,75.688,0,75.688,1,308.0,308.0,308.0,308.0,0,0.0,0.0,42.063,33.625
+"Async divider, rotating output and sampling",load183-0-direct.csv,direct,divider_stream,2000,33.959,55.875,620.146,6535.438,18,620.146,2000,88.0,176.0,1726.0,10401.0,23,0.0,619.521,0.542,0.083
+"Async divider, rotating output and sampling",load183-0-direct.csv,direct,divider_stream_latest,1983,33.876,53.959,93.563,1181.98,1,93.563,1983,88.0,164.0,274.0,7553.0,6,,,,
+"Async divider, rotating output and sampling",load183-0-direct.csv,direct,divider_stream_drop,1,40.626,40.626,40.626,40.626,0,40.626,1,234.0,234.0,234.0,234.0,0,0.0,0.0,14.876,25.75
+"Async divider, rotating output and sampling",load183-0-plain.csv,direct,divider_stream,2000,29.1045,55.25,83.396,354.438,0,83.396,2000,85.0,166.0,218.0,588.0,0,0.0,0.0,81.605,1.791
+"Async divider, rotating output and sampling",load183-0-plain.csv,direct,divider_stream_latest,2000,29.1045,55.25,83.396,354.438,0,83.396,2000,85.0,166.0,218.0,588.0,0,,,,
+"Async divider, rotating output and sampling",load183-0-plain.csv,direct,divider_stream_drop,1,462.396,462.396,462.396,462.396,0,462.396,1,789.0,789.0,789.0,789.0,0,0.0,0.0,26.396,436.0
+"Async divider, rotating output and sampling",load183-0-worker.csv,thread,divider_stream,2000,25.3445,57.813,103.438,895.23,0,103.438,2000,103.0,183.0,317.0,1056.0,1,0.0,0.0,103.063,0.375
+"Async divider, rotating output and sampling",load183-0-worker.csv,thread,divider_stream_latest,2000,25.3445,57.813,103.438,895.23,0,103.438,2000,103.0,183.0,317.0,1056.0,1,,,,
+"Async divider, rotating output and sampling",load183-0-worker.csv,thread,divider_stream_drop,1,48.542,48.542,48.542,48.542,0,48.542,1,284.0,284.0,284.0,284.0,0,0.0,0.0,19.042,29.5
+"Async divider, rotating output and sampling",load183-1-combo.csv,thread,divider_stream,2000,28.3855,45.063,66.834,179.688,0,66.834,2000,89.0,148.0,195.0,425.0,0,0.0,0.0,66.584,0.25
+"Async divider, rotating output and sampling",load183-1-combo.csv,thread,divider_stream_latest,2000,28.3855,45.063,66.834,179.688,0,66.834,2000,89.0,148.0,195.0,425.0,0,,,,
+"Async divider, rotating output and sampling",load183-1-combo.csv,thread,divider_stream_drop,1,54.375,54.375,54.375,54.375,0,54.375,1,317.0,317.0,317.0,317.0,0,0.0,0.0,28.75,25.625
+"Async divider, rotating output and sampling",load183-1-direct.csv,direct,divider_stream,2000,33.73,52.23,147.188,4405.688,7,147.188,2000,84.0,156.0,347.0,9310.0,12,138.772,0.0,7.833,0.583
+"Async divider, rotating output and sampling",load183-1-direct.csv,direct,divider_stream_latest,1994,33.719,51.521,99.001,1222.813,1,99.001,1994,84.0,155.0,269.0,6125.0,6,,,,
+"Async divider, rotating output and sampling",load183-1-direct.csv,direct,divider_stream_drop,1,49.917,49.917,49.917,49.917,0,49.917,1,332.0,332.0,332.0,332.0,0,0.0,0.0,15.126,34.791
+"Async divider, rotating output and sampling",load183-1-plain.csv,direct,divider_stream,2000,33.854,49.147,76.812,235.021,0,76.812,2000,80.0,146.0,207.0,468.0,0,0.0,0.0,74.104,2.708
+"Async divider, rotating output and sampling",load183-1-plain.csv,direct,divider_stream_latest,2000,33.854,49.147,76.812,235.021,0,76.812,2000,80.0,146.0,207.0,468.0,0,,,,
+"Async divider, rotating output and sampling",load183-1-plain.csv,direct,divider_stream_drop,1,46.354,46.354,46.354,46.354,0,46.354,1,322.0,322.0,322.0,322.0,0,0.0,0.0,20.854,25.5
+"Async divider, rotating output and sampling",load183-1-worker.csv,thread,divider_stream,2000,34.084,44.563,61.063,138.792,0,61.063,2000,85.0,146.0,191.0,391.0,0,0.0,0.0,60.521,0.542
+"Async divider, rotating output and sampling",load183-1-worker.csv,thread,divider_stream_latest,2000,34.084,44.563,61.063,138.792,0,61.063,2000,85.0,146.0,191.0,391.0,0,,,,
+"Async divider, rotating output and sampling",load183-1-worker.csv,thread,divider_stream_drop,1,333.271,333.271,333.271,333.271,0,333.271,1,611.0,611.0,611.0,611.0,0,0.0,0.0,16.73,316.541
+"Async divider, rotating output and sampling",load183-2-combo.csv,thread,divider_stream,2000,34.23,48.687,85.563,425.708,0,85.563,2000,88.0,161.0,242.0,1480.0,1,0.0,0.0,85.313,0.25
+"Async divider, rotating output and sampling",load183-2-combo.csv,thread,divider_stream_latest,2000,34.23,48.687,85.563,425.708,0,85.563,2000,88.0,161.0,242.0,1480.0,1,,,,
+"Async divider, rotating output and sampling",load183-2-combo.csv,thread,divider_stream_drop,1,52.167,52.167,52.167,52.167,0,52.167,1,293.0,293.0,293.0,293.0,0,0.0,0.0,22.875,29.292
+"Async divider, rotating output and sampling",load183-2-direct.csv,direct,divider_stream,2000,26.771,48.583,284.23,6806.688,15,284.23,2000,80.0,149.0,774.0,7166.0,18,0.0,0.0,282.813,1.417
+"Async divider, rotating output and sampling",load183-2-direct.csv,direct,divider_stream_latest,1987,26.646,47.375,85.313,3966.5,2,85.313,1987,80.0,144.0,263.0,6784.0,5,,,,
+"Async divider, rotating output and sampling",load183-2-direct.csv,direct,divider_stream_drop,1,42.209,42.209,42.209,42.209,0,42.209,1,235.0,235.0,235.0,235.0,0,0.0,0.0,12.834,29.375
+"Async divider, rotating output and sampling",load183-2-plain.csv,direct,divider_stream,2000,33.8965,46.396,79.813,489.563,0,79.813,2000,80.0,139.0,182.0,842.0,0,0.0,0.0,79.396,0.417
+"Async divider, rotating output and sampling",load183-2-plain.csv,direct,divider_stream_latest,2000,33.8965,46.396,79.813,489.563,0,79.813,2000,80.0,139.0,182.0,842.0,0,,,,
+"Async divider, rotating output and sampling",load183-2-plain.csv,direct,divider_stream_drop,1,73.646,73.646,73.646,73.646,0,73.646,1,329.0,329.0,329.0,329.0,0,0.0,0.0,20.23,53.416
+"Async divider, rotating output and sampling",load183-2-worker.csv,thread,divider_stream,2000,33.407,46.271,62.187,301.584,0,62.187,2000,90.0,148.0,202.0,589.0,0,0.0,0.0,61.812,0.375
+"Async divider, rotating output and sampling",load183-2-worker.csv,thread,divider_stream_latest,2000,33.407,46.271,62.187,301.584,0,62.187,2000,90.0,148.0,202.0,589.0,0,,,,
+"Async divider, rotating output and sampling",load183-2-worker.csv,thread,divider_stream_drop,1,56.438,56.438,56.438,56.438,0,56.438,1,362.0,362.0,362.0,362.0,0,0.0,0.0,21.854,34.584
+"Async divider, rotating output and sampling",load183-3-combo.csv,thread,divider_stream,2000,24.5,61.75,153.105,1459.833,4,153.105,2000,101.0,194.0,469.0,3668.0,8,0.0,0.0,150.313,2.792
+"Async divider, rotating output and sampling",load183-3-combo.csv,thread,divider_stream_latest,1996,24.48,60.646,142.0,900.396,0,142.0,1996,101.0,192.0,435.0,3252.0,4,,,,
+"Async divider, rotating output and sampling",load183-3-combo.csv,thread,divider_stream_drop,1,40.521,40.521,40.521,40.521,0,40.521,1,269.0,269.0,269.0,269.0,0,0.0,0.0,11.979,28.542
+"Async divider, rotating output and sampling",load183-3-direct.csv,direct,divider_stream,2000,36.542,95.001,800.271,9629.792,16,800.271,2000,107.0,262.0,2321.0,18361.0,28,0.0,0.0,798.271,2.0
+"Async divider, rotating output and sampling",load183-3-direct.csv,direct,divider_stream_latest,1985,36.459,88.375,269.0,1126.896,1,269.0,1985,107.0,243.0,746.0,11479.0,13,,,,
+"Async divider, rotating output and sampling",load183-3-direct.csv,direct,divider_stream_drop,1,125.605,125.605,125.605,125.605,0,125.605,1,369.0,369.0,369.0,369.0,0,0.0,0.0,17.647,107.958
+"Async divider, rotating output and sampling",load183-3-plain.csv,direct,divider_stream,2000,22.209,47.771,68.834,263.209,0,68.834,2000,79.0,139.0,179.0,405.0,0,0.0,0.0,67.292,1.542
+"Async divider, rotating output and sampling",load183-3-plain.csv,direct,divider_stream_latest,2000,22.209,47.771,68.834,263.209,0,68.834,2000,79.0,139.0,179.0,405.0,0,,,,
+"Async divider, rotating output and sampling",load183-3-plain.csv,direct,divider_stream_drop,1,42.437,42.437,42.437,42.437,0,42.437,1,243.0,243.0,243.0,243.0,0,0.0,0.0,12.187,30.25
+"Async divider, rotating output and sampling",load183-3-worker.csv,thread,divider_stream,2000,33.719,46.584,71.98,555.542,0,71.98,2000,88.0,157.0,229.0,624.0,0,0.0,0.0,70.271,1.709
+"Async divider, rotating output and sampling",load183-3-worker.csv,thread,divider_stream_latest,2000,33.719,46.584,71.98,555.542,0,71.98,2000,88.0,157.0,229.0,624.0,0,,,,
+"Async divider, rotating output and sampling",load183-3-worker.csv,thread,divider_stream_drop,1,48.125,48.125,48.125,48.125,0,48.125,1,263.0,263.0,263.0,263.0,0,0.0,0.0,15.792,32.333
+"Async divider, rotating output and sampling",load183-4-combo.csv,thread,divider_stream,2000,29.573,56.48,95.729,418.146,0,95.729,2000,98.0,179.0,340.0,1144.0,2,0.0,0.0,94.104,1.625
+"Async divider, rotating output and sampling",load183-4-combo.csv,thread,divider_stream_latest,2000,29.573,56.48,95.729,418.146,0,95.729,2000,98.0,179.0,340.0,1144.0,2,,,,
+"Async divider, rotating output and sampling",load183-4-combo.csv,thread,divider_stream_drop,1,48.021,48.021,48.021,48.021,0,48.021,1,317.0,317.0,317.0,317.0,0,0.0,0.0,20.854,27.167
+"Async divider, rotating output and sampling",load183-4-direct.csv,direct,divider_stream,2000,34.032,53.979,86.459,163.167,0,86.459,2000,87.0,158.0,223.0,494.0,0,0.0,0.0,83.75,2.709
+"Async divider, rotating output and sampling",load183-4-direct.csv,direct,divider_stream_latest,2000,34.032,53.979,86.459,163.167,0,86.459,2000,87.0,158.0,223.0,494.0,0,,,,
+"Async divider, rotating output and sampling",load183-4-direct.csv,direct,divider_stream_drop,1,55.729,55.729,55.729,55.729,0,55.729,1,292.0,292.0,292.0,292.0,0,0.0,0.0,18.688,37.041
+"Async divider, rotating output and sampling",load183-4-plain.csv,direct,divider_stream,2000,24.084,55.209,127.084,874.229,0,127.084,2000,91.0,163.0,422.0,1403.0,3,0.0,0.0,115.709,11.375
+"Async divider, rotating output and sampling",load183-4-plain.csv,direct,divider_stream_latest,2000,24.084,55.209,127.084,874.229,0,127.084,2000,91.0,163.0,422.0,1403.0,3,,,,
+"Async divider, rotating output and sampling",load183-4-plain.csv,direct,divider_stream_drop,1,63.709,63.709,63.709,63.709,0,63.709,1,323.0,323.0,323.0,323.0,0,0.0,0.0,32.167,31.542
+"Async divider, rotating output and sampling",load183-4-worker.csv,thread,divider_stream,2000,36.021,60.855,105.021,692.417,0,105.021,2000,107.0,195.0,324.0,1030.0,1,0.0,0.0,104.729,0.292
+"Async divider, rotating output and sampling",load183-4-worker.csv,thread,divider_stream_latest,2000,36.021,60.855,105.021,692.417,0,105.021,2000,107.0,195.0,324.0,1030.0,1,,,,
+"Async divider, rotating output and sampling",load183-4-worker.csv,thread,divider_stream_drop,1,51.042,51.042,51.042,51.042,0,51.042,1,324.0,324.0,324.0,324.0,0,0.0,0.0,22.5,28.542
+"Async divider, rotating output and sampling",load183-5-combo.csv,thread,divider_stream,2000,35.136,48.792,70.355,676.542,0,70.355,2000,97.0,153.0,207.0,989.0,0,0.0,0.0,70.021,0.334
+"Async divider, rotating output and sampling",load183-5-combo.csv,thread,divider_stream_latest,2000,35.136,48.792,70.355,676.542,0,70.355,2000,97.0,153.0,207.0,989.0,0,,,,
+"Async divider, rotating output and sampling",load183-5-combo.csv,thread,divider_stream_drop,1,46.709,46.709,46.709,46.709,0,46.709,1,276.0,276.0,276.0,276.0,0,0.0,0.0,20.084,26.625
+"Async divider, rotating output and sampling",load183-5-direct.csv,direct,divider_stream,2000,31.2295,165.646,739.271,2071.583,12,739.271,2000,101.0,543.0,1605.0,3058.0,55,559.771,0.0,179.0,0.5
+"Async divider, rotating output and sampling",load183-5-direct.csv,direct,divider_stream_latest,1987,31.042,130.626,616.646,962.396,0,616.646,1987,101.0,463.0,1429.0,3058.0,42,,,,
+"Async divider, rotating output and sampling",load183-5-direct.csv,direct,divider_stream_drop,1,130.083,130.083,130.083,130.083,0,130.083,1,458.0,458.0,458.0,458.0,0,0.0,0.0,81.292,48.791
+"Async divider, rotating output and sampling",load183-5-plain.csv,direct,divider_stream,2000,28.1255,55.584,85.001,257.626,0,85.001,2000,94.5,168.0,220.0,1022.0,1,0.0,0.0,84.542,0.459
+"Async divider, rotating output and sampling",load183-5-plain.csv,direct,divider_stream_latest,2000,28.1255,55.584,85.001,257.626,0,85.001,2000,94.5,168.0,220.0,1022.0,1,,,,
+"Async divider, rotating output and sampling",load183-5-plain.csv,direct,divider_stream_drop,1,61.291,61.291,61.291,61.291,0,61.291,1,363.0,363.0,363.0,363.0,0,0.0,0.0,21.0,40.291
+"Async divider, rotating output and sampling",load183-5-worker.csv,thread,divider_stream,2000,35.98,55.25,90.709,882.959,0,90.709,2000,105.0,180.0,245.0,1014.0,1,0.0,0.0,89.959,0.75
+"Async divider, rotating output and sampling",load183-5-worker.csv,thread,divider_stream_latest,2000,35.98,55.25,90.709,882.959,0,90.709,2000,105.0,180.0,245.0,1014.0,1,,,,
+"Async divider, rotating output and sampling",load183-5-worker.csv,thread,divider_stream_drop,1,43.771,43.771,43.771,43.771,0,43.771,1,247.0,247.0,247.0,247.0,0,0.0,0.0,14.938,28.833
+"Async divider, rotating output and sampling",load183-6-combo.csv,thread,divider_stream,2000,36.583,55.396,79.105,349.855,0,79.105,2000,106.0,180.0,234.0,450.0,0,0.0,0.0,77.98,1.125
+"Async divider, rotating output and sampling",load183-6-combo.csv,thread,divider_stream_latest,2000,36.583,55.396,79.105,349.855,0,79.105,2000,106.0,180.0,234.0,450.0,0,,,,
+"Async divider, rotating output and sampling",load183-6-combo.csv,thread,divider_stream_drop,1,74.271,74.271,74.271,74.271,0,74.271,1,343.0,343.0,343.0,343.0,0,0.0,0.0,21.604,52.667
+"Async divider, rotating output and sampling",load183-6-direct.csv,direct,divider_stream,2000,26.5315,66.313,278.417,3345.396,7,278.417,2000,97.0,202.0,864.0,4357.0,14,0.0,0.0,278.167,0.25
+"Async divider, rotating output and sampling",load183-6-direct.csv,direct,divider_stream_latest,1993,26.501,63.834,210.271,934.563,0,210.271,1993,97.0,198.0,598.0,4357.0,7,,,,
+"Async divider, rotating output and sampling",load183-6-direct.csv,direct,divider_stream_drop,1,44.438,44.438,44.438,44.438,0,44.438,1,271.0,271.0,271.0,271.0,0,0.0,0.0,16.313,28.125
+"Async divider, rotating output and sampling",load183-6-plain.csv,direct,divider_stream,2000,21.865,48.188,73.021,1097.042,1,73.021,2000,82.0,143.0,200.0,1282.0,1,0.0,0.0,72.021,1.0
+"Async divider, rotating output and sampling",load183-6-plain.csv,direct,divider_stream_latest,2000,21.865,48.188,73.021,1097.042,1,73.021,2000,82.0,143.0,200.0,1282.0,1,,,,
+"Async divider, rotating output and sampling",load183-6-plain.csv,direct,divider_stream_drop,1,47.271,47.271,47.271,47.271,0,47.271,1,277.0,277.0,277.0,277.0,0,0.0,0.0,18.104,29.167
+"Async divider, rotating output and sampling",load183-6-worker.csv,thread,divider_stream,2000,34.6875,58.042,100.979,783.354,0,100.979,2000,101.0,184.0,278.0,954.0,0,0.0,0.0,100.646,0.333
+"Async divider, rotating output and sampling",load183-6-worker.csv,thread,divider_stream_latest,2000,34.6875,58.042,100.979,783.354,0,100.979,2000,101.0,184.0,278.0,954.0,0,,,,
+"Async divider, rotating output and sampling",load183-6-worker.csv,thread,divider_stream_drop,1,59.584,59.584,59.584,59.584,0,59.584,1,294.0,294.0,294.0,294.0,0,0.0,0.0,21.417,38.167
+"Async divider, rotating output and sampling",load183-7-combo.csv,thread,divider_stream,2000,34.5525,48.334,61.417,182.042,0,61.417,2000,90.0,146.0,193.0,1961.0,1,0.0,0.0,61.167,0.25
+"Async divider, rotating output and sampling",load183-7-combo.csv,thread,divider_stream_latest,2000,34.5525,48.334,61.417,182.042,0,61.417,2000,90.0,146.0,193.0,1961.0,1,,,,
+"Async divider, rotating output and sampling",load183-7-combo.csv,thread,divider_stream_drop,1,46.792,46.792,46.792,46.792,0,46.792,1,343.0,343.0,343.0,343.0,0,0.0,0.0,20.167,26.625
+"Async divider, rotating output and sampling",load183-7-direct.csv,direct,divider_stream,2000,18.875,43.917,61.417,641.333,0,61.417,2000,74.0,126.0,171.0,738.0,0,0.0,0.0,61.209,0.208
+"Async divider, rotating output and sampling",load183-7-direct.csv,direct,divider_stream_latest,2000,18.875,43.917,61.417,641.333,0,61.417,2000,74.0,126.0,171.0,738.0,0,,,,
+"Async divider, rotating output and sampling",load183-7-direct.csv,direct,divider_stream_drop,1,33.355,33.355,33.355,33.355,0,33.355,1,242.0,242.0,242.0,242.0,0,0.0,0.0,14.73,18.625
+"Async divider, rotating output and sampling",load183-7-plain.csv,direct,divider_stream,2000,23.709,54.104,98.25,858.438,0,98.25,2000,82.0,168.0,266.0,1077.0,1,0.0,0.0,96.542,1.708
+"Async divider, rotating output and sampling",load183-7-plain.csv,direct,divider_stream_latest,2000,23.709,54.104,98.25,858.438,0,98.25,2000,82.0,168.0,266.0,1077.0,1,,,,
+"Async divider, rotating output and sampling",load183-7-plain.csv,direct,divider_stream_drop,1,73.751,73.751,73.751,73.751,0,73.751,1,303.0,303.0,303.0,303.0,0,0.0,0.0,32.042,41.709
+"Async divider, rotating output and sampling",load183-7-worker.csv,thread,divider_stream,2000,34.354,82.605,4457.813,13571.896,48,4459.48,2000,95.0,265.0,7775.0,20430.0,59,0.0,4457.355,0.25,0.208
+"Async divider, rotating output and sampling",load183-7-worker.csv,thread,divider_stream_latest,1952,34.229,60.834,269.459,983.042,0,269.459,1952,94.0,191.0,682.0,8431.0,11,,,,
+"Async divider, rotating output and sampling",load183-7-worker.csv,thread,divider_stream_drop,1,49.375,49.375,49.375,49.375,0,49.375,1,277.0,277.0,277.0,277.0,0,0.0,0.0,23.75,25.625
+"Direct, third run",actions.csv,direct,board_resize_240x80,5,53.104,69.375,69.375,69.375,0,69.375,5,884.0,1002.0,1002.0,1002.0,1,0.0,0.0,67.75,1.625
+"Direct, third run",actions.csv,direct,board_resize_400x120,5,43.688,57.438,57.438,57.438,0,57.438,5,1948.0,1959.0,1959.0,1959.0,5,0.0,0.0,57.188,0.25
+"Direct, third run",actions.csv,direct,markdown,420,13.396,24.834,31.396,33.501,0,31.396,420,88.0,123.0,153.0,224.0,0,0.0,0.0,31.105,0.291
+"Direct, third run",actions.csv,direct,wheel,420,24.115,26.125,27.813,53.542,0,27.813,420,114.0,120.0,126.0,164.0,0,0.0,0.0,27.646,0.167
+"Direct, third run",actions.csv,direct,chat,420,23.417,26.105,31.146,48.105,0,31.146,420,65.0,71.0,91.0,99.0,0,29.146,0.0,1.917,0.083
+"Direct, third run",actions.csv,direct,board_press,420,24.355,26.209,27.5,30.75,0,27.5,420,56.0,60.0,63.0,74.0,0,0.0,0.0,27.042,0.458
+"Direct, third run",actions.csv,direct,board_move,420,23.272,25.562,28.063,66.688,0,28.063,420,54.0,59.0,62.0,131.0,0,0.0,0.0,27.897,0.166
+"Direct, third run",actions.csv,direct,board_cross,420,23.355,25.354,26.396,28.563,0,26.396,420,55.0,60.0,63.0,100.0,0,0.0,0.0,26.229,0.167
+"Direct, third run",actions.csv,direct,board_burst,13440,34.501,39.897,48.251,61.979,0,49.98,420,74.0,81.0,93.0,111.0,0,0.0,48.126,0.083,0.042
+"Direct, third run",actions.csv,direct,board_drop,420,24.084,25.333,26.771,28.812,0,26.771,420,75.0,78.0,83.0,108.0,0,0.0,0.0,26.271,0.5
+"Direct, third run",actions.csv,direct,pin_press,420,31.209,33.584,45.896,134.417,0,45.896,420,60.0,68.0,116.0,983.0,0,0.0,0.0,45.813,0.083
+"Direct, third run",actions.csv,direct,pin_move,420,23.459,26.396,42.771,53.396,0,42.771,420,45.0,54.0,74.0,130.0,0,0.0,0.0,42.688,0.083
+"Direct, third run",actions.csv,direct,pin_target,420,23.146,25.5,35.438,46.125,0,35.438,420,45.0,51.0,69.0,135.0,0,0.0,0.0,35.354,0.084
+"Direct, third run",actions.csv,direct,pin_drop,420,23.0945,25.709,38.355,46.813,0,38.355,420,120.0,129.0,144.0,189.0,0,0.0,0.0,38.271,0.084
+"Direct, third run",actions.csv,direct,pin_click,840,23.625,31.479,44.584,80.833,0,44.584,420,254.0,297.0,375.0,571.0,0,0.0,44.376,0.083,0.125
+"Direct, third run",actions.csv,direct,column_press,420,9.448,11.417,12.5,22.083,0,12.5,420,44.0,48.0,58.0,79.0,0,0.0,0.0,11.792,0.708
+"Direct, third run",actions.csv,direct,column_move,420,9.1465,10.563,11.959,60.417,0,11.959,420,36.0,41.0,50.0,114.0,0,0.0,0.0,11.417,0.542
+"Direct, third run",actions.csv,direct,column_drop,420,9.167,11.417,13.292,16.604,0,13.292,420,134.0,142.0,152.0,179.0,0,0.0,0.0,12.626,0.666
+"Direct, third run",actions.csv,direct,divider_press,420,9.3645,14.687,21.084,27.709,0,21.084,420,59.0,78.0,105.0,130.0,0,0.0,0.0,19.75,1.334
+"Direct, third run",actions.csv,direct,divider_move,420,8.646,13.563,18.562,27.938,0,18.562,420,55.0,75.0,107.0,139.0,0,0.0,0.0,18.437,0.125
+"Direct, third run",actions.csv,direct,divider_drop,420,8.8545,14.021,19.355,50.625,0,19.355,420,140.0,169.0,221.0,308.0,0,0.0,0.0,18.897,0.458
+"Direct, third run",actions.csv,direct,drawer_press,420,9.1255,14.001,22.625,41.771,0,22.625,420,76.0,96.0,158.0,385.0,0,0.0,0.0,21.792,0.833
+"Direct, third run",actions.csv,direct,drawer_move,420,9.0005,12.709,17.792,47.104,0,17.792,420,142.0,190.0,287.0,391.0,0,0.0,0.0,17.626,0.166
+"Direct, third run",actions.csv,direct,drawer_drop,420,9.094,13.187,25.375,42.333,0,25.375,420,79.0,105.0,146.0,246.0,0,0.0,0.0,25.25,0.125
+"Direct, third run",actions.csv,direct,day_press,420,9.8755,12.625,17.583,24.125,0,17.583,420,43.0,50.0,76.0,154.0,0,0.0,0.0,16.542,1.041
+"Direct, third run",actions.csv,direct,day_move,420,8.896,11.751,15.521,46.646,0,15.521,420,62.0,80.0,117.0,205.0,0,0.0,0.0,15.354,0.167
+"Direct, third run",actions.csv,direct,day_drop,420,9.6985,12.458,17.084,28.605,0,17.084,420,114.0,133.0,173.0,190.0,0,0.0,0.0,16.292,0.792
+"Direct, third run",actions.csv,direct,week_press,420,9.2505,14.146,21.125,37.501,0,21.125,420,42.0,62.0,92.0,129.0,0,0.0,0.0,20.334,0.791
+"Direct, third run",actions.csv,direct,week_move,420,8.625,12.855,21.938,48.959,0,21.938,420,37.0,49.0,72.0,140.0,0,0.0,0.0,21.396,0.542
+"Direct, third run",actions.csv,direct,week_drop,420,9.417,13.396,20.667,32.333,0,20.667,420,138.0,167.0,201.0,223.0,0,0.0,0.0,19.126,1.541
+"Direct, third run",actions.csv,direct,month_press,420,9.271,11.48,13.146,29.188,0,13.146,420,47.0,54.0,60.0,87.0,0,0.0,0.0,12.563,0.583
+"Direct, third run",actions.csv,direct,month_move,420,8.667,10.708,12.229,42.167,0,12.229,420,52.0,58.0,62.0,101.0,0,0.0,0.0,12.062,0.167
+"Direct, third run",actions.csv,direct,month_drop,420,9.5,11.562,12.979,38.292,0,12.979,420,156.0,165.0,176.0,243.0,0,0.0,0.0,12.271,0.708
+"Direct, third run",actions.csv,direct,agenda_press,420,9.375,11.334,12.542,24.563,0,12.542,420,41.0,46.0,62.0,101.0,0,0.0,0.0,11.833,0.709
+"Direct, third run",actions.csv,direct,agenda_move,420,8.7295,10.917,14.104,26.022,0,14.104,420,38.0,43.0,58.0,82.0,0,0.0,0.0,13.854,0.25
+"Direct, third run",actions.csv,direct,agenda_drop,420,9.792,12.229,19.126,31.146,0,19.126,420,117.0,132.0,147.0,193.0,0,0.0,0.0,17.959,1.167
+"Direct, third run",events.csv,direct,events_press,1,14.167,14.167,14.167,14.167,0,14.167,1,65.0,65.0,65.0,65.0,0,0.0,0.0,13.0,1.167
+"Direct, third run",events.csv,direct,events_drag,300,6.6145,24.959,26.5,28.208,0,26.5,300,33.0,56.0,60.0,87.0,0,0.0,0.0,26.375,0.125
+"Direct, third run",events.csv,direct,events_drop,1,27.458,27.458,27.458,27.458,0,27.458,1,97.0,97.0,97.0,97.0,0,0.0,0.0,26.042,1.416
+"Direct, third run",events.csv,direct,events_open,1,17.146,17.146,17.146,17.146,0,17.146,1,632.0,632.0,632.0,632.0,0,0.0,0.0,13.521,3.625
+"Direct, third run",events.csv,direct,events_tab,5,11.98,24.958,24.958,24.958,0,24.958,5,217.0,508.0,508.0,508.0,0,0.0,0.0,22.75,2.208
+"Direct, third run",events.csv,direct,events_close,1,15.625,15.625,15.625,15.625,0,15.625,1,695.0,695.0,695.0,695.0,0,0.0,0.0,14.5,1.125
+"Direct, third run",motion.csv,direct,board_stream,2000,10.23,34.521,44.876,124.458,0,44.876,2000,42.0,70.0,104.0,277.0,0,0.0,0.0,44.709,0.167
+"Direct, third run",motion.csv,direct,board_stream_latest,2000,10.23,34.521,44.876,124.458,0,44.876,2000,42.0,70.0,104.0,277.0,0,,,,
+"Direct, third run",motion.csv,direct,board_stream_drop,1,15.438,15.438,15.438,15.438,0,15.438,1,101.0,101.0,101.0,101.0,0,0.0,0.0,13.48,1.958
+"Direct, third run",motion.csv,direct,pin_stream,2000,15.896,63.23,146.084,638.334,0,146.084,2000,45.0,152.0,398.0,1533.0,2,0.0,0.0,145.917,0.167
+"Direct, third run",motion.csv,direct,pin_stream_latest,2000,15.896,63.23,146.084,638.334,0,146.084,2000,45.0,152.0,398.0,1533.0,2,,,,
+"Direct, third run",motion.csv,direct,pin_stream_drop,1,19.626,19.626,19.626,19.626,0,19.626,1,579.0,579.0,579.0,579.0,0,0.0,0.0,19.501,0.125
+"Direct, third run",table.csv,direct,column_stream,2000,20.688,140.334,2934.542,7961.0,53,2935.125,2000,59.0,317.0,3974.0,18130.0,68,2917.5,16.209,0.5,0.333
+"Direct, third run",table.csv,direct,column_stream_latest,1944,20.3545,65.042,486.271,3996.646,3,486.271,1944,58.0,177.0,771.0,12129.0,12,,,,
+"Direct, third run",table.csv,direct,column_stream_drop,1,14.542,14.542,14.542,14.542,0,14.542,1,572.0,572.0,572.0,572.0,0,0.0,0.0,11.708,2.834
+"Direct, third run",table.csv,direct,divider_stream,2000,22.542,43.5,57.875,785.751,0,57.875,2000,83.0,148.0,194.0,1490.0,1,0.0,0.0,25.375,32.5
+"Direct, third run",table.csv,direct,divider_stream_latest,2000,22.542,43.5,57.875,785.751,0,57.875,2000,83.0,148.0,194.0,1490.0,1,,,,
+"Direct, third run",table.csv,direct,divider_stream_drop,1,14.771,14.771,14.771,14.771,0,14.771,1,255.0,255.0,255.0,255.0,0,0.0,0.0,12.063,2.708
+"Direct, third run",calendar.csv,direct,day_stream,2000,31.917,48.146,61.354,546.938,0,61.354,2000,123.0,276.0,291.0,847.0,0,0.0,0.0,61.188,0.166
+"Direct, third run",calendar.csv,direct,day_stream_latest,2000,31.917,48.146,61.354,546.938,0,61.354,2000,123.0,276.0,291.0,847.0,0,,,,
+"Direct, third run",calendar.csv,direct,day_stream_drop,1,22.23,22.23,22.23,22.23,0,22.23,1,393.0,393.0,393.0,393.0,0,0.0,0.0,13.73,8.5
+"Direct, third run",calendar.csv,direct,week_stream,2000,31.667,37.147,51.917,134.167,0,51.917,2000,60.0,75.0,120.0,854.0,0,0.0,0.0,51.709,0.208
+"Direct, third run",calendar.csv,direct,week_stream_latest,2000,31.667,37.147,51.917,134.167,0,51.917,2000,60.0,75.0,120.0,854.0,0,,,,
+"Direct, third run",calendar.csv,direct,week_stream_drop,1,18.833,18.833,18.833,18.833,0,18.833,1,260.0,260.0,260.0,260.0,0,0.0,0.0,13.5,5.333
+"Direct, third run",calendar.csv,direct,month_stream,2000,31.647,33.563,37.23,64.021,0,37.23,2000,82.0,126.0,194.0,358.0,0,0.0,0.0,37.063,0.167
+"Direct, third run",calendar.csv,direct,month_stream_latest,2000,31.647,33.563,37.23,64.021,0,37.23,2000,82.0,126.0,194.0,358.0,0,,,,
+"Direct, third run",calendar.csv,direct,month_stream_drop,1,14.104,14.104,14.104,14.104,0,14.104,1,329.0,329.0,329.0,329.0,0,0.0,0.0,12.229,1.875
+"Direct, third run",calendar.csv,direct,agenda_stream,2000,31.542,35.48,50.438,216.104,0,50.438,2000,60.0,71.0,101.0,360.0,0,0.0,0.0,50.23,0.208
+"Direct, third run",calendar.csv,direct,agenda_stream_latest,2000,31.542,35.48,50.438,216.104,0,50.438,2000,60.0,71.0,101.0,360.0,0,,,,
+"Direct, third run",calendar.csv,direct,agenda_stream_drop,1,17.271,17.271,17.271,17.271,0,17.271,1,414.0,414.0,414.0,414.0,0,0.0,0.0,12.521,4.75
+"Direct, third run",drawer.csv,direct,drawer_stream,2000,31.688,42.208,55.729,267.458,0,55.729,2000,128.0,245.0,283.0,397.0,0,0.0,0.0,55.354,0.375
+"Direct, third run",drawer.csv,direct,drawer_stream_latest,2000,31.688,42.208,55.729,267.458,0,55.729,2000,128.0,245.0,283.0,397.0,0,,,,
+"Direct, third run",drawer.csv,direct,drawer_stream_drop,1,11.563,11.563,11.563,11.563,0,11.563,1,317.0,317.0,317.0,317.0,0,0.0,0.0,11.396,0.167
+"Direct, third run",async-actions.csv,direct,board_resize_240x80,5,65.772,80.334,80.334,80.334,0,80.334,5,976.0,1132.0,1132.0,1132.0,2,0.0,0.0,79.834,0.5
+"Direct, third run",async-actions.csv,direct,board_resize_400x120,5,56.687,69.438,69.438,69.438,0,69.438,5,1973.0,2170.0,2170.0,2170.0,5,0.0,0.0,69.105,0.333
+"Direct, third run",async-actions.csv,direct,markdown,420,23.792,34.438,46.772,63.25,0,46.772,420,100.0,143.0,173.0,254.0,0,0.0,0.0,46.647,0.125
+"Direct, third run",async-actions.csv,direct,wheel,420,27.157,34.417,42.001,88.709,0,42.001,420,118.0,152.0,188.0,282.0,0,0.0,0.0,41.792,0.209
+"Direct, third run",async-actions.csv,direct,chat,420,24.8965,33.75,45.751,50.98,0,45.751,420,68.0,88.0,99.0,112.0,0,0.0,0.0,45.584,0.167
+"Direct, third run",async-actions.csv,direct,board_press,420,26.573,29.5,39.229,82.5,0,39.229,420,59.0,74.0,88.0,139.0,0,0.0,0.0,38.771,0.458
+"Direct, third run",async-actions.csv,direct,board_move,420,25.323,28.459,32.834,73.562,0,32.834,420,58.0,64.0,82.0,137.0,0,0.0,0.0,32.834,0.0
+"Direct, third run",async-actions.csv,direct,board_cross,420,25.271,27.855,31.438,47.105,0,31.438,420,58.0,65.0,85.0,116.0,0,0.0,0.0,31.313,0.125
+"Direct, third run",async-actions.csv,direct,board_burst,13440,37.772,52.917,61.896,76.25,0,63.98,420,78.0,98.0,124.0,173.0,0,0.0,61.771,0.084,0.041
+"Direct, third run",async-actions.csv,direct,board_drop,420,26.5315,29.604,36.583,100.042,0,36.583,420,78.0,90.0,130.0,176.0,0,0.0,0.0,35.833,0.75
+"Direct, third run",async-actions.csv,direct,pin_press,420,28.4275,43.417,61.542,106.25,0,61.542,420,72.0,121.0,179.0,299.0,0,0.0,0.0,61.209,0.333
+"Direct, third run",async-actions.csv,direct,pin_move,420,25.0835,35.854,69.688,184.792,0,69.688,420,48.0,85.0,133.0,921.0,0,0.0,0.0,69.397,0.291
+"Direct, third run",async-actions.csv,direct,pin_target,420,24.9485,35.23,42.938,62.417,0,42.938,420,48.0,81.0,123.0,369.0,0,0.0,0.0,42.396,0.542
+"Direct, third run",async-actions.csv,direct,pin_drop,420,25.198,33.396,42.105,168.105,0,42.105,420,128.0,162.0,228.0,288.0,0,0.0,0.0,41.813,0.292
+"Direct, third run",async-actions.csv,direct,pin_click,840,25.511,36.126,50.021,74.896,0,50.021,420,278.0,401.0,462.0,730.0,0,0.0,49.688,0.208,0.125
+"Direct, third run",async-actions.csv,direct,column_press,420,14.792,27.292,38.25,55.667,0,38.25,420,56.0,91.0,123.0,156.0,0,0.0,0.0,37.333,0.917
+"Direct, third run",async-actions.csv,direct,column_move,420,13.1775,25.209,35.479,54.25,0,35.479,420,44.0,80.0,103.0,120.0,0,31.562,0.0,3.5,0.417
+"Direct, third run",async-actions.csv,direct,column_drop,420,13.323,25.105,43.042,100.355,0,43.042,420,154.5,205.0,297.0,417.0,0,0.0,0.0,23.833,19.209
+"Direct, third run",async-actions.csv,direct,divider_press,420,20.521,33.688,81.667,117.772,0,81.667,420,90.0,139.0,239.0,785.0,0,0.0,0.0,78.917,2.75
+"Direct, third run",async-actions.csv,direct,divider_move,420,19.542,28.875,50.938,89.625,0,50.938,420,79.0,125.0,177.0,548.0,0,0.0,0.0,50.397,0.541
+"Direct, third run",async-actions.csv,direct,divider_drop,420,20.219,34.771,61.397,99.041,0,61.397,420,193.0,254.0,353.0,2784.0,1,0.0,0.0,61.022,0.375
+"Direct, third run",async-actions.csv,direct,drawer_press,420,11.792,17.729,22.938,38.167,0,22.938,420,81.0,98.0,135.0,162.0,0,0.0,0.0,22.479,0.459
+"Direct, third run",async-actions.csv,direct,drawer_move,420,11.584,17.625,26.834,57.438,0,26.834,420,151.0,194.0,244.0,380.0,0,0.0,0.0,26.667,0.167
+"Direct, third run",async-actions.csv,direct,drawer_drop,420,12.1975,19.001,35.501,45.146,0,35.501,420,88.0,110.0,166.0,190.0,0,0.0,0.0,35.334,0.167
+"Direct, third run",async-actions.csv,direct,day_press,420,12.292,18.625,33.022,40.833,0,33.022,420,47.0,60.0,75.0,121.0,0,0.0,0.0,32.23,0.792
+"Direct, third run",async-actions.csv,direct,day_move,420,11.5005,16.563,24.021,36.083,0,24.021,420,66.0,85.0,104.0,207.0,0,0.0,0.0,23.813,0.208
+"Direct, third run",async-actions.csv,direct,day_drop,420,11.8225,17.167,27.854,70.084,0,27.854,420,120.0,145.0,191.0,388.0,0,0.0,0.0,24.188,3.666
+"Direct, third run",async-actions.csv,direct,week_press,420,12.126,20.021,25.854,35.271,0,25.854,420,49.0,78.0,96.0,114.0,0,0.0,0.0,24.604,1.25
+"Direct, third run",async-actions.csv,direct,week_move,420,11.334,21.042,34.23,80.625,0,34.23,420,41.0,66.0,85.0,167.0,0,0.0,0.0,33.98,0.25
+"Direct, third run",async-actions.csv,direct,week_drop,420,12.167,20.709,27.062,47.75,0,27.062,420,145.0,187.0,216.0,269.0,0,0.0,0.0,25.396,1.666
+"Direct, third run",async-actions.csv,direct,month_press,420,11.563,18.897,27.73,38.084,0,27.73,420,50.0,68.0,91.0,186.0,0,0.0,0.0,27.188,0.542
+"Direct, third run",async-actions.csv,direct,month_move,420,11.584,16.813,32.25,64.208,0,32.25,420,55.0,76.0,102.0,138.0,0,0.0,0.0,32.042,0.208
+"Direct, third run",async-actions.csv,direct,month_drop,420,11.636,19.063,34.917,66.459,0,34.917,420,157.0,189.0,247.0,398.0,0,0.0,0.0,34.084,0.833
+"Direct, third run",async-actions.csv,direct,agenda_press,420,12.021,21.459,38.167,57.792,0,38.167,420,45.0,77.0,116.0,142.0,0,0.0,0.0,37.084,1.083
+"Direct, third run",async-actions.csv,direct,agenda_move,420,11.209,19.25,22.876,36.834,0,22.876,420,41.0,59.0,76.0,111.0,0,0.0,0.0,22.667,0.209
+"Direct, third run",async-actions.csv,direct,agenda_drop,420,12.125,21.563,30.104,57.084,0,30.104,420,125.0,167.0,225.0,256.0,0,0.0,0.0,25.854,4.25
+"Direct, third run",async-events.csv,direct,events_press,1,38.271,38.271,38.271,38.271,0,38.271,1,89.0,89.0,89.0,89.0,0,0.0,0.0,37.396,0.875
+"Direct, third run",async-events.csv,direct,events_drag,300,26.354,31.355,37.979,102.417,0,37.979,300,57.0,67.0,87.0,160.0,0,0.0,0.0,37.771,0.208
+"Direct, third run",async-events.csv,direct,events_drop,1,28.896,28.896,28.896,28.896,0,28.896,1,99.0,99.0,99.0,99.0,0,0.0,0.0,27.771,1.125
+"Direct, third run",async-events.csv,direct,events_open,1,21.438,21.438,21.438,21.438,0,21.438,1,632.0,632.0,632.0,632.0,0,0.0,0.0,16.73,4.708
+"Direct, third run",async-events.csv,direct,events_tab,5,22.563,37.084,37.084,37.084,0,37.084,5,229.0,379.0,379.0,379.0,0,0.0,0.0,34.834,2.25
+"Direct, third run",async-events.csv,direct,events_close,1,15.938,15.938,15.938,15.938,0,15.938,1,732.0,732.0,732.0,732.0,0,0.0,0.0,15.479,0.459
+"Direct, third run",async-motion.csv,direct,board_stream,2000,34.9275,47.167,74.396,201.646,0,74.396,2000,64.0,96.0,139.0,233.0,0,0.0,0.0,73.312,1.084
+"Direct, third run",async-motion.csv,direct,board_stream_latest,2000,34.9275,47.167,74.396,201.646,0,74.396,2000,64.0,96.0,139.0,233.0,0,,,,
+"Direct, third run",async-motion.csv,direct,board_stream_drop,1,22.333,22.333,22.333,22.333,0,22.333,1,137.0,137.0,137.0,137.0,0,0.0,0.0,20.5,1.833
+"Direct, third run",async-motion.csv,direct,pin_stream,2000,34.229,44.73,78.876,5185.125,8,78.876,2000,54.0,74.0,134.0,5298.0,9,0.0,0.0,78.084,0.792
+"Direct, third run",async-motion.csv,direct,pin_stream_latest,1992,34.2185,44.334,73.0,651.854,0,73.0,1992,54.0,73.0,122.0,3808.0,1,,,,
+"Direct, third run",async-motion.csv,direct,pin_stream_drop,1,16.521,16.521,16.521,16.521,0,16.521,1,592.0,592.0,592.0,592.0,0,0.0,0.0,16.271,0.25
+"Direct, third run",async-table.csv,direct,column_stream,2000,34.938,44.251,58.021,150.084,0,58.021,2000,61.0,83.0,115.0,214.0,0,0.0,0.0,57.146,0.875
+"Direct, third run",async-table.csv,direct,column_stream_latest,2000,34.938,44.251,58.021,150.084,0,58.021,2000,61.0,83.0,115.0,214.0,0,,,,
+"Direct, third run",async-table.csv,direct,column_stream_drop,1,38.146,38.146,38.146,38.146,0,38.146,1,250.0,250.0,250.0,250.0,0,0.0,0.0,17.813,20.333
+"Direct, third run",async-table.csv,direct,divider_stream,2000,35.063,55.771,104.917,7093.354,8,104.917,2000,88.0,166.0,308.0,7321.0,10,0.0,0.0,104.25,0.667
+"Direct, third run",async-table.csv,direct,divider_stream_latest,1992,35.0525,55.104,98.104,814.292,0,98.104,1992,88.0,163.0,251.0,1275.0,2,,,,
+"Direct, third run",async-table.csv,direct,divider_stream_drop,1,24.876,24.876,24.876,24.876,0,24.876,1,254.0,254.0,254.0,254.0,0,0.0,0.0,19.292,5.584
+"Direct, third run",async-calendar.csv,direct,day_stream,2000,20.2715,47.562,85.292,1766.833,1,85.292,2000,105.0,182.0,303.0,2025.0,5,0.0,0.0,84.417,0.875
+"Direct, third run",async-calendar.csv,direct,day_stream_latest,1999,20.271,47.562,85.292,765.625,0,85.292,1999,105.0,182.0,303.0,1549.0,4,,,,
+"Direct, third run",async-calendar.csv,direct,day_stream_drop,1,32.875,32.875,32.875,32.875,0,32.875,1,248.0,248.0,248.0,248.0,0,0.0,0.0,24.25,8.625
+"Direct, third run",async-calendar.csv,direct,week_stream,2000,17.2395,55.771,2648.938,12499.188,38,2649.938,2000,50.0,110.0,2846.0,12581.0,42,0.0,0.0,2647.021,1.917
+"Direct, third run",async-calendar.csv,direct,week_stream_latest,1962,17.063,48.105,226.271,968.542,0,226.271,1962,50.0,99.0,370.0,1527.0,4,,,,
+"Direct, third run",async-calendar.csv,direct,week_stream_drop,1,22.751,22.751,22.751,22.751,0,22.751,1,397.0,397.0,397.0,397.0,0,0.0,0.0,20.501,2.25
+"Direct, third run",async-calendar.csv,direct,month_stream,2000,18.396,34.729,54.396,728.188,0,54.396,2000,95.0,136.0,228.0,1637.0,3,0.0,0.0,53.98,0.416
+"Direct, third run",async-calendar.csv,direct,month_stream_latest,2000,18.396,34.729,54.396,728.188,0,54.396,2000,95.0,136.0,228.0,1637.0,3,,,,
+"Direct, third run",async-calendar.csv,direct,month_stream_drop,1,35.063,35.063,35.063,35.063,0,35.063,1,406.0,406.0,406.0,406.0,0,0.0,0.0,31.104,3.959
+"Direct, third run",async-calendar.csv,direct,agenda_stream,2000,32.979,47.563,64.792,103.23,0,64.792,2000,63.0,93.0,128.0,417.0,0,0.0,0.0,64.542,0.25
+"Direct, third run",async-calendar.csv,direct,agenda_stream_latest,2000,32.979,47.563,64.792,103.23,0,64.792,2000,63.0,93.0,128.0,417.0,0,,,,
+"Direct, third run",async-calendar.csv,direct,agenda_stream_drop,1,31.5,31.5,31.5,31.5,0,31.5,1,228.0,228.0,228.0,228.0,0,0.0,0.0,25.75,5.75
+"Direct, third run",async-drawer.csv,direct,drawer_stream,2000,22.948,1716.313,12393.896,26355.646,121,12395.73,2000,121.0,5183.0,28324.0,43537.0,150,12371.313,22.417,0.125,0.041
+"Direct, third run",async-drawer.csv,direct,drawer_stream_latest,1879,22.042,63.917,395.73,969.209,0,395.73,1879,118.0,304.0,1560.0,27325.0,29,,,,
+"Direct, third run",async-drawer.csv,direct,drawer_stream_drop,1,14.417,14.417,14.417,14.417,0,14.417,1,315.0,315.0,315.0,315.0,0,0.0,0.0,14.25,0.167
+"Direct, third run",async-inbox.csv,direct,pin_press,420,28.667,38.813,50.834,116.375,0,50.834,420,67.0,80.0,108.0,898.0,0,0.0,0.0,50.667,0.167
+"Direct, third run",async-inbox.csv,direct,pin_move,420,25.6045,34.855,36.958,45.522,0,36.958,420,48.0,61.0,81.0,88.0,0,0.0,0.0,36.833,0.125
+"Direct, third run",async-inbox.csv,direct,pin_target,420,25.573,34.188,44.667,178.125,0,44.667,420,48.0,64.0,84.0,480.0,0,0.0,0.0,44.5,0.167
+"Direct, third run",async-inbox.csv,direct,pin_drop,420,25.333,34.083,38.084,63.709,0,38.084,420,123.0,145.0,166.0,195.0,0,0.0,0.0,37.917,0.167
+"Direct, third run",async-inbox.csv,direct,pin_click,840,26.0,36.458,50.438,169.292,0,50.438,420,262.0,308.0,368.0,520.0,0,0.0,50.272,0.083,0.083
+"Direct, third run",async-inbox-motion.csv,direct,pin_stream,2000,33.3545,43.541,57.647,1077.5,1,57.647,2000,54.0,71.0,108.0,1161.0,1,0.0,0.0,57.397,0.25
+"Direct, third run",async-inbox-motion.csv,direct,pin_stream_latest,1999,33.354,43.541,57.647,472.209,0,57.647,1999,54.0,71.0,108.0,917.0,0,,,,
+"Direct, third run",async-inbox-motion.csv,direct,pin_stream_drop,1,12.73,12.73,12.73,12.73,0,12.73,1,366.0,366.0,366.0,366.0,0,0.0,0.0,12.563,0.167
+"Worker, first run",actions.csv,thread,board_resize_240x80,5,55.272,65.813,65.813,65.813,0,65.813,5,940.0,1007.0,1007.0,1007.0,1,0.0,0.0,65.355,0.458
+"Worker, first run",actions.csv,thread,board_resize_400x120,5,40.104,44.98,44.98,44.98,0,44.98,5,1956.0,1999.0,1999.0,1999.0,5,0.0,0.0,44.771,0.209
+"Worker, first run",actions.csv,thread,markdown,420,23.0,25.542,30.354,31.896,0,30.354,420,102.0,116.0,142.0,219.0,0,0.0,0.0,30.229,0.125
+"Worker, first run",actions.csv,thread,wheel,420,23.334,31.0,47.771,52.001,0,47.771,420,118.0,167.0,192.0,216.0,0,0.0,0.0,47.646,0.125
+"Worker, first run",actions.csv,thread,chat,420,20.6985,48.834,79.501,254.438,0,79.501,420,87.0,166.0,239.0,513.0,0,75.834,0.0,3.542,0.125
+"Worker, first run",actions.csv,thread,board_press,420,24.7505,47.75,61.063,141.292,0,61.063,420,83.0,141.0,207.0,397.0,0,0.0,0.0,58.396,2.667
+"Worker, first run",actions.csv,thread,board_move,420,23.6775,47.646,74.938,217.438,0,74.938,420,77.0,139.0,183.0,296.0,0,0.0,0.0,74.48,0.458
+"Worker, first run",actions.csv,thread,board_cross,420,22.771,44.354,61.0,76.459,0,61.0,420,76.0,138.0,179.0,333.0,0,0.0,0.0,60.792,0.208
+"Worker, first run",actions.csv,thread,board_burst,13440,53.813,82.98,107.354,130.479,0,111.146,420,119.0,171.0,195.0,626.0,0,0.0,107.229,0.083,0.042
+"Worker, first run",actions.csv,thread,board_drop,420,24.626,42.042,66.146,160.522,0,66.146,420,107.0,185.0,255.0,353.0,0,0.0,0.0,65.396,0.75
+"Worker, first run",actions.csv,thread,pin_press,420,18.521,52.125,86.229,233.459,0,86.229,420,74.0,139.0,402.0,1223.0,2,0.0,0.0,85.813,0.416
+"Worker, first run",actions.csv,thread,pin_move,420,16.6355,38.897,56.709,63.188,0,56.709,420,60.0,111.0,163.0,2067.0,1,0.0,0.0,56.542,0.167
+"Worker, first run",actions.csv,thread,pin_target,420,16.646,36.729,54.876,177.605,0,54.876,420,58.0,104.0,145.0,2777.0,1,0.0,0.0,54.751,0.125
+"Worker, first run",actions.csv,thread,pin_drop,420,16.563,35.25,39.167,122.021,0,39.167,420,148.0,210.0,386.0,3490.0,2,0.0,0.0,17.792,21.375
+"Worker, first run",actions.csv,thread,pin_click,840,17.1045,44.583,73.438,2107.272,2,73.438,420,331.5,489.0,603.0,2954.0,1,63.98,9.042,0.25,0.166
+"Worker, first run",actions.csv,thread,column_press,420,14.4795,24.605,49.917,82.667,0,49.917,420,76.0,108.0,160.0,528.0,0,0.0,0.0,49.209,0.708
+"Worker, first run",actions.csv,thread,column_move,420,13.292,24.542,42.792,213.375,0,42.792,420,59.0,89.0,133.0,473.0,0,0.0,0.0,42.209,0.583
+"Worker, first run",actions.csv,thread,column_drop,420,13.2815,25.188,44.584,323.376,0,44.584,420,192.0,241.0,348.0,913.0,0,0.0,0.0,43.459,1.125
+"Worker, first run",actions.csv,thread,divider_press,420,12.5315,26.23,47.938,69.105,0,47.938,420,77.0,155.0,199.0,474.0,0,0.0,0.0,47.188,0.75
+"Worker, first run",actions.csv,thread,divider_move,420,11.6565,24.0,36.355,61.938,0,36.355,420,69.5,133.0,164.0,243.0,0,0.0,0.0,36.188,0.167
+"Worker, first run",actions.csv,thread,divider_drop,420,12.1775,25.855,42.48,57.542,0,42.48,420,165.0,264.0,313.0,416.0,0,0.0,0.0,41.063,1.417
+"Worker, first run",actions.csv,thread,drawer_press,420,11.6255,22.375,35.083,52.188,0,35.083,420,93.0,164.0,212.0,278.0,0,0.0,0.0,34.708,0.375
+"Worker, first run",actions.csv,thread,drawer_move,420,11.3125,20.959,36.501,48.98,0,36.501,420,171.5,296.0,339.0,382.0,0,0.0,0.0,36.334,0.167
+"Worker, first run",actions.csv,thread,drawer_drop,420,11.792,21.896,35.647,43.959,0,35.647,420,100.0,171.0,197.0,224.0,0,0.0,0.0,35.272,0.375
+"Worker, first run",actions.csv,thread,day_press,420,10.5215,23.729,34.834,39.98,0,34.834,420,48.0,90.0,132.0,154.0,0,0.0,0.0,34.125,0.709
+"Worker, first run",actions.csv,thread,day_move,420,9.4065,20.521,29.646,45.605,0,29.646,420,70.0,128.0,161.0,201.0,0,0.0,0.0,29.479,0.167
+"Worker, first run",actions.csv,thread,day_drop,420,10.4065,21.709,31.146,37.0,0,31.146,420,125.0,201.0,251.0,441.0,0,0.0,0.0,30.396,0.75
+"Worker, first run",actions.csv,thread,week_press,420,9.6045,21.896,36.834,53.084,0,36.834,420,49.0,91.0,125.0,190.0,0,0.0,0.0,36.042,0.792
+"Worker, first run",actions.csv,thread,week_move,420,9.0835,19.855,38.022,53.375,0,38.022,420,43.0,75.0,126.0,195.0,0,0.0,0.0,37.855,0.167
+"Worker, first run",actions.csv,thread,week_drop,420,9.448,20.334,31.042,42.209,0,31.042,420,151.0,222.0,271.0,397.0,0,0.0,0.0,29.75,1.292
+"Worker, first run",actions.csv,thread,month_press,420,13.7715,29.688,50.521,64.709,0,50.521,420,74.0,119.0,151.0,183.0,0,0.0,0.0,49.73,0.791
+"Worker, first run",actions.csv,thread,month_move,420,12.25,30.647,49.105,64.771,0,49.105,420,71.0,116.0,178.0,280.0,0,0.0,0.0,48.938,0.167
+"Worker, first run",actions.csv,thread,month_drop,420,13.3645,26.875,39.667,47.542,0,39.667,420,202.0,267.0,304.0,323.0,0,0.0,0.0,38.376,1.291
+"Worker, first run",actions.csv,thread,agenda_press,420,11.6255,19.854,28.209,50.687,0,28.209,420,56.0,89.0,113.0,140.0,0,0.0,0.0,27.167,1.042
+"Worker, first run",actions.csv,thread,agenda_move,420,10.188,18.625,26.167,58.646,0,26.167,420,48.0,81.0,96.0,131.0,0,0.0,0.0,26.167,0.0
+"Worker, first run",actions.csv,thread,agenda_drop,420,11.5215,20.188,31.48,44.147,0,31.48,420,148.5,204.0,251.0,337.0,0,0.0,0.0,30.521,0.959
+"Worker, first run",events.csv,thread,events_press,1,20.98,20.98,20.98,20.98,0,20.98,1,151.0,151.0,151.0,151.0,0,0.0,0.0,18.563,2.417
+"Worker, first run",events.csv,thread,events_drag,300,13.1985,20.896,29.355,30.333,0,29.355,300,63.0,79.0,84.0,121.0,0,0.0,0.0,29.021,0.334
+"Worker, first run",events.csv,thread,events_drop,1,9.167,9.167,9.167,9.167,0,9.167,1,76.0,76.0,76.0,76.0,0,0.0,0.0,7.584,1.583
+"Worker, first run",events.csv,thread,events_open,1,19.501,19.501,19.501,19.501,0,19.501,1,651.0,651.0,651.0,651.0,0,0.0,0.0,14.584,4.917
+"Worker, first run",events.csv,thread,events_tab,5,24.063,37.479,37.479,37.479,0,37.479,5,258.0,498.0,498.0,498.0,0,0.0,0.0,32.396,5.083
+"Worker, first run",events.csv,thread,events_close,1,35.813,35.813,35.813,35.813,0,35.813,1,866.0,866.0,866.0,866.0,0,0.0,0.0,32.104,3.709
+"Worker, first run",backpressure.csv,thread,pin_after_drop,200,12.3645,31.563,59.938,279.188,0,59.938,200,6846.5,8579.0,9057.0,9974.0,200,0.0,0.0,59.604,0.334
+"Worker, first run",backpressure-motion.csv,thread,pin_follow,900,13.761,35.229,54.938,91.771,0,31.584,100,6826.5,7058.0,7211.0,7237.0,100,0.0,0.0,54.813,0.125
+"Worker, first run",backpressure-drop.csv,thread,pin_follow_drop,1000,12.4275,35.708,82.646,3844.417,2,46.563,100,5177.5,5377.0,5944.0,6397.0,100,0.0,0.0,82.271,0.375
+"Worker, first run",motion.csv,thread,board_stream,2000,25.146,50.792,68.875,339.542,0,68.875,2000,72.5,136.0,204.0,813.0,0,0.0,0.0,67.917,0.958
+"Worker, first run",motion.csv,thread,board_stream_latest,2000,25.146,50.792,68.875,339.542,0,68.875,2000,72.5,136.0,204.0,813.0,0,,,,
+"Worker, first run",motion.csv,thread,board_stream_drop,1,22.147,22.147,22.147,22.147,0,22.147,1,164.0,164.0,164.0,164.0,0,0.0,0.0,20.313,1.834
+"Worker, first run",motion.csv,thread,pin_stream,2000,17.323,43.333,58.542,192.771,0,58.542,2000,50.0,85.0,127.0,457.0,0,0.0,0.0,58.375,0.167
+"Worker, first run",motion.csv,thread,pin_stream_latest,2000,17.323,43.333,58.542,192.771,0,58.542,2000,50.0,85.0,127.0,457.0,0,,,,
+"Worker, first run",motion.csv,thread,pin_stream_drop,1,28.375,28.375,28.375,28.375,0,28.375,1,415.0,415.0,415.0,415.0,0,0.0,0.0,28.25,0.125
+"Worker, first run",table.csv,thread,column_stream,2000,23.584,48.625,64.958,1581.771,2,64.958,2000,68.0,110.0,161.0,3650.0,3,0.0,0.0,60.208,4.75
+"Worker, first run",table.csv,thread,column_stream_latest,1999,23.584,48.625,64.958,1178.563,1,64.958,1999,68.0,110.0,161.0,3650.0,2,,,,
+"Worker, first run",table.csv,thread,column_stream_drop,1,25.917,25.917,25.917,25.917,0,25.917,1,540.0,540.0,540.0,540.0,0,0.0,0.0,18.042,7.875
+"Worker, first run",table.csv,thread,divider_stream,2000,24.063,53.709,96.583,525.376,0,96.583,2000,107.0,201.0,373.0,2194.0,5,0.0,0.0,96.25,0.333
+"Worker, first run",table.csv,thread,divider_stream_latest,2000,24.063,53.709,96.583,525.376,0,96.583,2000,107.0,201.0,373.0,2194.0,5,,,,
+"Worker, first run",table.csv,thread,divider_stream_drop,1,30.479,30.479,30.479,30.479,0,30.479,1,312.0,312.0,312.0,312.0,0,0.0,0.0,26.479,4.0
+"Worker, first run",calendar.csv,thread,day_stream,2000,31.542,49.563,77.021,1882.126,1,77.021,2000,137.0,250.0,334.0,3232.0,4,0.0,0.0,76.771,0.25
+"Worker, first run",calendar.csv,thread,day_stream_latest,1999,31.521,49.563,77.021,1882.126,1,77.021,1999,137.0,250.0,334.0,3232.0,3,,,,
+"Worker, first run",calendar.csv,thread,day_stream_drop,1,18.521,18.521,18.521,18.521,0,18.521,1,2704.0,2704.0,2704.0,2704.0,1,0.0,0.0,16.771,1.75
+"Worker, first run",calendar.csv,thread,week_stream,2000,31.688,46.188,59.271,163.208,0,59.271,2000,70.0,110.0,149.0,277.0,0,0.0,0.0,58.604,0.667
+"Worker, first run",calendar.csv,thread,week_stream_latest,2000,31.688,46.188,59.271,163.208,0,59.271,2000,70.0,110.0,149.0,277.0,0,,,,
+"Worker, first run",calendar.csv,thread,week_stream_drop,1,23.271,23.271,23.271,23.271,0,23.271,1,389.0,389.0,389.0,389.0,0,0.0,0.0,16.562,6.709
+"Worker, first run",calendar.csv,thread,month_stream,2000,18.125,45.521,71.146,1184.855,1,71.146,2000,110.0,201.0,301.0,2113.0,2,0.0,0.0,70.98,0.166
+"Worker, first run",calendar.csv,thread,month_stream_latest,1998,18.125,45.521,71.146,744.771,0,71.146,1998,110.0,201.0,296.0,1040.0,1,,,,
+"Worker, first run",calendar.csv,thread,month_stream_drop,1,23.042,23.042,23.042,23.042,0,23.042,1,524.0,524.0,524.0,524.0,0,0.0,0.0,15.292,7.75
+"Worker, first run",calendar.csv,thread,agenda_stream,2000,30.011,50.313,64.125,132.646,0,64.125,2000,71.0,115.0,146.0,274.0,0,0.0,0.0,63.542,0.583
+"Worker, first run",calendar.csv,thread,agenda_stream_latest,2000,30.011,50.313,64.125,132.646,0,64.125,2000,71.0,115.0,146.0,274.0,0,,,,
+"Worker, first run",calendar.csv,thread,agenda_stream_drop,1,17.459,17.459,17.459,17.459,0,17.459,1,239.0,239.0,239.0,239.0,0,0.0,0.0,14.875,2.584
+"Worker, first run",drawer.csv,thread,drawer_stream,2000,20.75,52.291,331.813,16029.125,17,331.813,2000,169.0,274.0,2902.0,21824.0,29,291.771,39.917,0.083,0.042
+"Worker, first run",drawer.csv,thread,drawer_stream_latest,1984,20.563,50.854,92.605,1106.375,1,92.605,1984,168.0,269.0,429.0,19330.0,13,,,,
+"Worker, first run",drawer.csv,thread,drawer_stream_drop,1,16.917,16.917,16.917,16.917,0,16.917,1,479.0,479.0,479.0,479.0,0,0.0,0.0,16.542,0.375
+"Worker, first run",async-actions.csv,thread,board_resize_240x80,5,93.292,150.542,150.542,150.542,0,150.542,5,1098.0,1406.0,1406.0,1406.0,4,0.0,0.0,150.042,0.5
+"Worker, first run",async-actions.csv,thread,board_resize_400x120,5,89.855,99.771,99.771,99.771,0,99.771,5,2132.0,2383.0,2383.0,2383.0,5,0.0,0.0,98.562,1.209
+"Worker, first run",async-actions.csv,thread,markdown,420,25.6985,41.854,55.98,59.625,0,55.98,420,120.0,183.0,209.0,226.0,0,0.0,0.0,55.813,0.167
+"Worker, first run",async-actions.csv,thread,wheel,420,22.886,42.75,50.167,55.584,0,50.167,420,135.0,202.0,222.0,232.0,0,0.0,0.0,49.959,0.208
+"Worker, first run",async-actions.csv,thread,chat,420,25.532,42.522,54.25,62.75,0,54.25,420,80.0,119.0,133.0,154.0,0,0.0,0.0,54.042,0.208
+"Worker, first run",async-actions.csv,thread,board_press,420,21.7815,44.312,55.646,115.688,0,55.646,420,72.5,116.0,151.0,283.0,0,0.0,0.0,54.98,0.666
+"Worker, first run",async-actions.csv,thread,board_move,420,20.49,39.001,54.875,65.0,0,54.875,420,68.0,105.0,117.0,149.0,0,0.0,0.0,54.542,0.333
+"Worker, first run",async-actions.csv,thread,board_cross,420,20.042,37.292,52.042,84.188,0,52.042,420,67.0,107.0,133.0,3718.0,1,0.0,0.0,51.792,0.25
+"Worker, first run",async-actions.csv,thread,board_burst,13440,51.927,74.897,95.647,149.772,0,99.897,420,106.0,150.0,185.0,330.0,0,0.0,95.48,0.083,0.084
+"Worker, first run",async-actions.csv,thread,board_drop,420,20.7085,40.687,50.25,63.021,0,50.25,420,90.0,142.0,163.0,197.0,0,0.0,0.0,49.042,1.208
+"Worker, first run",async-actions.csv,thread,pin_press,420,28.938,45.813,54.875,91.105,0,54.875,420,79.0,117.0,138.0,302.0,0,0.0,0.0,54.709,0.166
+"Worker, first run",async-actions.csv,thread,pin_move,420,27.896,50.98,62.354,233.042,0,62.354,420,63.0,94.0,161.0,879.0,0,0.0,0.0,62.146,0.208
+"Worker, first run",async-actions.csv,thread,pin_target,420,26.0315,40.459,48.751,58.021,0,48.751,420,55.0,86.0,112.0,134.0,0,0.0,0.0,48.626,0.125
+"Worker, first run",async-actions.csv,thread,pin_drop,420,25.5735,36.313,41.667,47.938,0,41.667,420,139.0,175.0,209.0,263.0,0,0.0,0.0,41.501,0.166
+"Worker, first run",async-actions.csv,thread,pin_click,840,25.917,40.146,54.104,55.625,0,54.104,420,296.0,398.0,456.0,563.0,0,0.0,53.938,0.125,0.041
+"Worker, first run",async-actions.csv,thread,column_press,420,18.4905,34.438,66.792,115.647,0,66.792,420,72.0,128.0,216.0,343.0,0,0.0,0.0,65.876,0.916
+"Worker, first run",async-actions.csv,thread,column_move,420,16.9695,34.938,65.126,159.75,0,65.126,420,57.0,106.0,149.0,314.0,0,0.0,0.0,64.417,0.709
+"Worker, first run",async-actions.csv,thread,column_drop,420,17.052,38.792,76.813,132.063,0,76.813,420,180.0,278.0,374.0,602.0,0,0.0,0.0,74.021,2.792
+"Worker, first run",async-actions.csv,thread,divider_press,420,17.7295,30.604,43.334,51.23,0,43.334,420,84.0,143.0,159.0,178.0,0,0.0,0.0,42.459,0.875
+"Worker, first run",async-actions.csv,thread,divider_move,420,16.99,28.938,41.771,102.855,0,41.771,420,77.0,121.0,146.0,207.0,0,0.0,0.0,41.521,0.25
+"Worker, first run",async-actions.csv,thread,divider_drop,420,17.1155,27.125,47.771,61.251,0,47.771,420,184.0,251.0,282.0,327.0,0,0.0,0.0,46.896,0.875
+"Worker, first run",async-actions.csv,thread,drawer_press,420,18.0105,34.75,53.772,139.313,0,53.772,420,109.0,183.0,213.0,349.0,0,0.0,0.0,53.397,0.375
+"Worker, first run",async-actions.csv,thread,drawer_move,420,17.334,33.896,53.125,150.25,0,53.125,420,200.0,298.0,382.0,643.0,0,0.0,0.0,52.917,0.208
+"Worker, first run",async-actions.csv,thread,drawer_drop,420,18.2815,31.042,47.646,89.125,0,47.646,420,120.0,183.0,225.0,476.0,0,0.0,0.0,47.438,0.208
+"Worker, first run",async-actions.csv,thread,day_press,420,19.709,41.459,68.646,79.146,0,68.646,420,72.5,123.0,170.0,286.0,0,0.0,0.0,66.855,1.791
+"Worker, first run",async-actions.csv,thread,day_move,420,17.261,41.5,62.646,78.042,0,62.646,420,99.0,174.0,210.0,240.0,0,0.0,0.0,62.438,0.208
+"Worker, first run",async-actions.csv,thread,day_drop,420,19.011,41.083,60.063,99.813,0,60.063,420,162.0,244.0,286.0,325.0,0,0.0,0.0,59.063,1.0
+"Worker, first run",async-actions.csv,thread,week_press,420,17.5315,34.396,44.771,64.792,0,44.771,420,66.0,107.0,184.0,289.0,0,0.0,0.0,43.23,1.541
+"Worker, first run",async-actions.csv,thread,week_move,420,16.7295,33.146,60.105,79.042,0,60.105,420,56.0,94.0,137.0,214.0,0,0.0,0.0,59.938,0.167
+"Worker, first run",async-actions.csv,thread,week_drop,420,16.9275,34.334,46.75,51.896,0,46.75,420,181.0,252.0,327.0,436.0,0,0.0,0.0,44.958,1.792
+"Worker, first run",async-actions.csv,thread,month_press,420,18.23,28.897,35.646,52.292,0,35.646,420,78.0,119.0,135.0,221.0,0,0.0,0.0,34.105,1.541
+"Worker, first run",async-actions.csv,thread,month_move,420,16.74,34.855,53.167,68.521,0,53.167,420,75.0,120.0,168.0,431.0,0,0.0,0.0,52.751,0.416
+"Worker, first run",async-actions.csv,thread,month_drop,420,17.98,29.375,44.021,49.813,0,44.021,420,199.0,261.0,317.0,438.0,0,0.0,0.0,43.438,0.583
+"Worker, first run",async-actions.csv,thread,agenda_press,420,13.7915,30.438,44.188,71.771,0,44.188,420,55.0,99.0,137.0,156.0,0,0.0,0.0,43.354,0.834
+"Worker, first run",async-actions.csv,thread,agenda_move,420,13.0315,28.813,39.854,50.105,0,39.854,420,50.0,82.0,102.0,133.0,0,0.0,0.0,39.604,0.25
+"Worker, first run",async-actions.csv,thread,agenda_drop,420,14.1155,31.5,43.146,69.417,0,43.146,420,143.0,214.0,246.0,377.0,0,0.0,0.0,40.771,2.375
+"Worker, first run",async-events.csv,thread,events_press,1,35.917,35.917,35.917,35.917,0,35.917,1,126.0,126.0,126.0,126.0,0,0.0,0.0,34.792,1.125
+"Worker, first run",async-events.csv,thread,events_drag,300,23.6775,42.834,54.584,88.188,0,54.584,300,71.0,115.0,131.0,153.0,0,0.0,0.0,54.334,0.25
+"Worker, first run",async-events.csv,thread,events_drop,1,22.647,22.647,22.647,22.647,0,22.647,1,139.0,139.0,139.0,139.0,0,0.0,0.0,20.938,1.709
+"Worker, first run",async-events.csv,thread,events_open,1,27.48,27.48,27.48,27.48,0,27.48,1,973.0,973.0,973.0,973.0,0,0.0,0.0,22.396,5.084
+"Worker, first run",async-events.csv,thread,events_tab,5,42.854,79.709,79.709,79.709,0,79.709,5,428.0,697.0,697.0,697.0,0,0.0,0.0,74.125,5.584
+"Worker, first run",async-events.csv,thread,events_close,1,45.271,45.271,45.271,45.271,0,45.271,1,873.0,873.0,873.0,873.0,0,0.0,0.0,41.396,3.875
+"Worker, first run",async-backpressure.csv,thread,pin_after_drop,200,18.688,38.833,50.417,71.271,0,50.417,200,6825.0,7950.0,8141.0,13167.0,200,0.0,0.0,50.25,0.167
+"Worker, first run",async-backpressure-motion.csv,thread,pin_follow,900,26.5625,61.0,104.688,231.563,0,52.5,100,6898.0,7151.0,7604.0,9027.0,100,0.0,0.0,104.521,0.167
+"Worker, first run",async-backpressure-drop.csv,thread,pin_follow_drop,1000,24.5415,63.688,407.209,6659.417,7,197.208,100,5289.5,5712.0,8181.0,28754.0,100,0.0,0.0,407.0,0.209
+"Worker, first run",async-motion.csv,thread,board_stream,2000,35.5935,57.688,87.855,235.0,0,87.855,2000,77.0,128.0,185.0,456.0,0,0.0,0.0,87.48,0.375
+"Worker, first run",async-motion.csv,thread,board_stream_latest,2000,35.5935,57.688,87.855,235.0,0,87.855,2000,77.0,128.0,185.0,456.0,0,,,,
+"Worker, first run",async-motion.csv,thread,board_stream_drop,1,21.772,21.772,21.772,21.772,0,21.772,1,135.0,135.0,135.0,135.0,0,0.0,0.0,19.688,2.084
+"Worker, first run",async-motion.csv,thread,pin_stream,2000,25.167,67.834,126.397,1609.021,1,126.397,2000,66.0,153.0,266.0,1634.0,1,0.0,0.0,126.105,0.292
+"Worker, first run",async-motion.csv,thread,pin_stream_latest,1999,25.146,67.834,126.397,609.438,0,126.397,1999,66.0,153.0,266.0,898.0,0,,,,
+"Worker, first run",async-motion.csv,thread,pin_stream_drop,1,23.855,23.855,23.855,23.855,0,23.855,1,715.0,715.0,715.0,715.0,0,0.0,0.0,23.688,0.167
+"Worker, first run",async-table.csv,thread,column_stream,2000,27.0315,104.792,1905.708,16689.647,25,1905.708,2000,79.0,227.0,3282.0,33919.0,30,0.0,0.0,1020.833,884.875
+"Worker, first run",async-table.csv,thread,column_stream_latest,1975,26.938,91.666,186.021,3154.521,3,186.021,1975,78.0,200.0,461.0,15519.0,5,,,,
+"Worker, first run",async-table.csv,thread,column_stream_drop,1,242.292,242.292,242.292,242.292,0,242.292,1,929.0,929.0,929.0,929.0,0,0.0,0.0,26.042,216.25
+"Worker, first run",async-table.csv,thread,divider_stream,2000,26.146,254.063,2095.25,9921.375,45,2096.334,2000,106.0,746.0,3849.0,15312.0,80,0.0,0.0,2093.25,2.0
+"Worker, first run",async-table.csv,thread,divider_stream_latest,1956,25.7295,151.438,551.376,4214.209,1,551.376,1956,104.0,525.0,1429.0,6312.0,36,,,,
+"Worker, first run",async-table.csv,thread,divider_stream_drop,1,27.271,27.271,27.271,27.271,0,27.271,1,238.0,238.0,238.0,238.0,0,0.0,0.0,16.771,10.5
+"Worker, first run",async-calendar.csv,thread,day_stream,2000,34.563,48.271,60.334,307.772,0,60.334,2000,110.0,223.0,265.0,436.0,0,0.0,0.0,60.125,0.209
+"Worker, first run",async-calendar.csv,thread,day_stream_latest,2000,34.563,48.271,60.334,307.772,0,60.334,2000,110.0,223.0,265.0,436.0,0,,,,
+"Worker, first run",async-calendar.csv,thread,day_stream_drop,1,26.897,26.897,26.897,26.897,0,26.897,1,332.0,332.0,332.0,332.0,0,0.0,0.0,22.605,4.292
+"Worker, first run",async-calendar.csv,thread,week_stream,2000,29.292,50.917,61.938,193.084,0,61.938,2000,71.0,109.0,150.0,258.0,0,0.0,0.0,61.688,0.25
+"Worker, first run",async-calendar.csv,thread,week_stream_latest,2000,29.292,50.917,61.938,193.084,0,61.938,2000,71.0,109.0,150.0,258.0,0,,,,
+"Worker, first run",async-calendar.csv,thread,week_stream_drop,1,24.105,24.105,24.105,24.105,0,24.105,1,422.0,422.0,422.0,422.0,0,0.0,0.0,16.313,7.792
+"Worker, first run",async-calendar.csv,thread,month_stream,2000,17.272,39.938,56.313,113.813,0,56.313,2000,90.0,140.0,187.0,368.0,0,0.0,0.0,56.146,0.167
+"Worker, first run",async-calendar.csv,thread,month_stream_latest,2000,17.272,39.938,56.313,113.813,0,56.313,2000,90.0,140.0,187.0,368.0,0,,,,
+"Worker, first run",async-calendar.csv,thread,month_stream_drop,1,14.687,14.687,14.687,14.687,0,14.687,1,388.0,388.0,388.0,388.0,0,0.0,0.0,10.687,4.0
+"Worker, first run",async-calendar.csv,thread,agenda_stream,2000,24.626,49.313,59.897,106.188,0,59.897,2000,70.0,103.0,127.0,186.0,0,0.0,0.0,59.647,0.25
+"Worker, first run",async-calendar.csv,thread,agenda_stream_latest,2000,24.626,49.313,59.897,106.188,0,59.897,2000,70.0,103.0,127.0,186.0,0,,,,
+"Worker, first run",async-calendar.csv,thread,agenda_stream_drop,1,31.604,31.604,31.604,31.604,0,31.604,1,567.0,567.0,567.0,567.0,0,0.0,0.0,22.979,8.625
+"Worker, first run",async-drawer.csv,thread,drawer_stream,2000,22.8025,47.896,57.104,319.021,0,57.104,2000,139.0,259.0,308.0,679.0,0,0.0,0.0,56.854,0.25
+"Worker, first run",async-drawer.csv,thread,drawer_stream_latest,2000,22.8025,47.896,57.104,319.021,0,57.104,2000,139.0,259.0,308.0,679.0,0,,,,
+"Worker, first run",async-drawer.csv,thread,drawer_stream_drop,1,21.334,21.334,21.334,21.334,0,21.334,1,375.0,375.0,375.0,375.0,0,0.0,0.0,21.084,0.25
+"Worker, first run",async-inbox.csv,thread,pin_press,420,29.23,42.522,58.834,132.625,0,58.834,420,73.0,105.0,152.0,870.0,0,0.0,0.0,58.667,0.167
+"Worker, first run",async-inbox.csv,thread,pin_move,420,26.094,39.396,56.25,108.709,0,56.25,420,54.0,93.0,129.0,233.0,0,0.0,0.0,55.458,0.792
+"Worker, first run",async-inbox.csv,thread,pin_target,420,25.8855,38.792,50.001,72.729,0,50.001,420,53.0,81.0,117.0,139.0,0,0.0,0.0,49.876,0.125
+"Worker, first run",async-inbox.csv,thread,pin_drop,420,25.5315,36.751,53.542,81.959,0,53.542,420,130.0,167.0,213.0,298.0,0,9.834,0.0,43.667,0.041
+"Worker, first run",async-inbox.csv,thread,pin_click,840,26.698,37.438,48.063,129.875,0,48.063,420,286.0,356.0,478.0,530.0,0,0.0,47.896,0.084,0.083
+"Worker, first run",async-inbox-motion.csv,thread,pin_stream,2000,34.2185,49.729,59.5,103.458,0,59.5,2000,60.0,84.0,102.0,206.0,0,0.0,0.0,59.334,0.166
+"Worker, first run",async-inbox-motion.csv,thread,pin_stream_latest,2000,34.2185,49.729,59.5,103.458,0,59.5,2000,60.0,84.0,102.0,206.0,0,,,,
+"Worker, first run",async-inbox-motion.csv,thread,pin_stream_drop,1,16.98,16.98,16.98,16.98,0,16.98,1,403.0,403.0,403.0,403.0,0,0.0,0.0,16.813,0.167
+"Coalescing, first run",coalesced-actions.csv,thread,board_resize_240x80,5,53.562,76.021,76.021,76.021,0,76.021,5,909.0,992.0,992.0,992.0,0,0.0,0.0,75.688,0.333
+"Coalescing, first run",coalesced-actions.csv,thread,board_resize_400x120,5,39.042,45.792,45.792,45.792,0,45.792,5,1950.0,1967.0,1967.0,1967.0,5,0.0,0.0,45.542,0.25
+"Coalescing, first run",coalesced-actions.csv,thread,markdown,420,22.2505,24.438,26.333,30.23,0,26.333,420,99.0,109.0,114.0,159.0,0,0.0,0.0,26.208,0.125
+"Coalescing, first run",coalesced-actions.csv,thread,wheel,420,15.25,27.355,32.458,34.563,0,32.458,420,112.0,141.0,173.0,190.0,0,0.0,0.0,32.333,0.125
+"Coalescing, first run",coalesced-actions.csv,thread,chat,420,14.417,24.104,25.625,41.98,0,25.625,420,61.0,70.0,88.0,113.0,0,23.625,0.0,1.917,0.083
+"Coalescing, first run",coalesced-actions.csv,thread,board_press,420,24.083,29.021,34.0,35.854,0,34.0,420,58.0,85.0,120.0,143.0,0,0.0,0.0,32.917,1.083
+"Coalescing, first run",coalesced-actions.csv,thread,board_move,420,22.823,26.813,33.709,51.646,0,33.709,420,57.0,78.0,96.0,144.0,0,0.0,0.0,33.459,0.25
+"Coalescing, first run",coalesced-actions.csv,thread,board_cross,420,22.9275,26.563,33.563,46.875,0,33.563,420,58.0,80.0,101.0,108.0,0,0.0,0.0,33.355,0.208
+"Coalescing, first run",coalesced-actions.csv,thread,board_burst,13440,37.563,60.563,73.813,90.271,0,75.5,420,80.0,122.0,151.0,171.0,0,0.0,73.605,0.083,0.125
+"Coalescing, first run",coalesced-actions.csv,thread,board_drop,420,23.917,28.355,39.084,59.396,0,39.084,420,77.0,112.0,149.0,320.0,0,0.0,0.0,37.751,1.333
+"Coalescing, first run",coalesced-actions.csv,thread,pin_press,420,25.219,34.146,45.292,104.75,0,45.292,420,61.0,84.0,119.0,1071.0,1,0.0,0.0,45.209,0.083
+"Coalescing, first run",coalesced-actions.csv,thread,pin_move,420,22.667,28.521,44.563,59.209,0,44.563,420,46.0,65.0,101.0,128.0,0,0.0,0.0,44.48,0.083
+"Coalescing, first run",coalesced-actions.csv,thread,pin_target,420,22.396,26.208,38.584,57.854,0,38.584,420,46.0,62.0,84.0,202.0,0,0.0,0.0,38.501,0.083
+"Coalescing, first run",coalesced-actions.csv,thread,pin_drop,420,22.3755,26.229,33.73,184.563,0,33.73,420,124.0,145.0,181.0,601.0,0,0.0,0.0,33.605,0.125
+"Coalescing, first run",coalesced-actions.csv,thread,pin_click,840,17.136,30.98,45.563,59.917,0,45.563,420,273.5,350.0,408.0,521.0,0,42.813,2.5,0.166,0.084
+"Coalescing, first run",coalesced-actions.csv,thread,column_press,420,10.511,19.48,24.23,27.021,0,24.23,420,52.0,92.0,109.0,128.0,0,0.0,0.0,23.188,1.042
+"Coalescing, first run",coalesced-actions.csv,thread,column_move,420,9.292,17.438,34.271,79.396,0,34.271,420,43.0,74.0,87.0,142.0,0,0.0,0.0,33.771,0.5
+"Coalescing, first run",coalesced-actions.csv,thread,column_drop,420,10.115,18.063,25.563,41.313,0,25.563,420,157.0,220.0,248.0,267.0,0,0.0,0.0,24.729,0.834
+"Coalescing, first run",coalesced-actions.csv,thread,divider_press,420,13.6255,19.167,21.75,28.896,0,21.75,420,79.0,116.0,164.0,413.0,0,0.0,0.0,20.667,1.083
+"Coalescing, first run",coalesced-actions.csv,thread,divider_move,420,12.2395,17.647,24.167,56.271,0,24.167,420,73.0,110.0,157.0,435.0,0,0.0,0.0,23.876,0.291
+"Coalescing, first run",coalesced-actions.csv,thread,divider_drop,420,12.4795,19.146,29.667,40.542,0,29.667,420,182.0,234.0,265.0,467.0,0,0.0,0.0,29.334,0.333
+"Coalescing, first run",coalesced-actions.csv,thread,drawer_press,420,12.271,23.333,47.542,219.584,0,47.542,420,100.0,174.0,350.0,1588.0,2,0.0,0.0,46.333,1.209
+"Coalescing, first run",coalesced-actions.csv,thread,drawer_move,420,12.0525,24.563,70.688,211.438,0,70.688,420,191.0,287.0,686.0,3736.0,2,0.0,0.0,69.147,1.541
+"Coalescing, first run",coalesced-actions.csv,thread,drawer_drop,420,12.292,26.001,49.126,181.312,0,49.126,420,110.0,182.0,267.0,844.0,0,0.0,0.0,46.376,2.75
+"Coalescing, first run",coalesced-actions.csv,thread,day_press,420,11.1255,16.354,25.188,46.23,0,25.188,420,48.0,75.0,103.0,521.0,0,0.0,0.0,24.48,0.708
+"Coalescing, first run",coalesced-actions.csv,thread,day_move,420,9.3965,14.25,17.417,24.938,0,17.417,420,71.0,111.0,134.0,166.0,0,0.0,0.0,17.083,0.334
+"Coalescing, first run",coalesced-actions.csv,thread,day_drop,420,10.917,16.584,26.251,39.063,0,26.251,420,129.0,169.0,198.0,286.0,0,0.0,0.0,25.292,0.959
+"Coalescing, first run",coalesced-actions.csv,thread,week_press,420,11.282,29.792,60.292,131.375,0,60.292,420,56.0,133.0,195.0,447.0,0,0.0,0.0,59.084,1.208
+"Coalescing, first run",coalesced-actions.csv,thread,week_move,420,9.9695,34.292,56.063,83.25,0,56.063,420,47.0,126.0,232.0,356.0,0,0.0,0.0,40.479,15.584
+"Coalescing, first run",coalesced-actions.csv,thread,week_drop,420,10.6985,29.313,63.209,137.708,0,63.209,420,162.0,330.0,531.0,1073.0,2,0.0,0.0,50.542,12.667
+"Coalescing, first run",coalesced-actions.csv,thread,month_press,420,9.917,18.646,29.105,44.605,0,29.105,420,57.0,103.0,150.0,249.0,0,0.0,0.0,28.438,0.667
+"Coalescing, first run",coalesced-actions.csv,thread,month_move,420,8.8655,18.021,24.001,41.188,0,24.001,420,57.0,98.0,138.0,173.0,0,0.0,0.0,23.792,0.209
+"Coalescing, first run",coalesced-actions.csv,thread,month_drop,420,9.979,17.355,27.438,65.334,0,27.438,420,180.0,256.0,295.0,365.0,0,0.0,0.0,25.771,1.667
+"Coalescing, first run",coalesced-actions.csv,thread,agenda_press,420,9.583,13.042,20.229,24.771,0,20.229,420,44.0,56.0,79.0,138.0,0,0.0,0.0,17.188,3.041
+"Coalescing, first run",coalesced-actions.csv,thread,agenda_move,420,8.979,11.48,14.667,23.813,0,14.667,420,42.0,48.0,65.0,72.0,0,0.0,0.0,14.375,0.292
+"Coalescing, first run",coalesced-actions.csv,thread,agenda_drop,420,9.855,12.646,15.209,17.438,0,15.209,420,124.0,144.0,177.0,191.0,0,0.0,0.0,13.876,1.333
+"Coalescing, first run",coalesced-events.csv,thread,events_press,1,24.604,24.604,24.604,24.604,0,24.604,1,120.0,120.0,120.0,120.0,0,0.0,0.0,21.771,2.833
+"Coalescing, first run",coalesced-events.csv,thread,events_drag,300,12.177,16.063,20.771,34.729,0,20.771,300,59.0,72.0,94.0,104.0,0,0.0,0.0,20.521,0.25
+"Coalescing, first run",coalesced-events.csv,thread,events_drop,1,10.771,10.771,10.771,10.771,0,10.771,1,79.0,79.0,79.0,79.0,0,0.0,0.0,8.855,1.916
+"Coalescing, first run",coalesced-events.csv,thread,events_open,1,28.771,28.771,28.771,28.771,0,28.771,1,695.0,695.0,695.0,695.0,0,0.0,0.0,16.146,12.625
+"Coalescing, first run",coalesced-events.csv,thread,events_tab,5,14.125,19.542,19.542,19.542,0,19.542,5,205.0,528.0,528.0,528.0,0,0.0,0.0,16.001,3.541
+"Coalescing, first run",coalesced-events.csv,thread,events_close,1,16.647,16.647,16.647,16.647,0,16.647,1,681.0,681.0,681.0,681.0,0,0.0,0.0,14.563,2.084
+"Coalescing, first run",coalesced-backpressure.csv,thread,pin_after_drop,200,9.5525,16.521,20.708,24.479,0,20.708,200,4778.0,6799.0,6833.0,6878.0,200,0.0,0.0,20.5,0.208
+"Coalescing, first run",coalesced-backpressure-motion.csv,thread,pin_follow,900,7.4795,44.542,47.938,55.771,0,14.771,100,6662.5,6820.0,6849.0,6862.0,100,0.0,0.0,47.855,0.083
+"Coalescing, first run",coalesced-backpressure-drop.csv,thread,pin_follow_drop,1000,8.156,44.313,48.375,69.376,0,32.896,100,5017.0,5279.0,5351.0,5376.0,100,0.0,0.0,48.25,0.125
+"Coalescing, first run",coalesced-backpressure-live.csv,thread,pin_follow_drop,1000,8.615,46.584,49.709,507.333,0,18.708,100,5143.0,5292.0,5399.0,5403.0,100,0.0,0.0,49.626,0.083
+"Coalescing, first run",coalesced-backpressure-regrab.csv,thread,pin_regrab,1200,9.937,45.937,57.313,112.813,0,31.751,100,11169.0,11394.0,11625.0,12809.0,100,0.0,0.0,57.146,0.167
+"Coalescing, first run",coalesced-backpressure-key.csv,thread,pin_key_regrab,1300,11.4485,46.771,68.022,1346.313,1,24.896,100,9160.0,10125.0,10459.0,11889.0,100,0.0,0.0,67.397,0.625
+"Coalescing, first run",coalesced-motion.csv,thread,board_stream,2000,30.3025,47.188,62.375,698.604,0,62.375,2000,68.0,109.0,153.0,823.0,0,0.0,0.0,62.042,0.333
+"Coalescing, first run",coalesced-motion.csv,thread,board_stream_latest,2000,30.3025,47.188,62.375,698.604,0,62.375,2000,68.0,109.0,153.0,823.0,0,,,,
+"Coalescing, first run",coalesced-motion.csv,thread,board_stream_drop,1,17.563,17.563,17.563,17.563,0,17.563,1,122.0,122.0,122.0,122.0,0,0.0,0.0,15.355,2.208
+"Coalescing, first run",coalesced-motion.csv,thread,pin_stream,2000,24.271,51.417,528.605,6339.292,13,572.688,2000,58.0,124.0,1077.0,6449.0,21,522.063,6.042,0.458,0.042
+"Coalescing, first run",coalesced-motion.csv,thread,pin_stream_latest,1989,24.084,50.48,148.104,6339.292,3,148.104,1989,57.0,119.0,407.0,6449.0,10,,,,
+"Coalescing, first run",coalesced-motion.csv,thread,pin_stream_drop,1,23.938,23.938,23.938,23.938,0,23.938,1,464.0,464.0,464.0,464.0,0,0.0,0.0,23.813,0.125
+"Coalescing, first run",coalesced-table.csv,thread,column_stream,2000,25.146,50.625,96.167,652.729,0,96.167,2000,67.0,121.0,246.0,858.0,0,0.0,0.0,94.917,1.25
+"Coalescing, first run",coalesced-table.csv,thread,column_stream_latest,2000,25.146,50.625,96.167,652.729,0,96.167,2000,67.0,121.0,246.0,858.0,0,,,,
+"Coalescing, first run",coalesced-table.csv,thread,column_stream_drop,1,22.583,22.583,22.583,22.583,0,22.583,1,537.0,537.0,537.0,537.0,0,0.0,0.0,14.833,7.75
+"Coalescing, first run",coalesced-table.csv,thread,divider_stream,2000,31.146,43.48,58.771,238.167,0,58.771,2000,89.0,148.0,200.0,770.0,0,0.0,0.0,58.438,0.333
+"Coalescing, first run",coalesced-table.csv,thread,divider_stream_latest,2000,31.146,43.48,58.771,238.167,0,58.771,2000,89.0,148.0,200.0,770.0,0,,,,
+"Coalescing, first run",coalesced-table.csv,thread,divider_stream_drop,1,20.897,20.897,20.897,20.897,0,20.897,1,274.0,274.0,274.0,274.0,0,0.0,0.0,19.938,0.959
+"Coalescing, first run",coalesced-calendar.csv,thread,day_stream,2000,26.969,47.542,89.5,545.563,0,89.5,2000,127.0,253.0,386.0,1929.0,4,82.083,0.0,7.292,0.125
+"Coalescing, first run",coalesced-calendar.csv,thread,day_stream_latest,2000,26.969,47.542,89.5,545.563,0,89.5,2000,127.0,253.0,386.0,1929.0,4,,,,
+"Coalescing, first run",coalesced-calendar.csv,thread,day_stream_drop,1,24.522,24.522,24.522,24.522,0,24.522,1,359.0,359.0,359.0,359.0,0,0.0,0.0,16.147,8.375
+"Coalescing, first run",coalesced-calendar.csv,thread,week_stream,2000,22.532,50.188,104.272,6345.542,6,104.272,2000,70.0,122.0,348.0,9158.0,11,0.0,0.0,104.022,0.25
+"Coalescing, first run",coalesced-calendar.csv,thread,week_stream_latest,1994,22.479,49.542,88.022,752.667,0,88.022,1994,70.0,120.0,261.0,9158.0,5,,,,
+"Coalescing, first run",coalesced-calendar.csv,thread,week_stream_drop,1,20.334,20.334,20.334,20.334,0,20.334,1,370.0,370.0,370.0,370.0,0,0.0,0.0,13.667,6.667
+"Coalescing, first run",coalesced-calendar.csv,thread,month_stream,2000,24.1985,48.208,72.729,352.417,0,72.729,2000,112.0,206.0,300.0,1675.0,1,0.0,0.0,72.563,0.166
+"Coalescing, first run",coalesced-calendar.csv,thread,month_stream_latest,2000,24.1985,48.208,72.729,352.417,0,72.729,2000,112.0,206.0,300.0,1675.0,1,,,,
+"Coalescing, first run",coalesced-calendar.csv,thread,month_stream_drop,1,26.729,26.729,26.729,26.729,0,26.729,1,404.0,404.0,404.0,404.0,0,0.0,0.0,20.313,6.416
+"Coalescing, first run",coalesced-calendar.csv,thread,agenda_stream,2000,30.8645,47.688,63.333,1390.272,1,63.333,2000,68.0,108.0,162.0,4630.0,3,0.0,0.0,62.958,0.375
+"Coalescing, first run",coalesced-calendar.csv,thread,agenda_stream_latest,1998,30.844,47.688,63.188,145.542,0,63.188,1998,68.0,108.0,162.0,2478.0,1,,,,
+"Coalescing, first run",coalesced-calendar.csv,thread,agenda_stream_drop,1,19.729,19.729,19.729,19.729,0,19.729,1,603.0,603.0,603.0,603.0,0,0.0,0.0,17.063,2.666
+"Coalescing, first run",coalesced-drawer.csv,thread,drawer_stream,2000,31.48,42.23,68.397,4237.438,5,68.397,2000,143.0,271.0,380.0,4609.0,8,0.0,0.0,68.063,0.334
+"Coalescing, first run",coalesced-drawer.csv,thread,drawer_stream_latest,1996,31.48,42.042,66.792,1950.001,1,66.792,1996,143.0,270.0,353.0,3392.0,4,,,,
+"Coalescing, first run",coalesced-drawer.csv,thread,drawer_stream_drop,1,12.521,12.521,12.521,12.521,0,12.521,1,292.0,292.0,292.0,292.0,0,0.0,0.0,12.355,0.166
+"Coalescing, first run",coalesced-async-actions.csv,thread,board_resize_240x80,5,60.834,105.479,105.479,105.479,0,105.479,5,1023.0,1065.0,1065.0,1065.0,3,0.0,0.0,103.396,2.083
+"Coalescing, first run",coalesced-async-actions.csv,thread,board_resize_400x120,5,72.104,87.271,87.271,87.271,0,87.271,5,2006.0,2277.0,2277.0,2277.0,5,0.0,0.0,86.479,0.792
+"Coalescing, first run",coalesced-async-actions.csv,thread,markdown,420,22.5315,44.354,117.688,4767.063,1,117.688,420,131.0,195.0,354.0,9180.0,2,0.0,0.0,117.355,0.333
+"Coalescing, first run",coalesced-async-actions.csv,thread,wheel,420,20.9485,34.48,45.25,62.147,0,45.25,420,140.0,189.0,209.0,233.0,0,0.0,0.0,44.917,0.333
+"Coalescing, first run",coalesced-async-actions.csv,thread,chat,420,20.011,35.146,72.604,113.355,0,72.604,420,89.0,122.0,156.0,205.0,0,9.313,0.0,63.25,0.041
+"Coalescing, first run",coalesced-async-actions.csv,thread,board_press,420,23.0,59.146,113.834,251.126,0,113.834,420,81.0,167.0,263.0,336.0,0,0.0,0.0,112.584,1.25
+"Coalescing, first run",coalesced-async-actions.csv,thread,board_move,420,21.511,50.375,79.396,127.688,0,79.396,420,76.5,145.0,193.0,309.0,0,0.0,0.0,78.98,0.416
+"Coalescing, first run",coalesced-async-actions.csv,thread,board_cross,420,21.792,56.438,89.271,109.084,0,89.271,420,80.0,158.0,239.0,346.0,0,0.0,0.0,89.021,0.25
+"Coalescing, first run",coalesced-async-actions.csv,thread,board_burst,13440,59.417,96.625,171.959,444.625,0,178.251,420,121.0,186.0,321.0,674.0,0,0.0,0.0,171.584,0.375
+"Coalescing, first run",coalesced-async-actions.csv,thread,board_drop,420,23.021,57.063,97.396,193.458,0,97.396,420,105.0,196.0,350.0,791.0,0,0.0,0.0,96.396,1.0
+"Coalescing, first run",coalesced-async-actions.csv,thread,pin_press,420,25.3135,57.896,204.355,1687.917,1,204.355,420,82.0,152.0,391.0,2168.0,1,0.0,0.0,203.063,1.292
+"Coalescing, first run",coalesced-async-actions.csv,thread,pin_move,420,21.261,50.167,98.813,248.813,0,98.813,420,61.0,128.0,359.0,1178.0,1,0.0,0.0,97.938,0.875
+"Coalescing, first run",coalesced-async-actions.csv,thread,pin_target,420,20.6255,42.229,83.48,281.209,0,83.48,420,57.5,108.0,271.0,983.0,0,0.0,0.0,83.271,0.209
+"Coalescing, first run",coalesced-async-actions.csv,thread,pin_drop,420,19.7815,37.126,67.229,397.271,0,67.229,420,141.0,203.0,569.0,891.0,0,0.0,0.0,65.812,1.417
+"Coalescing, first run",coalesced-async-actions.csv,thread,pin_click,840,21.417,45.938,119.896,155.563,0,119.896,420,302.5,491.0,1399.0,9450.0,9,0.0,119.646,0.208,0.042
+"Coalescing, first run",coalesced-async-actions.csv,thread,column_press,420,13.73,33.396,42.562,77.5,0,42.562,420,57.5,83.0,101.0,166.0,0,0.0,0.0,41.896,0.666
+"Coalescing, first run",coalesced-async-actions.csv,thread,column_move,420,13.25,27.896,31.73,52.022,0,31.73,420,48.0,77.0,91.0,109.0,0,0.0,0.0,31.021,0.709
+"Coalescing, first run",coalesced-async-actions.csv,thread,column_drop,420,13.4685,37.438,46.542,49.063,0,46.542,420,155.0,186.0,202.0,223.0,0,0.0,0.0,45.583,0.959
+"Coalescing, first run",coalesced-async-actions.csv,thread,divider_press,420,14.563,30.875,40.022,70.271,0,40.022,420,78.5,120.0,156.0,231.0,0,0.0,0.0,38.938,1.084
+"Coalescing, first run",coalesced-async-actions.csv,thread,divider_move,420,13.688,30.355,37.396,50.771,0,37.396,420,72.0,113.0,138.0,197.0,0,0.0,0.0,37.188,0.208
+"Coalescing, first run",coalesced-async-actions.csv,thread,divider_drop,420,14.126,29.917,44.272,55.229,0,44.272,420,174.0,224.0,251.0,344.0,0,0.0,0.0,43.938,0.334
+"Coalescing, first run",coalesced-async-actions.csv,thread,drawer_press,420,20.938,42.792,104.521,572.688,0,104.521,420,120.0,227.0,852.0,3154.0,3,0.0,0.0,103.146,1.375
+"Coalescing, first run",coalesced-async-actions.csv,thread,drawer_move,420,20.0625,43.5,231.917,572.438,0,231.917,420,209.0,405.0,848.0,3783.0,3,0.0,0.0,230.042,1.875
+"Coalescing, first run",coalesced-async-actions.csv,thread,drawer_drop,420,21.0105,45.772,172.646,294.313,0,172.646,420,134.5,231.0,594.0,2198.0,4,0.0,0.0,172.021,0.625
+"Coalescing, first run",coalesced-async-actions.csv,thread,day_press,420,15.25,29.459,37.647,59.021,0,37.647,420,59.5,96.0,120.0,182.0,0,0.0,0.0,36.73,0.917
+"Coalescing, first run",coalesced-async-actions.csv,thread,day_move,420,13.823,29.688,40.396,47.897,0,40.396,420,82.0,126.0,165.0,214.0,0,0.0,0.0,40.021,0.375
+"Coalescing, first run",coalesced-async-actions.csv,thread,day_drop,420,15.042,30.417,43.667,113.979,0,43.667,420,138.5,192.0,229.0,380.0,0,0.0,0.0,42.792,0.875
+"Coalescing, first run",coalesced-async-actions.csv,thread,week_press,420,14.188,33.022,50.188,71.292,0,50.188,420,60.0,88.0,112.0,129.0,0,0.0,0.0,48.938,1.25
+"Coalescing, first run",coalesced-async-actions.csv,thread,week_move,420,13.271,30.605,37.48,49.855,0,37.48,420,50.5,82.0,104.0,128.0,0,0.0,0.0,37.23,0.25
+"Coalescing, first run",coalesced-async-actions.csv,thread,week_drop,420,13.8445,27.563,37.125,51.396,0,37.125,420,165.0,207.0,232.0,251.0,0,0.0,0.0,36.292,0.833
+"Coalescing, first run",coalesced-async-actions.csv,thread,month_press,420,13.875,26.854,46.772,64.625,0,46.772,420,65.0,107.0,132.0,201.0,0,0.0,0.0,46.147,0.625
+"Coalescing, first run",coalesced-async-actions.csv,thread,month_move,420,12.75,31.417,44.708,61.979,0,44.708,420,64.0,110.0,136.0,178.0,0,0.0,0.0,44.458,0.25
+"Coalescing, first run",coalesced-async-actions.csv,thread,month_drop,420,13.657,30.396,48.771,59.167,0,48.771,420,192.0,265.0,313.0,469.0,0,0.0,0.0,48.021,0.75
+"Coalescing, first run",coalesced-async-actions.csv,thread,agenda_press,420,12.74,26.125,34.542,97.48,0,34.542,420,51.0,88.0,115.0,135.0,0,0.0,0.0,33.583,0.959
+"Coalescing, first run",coalesced-async-actions.csv,thread,agenda_move,420,11.813,25.897,43.063,54.938,0,43.063,420,46.0,83.0,105.0,133.0,0,0.0,0.0,42.813,0.25
+"Coalescing, first run",coalesced-async-actions.csv,thread,agenda_drop,420,12.8025,26.354,35.584,41.958,0,35.584,420,134.0,194.0,233.0,262.0,0,0.0,0.0,34.334,1.25
+"Coalescing, first run",coalesced-async-events.csv,thread,events_press,1,68.25,68.25,68.25,68.25,0,68.25,1,155.0,155.0,155.0,155.0,0,0.0,0.0,65.167,3.083
+"Coalescing, first run",coalesced-async-events.csv,thread,events_drag,300,26.938,36.021,45.75,93.438,0,45.75,300,61.0,83.0,105.0,182.0,0,0.0,0.0,45.542,0.208
+"Coalescing, first run",coalesced-async-events.csv,thread,events_drop,1,30.146,30.146,30.146,30.146,0,30.146,1,109.0,109.0,109.0,109.0,0,0.0,0.0,28.646,1.5
+"Coalescing, first run",coalesced-async-events.csv,thread,events_open,1,19.105,19.105,19.105,19.105,0,19.105,1,769.0,769.0,769.0,769.0,0,0.0,0.0,15.771,3.334
+"Coalescing, first run",coalesced-async-events.csv,thread,events_tab,5,42.583,57.104,57.104,57.104,0,57.104,5,315.0,361.0,361.0,361.0,0,0.0,0.0,53.604,3.5
+"Coalescing, first run",coalesced-async-events.csv,thread,events_close,1,38.688,38.688,38.688,38.688,0,38.688,1,873.0,873.0,873.0,873.0,0,0.0,0.0,36.646,2.042
+"Coalescing, first run",coalesced-async-backpressure.csv,thread,pin_after_drop,200,18.365,40.5,55.438,86.751,0,55.438,200,6749.5,7162.0,7506.0,8068.0,200,0.0,0.0,55.104,0.334
+"Coalescing, first run",coalesced-async-backpressure-motion.csv,thread,pin_follow,900,27.084,51.667,68.708,142.854,0,62.75,100,6769.0,6943.0,6986.0,7065.0,100,0.0,0.0,68.208,0.5
+"Coalescing, first run",coalesced-async-backpressure-drop.csv,thread,pin_follow_drop,1000,24.021,51.25,80.584,1716.729,1,57.084,100,5259.5,5483.0,5641.0,5647.0,100,0.0,0.0,79.917,0.667
+"Coalescing, first run",coalesced-async-backpressure-live.csv,thread,pin_follow_drop,1000,28.2405,66.813,133.25,2083.542,2,52.167,100,5270.5,5610.0,5853.0,7266.0,100,0.0,0.0,131.709,1.541
+"Coalescing, first run",coalesced-async-inbox-backpressure.csv,thread,pin_follow_drop,1000,26.6775,59.73,162.167,1164.875,1,35.313,100,5311.0,5531.0,5906.0,6350.0,100,0.0,0.0,161.084,1.083
+"Coalescing, first run",coalesced-async-backpressure-regrab.csv,thread,pin_regrab,1200,28.251,68.812,143.604,3017.375,3,90.709,100,11281.0,11632.0,12924.0,16643.0,100,0.0,0.0,143.354,0.25
+"Coalescing, first run",coalesced-async-inbox-regrab.csv,thread,pin_regrab,1200,32.469,58.729,88.501,480.646,0,63.647,100,11299.0,11585.0,11700.0,11703.0,100,0.0,0.0,88.084,0.417
+"Coalescing, first run",coalesced-async-backpressure-key.csv,thread,pin_key_regrab,1300,28.292,53.542,75.0,172.437,0,35.0,100,9834.0,10031.0,10334.0,10816.0,100,0.0,0.0,73.791,1.209
+"Coalescing, first run",coalesced-async-inbox-key.csv,thread,pin_key_regrab,1300,21.8335,50.875,86.834,561.583,0,38.667,100,9896.0,10206.0,10293.0,10330.0,100,0.0,0.0,86.584,0.25
+"Coalescing, first run",coalesced-async-motion.csv,thread,board_stream,2000,34.7715,51.313,78.501,267.23,0,78.501,2000,73.0,122.0,159.0,435.0,0,0.0,0.0,77.334,1.167
+"Coalescing, first run",coalesced-async-motion.csv,thread,board_stream_latest,2000,34.7715,51.313,78.501,267.23,0,78.501,2000,73.0,122.0,159.0,435.0,0,,,,
+"Coalescing, first run",coalesced-async-motion.csv,thread,board_stream_drop,1,24.521,24.521,24.521,24.521,0,24.521,1,178.0,178.0,178.0,178.0,0,0.0,0.0,22.479,2.042
+"Coalescing, first run",coalesced-async-motion.csv,thread,pin_stream,2000,34.2085,54.917,87.583,810.73,0,87.583,2000,62.0,108.0,195.0,1206.0,2,0.0,0.0,87.125,0.458
+"Coalescing, first run",coalesced-async-motion.csv,thread,pin_stream_latest,2000,34.2085,54.917,87.583,810.73,0,87.583,2000,62.0,108.0,195.0,1206.0,2,,,,
+"Coalescing, first run",coalesced-async-motion.csv,thread,pin_stream_drop,1,15.896,15.896,15.896,15.896,0,15.896,1,547.0,547.0,547.0,547.0,0,0.0,0.0,15.604,0.292
+"Coalescing, first run",coalesced-async-table.csv,thread,column_stream,2000,34.23,50.729,75.438,362.855,0,75.438,2000,66.0,100.0,146.0,471.0,0,0.0,0.0,74.521,0.917
+"Coalescing, first run",coalesced-async-table.csv,thread,column_stream_latest,2000,34.23,50.729,75.438,362.855,0,75.438,2000,66.0,100.0,146.0,471.0,0,,,,
+"Coalescing, first run",coalesced-async-table.csv,thread,column_stream_drop,1,53.98,53.98,53.98,53.98,0,53.98,1,523.0,523.0,523.0,523.0,0,0.0,0.0,21.355,32.625
+"Coalescing, first run",coalesced-async-table.csv,thread,divider_stream,2000,26.397,79.188,1115.104,12193.938,21,1503.5,2000,106.0,267.0,4695.0,17754.0,28,0.0,0.0,1113.063,2.041
+"Coalescing, first run",coalesced-async-table.csv,thread,divider_stream_latest,1979,26.271,71.104,154.959,5743.125,2,154.959,1979,106.0,251.0,464.0,9816.0,7,,,,
+"Coalescing, first run",coalesced-async-table.csv,thread,divider_stream_drop,1,29.626,29.626,29.626,29.626,0,29.626,1,281.0,281.0,281.0,281.0,0,0.0,0.0,24.084,5.542
+"Coalescing, first run",coalesced-async-calendar.csv,thread,day_stream,2000,23.8545,50.646,79.605,7433.584,3,79.605,2000,117.5,234.0,321.0,10616.0,11,0.0,0.0,59.313,20.292
+"Coalescing, first run",coalesced-async-calendar.csv,thread,day_stream_latest,1997,23.813,50.479,76.459,2990.542,1,76.459,1997,117.0,234.0,306.0,10616.0,8,,,,
+"Coalescing, first run",coalesced-async-calendar.csv,thread,day_stream_drop,1,30.479,30.479,30.479,30.479,0,30.479,1,413.0,413.0,413.0,413.0,0,0.0,0.0,22.729,7.75
+"Coalescing, first run",coalesced-async-calendar.csv,thread,week_stream,2000,33.2505,55.313,191.876,19510.583,5,191.876,2000,73.0,128.0,359.0,20090.0,9,0.0,0.0,190.751,1.125
+"Coalescing, first run",coalesced-async-calendar.csv,thread,week_stream_latest,1994,33.1775,54.666,127.751,996.563,0,127.751,1994,73.0,127.0,284.0,1960.0,3,,,,
+"Coalescing, first run",coalesced-async-calendar.csv,thread,week_stream_drop,1,29.48,29.48,29.48,29.48,0,29.48,1,686.0,686.0,686.0,686.0,0,0.0,0.0,20.813,8.667
+"Coalescing, first run",coalesced-async-calendar.csv,thread,month_stream,2000,34.667,56.063,99.834,1720.271,1,99.834,2000,113.0,236.0,365.0,2183.0,2,0.0,0.0,99.625,0.209
+"Coalescing, first run",coalesced-async-calendar.csv,thread,month_stream_latest,2000,34.667,56.063,99.834,1720.271,1,99.834,2000,113.0,236.0,365.0,2183.0,2,,,,
+"Coalescing, first run",coalesced-async-calendar.csv,thread,month_stream_drop,1,19.438,19.438,19.438,19.438,0,19.438,1,474.0,474.0,474.0,474.0,0,0.0,0.0,17.604,1.834
+"Coalescing, first run",coalesced-async-calendar.csv,thread,agenda_stream,2000,30.6875,64.938,1164.479,8860.021,21,1166.188,2000,73.0,153.0,4289.0,22348.0,34,0.0,0.0,1162.188,2.291
+"Coalescing, first run",coalesced-async-calendar.csv,thread,agenda_stream_latest,1974,30.25,58.125,159.896,759.98,0,159.896,1974,73.0,131.0,333.0,8328.0,8,,,,
+"Coalescing, first run",coalesced-async-calendar.csv,thread,agenda_stream_drop,1,21.063,21.063,21.063,21.063,0,21.063,1,247.0,247.0,247.0,247.0,0,0.0,0.0,18.396,2.667
+"Coalescing, first run",coalesced-async-drawer.csv,thread,drawer_stream,2000,30.042,61.458,113.73,326.48,0,113.73,2000,154.0,299.0,525.0,991.0,0,0.0,0.0,111.73,2.0
+"Coalescing, first run",coalesced-async-drawer.csv,thread,drawer_stream_latest,2000,30.042,61.458,113.73,326.48,0,113.73,2000,154.0,299.0,525.0,991.0,0,,,,
+"Coalescing, first run",coalesced-async-drawer.csv,thread,drawer_stream_drop,1,15.271,15.271,15.271,15.271,0,15.271,1,248.0,248.0,248.0,248.0,0,0.0,0.0,14.854,0.417
+"Coalescing, first run",coalesced-async-inbox.csv,thread,pin_press,420,28.031,53.751,64.48,144.416,0,64.48,420,74.0,116.0,165.0,1007.0,1,60.105,0.0,4.333,0.042
+"Coalescing, first run",coalesced-async-inbox.csv,thread,pin_move,420,23.4375,46.022,59.104,174.522,0,59.104,420,56.5,101.0,116.0,335.0,0,0.0,0.0,59.021,0.083
+"Coalescing, first run",coalesced-async-inbox.csv,thread,pin_target,420,22.1665,41.563,52.084,89.459,0,52.084,420,54.0,92.0,118.0,974.0,0,0.0,0.0,51.959,0.125
+"Coalescing, first run",coalesced-async-inbox.csv,thread,pin_drop,420,23.2195,43.625,59.854,161.896,0,59.854,420,136.0,193.0,255.0,835.0,0,0.0,0.0,59.813,0.041
+"Coalescing, first run",coalesced-async-inbox.csv,thread,pin_click,840,24.917,48.834,61.084,81.48,0,61.084,420,289.0,424.0,469.0,684.0,0,0.0,60.667,0.375,0.042
+"Coalescing, first run",coalesced-async-inbox-motion.csv,thread,pin_stream,2000,33.011,53.313,92.063,602.209,0,92.063,2000,64.0,101.0,185.0,639.0,0,0.0,0.0,91.938,0.125
+"Coalescing, first run",coalesced-async-inbox-motion.csv,thread,pin_stream_latest,2000,33.011,53.313,92.063,602.209,0,92.063,2000,64.0,101.0,185.0,639.0,0,,,,
+"Coalescing, first run",coalesced-async-inbox-motion.csv,thread,pin_stream_drop,1,23.563,23.563,23.563,23.563,0,23.563,1,667.0,667.0,667.0,667.0,0,0.0,0.0,23.522,0.041
+"Direct, fourth run",actions.csv,direct,board_resize_240x80,5,73.896,92.542,92.542,92.542,0,92.542,5,1007.0,1066.0,1066.0,1066.0,3,0.0,0.0,92.25,0.292
+"Direct, fourth run",actions.csv,direct,board_resize_400x120,5,54.98,66.459,66.459,66.459,0,66.459,5,2049.0,2052.0,2052.0,2052.0,5,0.0,0.0,66.209,0.25
+"Direct, fourth run",actions.csv,direct,markdown,420,23.448,32.792,40.875,56.979,0,40.875,420,113.0,174.0,196.0,269.0,0,0.0,0.0,40.833,0.042
+"Direct, fourth run",actions.csv,direct,wheel,420,16.7815,32.208,46.146,56.167,0,46.146,420,112.0,159.0,191.0,333.0,0,0.0,0.0,46.062,0.084
+"Direct, fourth run",actions.csv,direct,chat,420,24.0,32.771,38.458,40.292,0,38.458,420,67.0,89.0,105.0,114.0,0,36.042,0.0,2.375,0.041
+"Direct, fourth run",actions.csv,direct,board_press,420,17.7295,33.938,42.334,47.271,0,42.334,420,60.0,100.0,128.0,481.0,0,0.0,0.0,41.292,1.042
+"Direct, fourth run",actions.csv,direct,board_move,420,17.6875,35.583,48.396,57.584,0,48.396,420,58.0,97.0,113.0,138.0,0,0.0,0.0,48.229,0.167
+"Direct, fourth run",actions.csv,direct,board_cross,420,15.8645,32.271,41.729,70.084,0,41.729,420,57.0,97.0,133.0,285.0,0,0.0,0.0,41.521,0.208
+"Direct, fourth run",actions.csv,direct,board_burst,13440,47.271,68.355,82.376,100.334,0,84.916,420,94.0,136.0,162.0,289.0,0,0.0,82.209,0.083,0.084
+"Direct, fourth run",actions.csv,direct,board_drop,420,17.0735,36.584,52.438,148.5,0,52.438,420,79.0,140.0,185.0,377.0,0,0.0,0.0,46.438,6.0
+"Direct, fourth run",actions.csv,direct,pin_press,420,21.0735,40.333,60.771,104.792,0,60.771,420,62.0,105.0,158.0,901.0,0,57.063,0.0,3.583,0.125
+"Direct, fourth run",actions.csv,direct,pin_move,420,17.521,32.98,42.334,66.001,0,42.334,420,47.5,86.0,117.0,155.0,0,0.0,0.0,41.959,0.375
+"Direct, fourth run",actions.csv,direct,pin_target,420,17.7295,30.896,38.125,49.605,0,38.125,420,46.0,76.0,105.0,241.0,0,0.0,0.0,38.042,0.083
+"Direct, fourth run",actions.csv,direct,pin_drop,420,17.5525,30.729,43.25,64.5,0,43.25,420,130.0,160.0,180.0,366.0,0,0.0,0.0,43.167,0.083
+"Direct, fourth run",actions.csv,direct,pin_click,840,19.261,34.772,47.126,73.187,0,47.126,420,290.5,411.0,500.0,582.0,0,43.917,2.959,0.166,0.084
+"Direct, fourth run",actions.csv,direct,column_press,420,10.823,18.73,24.792,43.812,0,24.792,420,50.0,77.0,111.0,141.0,0,0.0,0.0,23.875,0.917
+"Direct, fourth run",actions.csv,direct,column_move,420,9.6255,19.48,36.542,42.958,0,36.542,420,39.5,76.0,101.0,108.0,0,33.376,0.0,2.75,0.416
+"Direct, fourth run",actions.csv,direct,column_drop,420,9.917,18.375,26.292,44.313,0,26.292,420,151.0,195.0,236.0,312.0,0,0.0,0.0,25.334,0.958
+"Direct, fourth run",actions.csv,direct,divider_press,420,11.5215,20.583,31.375,48.583,0,31.375,420,66.0,122.0,158.0,244.0,0,0.0,0.0,17.667,13.708
+"Direct, fourth run",actions.csv,direct,divider_move,420,10.646,20.626,34.626,45.355,0,34.626,420,59.0,104.0,132.0,205.0,0,0.0,0.0,34.376,0.25
+"Direct, fourth run",actions.csv,direct,divider_drop,420,10.896,19.5,31.521,41.292,0,31.521,420,162.0,217.0,259.0,278.0,0,0.0,0.0,31.23,0.291
+"Direct, fourth run",actions.csv,direct,drawer_press,420,12.323,23.48,38.605,47.459,0,38.605,420,89.0,149.0,224.0,325.0,0,0.0,0.0,37.897,0.708
+"Direct, fourth run",actions.csv,direct,drawer_move,420,11.9275,22.438,40.646,71.459,0,40.646,420,177.0,268.0,417.0,803.0,0,0.0,0.0,40.271,0.375
+"Direct, fourth run",actions.csv,direct,drawer_drop,420,13.063,23.042,45.604,61.771,0,45.604,420,98.0,159.0,239.0,409.0,0,0.0,0.0,44.479,1.125
+"Direct, fourth run",actions.csv,direct,day_press,420,10.583,19.604,32.021,55.771,0,32.021,420,46.0,82.0,112.0,302.0,0,0.0,0.0,31.188,0.833
+"Direct, fourth run",actions.csv,direct,day_move,420,9.167,19.73,31.917,52.729,0,31.917,420,64.0,118.0,168.0,236.0,0,0.0,0.0,31.751,0.166
+"Direct, fourth run",actions.csv,direct,day_drop,420,10.6565,23.354,40.875,72.5,0,40.875,420,121.0,190.0,259.0,401.0,0,0.0,0.0,21.0,19.875
+"Direct, fourth run",actions.csv,direct,week_press,420,11.3025,23.896,47.605,78.73,0,47.605,420,51.0,104.0,171.0,304.0,0,0.0,0.0,44.646,2.959
+"Direct, fourth run",actions.csv,direct,week_move,420,9.8445,24.813,41.667,74.167,0,41.667,420,42.0,97.0,199.0,435.0,0,0.0,0.0,41.459,0.208
+"Direct, fourth run",actions.csv,direct,week_drop,420,10.532,26.938,54.417,109.417,0,54.417,420,156.0,256.0,373.0,669.0,0,0.0,0.0,51.5,2.917
+"Direct, fourth run",actions.csv,direct,month_press,420,10.813,20.25,31.751,46.188,0,31.751,420,56.0,97.0,133.0,211.0,0,0.0,0.0,29.626,2.125
+"Direct, fourth run",actions.csv,direct,month_move,420,9.6775,21.688,42.709,75.875,0,42.709,420,54.0,96.0,138.0,217.0,0,0.0,0.0,42.334,0.375
+"Direct, fourth run",actions.csv,direct,month_drop,420,10.886,23.271,38.313,63.542,0,38.313,420,169.0,228.0,285.0,369.0,0,0.0,0.0,36.23,2.083
+"Direct, fourth run",actions.csv,direct,agenda_press,420,10.636,26.458,38.209,63.855,0,38.209,420,45.0,78.0,115.0,152.0,0,0.0,0.0,37.334,0.875
+"Direct, fourth run",actions.csv,direct,agenda_move,420,9.1775,22.438,42.48,59.855,0,42.48,420,40.0,75.0,103.0,125.0,0,0.0,0.0,42.313,0.167
+"Direct, fourth run",actions.csv,direct,agenda_drop,420,10.3755,20.397,35.021,50.834,0,35.021,420,128.0,176.0,237.0,292.0,0,0.0,0.0,33.855,1.166
+"Direct, fourth run",events.csv,direct,events_press,1,30.479,30.479,30.479,30.479,0,30.479,1,98.0,98.0,98.0,98.0,0,0.0,0.0,28.688,1.791
+"Direct, fourth run",events.csv,direct,events_drag,300,6.969,27.375,34.001,44.167,0,34.001,300,35.0,69.0,87.0,93.0,0,0.0,0.0,33.834,0.167
+"Direct, fourth run",events.csv,direct,events_drop,1,27.896,27.896,27.896,27.896,0,27.896,1,84.0,84.0,84.0,84.0,0,0.0,0.0,26.105,1.791
+"Direct, fourth run",events.csv,direct,events_open,1,17.875,17.875,17.875,17.875,0,17.875,1,682.0,682.0,682.0,682.0,0,0.0,0.0,15.0,2.875
+"Direct, fourth run",events.csv,direct,events_tab,5,22.313,24.771,24.771,24.771,0,24.771,5,231.0,435.0,435.0,435.0,0,0.0,0.0,22.187,2.584
+"Direct, fourth run",events.csv,direct,events_close,1,27.333,27.333,27.333,27.333,0,27.333,1,769.0,769.0,769.0,769.0,0,0.0,0.0,25.625,1.708
+"Direct, fourth run",motion.csv,direct,board_stream,2000,22.5315,43.167,56.729,162.917,0,56.729,2000,61.0,101.0,151.0,310.0,0,0.0,0.0,56.229,0.5
+"Direct, fourth run",motion.csv,direct,board_stream_latest,2000,22.5315,43.167,56.729,162.917,0,56.729,2000,61.0,101.0,151.0,310.0,0,,,,
+"Direct, fourth run",motion.csv,direct,board_stream_drop,1,22.5,22.5,22.5,22.5,0,22.5,1,192.0,192.0,192.0,192.0,0,0.0,0.0,19.5,3.0
+"Direct, fourth run",motion.csv,direct,pin_stream,2000,12.229,36.625,66.417,538.583,0,66.417,2000,44.0,94.0,262.0,739.0,0,0.0,0.0,65.417,1.0
+"Direct, fourth run",motion.csv,direct,pin_stream_latest,2000,12.229,36.625,66.417,538.583,0,66.417,2000,44.0,94.0,262.0,739.0,0,,,,
+"Direct, fourth run",motion.csv,direct,pin_stream_drop,1,10.98,10.98,10.98,10.98,0,10.98,1,475.0,475.0,475.0,475.0,0,0.0,0.0,10.813,0.167
+"Direct, fourth run",table.csv,direct,column_stream,2000,19.5105,42.875,64.354,88.417,0,64.354,2000,56.0,96.0,137.0,306.0,0,0.0,0.0,63.229,1.125
+"Direct, fourth run",table.csv,direct,column_stream_latest,2000,19.5105,42.875,64.354,88.417,0,64.354,2000,56.0,96.0,137.0,306.0,0,,,,
+"Direct, fourth run",table.csv,direct,column_stream_drop,1,29.083,29.083,29.083,29.083,0,29.083,1,1089.0,1089.0,1089.0,1089.0,1,0.0,0.0,23.375,5.708
+"Direct, fourth run",table.csv,direct,divider_stream,2000,27.636,40.5,54.188,147.813,0,54.188,2000,82.0,142.0,185.0,762.0,0,0.0,0.0,53.021,1.167
+"Direct, fourth run",table.csv,direct,divider_stream_latest,2000,27.636,40.5,54.188,147.813,0,54.188,2000,82.0,142.0,185.0,762.0,0,,,,
+"Direct, fourth run",table.csv,direct,divider_stream_drop,1,11.813,11.813,11.813,11.813,0,11.813,1,238.0,238.0,238.0,238.0,0,0.0,0.0,10.771,1.042
+"Direct, fourth run",calendar.csv,direct,day_stream,2000,22.8445,48.25,84.001,716.75,0,84.001,2000,108.0,276.0,398.0,1202.0,2,0.0,0.0,83.834,0.167
+"Direct, fourth run",calendar.csv,direct,day_stream_latest,2000,22.8445,48.25,84.001,716.75,0,84.001,2000,108.0,276.0,398.0,1202.0,2,,,,
+"Direct, fourth run",calendar.csv,direct,day_stream_drop,1,15.334,15.334,15.334,15.334,0,15.334,1,248.0,248.0,248.0,248.0,0,0.0,0.0,13.25,2.084
+"Direct, fourth run",calendar.csv,direct,week_stream,2000,25.23,93.688,475.521,2878.459,6,475.521,2000,67.0,252.0,788.0,3498.0,17,0.0,474.73,0.625,0.166
+"Direct, fourth run",calendar.csv,direct,week_stream_latest,1994,25.229,88.521,418.083,932.813,0,418.083,1994,67.0,243.0,736.0,3394.0,11,,,,
+"Direct, fourth run",calendar.csv,direct,week_stream_drop,1,31.605,31.605,31.605,31.605,0,31.605,1,705.0,705.0,705.0,705.0,0,0.0,0.0,23.896,7.709
+"Direct, fourth run",calendar.csv,direct,month_stream,2000,13.188,34.813,59.042,480.646,0,59.042,2000,82.0,153.0,239.0,760.0,0,0.0,0.0,58.583,0.459
+"Direct, fourth run",calendar.csv,direct,month_stream_latest,2000,13.188,34.813,59.042,480.646,0,59.042,2000,82.0,153.0,239.0,760.0,0,,,,
+"Direct, fourth run",calendar.csv,direct,month_stream_drop,1,10.063,10.063,10.063,10.063,0,10.063,1,263.0,263.0,263.0,263.0,0,0.0,0.0,7.896,2.167
+"Direct, fourth run",calendar.csv,direct,agenda_stream,2000,22.9065,257.917,4031.437,11181.73,66,4043.271,2000,62.0,668.0,8206.0,21692.0,92,4009.896,0.0,19.833,1.708
+"Direct, fourth run",calendar.csv,direct,agenda_stream_latest,1920,21.886,63.437,337.313,3469.292,2,337.313,1920,62.0,165.0,686.0,9433.0,12,,,,
+"Direct, fourth run",calendar.csv,direct,agenda_stream_drop,1,14.167,14.167,14.167,14.167,0,14.167,1,479.0,479.0,479.0,479.0,0,0.0,0.0,7.209,6.958
+"Direct, fourth run",drawer.csv,direct,drawer_stream,2000,21.104,88.271,1908.313,6554.458,32,1953.875,2000,160.0,475.0,3210.0,7914.0,50,0.0,1907.188,0.917,0.208
+"Direct, fourth run",drawer.csv,direct,drawer_stream_latest,1969,20.917,69.48,334.667,3164.647,1,334.667,1969,159.0,421.0,1000.0,7515.0,19,,,,
+"Direct, fourth run",drawer.csv,direct,drawer_stream_drop,1,14.313,14.313,14.313,14.313,0,14.313,1,453.0,453.0,453.0,453.0,0,0.0,0.0,14.229,0.084
+"Direct, fourth run",async-actions.csv,direct,board_resize_240x80,5,96.876,168.583,168.583,168.583,0,168.583,5,1018.0,1935.0,1935.0,1935.0,3,0.0,0.0,165.875,2.708
+"Direct, fourth run",async-actions.csv,direct,board_resize_400x120,5,86.73,212.042,212.042,212.042,0,212.042,5,2082.0,4201.0,4201.0,4201.0,5,0.0,0.0,210.292,1.75
+"Direct, fourth run",async-actions.csv,direct,markdown,420,14.6355,32.521,48.75,61.792,0,48.75,420,94.0,145.0,182.0,292.0,0,0.0,0.0,48.042,0.708
+"Direct, fourth run",async-actions.csv,direct,wheel,420,21.3545,56.626,77.479,126.188,0,77.479,420,123.0,218.0,287.0,575.0,0,0.0,0.0,66.479,11.0
+"Direct, fourth run",async-actions.csv,direct,chat,420,19.438,34.063,40.188,42.5,0,40.188,420,67.0,108.0,119.0,126.0,0,0.0,0.0,40.063,0.125
+"Direct, fourth run",async-actions.csv,direct,board_press,420,19.521,32.522,48.584,102.417,0,48.584,420,57.5,77.0,103.0,330.0,0,0.0,0.0,47.959,0.625
+"Direct, fourth run",async-actions.csv,direct,board_move,420,19.636,29.521,42.896,111.396,0,42.896,420,56.0,76.0,107.0,177.0,0,0.0,0.0,42.646,0.25
+"Direct, fourth run",async-actions.csv,direct,board_cross,420,19.063,33.167,41.376,83.355,0,41.376,420,58.0,74.0,100.0,130.0,0,0.0,0.0,37.584,3.792
+"Direct, fourth run",async-actions.csv,direct,board_burst,13440,41.521,60.209,74.542,125.126,0,76.542,420,83.0,110.0,153.0,197.0,0,0.0,74.417,0.083,0.042
+"Direct, fourth run",async-actions.csv,direct,board_drop,420,20.011,31.042,38.334,54.625,0,38.334,420,76.5,98.0,119.0,182.0,0,0.0,0.0,37.667,0.667
+"Direct, fourth run",async-actions.csv,direct,pin_press,420,28.75,50.813,79.521,461.375,0,79.521,420,80.0,126.0,202.0,654.0,0,0.0,0.0,78.688,0.833
+"Direct, fourth run",async-actions.csv,direct,pin_move,420,21.3435,43.958,150.126,214.251,0,150.126,420,53.0,107.0,482.0,997.0,0,145.376,0.0,4.5,0.25
+"Direct, fourth run",async-actions.csv,direct,pin_target,420,21.6145,41.729,67.688,222.458,0,67.688,420,52.0,96.0,241.0,457.0,0,0.0,0.0,67.48,0.208
+"Direct, fourth run",async-actions.csv,direct,pin_drop,420,21.0005,38.209,74.688,1009.938,1,74.688,420,136.0,191.0,255.0,2187.0,2,0.0,0.0,74.313,0.375
+"Direct, fourth run",async-actions.csv,direct,pin_click,840,21.9795,44.354,88.271,2552.292,2,88.271,420,314.0,429.0,1442.0,5124.0,6,0.0,87.855,0.25,0.166
+"Direct, fourth run",async-actions.csv,direct,column_press,420,14.1985,32.125,41.521,101.354,0,41.521,420,55.0,97.0,134.0,308.0,0,0.0,0.0,40.605,0.916
+"Direct, fourth run",async-actions.csv,direct,column_move,420,13.0105,24.667,53.667,74.146,0,53.667,420,45.0,80.0,121.0,168.0,0,0.0,0.0,52.833,0.834
+"Direct, fourth run",async-actions.csv,direct,column_drop,420,13.355,26.646,46.709,69.292,0,46.709,420,151.0,211.0,271.0,405.0,0,0.0,0.0,45.667,1.042
+"Direct, fourth run",async-actions.csv,direct,divider_press,420,18.792,27.104,39.0,432.479,0,39.0,420,79.0,119.0,155.0,796.0,0,0.0,0.0,35.292,3.708
+"Direct, fourth run",async-actions.csv,direct,divider_move,420,18.73,25.375,35.438,55.208,0,35.438,420,72.0,116.0,133.0,402.0,0,0.0,0.0,35.23,0.208
+"Direct, fourth run",async-actions.csv,direct,divider_drop,420,19.313,26.646,34.021,44.208,0,34.021,420,175.0,211.0,246.0,279.0,0,0.0,0.0,33.104,0.917
+"Direct, fourth run",async-actions.csv,direct,drawer_press,420,21.532,38.292,68.042,111.25,0,68.042,420,122.0,192.0,254.0,524.0,0,0.0,0.0,67.208,0.834
+"Direct, fourth run",async-actions.csv,direct,drawer_move,420,20.823,45.542,65.73,78.667,0,65.73,420,213.5,363.0,526.0,7615.0,1,0.0,0.0,65.521,0.209
+"Direct, fourth run",async-actions.csv,direct,drawer_drop,420,22.563,42.584,64.5,87.334,0,64.5,420,135.0,215.0,319.0,500.0,0,0.0,0.0,64.042,0.458
+"Direct, fourth run",async-actions.csv,direct,day_press,420,17.615,36.167,49.48,66.813,0,49.48,420,60.0,110.0,136.0,190.0,0,0.0,0.0,48.355,1.125
+"Direct, fourth run",async-actions.csv,direct,day_move,420,15.167,30.063,58.604,90.938,0,58.604,420,78.0,143.0,202.0,275.0,0,0.0,0.0,22.604,36.0
+"Direct, fourth run",async-actions.csv,direct,day_drop,420,17.3965,32.292,50.5,99.771,0,50.5,420,140.0,217.0,254.0,797.0,0,0.0,0.0,46.292,4.208
+"Direct, fourth run",async-actions.csv,direct,week_press,420,17.813,30.875,51.48,69.229,0,51.48,420,62.0,111.0,137.0,173.0,0,0.0,0.0,49.896,1.584
+"Direct, fourth run",async-actions.csv,direct,week_move,420,14.9585,28.125,53.667,97.688,0,53.667,420,50.0,93.0,135.0,233.0,0,0.0,0.0,53.334,0.333
+"Direct, fourth run",async-actions.csv,direct,week_drop,420,16.3545,30.542,50.375,69.625,0,50.375,420,163.0,227.0,269.0,337.0,0,0.0,0.0,44.875,5.5
+"Direct, fourth run",async-actions.csv,direct,month_press,420,16.3025,28.229,33.647,38.292,0,33.647,420,68.0,101.0,128.0,150.0,0,0.0,0.0,32.98,0.667
+"Direct, fourth run",async-actions.csv,direct,month_move,420,13.5,26.23,40.042,61.812,0,40.042,420,60.0,103.0,148.0,260.0,0,0.0,0.0,38.584,1.458
+"Direct, fourth run",async-actions.csv,direct,month_drop,420,14.459,27.833,41.333,113.188,0,41.333,420,193.5,265.0,324.0,470.0,0,0.0,0.0,40.458,0.875
+"Direct, fourth run",async-actions.csv,direct,agenda_press,420,14.9485,33.979,46.48,87.355,0,46.48,420,55.5,108.0,149.0,176.0,0,0.0,0.0,44.813,1.667
+"Direct, fourth run",async-actions.csv,direct,agenda_move,420,13.6565,34.812,65.0,90.75,0,65.0,420,48.0,100.0,145.0,182.0,0,0.0,0.0,64.75,0.25
+"Direct, fourth run",async-actions.csv,direct,agenda_drop,420,14.479,35.063,50.0,103.875,0,50.0,420,146.0,227.0,282.0,368.0,0,0.0,0.0,48.667,1.333
+"Direct, fourth run",async-events.csv,direct,events_press,1,34.917,34.917,34.917,34.917,0,34.917,1,141.0,141.0,141.0,141.0,0,0.0,0.0,33.167,1.75
+"Direct, fourth run",async-events.csv,direct,events_drag,300,11.4065,23.188,38.313,48.917,0,38.313,300,43.0,71.0,91.0,104.0,0,0.0,0.0,38.271,0.042
+"Direct, fourth run",async-events.csv,direct,events_drop,1,20.355,20.355,20.355,20.355,0,20.355,1,97.0,97.0,97.0,97.0,0,0.0,0.0,18.48,1.875
+"Direct, fourth run",async-events.csv,direct,events_open,1,46.021,46.021,46.021,46.021,0,46.021,1,718.0,718.0,718.0,718.0,0,0.0,0.0,39.979,6.042
+"Direct, fourth run",async-events.csv,direct,events_tab,5,45.084,60.084,60.084,60.084,0,60.084,5,344.0,505.0,505.0,505.0,0,0.0,0.0,55.709,4.375
+"Direct, fourth run",async-events.csv,direct,events_close,1,64.188,64.188,64.188,64.188,0,64.188,1,1048.0,1048.0,1048.0,1048.0,1,0.0,0.0,60.646,3.542
+"Direct, fourth run",async-motion.csv,direct,board_stream,2000,31.167,56.146,114.604,3336.063,5,114.604,2000,67.0,121.0,286.0,4503.0,6,0.0,0.0,113.771,0.833
+"Direct, fourth run",async-motion.csv,direct,board_stream_latest,1996,31.1355,55.917,110.5,1333.188,1,110.5,1996,67.0,121.0,275.0,2499.0,2,,,,
+"Direct, fourth run",async-motion.csv,direct,board_stream_drop,1,17.479,17.479,17.479,17.479,0,17.479,1,173.0,173.0,173.0,173.0,0,0.0,0.0,15.604,1.875
+"Direct, fourth run",async-motion.csv,direct,pin_stream,2000,30.458,180.938,766.938,2300.896,14,766.938,2000,57.0,343.0,1415.0,3418.0,38,0.0,0.0,765.771,1.167
+"Direct, fourth run",async-motion.csv,direct,pin_stream_latest,1984,30.0945,152.022,570.021,1144.313,1,570.021,1984,57.0,283.0,1063.0,1816.0,22,,,,
+"Direct, fourth run",async-motion.csv,direct,pin_stream_drop,1,17.084,17.084,17.084,17.084,0,17.084,1,478.0,478.0,478.0,478.0,0,0.0,0.0,16.792,0.292
+"Direct, fourth run",async-table.csv,direct,column_stream,2000,33.875,56.23,94.771,744.854,0,94.771,2000,64.0,111.0,180.0,783.0,0,0.0,0.0,92.854,1.917
+"Direct, fourth run",async-table.csv,direct,column_stream_latest,2000,33.875,56.23,94.771,744.854,0,94.771,2000,64.0,111.0,180.0,783.0,0,,,,
+"Direct, fourth run",async-table.csv,direct,column_stream_drop,1,58.0,58.0,58.0,58.0,0,58.0,1,562.0,562.0,562.0,562.0,0,0.0,0.0,27.959,30.041
+"Direct, fourth run",async-table.csv,direct,divider_stream,2000,35.875,73.042,2693.271,9619.938,40,2693.646,2000,89.0,216.0,4892.0,12033.0,64,2668.98,24.125,0.083,0.083
+"Direct, fourth run",async-table.csv,direct,divider_stream_latest,1960,35.8025,56.042,510.876,971.98,0,510.876,1960,88.0,186.0,1212.0,8033.0,24,,,,
+"Direct, fourth run",async-table.csv,direct,divider_stream_drop,1,19.105,19.105,19.105,19.105,0,19.105,1,224.0,224.0,224.0,224.0,0,0.0,0.0,14.313,4.792
+"Direct, fourth run",async-calendar.csv,direct,day_stream,2000,29.9165,62.292,1484.271,8781.938,23,1484.688,2000,129.0,262.0,3217.0,13418.0,35,1446.479,37.334,0.291,0.167
+"Direct, fourth run",async-calendar.csv,direct,day_stream_latest,1977,29.729,58.709,144.125,973.105,0,144.125,1977,129.0,250.0,517.0,9758.0,12,,,,
+"Direct, fourth run",async-calendar.csv,direct,day_stream_drop,1,28.292,28.292,28.292,28.292,0,28.292,1,390.0,390.0,390.0,390.0,0,0.0,0.0,25.334,2.958
+"Direct, fourth run",async-calendar.csv,direct,week_stream,2000,32.063,99.437,2122.375,9807.667,33,2123.291,2000,68.0,205.0,3458.0,13901.0,41,0.0,0.0,2120.333,2.042
+"Direct, fourth run",async-calendar.csv,direct,week_stream_latest,1966,31.625,76.272,353.479,1116.291,1,353.479,1966,68.0,162.0,682.0,3660.0,8,,,,
+"Direct, fourth run",async-calendar.csv,direct,week_stream_drop,1,19.792,19.792,19.792,19.792,0,19.792,1,487.0,487.0,487.0,487.0,0,0.0,0.0,17.708,2.084
+"Direct, fourth run",async-calendar.csv,direct,month_stream,2000,35.272,65.5,196.751,10135.751,12,196.751,2000,114.0,236.0,503.0,14504.0,17,0.0,0.0,195.126,1.625
+"Direct, fourth run",async-calendar.csv,direct,month_stream_latest,1986,35.25,63.0,102.876,654.854,0,102.876,1986,114.0,233.0,310.0,11030.0,3,,,,
+"Direct, fourth run",async-calendar.csv,direct,month_stream_drop,1,26.604,26.604,26.604,26.604,0,26.604,1,733.0,733.0,733.0,733.0,0,0.0,0.0,18.688,7.916
+"Direct, fourth run",async-calendar.csv,direct,agenda_stream,2000,30.5635,50.708,75.521,461.98,0,75.521,2000,66.0,100.0,160.0,638.0,0,0.0,0.0,75.396,0.125
+"Direct, fourth run",async-calendar.csv,direct,agenda_stream_latest,2000,30.5635,50.708,75.521,461.98,0,75.521,2000,66.0,100.0,160.0,638.0,0,,,,
+"Direct, fourth run",async-calendar.csv,direct,agenda_stream_drop,1,32.688,32.688,32.688,32.688,0,32.688,1,592.0,592.0,592.0,592.0,0,0.0,0.0,21.272,11.416
+"Direct, fourth run",async-drawer.csv,direct,drawer_stream,2000,30.021,74.646,238.667,2126.917,3,238.667,2000,158.0,369.0,869.0,3116.0,16,0.0,0.0,237.917,0.75
+"Direct, fourth run",async-drawer.csv,direct,drawer_stream_latest,1996,30.0105,74.0,196.667,625.834,0,196.667,1996,158.0,364.0,723.0,3116.0,12,,,,
+"Direct, fourth run",async-drawer.csv,direct,drawer_stream_drop,1,28.75,28.75,28.75,28.75,0,28.75,1,293.0,293.0,293.0,293.0,0,0.0,0.0,28.25,0.5
+"Direct, fourth run",async-inbox.csv,direct,pin_press,420,26.5735,64.542,110.792,173.48,0,110.792,420,69.0,141.0,246.0,930.0,0,0.0,0.0,109.876,0.916
+"Direct, fourth run",async-inbox.csv,direct,pin_move,420,17.7295,48.147,66.396,164.958,0,66.396,420,51.0,99.0,158.0,253.0,0,0.0,0.0,50.479,15.917
+"Direct, fourth run",async-inbox.csv,direct,pin_target,420,16.719,41.792,76.792,92.938,0,76.792,420,47.0,95.0,138.0,175.0,0,0.0,0.0,76.792,0.0
+"Direct, fourth run",async-inbox.csv,direct,pin_drop,420,18.0945,45.063,74.355,457.084,0,74.355,420,130.0,187.0,373.0,775.0,0,52.438,0.0,21.125,0.792
+"Direct, fourth run",async-inbox.csv,direct,pin_click,840,19.4175,49.688,88.041,302.208,0,88.041,420,273.5,436.0,799.0,1088.0,2,0.0,87.666,0.209,0.166
+"Direct, fourth run",async-inbox-motion.csv,direct,pin_stream,2000,37.271,211.022,630.5,2146.104,8,630.5,2000,73.0,327.0,900.0,2740.0,13,0.0,0.0,629.583,0.917
+"Direct, fourth run",async-inbox-motion.csv,direct,pin_stream_latest,1992,37.1875,196.666,582.458,960.437,0,582.458,1992,73.0,311.0,749.0,2392.0,5,,,,
+"Direct, fourth run",async-inbox-motion.csv,direct,pin_stream_drop,1,34.292,34.292,34.292,34.292,0,34.292,1,405.0,405.0,405.0,405.0,0,0.0,0.0,34.0,0.292
+"Worker, second run",actions.csv,thread,board_resize_240x80,5,72.167,88.313,88.313,88.313,0,88.313,5,1006.0,1087.0,1087.0,1087.0,3,0.0,0.0,87.772,0.541
+"Worker, second run",actions.csv,thread,board_resize_400x120,5,57.501,65.938,65.938,65.938,0,65.938,5,2102.0,2133.0,2133.0,2133.0,5,0.0,0.0,65.563,0.375
+"Worker, second run",actions.csv,thread,markdown,420,23.8755,31.646,35.0,37.209,0,35.0,420,109.0,134.0,158.0,176.0,0,0.0,0.0,34.875,0.125
+"Worker, second run",actions.csv,thread,wheel,420,24.896,28.875,32.708,39.5,0,32.708,420,118.0,131.0,141.0,166.0,0,0.0,0.0,32.667,0.041
+"Worker, second run",actions.csv,thread,chat,420,7.6465,28.5,36.625,49.479,0,36.625,420,54.5,90.0,115.0,136.0,0,0.0,0.0,36.375,0.25
+"Worker, second run",actions.csv,thread,board_press,420,25.3025,31.73,33.479,66.855,0,33.479,420,60.0,77.0,92.0,157.0,0,0.0,0.0,33.021,0.458
+"Worker, second run",actions.csv,thread,board_move,420,23.3965,31.938,33.813,50.375,0,33.813,420,58.0,74.0,83.0,115.0,0,0.0,0.0,33.604,0.209
+"Worker, second run",actions.csv,thread,board_cross,420,22.938,31.271,32.605,35.042,0,32.605,420,58.0,76.0,85.0,101.0,0,0.0,0.0,32.396,0.209
+"Worker, second run",actions.csv,thread,board_burst,13440,37.313,50.813,64.73,122.375,0,66.938,420,80.0,101.0,116.0,166.0,0,0.0,64.605,0.083,0.042
+"Worker, second run",actions.csv,thread,board_drop,420,24.323,32.334,34.605,53.5,0,34.605,420,80.0,103.0,121.0,171.0,0,0.0,0.0,34.063,0.542
+"Worker, second run",actions.csv,thread,pin_press,420,20.979,41.292,57.98,117.584,0,57.98,420,66.0,95.0,133.0,989.0,0,0.0,0.0,57.855,0.125
+"Worker, second run",actions.csv,thread,pin_move,420,19.657,34.73,48.667,62.521,0,48.667,420,51.0,91.0,110.0,254.0,0,0.0,0.0,48.626,0.041
+"Worker, second run",actions.csv,thread,pin_target,420,19.167,34.209,48.313,64.125,0,48.313,420,50.0,84.0,115.0,970.0,0,0.0,0.0,48.188,0.125
+"Worker, second run",actions.csv,thread,pin_drop,420,17.698,32.334,43.396,52.396,0,43.396,420,133.0,171.0,193.0,249.0,0,0.0,0.0,43.313,0.083
+"Worker, second run",actions.csv,thread,pin_click,840,17.74,33.709,46.188,55.646,0,46.188,420,300.0,385.0,429.0,598.0,0,0.0,46.022,0.125,0.041
+"Worker, second run",actions.csv,thread,column_press,420,12.2395,27.605,33.896,46.897,0,33.896,420,59.0,87.0,110.0,136.0,0,0.0,0.0,33.021,0.875
+"Worker, second run",actions.csv,thread,column_move,420,10.646,18.375,28.188,51.438,0,28.188,420,46.0,76.0,102.0,159.0,0,0.0,0.0,27.646,0.542
+"Worker, second run",actions.csv,thread,column_drop,420,11.2815,20.938,35.855,50.375,0,35.855,420,163.0,201.0,240.0,281.0,0,0.0,0.0,34.938,0.917
+"Worker, second run",actions.csv,thread,divider_press,420,12.344,20.522,23.854,37.667,0,23.854,420,78.0,123.0,145.0,253.0,0,0.0,0.0,23.063,0.791
+"Worker, second run",actions.csv,thread,divider_move,420,11.4275,20.104,28.98,48.917,0,28.98,420,70.0,116.0,143.0,175.0,0,0.0,0.0,28.772,0.208
+"Worker, second run",actions.csv,thread,divider_drop,420,11.979,21.542,32.604,40.729,0,32.604,420,162.0,223.0,270.0,303.0,0,0.0,0.0,30.479,2.125
+"Worker, second run",actions.csv,thread,drawer_press,420,12.719,24.083,34.313,88.333,0,34.313,420,102.0,158.0,186.0,776.0,0,0.0,0.0,32.271,2.042
+"Worker, second run",actions.csv,thread,drawer_move,420,12.4065,22.834,30.896,46.272,0,30.896,420,193.0,270.0,334.0,677.0,0,0.0,0.0,30.73,0.166
+"Worker, second run",actions.csv,thread,drawer_drop,420,12.896,24.021,34.25,67.355,0,34.25,420,111.0,175.0,212.0,260.0,0,0.0,0.0,34.125,0.125
+"Worker, second run",actions.csv,thread,day_press,420,14.3545,24.459,36.75,57.625,0,36.75,420,64.0,114.0,140.0,187.0,0,0.0,0.0,35.5,1.25
+"Worker, second run",actions.csv,thread,day_move,420,12.063,23.042,39.25,84.75,0,39.25,420,90.0,148.0,190.0,228.0,0,0.0,0.0,39.042,0.208
+"Worker, second run",actions.csv,thread,day_drop,420,13.678,25.167,42.875,54.042,0,42.875,420,151.0,219.0,253.0,303.0,0,0.0,0.0,39.5,3.375
+"Worker, second run",actions.csv,thread,week_press,420,13.0525,23.146,38.105,47.188,0,38.105,420,64.0,114.0,137.0,170.0,0,0.0,0.0,36.98,1.125
+"Worker, second run",actions.csv,thread,week_move,420,11.667,23.98,42.063,60.083,0,42.063,420,52.0,95.0,126.0,151.0,0,0.0,0.0,41.813,0.25
+"Worker, second run",actions.csv,thread,week_drop,420,12.5215,22.459,30.646,40.5,0,30.646,420,178.0,258.0,300.0,436.0,0,0.0,0.0,29.271,1.375
+"Worker, second run",actions.csv,thread,month_press,420,10.4275,23.625,37.105,56.438,0,37.105,420,64.0,127.0,155.0,178.0,0,0.0,0.0,35.938,1.167
+"Worker, second run",actions.csv,thread,month_move,420,8.855,23.584,32.105,55.501,0,32.105,420,58.0,120.0,145.0,194.0,0,0.0,0.0,31.73,0.375
+"Worker, second run",actions.csv,thread,month_drop,420,10.3755,23.375,41.48,58.23,0,41.48,420,193.0,307.0,340.0,391.0,0,0.0,0.0,40.438,1.042
+"Worker, second run",actions.csv,thread,agenda_press,420,9.355,22.146,33.375,42.792,0,33.375,420,49.0,103.0,135.0,248.0,0,0.0,0.0,32.292,1.083
+"Worker, second run",actions.csv,thread,agenda_move,420,8.209,21.438,49.625,72.167,0,49.625,420,43.0,89.0,138.0,162.0,0,0.0,0.0,49.292,0.333
+"Worker, second run",actions.csv,thread,agenda_drop,420,9.2505,22.083,30.792,54.625,0,30.792,420,139.0,231.0,311.0,408.0,0,0.0,0.0,29.708,1.084
+"Worker, second run",events.csv,thread,events_press,1,31.979,31.979,31.979,31.979,0,31.979,1,147.0,147.0,147.0,147.0,0,0.0,0.0,27.896,4.083
+"Worker, second run",events.csv,thread,events_drag,300,18.646,41.876,67.521,88.917,0,67.521,300,74.5,131.0,161.0,218.0,0,0.0,0.0,25.646,41.875
+"Worker, second run",events.csv,thread,events_drop,1,17.271,17.271,17.271,17.271,0,17.271,1,149.0,149.0,149.0,149.0,0,0.0,0.0,15.146,2.125
+"Worker, second run",events.csv,thread,events_open,1,31.416,31.416,31.416,31.416,0,31.416,1,832.0,832.0,832.0,832.0,0,0.0,0.0,25.125,6.291
+"Worker, second run",events.csv,thread,events_tab,5,60.375,116.25,116.25,116.25,0,116.25,5,532.0,764.0,764.0,764.0,0,0.0,0.0,77.25,39.0
+"Worker, second run",events.csv,thread,events_close,1,32.605,32.605,32.605,32.605,0,32.605,1,907.0,907.0,907.0,907.0,0,0.0,0.0,27.688,4.917
+"Worker, second run",backpressure.csv,thread,pin_after_drop,200,13.2815,32.333,55.688,194.771,0,55.688,200,6780.0,7138.0,9255.0,12515.0,200,0.0,0.0,55.605,0.083
+"Worker, second run",backpressure-motion.csv,thread,pin_follow,900,16.636,40.917,49.771,95.271,0,40.438,100,6893.5,7082.0,7328.0,7328.0,100,0.0,0.0,49.563,0.208
+"Worker, second run",backpressure-drop.csv,thread,pin_follow_drop,1000,12.3025,35.021,48.459,75.896,0,29.417,100,5207.5,5387.0,5439.0,5489.0,100,0.0,0.0,48.292,0.167
+"Worker, second run",motion.csv,thread,board_stream,2000,17.5215,41.167,68.375,1166.625,1,68.375,2000,65.0,112.0,189.0,1526.0,1,0.0,0.0,68.167,0.208
+"Worker, second run",motion.csv,thread,board_stream_latest,1999,17.521,41.167,68.375,382.958,0,68.375,1999,65.0,112.0,189.0,541.0,0,,,,
+"Worker, second run",motion.csv,thread,board_stream_drop,1,15.813,15.813,15.813,15.813,0,15.813,1,190.0,190.0,190.0,190.0,0,0.0,0.0,14.354,1.459
+"Worker, second run",motion.csv,thread,pin_stream,2000,17.104,45.813,214.626,4313.75,7,214.626,2000,50.0,103.0,749.0,5505.0,15,0.0,0.0,214.251,0.375
+"Worker, second run",motion.csv,thread,pin_stream_latest,1994,17.083,45.021,140.687,1042.292,1,140.687,1994,50.0,100.0,487.0,5505.0,9,,,,
+"Worker, second run",motion.csv,thread,pin_stream_drop,1,19.396,19.396,19.396,19.396,0,19.396,1,426.0,426.0,426.0,426.0,0,0.0,0.0,19.271,0.125
+"Worker, second run",table.csv,thread,column_stream,2000,22.0525,51.292,124.292,985.666,0,124.292,2000,70.0,181.0,406.0,2234.0,5,0.0,0.0,122.334,1.958
+"Worker, second run",table.csv,thread,column_stream_latest,1999,22.042,51.292,124.292,682.792,0,124.292,1999,70.0,181.0,406.0,2234.0,4,,,,
+"Worker, second run",table.csv,thread,column_stream_drop,1,14.5,14.5,14.5,14.5,0,14.5,1,546.0,546.0,546.0,546.0,0,0.0,0.0,12.334,2.166
+"Worker, second run",table.csv,thread,divider_stream,2000,20.2085,41.959,58.584,161.459,0,58.584,2000,90.0,162.0,219.0,417.0,0,0.0,0.0,55.459,3.125
+"Worker, second run",table.csv,thread,divider_stream_latest,2000,20.2085,41.959,58.584,161.459,0,58.584,2000,90.0,162.0,219.0,417.0,0,,,,
+"Worker, second run",table.csv,thread,divider_stream_drop,1,21.104,21.104,21.104,21.104,0,21.104,1,299.0,299.0,299.0,299.0,0,0.0,0.0,19.979,1.125
+"Worker, second run",calendar.csv,thread,day_stream,2000,28.865,65.396,281.708,1522.062,5,281.708,2000,156.0,460.0,1404.0,5500.0,32,0.0,0.0,281.083,0.625
+"Worker, second run",calendar.csv,thread,day_stream_latest,1995,28.771,64.313,265.021,855.583,0,265.021,1995,156.0,440.0,1230.0,4500.0,27,,,,
+"Worker, second run",calendar.csv,thread,day_stream_drop,1,27.708,27.708,27.708,27.708,0,27.708,1,364.0,364.0,364.0,364.0,0,0.0,0.0,23.083,4.625
+"Worker, second run",calendar.csv,thread,week_stream,2000,20.938,40.729,61.813,190.521,0,61.813,2000,53.0,112.0,220.0,645.0,0,0.0,0.0,59.73,2.083
+"Worker, second run",calendar.csv,thread,week_stream_latest,2000,20.938,40.729,61.813,190.521,0,61.813,2000,53.0,112.0,220.0,645.0,0,,,,
+"Worker, second run",calendar.csv,thread,week_stream_drop,1,19.959,19.959,19.959,19.959,0,19.959,1,426.0,426.0,426.0,426.0,0,0.0,0.0,12.292,7.667
+"Worker, second run",calendar.csv,thread,month_stream,2000,21.25,35.438,46.771,70.479,0,46.771,2000,87.0,149.0,194.0,273.0,0,0.0,0.0,45.896,0.875
+"Worker, second run",calendar.csv,thread,month_stream_latest,2000,21.25,35.438,46.771,70.479,0,46.771,2000,87.0,149.0,194.0,273.0,0,,,,
+"Worker, second run",calendar.csv,thread,month_stream_drop,1,8.063,8.063,8.063,8.063,0,8.063,1,264.0,264.0,264.0,264.0,0,0.0,0.0,6.271,1.792
+"Worker, second run",calendar.csv,thread,agenda_stream,2000,23.542,1763.334,7348.5,12130.23,167,7349.375,2000,88.0,6088.0,13596.0,26474.0,363,0.0,7348.375,0.083,0.042
+"Worker, second run",calendar.csv,thread,agenda_stream_latest,1786,20.698,430.209,884.229,6131.522,8,884.229,1786,80.0,1775.0,5223.0,20474.0,149,,,,
+"Worker, second run",calendar.csv,thread,agenda_stream_drop,1,42.188,42.188,42.188,42.188,0,42.188,1,602.0,602.0,602.0,602.0,0,0.0,0.0,32.646,9.542
+"Worker, second run",drawer.csv,thread,drawer_stream,2000,17.8545,41.438,61.271,253.313,0,61.271,2000,142.0,262.0,384.0,779.0,0,0.0,0.0,58.812,2.459
+"Worker, second run",drawer.csv,thread,drawer_stream_latest,2000,17.8545,41.438,61.271,253.313,0,61.271,2000,142.0,262.0,384.0,779.0,0,,,,
+"Worker, second run",drawer.csv,thread,drawer_stream_drop,1,26.001,26.001,26.001,26.001,0,26.001,1,461.0,461.0,461.0,461.0,0,0.0,0.0,25.542,0.459
+"Worker, second run",async-actions.csv,thread,board_resize_240x80,5,63.792,74.146,74.146,74.146,0,74.146,5,934.0,1041.0,1041.0,1041.0,1,0.0,0.0,73.855,0.291
+"Worker, second run",async-actions.csv,thread,board_resize_400x120,5,36.334,73.062,73.062,73.062,0,73.062,5,1921.0,2195.0,2195.0,2195.0,5,0.0,0.0,72.687,0.375
+"Worker, second run",async-actions.csv,thread,markdown,420,26.6565,35.313,50.542,92.063,0,50.542,420,110.0,128.0,154.0,213.0,0,0.0,0.0,50.375,0.167
+"Worker, second run",async-actions.csv,thread,wheel,420,28.0315,34.022,36.563,39.292,0,36.563,420,122.0,138.0,156.0,168.0,0,0.0,0.0,36.438,0.125
+"Worker, second run",async-actions.csv,thread,chat,420,27.2505,39.875,50.938,78.542,0,50.938,420,77.0,107.0,135.0,163.0,0,0.0,0.0,50.813,0.125
+"Worker, second run",async-actions.csv,thread,board_press,420,24.3855,29.813,35.812,52.334,0,35.812,420,61.0,73.0,92.0,98.0,0,0.0,0.0,35.229,0.583
+"Worker, second run",async-actions.csv,thread,board_move,420,23.4175,29.0,36.854,44.188,0,36.854,420,59.0,70.0,81.0,125.0,0,0.0,0.0,36.729,0.125
+"Worker, second run",async-actions.csv,thread,board_cross,420,23.563,28.396,36.479,46.063,0,36.479,420,61.0,71.0,84.0,92.0,0,0.0,0.0,36.354,0.125
+"Worker, second run",async-actions.csv,thread,board_burst,13440,35.3125,41.521,54.605,89.5,0,55.48,420,79.0,91.0,110.0,208.0,0,0.0,54.48,0.083,0.042
+"Worker, second run",async-actions.csv,thread,board_drop,420,24.323,29.605,34.833,36.938,0,34.833,420,80.0,92.0,104.0,123.0,0,0.0,0.0,34.25,0.583
+"Worker, second run",async-actions.csv,thread,pin_press,420,28.886,47.979,69.167,122.521,0,69.167,420,87.0,133.0,208.0,904.0,0,0.0,0.0,67.459,1.708
+"Worker, second run",async-actions.csv,thread,pin_move,420,23.5415,45.375,60.022,321.584,0,60.022,420,64.0,114.0,251.0,947.0,0,0.0,0.0,60.022,0.0
+"Worker, second run",async-actions.csv,thread,pin_target,420,22.2295,41.313,57.626,107.417,0,57.626,420,57.0,96.0,132.0,179.0,0,0.0,0.0,57.417,0.209
+"Worker, second run",async-actions.csv,thread,pin_drop,420,21.8235,42.73,52.896,97.959,0,52.896,420,143.0,198.0,268.0,446.0,0,0.0,0.0,52.271,0.625
+"Worker, second run",async-actions.csv,thread,pin_click,840,22.8445,44.687,61.688,144.771,0,61.688,420,310.0,442.0,548.0,646.0,0,0.0,61.271,0.208,0.209
+"Worker, second run",async-actions.csv,thread,column_press,420,13.417,19.25,26.209,44.834,0,26.209,420,53.0,69.0,93.0,130.0,0,0.0,0.0,24.459,1.75
+"Worker, second run",async-actions.csv,thread,column_move,420,12.2295,18.313,26.334,52.396,0,26.334,420,45.0,60.0,97.0,136.0,0,0.0,0.0,24.5,1.834
+"Worker, second run",async-actions.csv,thread,column_drop,420,12.563,21.458,27.854,39.751,0,27.854,420,151.0,173.0,209.0,270.0,0,0.0,0.0,27.063,0.791
+"Worker, second run",async-actions.csv,thread,divider_press,420,12.5525,26.209,41.875,50.063,0,41.875,420,67.0,118.0,149.0,177.0,0,0.0,0.0,40.542,1.333
+"Worker, second run",async-actions.csv,thread,divider_move,420,12.1355,24.48,37.772,45.146,0,37.772,420,64.0,106.0,143.0,197.0,0,0.0,0.0,37.48,0.292
+"Worker, second run",async-actions.csv,thread,divider_drop,420,12.5835,23.083,36.626,68.833,0,36.626,420,147.0,218.0,256.0,299.0,0,0.0,0.0,36.292,0.334
+"Worker, second run",async-actions.csv,thread,drawer_press,420,13.5105,22.458,29.771,34.522,0,29.771,420,91.5,132.0,165.0,192.0,0,0.0,0.0,29.438,0.333
+"Worker, second run",async-actions.csv,thread,drawer_move,420,13.438,21.813,31.73,47.792,0,31.73,420,165.0,243.0,315.0,354.0,0,0.0,0.0,31.522,0.208
+"Worker, second run",async-actions.csv,thread,drawer_drop,420,13.844,24.042,38.272,47.271,0,38.272,420,100.0,144.0,192.0,275.0,0,0.0,0.0,38.105,0.167
+"Worker, second run",async-actions.csv,thread,day_press,420,15.24,31.105,39.896,73.813,0,39.896,420,60.0,102.0,127.0,182.0,0,0.0,0.0,38.98,0.916
+"Worker, second run",async-actions.csv,thread,day_move,420,13.251,25.458,35.23,48.063,0,35.23,420,82.0,127.0,157.0,179.0,0,0.0,0.0,34.98,0.25
+"Worker, second run",async-actions.csv,thread,day_drop,420,14.771,30.354,44.292,220.104,0,44.292,420,138.5,201.0,230.0,364.0,0,0.0,0.0,43.334,0.958
+"Worker, second run",async-actions.csv,thread,week_press,420,13.063,25.855,39.459,63.646,0,39.459,420,53.0,85.0,105.0,168.0,0,0.0,0.0,38.501,0.958
+"Worker, second run",async-actions.csv,thread,week_move,420,12.271,22.73,40.75,52.23,0,40.75,420,46.0,78.0,86.0,114.0,0,0.0,0.0,40.5,0.25
+"Worker, second run",async-actions.csv,thread,week_drop,420,12.9485,24.938,34.876,38.834,0,34.876,420,156.0,197.0,244.0,272.0,0,0.0,0.0,33.959,0.917
+"Worker, second run",async-actions.csv,thread,month_press,420,12.959,27.771,37.5,53.501,0,37.5,420,59.0,105.0,137.0,157.0,0,0.0,0.0,36.042,1.458
+"Worker, second run",async-actions.csv,thread,month_move,420,12.313,25.125,37.375,57.0,0,37.375,420,62.0,105.0,133.0,221.0,0,0.0,0.0,37.084,0.291
+"Worker, second run",async-actions.csv,thread,month_drop,420,12.9585,25.48,38.063,57.271,0,38.063,420,178.0,256.0,280.0,357.0,0,0.0,0.0,36.938,1.125
+"Worker, second run",async-actions.csv,thread,agenda_press,420,14.8025,32.271,39.313,44.979,0,39.313,420,59.0,99.0,127.0,167.0,0,0.0,0.0,38.313,1.0
+"Worker, second run",async-actions.csv,thread,agenda_move,420,14.157,27.626,42.355,88.459,0,42.355,420,53.0,84.0,106.0,153.0,0,0.0,0.0,42.146,0.209
+"Worker, second run",async-actions.csv,thread,agenda_drop,420,15.1465,34.48,55.208,86.375,0,55.208,420,150.0,223.0,276.0,363.0,0,0.0,0.0,53.833,1.375
+"Worker, second run",async-events.csv,thread,events_press,1,32.896,32.896,32.896,32.896,0,32.896,1,140.0,140.0,140.0,140.0,0,0.0,0.0,31.771,1.125
+"Worker, second run",async-events.csv,thread,events_drag,300,29.761,54.23,61.042,72.042,0,61.042,300,84.0,134.0,163.0,203.0,0,0.0,0.0,60.75,0.292
+"Worker, second run",async-events.csv,thread,events_drop,1,36.605,36.605,36.605,36.605,0,36.605,1,149.0,149.0,149.0,149.0,0,0.0,0.0,34.938,1.667
+"Worker, second run",async-events.csv,thread,events_open,1,23.376,23.376,23.376,23.376,0,23.376,1,1662.0,1662.0,1662.0,1662.0,1,0.0,0.0,18.917,4.459
+"Worker, second run",async-events.csv,thread,events_tab,5,28.75,45.021,45.021,45.021,0,45.021,5,280.0,551.0,551.0,551.0,0,0.0,0.0,40.688,4.333
+"Worker, second run",async-events.csv,thread,events_close,1,35.313,35.313,35.313,35.313,0,35.313,1,907.0,907.0,907.0,907.0,0,0.0,0.0,34.188,1.125
+"Worker, second run",async-backpressure.csv,thread,pin_after_drop,200,18.928,30.251,71.084,104.0,0,71.084,200,6768.5,7094.0,7384.0,7702.0,200,0.0,0.0,70.751,0.333
+"Worker, second run",async-backpressure-motion.csv,thread,pin_follow,900,23.1985,49.209,75.646,733.625,0,68.125,100,6878.0,7070.0,7372.0,7399.0,100,0.0,0.0,74.146,1.5
+"Worker, second run",async-backpressure-drop.csv,thread,pin_follow_drop,1000,19.74,43.896,59.166,84.001,0,39.376,100,5219.0,5349.0,5403.0,5473.0,100,0.0,0.0,59.125,0.041
+"Worker, second run",async-motion.csv,thread,board_stream,2000,34.146,52.979,81.25,486.229,0,81.25,2000,72.0,120.0,169.0,532.0,0,0.0,0.0,80.084,1.166
+"Worker, second run",async-motion.csv,thread,board_stream_latest,2000,34.146,52.979,81.25,486.229,0,81.25,2000,72.0,120.0,169.0,532.0,0,,,,
+"Worker, second run",async-motion.csv,thread,board_stream_drop,1,23.647,23.647,23.647,23.647,0,23.647,1,166.0,166.0,166.0,166.0,0,0.0,0.0,21.897,1.75
+"Worker, second run",async-motion.csv,thread,pin_stream,2000,33.9275,57.605,174.48,6339.979,10,174.48,2000,68.0,118.0,543.0,6380.0,14,0.0,0.0,174.23,0.25
+"Worker, second run",async-motion.csv,thread,pin_stream_latest,1990,33.709,56.501,126.542,866.583,0,126.542,1990,68.0,115.0,306.0,4557.0,4,,,,
+"Worker, second run",async-motion.csv,thread,pin_stream_drop,1,15.438,15.438,15.438,15.438,0,15.438,1,414.0,414.0,414.0,414.0,0,0.0,0.0,15.146,0.292
+"Worker, second run",async-table.csv,thread,column_stream,2000,33.959,59.792,129.771,2582.563,4,129.771,2000,74.0,126.0,232.0,6221.0,6,0.0,0.0,126.937,2.834
+"Worker, second run",async-table.csv,thread,column_stream_latest,1994,33.917,59.021,107.98,407.521,0,107.98,1994,74.0,126.0,212.0,687.0,0,,,,
+"Worker, second run",async-table.csv,thread,column_stream_drop,1,57.667,57.667,57.667,57.667,0,57.667,1,579.0,579.0,579.0,579.0,0,0.0,0.0,26.709,30.958
+"Worker, second run",async-table.csv,thread,divider_stream,2000,30.855,62.521,127.938,2903.271,6,127.938,2000,104.0,208.0,421.0,3220.0,8,0.0,0.0,127.188,0.75
+"Worker, second run",async-table.csv,thread,divider_stream_latest,1994,30.771,61.959,103.521,902.146,0,103.521,1994,103.0,205.0,363.0,3220.0,2,,,,
+"Worker, second run",async-table.csv,thread,divider_stream_drop,1,19.272,19.272,19.272,19.272,0,19.272,1,237.0,237.0,237.0,237.0,0,0.0,0.0,14.23,5.042
+"Worker, second run",async-calendar.csv,thread,day_stream,2000,30.0315,53.104,82.917,571.583,0,82.917,2000,121.0,248.0,337.0,5292.0,1,0.0,0.0,81.333,1.584
+"Worker, second run",async-calendar.csv,thread,day_stream_latest,2000,30.0315,53.104,82.917,571.583,0,82.917,2000,121.0,248.0,337.0,5292.0,1,,,,
+"Worker, second run",async-calendar.csv,thread,day_stream_drop,1,20.438,20.438,20.438,20.438,0,20.438,1,235.0,235.0,235.0,235.0,0,0.0,0.0,12.521,7.917
+"Worker, second run",async-calendar.csv,thread,week_stream,2000,29.8025,50.084,78.771,1346.626,1,78.771,2000,72.0,113.0,160.0,1411.0,1,0.0,0.0,78.563,0.208
+"Worker, second run",async-calendar.csv,thread,week_stream_latest,1999,29.792,50.084,78.771,347.584,0,78.771,1999,72.0,113.0,160.0,406.0,0,,,,
+"Worker, second run",async-calendar.csv,thread,week_stream_drop,1,22.25,22.25,22.25,22.25,0,22.25,1,343.0,343.0,343.0,343.0,0,0.0,0.0,20.042,2.208
+"Worker, second run",async-calendar.csv,thread,month_stream,2000,34.365,50.25,81.292,190.959,0,81.292,2000,109.0,227.0,256.0,2822.0,3,0.0,0.0,81.001,0.291
+"Worker, second run",async-calendar.csv,thread,month_stream_latest,2000,34.365,50.25,81.292,190.959,0,81.292,2000,109.0,227.0,256.0,2822.0,3,,,,
+"Worker, second run",async-calendar.csv,thread,month_stream_drop,1,19.771,19.771,19.771,19.771,0,19.771,1,462.0,462.0,462.0,462.0,0,0.0,0.0,13.688,6.083
+"Worker, second run",async-calendar.csv,thread,agenda_stream,2000,34.354,46.334,82.396,3499.417,3,82.396,2000,68.0,102.0,147.0,4123.0,4,0.0,0.0,80.771,1.625
+"Worker, second run",async-calendar.csv,thread,agenda_stream_latest,1996,34.344,46.063,76.375,595.5,0,76.375,1996,68.0,101.0,144.0,730.0,0,,,,
+"Worker, second run",async-calendar.csv,thread,agenda_stream_drop,1,25.25,25.25,25.25,25.25,0,25.25,1,560.0,560.0,560.0,560.0,0,0.0,0.0,17.625,7.625
+"Worker, second run",async-drawer.csv,thread,drawer_stream,2000,35.063,53.271,93.708,603.854,0,93.708,2000,164.5,284.0,381.0,717.0,0,0.0,0.0,93.375,0.333
+"Worker, second run",async-drawer.csv,thread,drawer_stream_latest,2000,35.063,53.271,93.708,603.854,0,93.708,2000,164.5,284.0,381.0,717.0,0,,,,
+"Worker, second run",async-drawer.csv,thread,drawer_stream_drop,1,32.729,32.729,32.729,32.729,0,32.729,1,434.0,434.0,434.0,434.0,0,0.0,0.0,32.146,0.583
+"Worker, second run",async-inbox.csv,thread,pin_press,420,29.4795,48.146,57.229,171.813,0,57.229,420,74.0,109.0,148.0,948.0,0,3.021,0.0,53.333,0.875
+"Worker, second run",async-inbox.csv,thread,pin_move,420,25.771,39.647,50.897,73.333,0,50.897,420,56.0,89.0,115.0,1013.0,1,0.0,0.0,50.813,0.084
+"Worker, second run",async-inbox.csv,thread,pin_target,420,25.4065,36.0,49.333,53.0,0,49.333,420,52.0,88.0,107.0,120.0,0,0.0,0.0,49.25,0.083
+"Worker, second run",async-inbox.csv,thread,pin_drop,420,25.4485,36.208,53.876,85.333,0,53.876,420,135.5,189.0,213.0,267.0,0,0.0,0.0,53.792,0.084
+"Worker, second run",async-inbox.csv,thread,pin_click,840,26.5215,39.938,58.959,89.292,0,58.959,420,290.0,412.0,510.0,1172.0,1,0.0,58.542,0.333,0.084
+"Worker, second run",async-inbox-motion.csv,thread,pin_stream,2000,33.688,58.5,93.583,186.73,0,93.583,2000,64.0,115.0,180.0,340.0,0,0.0,0.0,91.708,1.875
+"Worker, second run",async-inbox-motion.csv,thread,pin_stream_latest,2000,33.688,58.5,93.583,186.73,0,93.583,2000,64.0,115.0,180.0,340.0,0,,,,
+"Worker, second run",async-inbox-motion.csv,thread,pin_stream_drop,1,28.021,28.021,28.021,28.021,0,28.021,1,541.0,541.0,541.0,541.0,0,0.0,0.0,27.813,0.208

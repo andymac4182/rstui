@@ -8,6 +8,23 @@ and profiling are kept out of that gate on purpose so it stays fast —
 [ADR 0005](adr/0005-benchmarking-and-profiling-strategy.md). Reach for this loop
 only when you touch a hot path.
 
+## Find a measurement
+
+| I want to check | Where to start |
+|---|---|
+| Frame rate, pacing and CPU cost on a Mac | [400×120 results](#current-400120-results) and [running at the terminal's current size](#full-screen-on-macos) |
+| What a user feels during a drag | [Input to handler and matching output](#current-input-latency), [continuous movement](#continuous-pointer-motion), [frame phases](#inspect-a-slow-gesture-in-the-event-loop), [dragging while resizing](#resizing-during-a-drag), [repairing timed appointments](#refreshing-timed-appointments) and [reordering 100,000 rows](#moving-a-column-in-a-large-table) |
+| Processing input alongside incoming messages | [Simultaneous wakeups](#input-after-an-idle-wait), [a full queue](#queued-input-under-load) and [Mac readiness and CPU cost](#background-traffic-during-a-drag-on-macos) |
+| Why a particular input was slow | [Compare repeats](#compare-several-runs-of-the-same-gesture), [find inputs over 1 ms](#inspect-every-input-over-1-ms), [inspect a report](#where-a-single-report-waited), [open the Events panel](devtools.md#inspect-individual-input-reports) or [measure the recorder](#recording-individual-drag-reports) |
+| A busy terminal, slow reader or full output queue | [Direct and threaded writers](#input-while-the-terminal-is-blocked), [live traffic](#live-delivery-during-a-stalled-write) and [back-to-back drags](#picking-up-another-room-immediately-after-a-drop) |
+| Chat with 10,000 channels | [Launch and memory](#startup-cost-for-10000-rooms), [scrolling and pinning](#scrolling-a-chat-pane-during-a-drag), [worker delivery during a drag](#dragging-while-a-worker-delivers-chat-messages) and [message order under sustained load](#sustained-chat-delivery) |
+| Allocations, frame budgets and hit testing for each widget | [Component measurements](component-performance.md#400120-results-on-apple-m1-pro) and [pointer queries](component-performance.md#pointer-queries) |
+| Time spent outside a view | [Input handling](#input-and-request-handling), [query updates](#live-query-dependencies) and [chart and table updates](#live-telemetry-with-a-linked-table) |
+
+The current result tables give the tested revision. Later sections include
+paired experiments at earlier revisions. Use their numbers to compare
+specific changes within the same experiment.
+
 ## Frame budgets
 
 Run the release checks on an idle machine from the repository root.
@@ -103,6 +120,66 @@ draw. It validates and normalizes just the live digits in the Markdown
 rate meter. The replay covers the one-cell characters and ANSI commands
 used in these examples. It runs after the timing trials.
 
+#### Current 400×120 results
+
+We tested the release build on an Apple M1 Pro with macOS 27 arm64 and
+Rust 1.100.1. The Rust code at `f5597cc` stayed unchanged through
+`6e02773`, which adds optional Mac process sampling to the Python input
+driver. The headless column is one run of each app in
+`cargo xtask bench --check-frames`, including update and draw. The PTY
+driver drains terminal output and includes polling, encoding and writes.
+It measured 1,000 frames after 100 warmups per trial. The default PTY
+columns are medians of seven trials. Column scrolling uses five trials
+with [horizontal margins](#scrolling-inside-one-pane) enabled explicitly.
+All 114 timed PTY trials reported zero allocations, reallocations and frees.
+
+| Workload | Headless fps | Headless work p99 (µs) | Default PTY fps | Paced PTY fps | Column scroll fps |
+|---|---:|---:|---:|---:|---:|
+| Scrolling Markdown | 13,012 | 111.8 | 7,575.8 | 1,000.0 | 7,596.8 |
+| Chat, distributed | 443,443 | 9.5 | 44,842.5 | 998.8 | 31,508.9 |
+| Chat, busy room | 62,162 | 21.9 | 10,061.6 | 1,000.0 | 17,701.4 |
+| Chat, two rooms | 55,841 | 60.7 | 5,459.7 | 996.6 | 19,895.4 |
+| Chat, drag and pin | 33,292 | 99.2 | 6,006.1 | 970.8 | 7,864.4 |
+| Chat, pin while scrolling | 23,615 | 108.5 | 3,934.5 | 984.3 | 5,089.3 |
+
+Unpaced Markdown ranged from 6,579.9 to 8,530.4 fps with the default
+terminal settings. Chat processes 50 simulated messages per frame.
+Its distributed workload accepted a median 2,242,125 messages/s.
+A separate replay matched all 6,606 updates with scrolling enabled and
+disabled. That compares 317,088,000 cell positions including style
+and accounts for the live digits in the Markdown rate meter.
+
+The CPU columns below are per-frame medians from five more trials of
+each mode. The last column counts total default unpaced PTY output over
+the initial frame, warmup and timed frames.
+
+| Workload | Headless instructions | Headless cycles | PTY instructions | PTY cycles | PTY bytes |
+|---|---:|---:|---:|---:|---:|
+| Scrolling Markdown | 714,661 | 238,026 | 1,254,142 | 302,533 | 1,997,553 |
+| Chat, distributed | 20,158 | 5,243 | 73,541 | 25,588 | 165,178 |
+| Chat, busy room | 139,260 | 51,376 | 856,770 | 227,468 | 1,882,783 |
+| Chat, two rooms | 131,378 | 48,319 | 1,221,276 | 290,910 | 10,583,093 |
+| Chat, drag and pin | 276,966 | 91,951 | 1,047,903 | 253,922 | 5,145,811 |
+| Chat, pin while scrolling | 366,451 | 130,535 | 1,921,508 | 484,639 | 11,687,884 |
+
+Use unpaced playback to measure maximum throughput. The paced examples
+request a 1 ms tick and let the process sleep between frames. That reduces
+idle CPU use and terminal traffic. Input can still wake the app immediately.
+An event-driven app can disable ticks entirely while idle. A drained PTY
+does not measure how quickly a terminal emulator paints the physical display.
+
+```sh
+python3 scripts/bench-pty.py --runs 7 --paced --min-fps 1000
+python3 scripts/bench-pty.py --runs 5 --column-scroll --verify-screen --min-fps 1000
+python3 scripts/bench-cpu.py --runs 5
+python3 scripts/bench-cpu.py --terminal --runs 5
+```
+
+See the [widget timing report](component-performance.md#400120-results-on-apple-m1-pro)
+for complete in-memory draws and individual render calls.
+
+#### Earlier measurements across three grids
+
 On 19 December 2026 the test MacBook Pro used an Apple M1 Pro, macOS
 arm64 and Rust 1.95.0 in release mode. Its 3456×2234 Retina panel gave
 a 2056×1290-point usable desktop. A VHS session at that size with Menlo
@@ -164,11 +241,13 @@ delivery. The last pass checks all 1,280,000 retained IDs in order
 and each room's unread count.
 Every room must have received at least three full histories.
 
+Each row is a separate release run at `6e02773`.
+
 | Load | Minimum per room | Messages/s including live checks | Update and draw FPS | p99 |
 |---|---:|---:|---:|---:|
-| Distributed | 499 | 802,511 | 16,818 | 136 µs |
-| Active room each frame | 489 | 511,082 | 10,592 | 279 µs |
-| Pinned and active rooms | 489 | 472,600 | 9,790 | 494 µs |
+| Distributed | 499 | 15,108,684 | 456,539 | 13.96 µs |
+| Active room each frame | 489 | 2,434,296 | 53,456 | 52.25 µs |
+| Pinned and active rooms | 489 | 2,755,167 | 61,091 | 34.12 µs |
 
 All three runs on the M1 Pro counted zero allocations and zero growth
 bytes across dispatch, draw and per-message checks after warmup.
@@ -382,6 +461,38 @@ intervals. The longest counter read in the same run took 2.27 ms.
 The sender and the app can both be delayed. Keep unsampled runs as
 the latency check and use sampling to investigate individual stalls.
 
+##### Rechecking the individual drag workloads
+
+In a [separate set of 24 runs](cpu-motion.csv), the async-enabled
+gallery replayed 2,000 moves and a release at 1 kHz per run on the
+M1 Pro. Agenda and drawer used the sync loop. Column, divider, day and
+week used Tokio. Each gesture ran twice with direct output, once with
+a writer and once with a coalescing writer. Each run verified the
+resulting positions and release, and recorded zero heap operations
+during input. The time between writes includes idle time. CPU per
+report uses the total process time across all threads from the first
+motion through the matching release output divided by 2,001.
+
+| Gesture | Range of motion p99 (µs) | Range of mean CPU/report (µs) | Moves over 1 ms |
+|---|---:|---:|---:|
+| Agenda | 48.4–100.1 | 28.8–47.4 | 1 |
+| Move a column | 77.7–198.8 | 38.5–47.2 | 3 |
+| Resize a column | 59.0–116.7 | 48.1–78.3 | 4 |
+| Drawer | 53.2–126.8 | 76.4–108.2 | 4 |
+| Day | 66.1–133.5 | 53.8–76.8 | 1 |
+| Week | 66.6–78.1 | 38.5–39.4 | 0 |
+
+Only three of the [13 slow motions](cpu-slow-moves.csv) enclosed a
+complete CPU sampling interval. In the 3.04 ms resize update at report
+1,998, the counters did not advance over two intervals covering 2.00 ms.
+A 2.32 ms column move included a 1.00 ms interval with 15.1 µs of
+measured process CPU time. This points to time spent waiting, which
+can include scheduling and I/O. It does not isolate a particular cause.
+Rows with `whole_intervals` equal to zero have no CPU observation
+fully inside that wait. The `system_swap` columns cover the entire
+machine. Only `pageins` refers to the app. These replays used
+`--cpu-intervals` and are separate from the unsampled input checks.
+
 #### Async input on macOS
 
 Run the [continuous drag](#cpu-cost-of-a-continuous-drag) with
@@ -460,6 +571,161 @@ still include long delays. One coalesced run reached 2.18 ms motion
 p99 and a 39.37 ms maximum, including 39.37 ms before dispatch and
 1.08 µs in that handler. Pickup includes transport and scheduling.
 The elapsed intervals cannot identify which thread was running.
+
+#### Current input latency
+
+[All input timings by action](input-latency.csv) compare three output modes
+on the M1 Pro. The app code is identical to `6e02773`. The final
+runs use [the updated test controller](#input-after-an-idle-wait)
+from `a00fc15`. Each run passed the screen checks and recorded zero
+Rust heap operations during traced input. Timing starts at the PTY
+write, including waits for the app to be scheduled and read the input.
+We measure through handler completion and separately through receipt
+of the bytes that produce the verified result. The display can take
+longer to present that frame.
+
+| Output | Timed reports | Reports over 1 ms | Highest event p99 (µs) | Longest event (ms) |
+|---|---:|---:|---:|---:|
+| Direct | 96,617 | 215 | 5,512.5 | 15.99 |
+| Worker | 100,817 | 345 | 9,356.0 | 27.89 |
+| Worker with coalescing | 111,317 | 152 | 4,072.0 | 10.99 |
+
+The totals exclude duplicate latest-position observations. Each worker
+suite adds 4,200 reports during deliberate pauses in PTY reads. The
+coalescing suite adds a further 10,500 reports with active chat traffic.
+These include 3,600 reports from back-to-back drags and 3,900 with
+a keyboard shortcut between gestures. The highest p99 covers all
+actions, including releases and resize groups with fewer than 100 samples.
+
+**All three writers missed the 1 ms timing check on some actions.**
+Of 402 action and writer combinations, ten exceeded 1 ms at p99
+through individual handlers. One more missed the batch limit on a
+shortcut between two drags. The table lists every miss.
+
+| Writer | Trace | Action | Event p99 (µs) | Batch p99 (µs) |
+|---|---|---|---:|---:|
+| Direct | `async-drawer.csv` | `drawer_stream` | 3,748.8 | 3,749.2 |
+| Direct | `async-motion.csv` | `pin_stream` | 1,083.3 | 1,087.0 |
+| Direct | `calendar.csv` | `month_stream` | 5,512.5 | 5,513.3 |
+| Worker | `async-calendar.csv` | `month_stream` | 9,356.0 | 9,751.1 |
+| Worker | `async-motion.csv` | `pin_stream` | 3,722.4 | 3,722.8 |
+| Worker | `async-table.csv` | `column_stream` | 1,531.0 | 1,531.8 |
+| Worker | `motion.csv` | `pin_stream` | 2,002.2 | 2,073.7 |
+| Worker | `table.csv` | `divider_stream` | 7,889.0 | 7,891.7 |
+| Worker with coalescing | `coalesced-backpressure-key.csv` | `pin_key_regrab` | 936.9 | 1,336.6 |
+| Worker with coalescing | `coalesced-calendar.csv` | `agenda_stream` | 1,509.1 | 1,509.3 |
+| Worker with coalescing | `coalesced-motion.csv` | `pin_stream` | 4,072.0 | 5,899.2 |
+
+Of 308,751 timed reports, [712 took over 1 ms](input-late.csv).
+The longest part of the wait was prior work for 357, input pickup for
+202, earlier inputs in the batch for 147 and the handler itself for six.
+The intervals measure elapsed time and include scheduling delays.
+The slowest month drag spent 27.87 ms overlapping the preceding
+frame and 1.42 µs in its own handler.
+
+The tables above use the last complete run of each output mode.
+[Earlier runs on this Rust build and isolated repeats](input-repeats.csv)
+are listed separately. The second worker invocation also caught a
+[64-byte allocation in the separate idle test controller](#input-after-an-idle-wait).
+The three latest invocations use the corrected controller. The
+application, event loop and PTY driver are unchanged.
+
+During the first direct run, 27 of 2,000 async drawer moves took over 1 ms, all within reports 1,071–1,112.
+The p99 motion took 1,610 µs before dispatch and 2.1 µs in the handler.
+In eight more isolated runs at 1 kHz, update p99 ranged from
+50.5 to 403.7 µs with a median of 86.8 µs.
+Timing results can change under load even when the event order,
+heap counters and final screen are correct.
+
+| Other runs on this build | Timed reports | Reports over 1 ms | Highest p99 in | p99 (µs) |
+|---|---:|---:|---|---:|
+| Direct, first run | 96,617 | 72 | `async-drawer.csv`, `drawer_stream` | 1,612.1 |
+| Async drawer, eight isolated runs | 16,008 | 9 | `checkdrawer182-2.csv`, `drawer_stream` | 403.7 |
+| Direct, second run | 96,617 | 300 | `async-table.csv`, `divider_stream` | 14,788.7 |
+| Async divider, rotating output and sampling | 64,032 | 128 | `load183-7-worker.csv`, `divider_stream` | 4,457.8 |
+| Direct, third run | 96,617 | 230 | `async-drawer.csv`, `drawer_stream` | 12,393.9 |
+| Worker, first run | 100,817 | 103 | `async-table.csv`, `divider_stream` | 2,095.2 |
+| Coalescing, first run | 111,317 | 86 | `coalesced-async-calendar.csv`, `agenda_stream` | 1,164.5 |
+| Direct, fourth run | 96,617 | 245 | `calendar.csv`, `agenda_stream` | 4,031.4 |
+| Worker, second run | 100,817 | 204 | `calendar.csv`, `agenda_stream` | 7,348.5 |
+
+The [comparison of complete runs](input-pooled.csv) pools all raw
+samples of the same action and writer across all attempts, including
+the last runs above. It excludes the separate drawer and divider
+experiments. Run numbers start at 1 for each writer, with earlier
+runs listed above and the current run last. Of 1,008,170 timed reports,
+1,952 took more than 1 ms. Eight of 402 action and writer combinations
+missed the pooled p99 target. Twenty missed it in at least one run.
+The final columns give the highest event p99 in each comparison. Use the
+[repeat reporter](#compare-several-runs-of-the-same-gesture) to
+compare your own runs.
+
+| Writer | Runs | Reports | Over 1 ms | Pooled misses | Missed at least once | Pooled p99 (µs) | Single-run p99 (µs) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Direct | 5 | 483,085 | 1,062 | 2 / 127 | 9 / 127 | 4,682.6 | 14,788.7 |
+| Worker | 3 | 302,451 | 652 | 5 / 133 | 7 / 133 | 2,990.5 | 9,356.0 |
+| Worker with coalescing | 2 | 222,634 | 238 | 1 / 142 | 4 / 142 | 3,063.5 | 4,072.0 |
+
+The following cells give **median / p99 in microseconds**. Continuous
+moves were scheduled at 1 kHz. The inbox row uses Tokio and received
+49,991 posts/s with direct writes. Other rows here use
+the synchronous event loop. The output worker permits one frame in
+flight for all rows in this comparison. The last two columns show what
+happens when motion handling continues while that slot is busy. Look for
+`coalesced-` in the trace column for those runs.
+
+| Input | Reports per mode | Direct update | Direct PTY | Worker update | Worker PTY | Coalesced update | Coalesced PTY |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Kanban move | 2,000 | 20.6 / 72.8 | 60.0 / 174.0 | 15.9 / 873.7 | 66.0 / 2,649.0 | 15.1 / 49.3 | 60.0 / 128.0 |
+| Kanban release | 420 | 8.2 / 70.4 | 60.0 / 298.0 | 18.3 / 47.3 | 94.0 / 228.0 | 9.6 / 39.5 | 68.0 / 126.0 |
+| Pin a channel, move | 2,000 | 16.0 / 87.7 | 44.0 / 258.0 | 19.6 / 2,002.2 | 64.0 / 4,221.0 | 17.3 / 4,072.0 | 52.0 / 15,244.0 |
+| Pin a channel, release | 420 | 9.6 / 40.4 | 119.0 / 184.0 | 18.9 / 45.6 | 142.0 / 232.0 | 12.7 / 52.1 | 134.0 / 758.0 |
+| Move a table column | 2,000 | 28.3 / 96.5 | 69.0 / 297.0 | 17.8 / 99.5 | 68.0 / 313.0 | 21.5 / 56.9 | 64.0 / 146.0 |
+| Resize a column | 2,000 | 28.1 / 58.8 | 79.5 / 199.0 | 20.4 / 7,889.0 | 108.0 / 27,131.0 | 23.4 / 56.5 | 89.0 / 209.0 |
+| Move a day appointment | 2,000 | 24.6 / 572.3 | 132.0 / 1,705.0 | 18.7 / 70.1 | 121.0 / 313.0 | 13.9 / 51.3 | 99.0 / 223.0 |
+| Resize a drawer | 2,000 | 29.9 / 67.4 | 137.0 / 351.0 | 31.2 / 96.4 | 159.0 / 641.0 | 14.1 / 50.2 | 133.0 / 422.0 |
+| Arrow keys in Markdown | 420 | 8.4 / 49.5 | 83.5 / 228.0 | 15.9 / 46.5 | 110.0 / 196.0 | 13.8 / 117.6 | 125.0 / 411.0 |
+| Mouse wheel in Markdown | 420 | 8.1 / 36.3 | 90.0 / 192.0 | 19.4 / 49.8 | 149.0 / 235.0 | 22.4 / 40.3 | 114.0 / 236.0 |
+| Channel move with live inbox | 2,000 | 26.9 / 60.7 | 53.0 / 107.0 | 35.3 / 111.5 | 64.0 / 202.0 | 34.5 / 60.7 | 60.0 / 117.0 |
+
+In the separate [blocked drag test](#continued-motion-while-the-terminal-is-blocked)
+the writer permitted nine outstanding frames. Event p99 across each
+900-report series was 58.9 µs in the
+synchronous runtime and 148.0 µs with
+Tokio. In the [single-slot drop replay](#finishing-the-drop-during-the-pause),
+a press, eight motions and a release occurred during the 12 ms pause.
+Across 1,000 reports per runtime, handler p99 was 50.2 µs
+and 59.7 µs respectively. The PTY still
+had to resume reading. The p99 from the final release to the matching
+output was 5.38 and 5.41 ms.
+
+While [live chat delivery continued](#live-delivery-during-a-stalled-write),
+the same 12 ms pause yielded handler p99s of 59.8 µs
+with a synchronous timer, 73.5 µs with a Tokio
+timer and 85.2 µs with an independent inbox sender.
+
+In the [back-to-back drag replay](#picking-up-another-room-immediately-after-a-drop),
+the second grab occurred one millisecond after release. With the reader
+paused for 18 ms, p99 across all 1,200 reports in each replay was
+50.7 µs with the synchronous timer,
+83.9 µs with the Tokio timer and
+72.4 µs with the inbox sender.
+
+Adding [a key between the two gestures](#switching-channels-between-drags)
+gave event p99 of 936.9, 91.0
+and 87.3 µs respectively across 1,300 reports each.
+
+Timing budgets depend on the host. In a separate stress run during a
+workspace build, 1 kHz drags with live inbox traffic reached **19.2 ms**
+event p99. An earlier loaded month-calendar run reached **37.9 ms**,
+including 36.7 ms overlapping the previous terminal output. The raw
+trace retains these stalls, including events whose motion was later
+superseded. At the earlier regrab change, a separate threaded timer run at 1 kHz
+had 39 late updates across seven gaps during the preceding tick's
+logic. Event p99 was 4.59 ms, the worst event 13.16 ms. The trace
+cannot separate time executing the reducer from time descheduled.
+See [the per-event breakdown](#where-a-single-report-waited)
+and [the replay commands](#compare-input-traces).
 
 #### Compare input traces
 
@@ -1017,7 +1283,9 @@ See [delivery guarantees](runtime.md#wake-an-idle-app-with-new-messages).
 Nine delivery trials (single sends first) on an M1 Pro reduced the median time
 for 512,000 messages from 13.63 to 9.24 ms. In nine separate CPU trials,
 the median cost per fill and drain fell from 240,741 to 164,459 instructions
-and from 42,220 to 28,919 cycles.
+and from 42,220 to 28,919 cycles. Repeating the [CPU check](cpu-cost.csv) at
+`6e02773` gave 240,731 and 164,218 instructions respectively, a
+31.8% saving. Cycle counts were 42,013 and 28,382.
 
 For the end-to-end comparison we dragged a channel with
 `--inbox --cpu --check-allocations`. Each row compares single sends with grouped sends
@@ -1414,6 +1682,23 @@ from the actual write if more than a third of an interval elapsed.
 Use the reported rate and gaps to check how closely the host matched
 the requested frequency. The driver itself can occupy one core.
 
+To measure sender overhead on the M1 Pro, we ran 18 more async divider
+tests at 1 kHz, with 2,000 moves each. We varied the active waiting
+period of the external Python driver in six rotating sets. Its CPU time
+covers the motion loop and excludes the app. The gap error is the absolute
+difference between the measured write interval and 1 ms. The columns
+show medians across the six runs per setting.
+
+| Active wait (µs) | Sender CPU (% of a core) | Actual moves/s | Gap error p99 (µs) | Event p99 (µs) |
+|---|---:|---:|---:|---:|
+| 1,000 | 99.4 | 999.5 | 10 | 100.8 |
+| 320 | 15.2 | 976.8 | 520 | 441.1 |
+| 150 | 8.2 | 985.6 | 371 | 418.0 |
+
+The standard driver keeps the 1,000 µs window for more uniform input
+timing. [All 18 replays](driver-waits.csv) include observed rates,
+latencies and positions painted. The live app has no such active sender.
+
 For a continuous [gallery replay](../scripts/gallery_input.py), choose
 `--only calendar` for day, week, month and agenda, or `--only table`
 for reordering and resizing. You can also select `day`, `week`, `month`,
@@ -1519,6 +1804,38 @@ produced 7,951 and 7,782 actual writes per second. The two apps painted
 7,869 and 5,232 positions from 8,000 reports. Chat's update p99 rose
 to 1.96 ms. Both committed the release correctly. Compare actual
 write rates, combined counts and tail latency together.
+
+#### High-rate dragging on a busy screen
+
+At `6e02773` we tested the Tokio loop at 400×120 with the default
+writer and with one coalescing slot. The first four runs requested
+8,000 moves/s. The last two requested 1,000/s over ten seconds.
+The chat worker targeted 50,000 messages/s across 10,000 rooms.
+The count of painted positions excludes motions that shared a later
+paint. Every move contributes to both latency columns. CPU counters
+include the release and all child threads. Each row represents one run.
+
+| Drag | Writer | Moves | Moves/s | Messages/s | Painted | Instructions/report | Update p99 (µs) | Updates over 1 ms | PTY p99 (µs) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Board | Direct | 8,000 | 7,988 | — | 7,945 | 234,271 | 94.1 | 0 | 183.0 |
+| Board | Coalesced | 8,000 | 7,974 | — | 7,980 | 251,107 | 65.9 | 0 | 139.0 |
+| Live chat | Direct | 8,000 | 7,897 | 49,970 | 7,904 | 122,985 | 126.1 | 4 | 206.0 |
+| Live chat | Coalesced | 8,000 | 7,996 | 49,768 | 7,939 | 143,343 | 96.3 | 0 | 187.0 |
+| Live chat | Direct | 10,000 | 1,000 | 49,996 | 9,998 | 265,490 | 79.2 | 2 | 141.0 |
+| Live chat | Coalesced | 10,000 | 998 | 49,995 | 9,980 | 316,907 | 103.0 | 19 | 203.0 |
+
+The 10,000-move coalescing run included a 17.51 ms update despite its
+low p99. Use [repeated trials](#compare-several-runs-of-the-same-gesture)
+to compare writers. The full [supplementary input results](input-extra.csv)
+include release, first-drag, split-report and stalled-reader tests.
+
+```sh
+python3 scripts/bench-input.py --async --only board --drag-hz 8000 --count 8000 \
+  --cpu --summary --check-allocations --csv target/board-8k.csv
+python3 scripts/bench-input.py --inbox --drag-hz 8000 --count 8000 \
+  --output-thread --coalesce-output --cpu --summary --check-allocations \
+  --csv target/inbox-8k.csv
+```
 
 #### Live terminal size and cursor
 
@@ -1810,6 +2127,37 @@ in the output phase. Elapsed times include scheduling delays. See
 [repeating box characters](#repeated-box-and-block-characters) for
 a separate way to reduce preview traffic on compatible terminals.
 
+At `6e02773`, [78 gesture cases](gesture-phases.csv) each ran three
+times with 1,000 measured samples per run. The three invocations used
+identical in-process backends and gestures. Across 234,000 samples,
+6 took more than 1 ms through the full draw. The highest total
+p99 by case was 350.79 µs.
+
+For the Xterm encoder, the following times are in µs. Update p99 is
+the 99th percentile of the time to the last reducer return. Total p99
+is the 99th percentile through redraw. The final five columns come
+from the **same sample as total p99**. The CSV includes that sample's
+update time, run prefix and transfer number.
+
+| Action | Update p99 | Total p99 | Logic | Setup | View | Output | Other |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Board move | 0.12 | 11.17 | 0.12 | 0.04 | 5.58 | 5.38 | 0.04 |
+| Board drop | 0.38 | 27.08 | 0.21 | 0.04 | 6.79 | 19.92 | 0.12 |
+| Column move | 0.33 | 8.08 | 0.54 | 0.04 | 4.04 | 3.38 | 0.08 |
+| Column drop | 0.67 | 141.67 | 0.88 | 0.00 | 92.29 | 48.46 | 0.04 |
+| Divider move | 0.17 | 19.08 | 0.08 | 0.04 | 2.08 | 16.83 | 0.04 |
+| Divider drop | 0.33 | 148.83 | 0.50 | 0.04 | 96.21 | 52.00 | 0.08 |
+| Drawer move | 0.12 | 90.38 | 0.08 | 0.04 | 38.21 | 51.88 | 0.17 |
+| Drawer drop | 0.25 | 65.62 | 0.75 | 0.12 | 44.00 | 20.54 | 0.21 |
+| Day move | 0.17 | 17.17 | 0.21 | 0.00 | 8.12 | 8.75 | 0.08 |
+| Day drop | 0.75 | 103.62 | 0.38 | 0.04 | 57.79 | 45.21 | 0.21 |
+| Week move | 0.21 | 15.00 | 0.12 | 0.04 | 3.42 | 11.21 | 0.21 |
+| Week drop | 0.83 | 204.62 | 0.92 | 0.04 | 153.62 | 49.96 | 0.08 |
+| Month move | 0.25 | 25.04 | 0.29 | 0.04 | 11.79 | 12.88 | 0.04 |
+| Month drop | 1.04 | 272.42 | 2.04 | 0.12 | 178.83 | 91.21 | 0.21 |
+| Agenda move | 0.21 | 11.38 | 0.17 | 0.04 | 6.29 | 4.79 | 0.08 |
+| Agenda drop | 1.17 | 153.17 | 5.92 | 0.00 | 108.54 | 38.33 | 0.37 |
+
 #### Moving a column in a large table
 
 The [data grid](widgets/forms-and-data.md#moving-columns) changes the
@@ -1836,7 +2184,9 @@ loop and correctness checks.
 | Move the headers and remap keys | 41 | 42 | 886 | 415 | 0 |
 
 The faster samples approach the clock resolution. Use the instruction
-counts to compare the two implementations at this scale. Both methods
+counts to compare the two implementations at this scale. In a separate
+five-run [CPU check](cpu-cost.csv) at `6e02773`, the medians were
+11,110,099 instructions for moving cells and 1,296 for moving headers. Both methods
 still need a separate redraw. The ordinary gesture suite checks the
 display move against the frame budget. Physical movement is a
 comparison for apps that must change their backing order.
@@ -2288,6 +2638,19 @@ per-frame work. Scheduling stalls can raise p99 above 1 ms on a busy host.
 | Chat, two rooms | 41 / 68 | 45 / 56 | 104 / 299 |
 
 ### CPU instructions per frame
+
+The [CPU measurements by workload](cpu-cost.csv) cover 187 cases
+at `6e02773` on the M1 Pro. The file contains medians from 943
+trials, including the [default applications](#current-400120-results).
+Each trial runs 1,000 units. A frame, a drag, a single column move and a batch of
+requests have different costs. Compare rows using the same unit and
+workload. The `grid` column is `n/a` for non-rendering operations.
+
+To reproduce a row on macOS, run `python3 scripts/bench-cpu.py` followed by
+`--` and the suite name as one flag, such as `--gestures`. Omit the flag
+for `headless`. Use `--runs 5` except for [delivery](#grouping-live-message-sends),
+which uses nine runs. The [continuous drag test](#cpu-cost-of-a-continuous-drag)
+separately reports CPU per input through release.
 
 `scripts/bench-cpu.py` takes two macOS `proc_pid_rusage` samples of the
 application process, after warmup and after the final frame. The interval
@@ -2926,17 +3289,17 @@ full-width scroll regions. The memory variant presents to `TestBackend`.
 
 | View at 400×120 | Ordinary instructions/frame | Opaque instructions/frame | Reduction |
 |---|---:|---:|---:|
-| Markdown, memory | 401,578 | 225,432 | 43.9% |
-| Split diff, memory | 823,944 | 455,685 | 44.7% |
-| Markdown, ANSI | 850,867 | 284,372 | 66.6% |
-| Split diff, ANSI | 3,244,169 | 399,288 | 87.7% |
+| Markdown, memory | 306,893 | 126,493 | 58.8% |
+| Split diff, memory | 723,234 | 456,408 | 36.9% |
+| Markdown, ANSI | 762,573 | 172,238 | 77.4% |
+| Split diff, ANSI | 2,331,769 | 383,093 | 83.6% |
 
-These are medians of five runs of 1,000 frames each on the M1 Pro.
+These are medians of five runs of 1,000 frames each on the M1 Pro at `6e02773`.
 The cache tracks styled padding. It can skip blank columns only when
 the destination already has the required background. That matters on
 wide terminals with short lines. A full-width raster still has to move
-all its cells. For the split diff in memory, cycles per frame were close
-at 203,522 ordinary and 202,503 opaque.
+all its cells. In memory, the split diff used fewer instructions,
+but cycles per frame went from 164,885 to 167,850.
 
 A separate PTY replay of the reader with one frame at startup and 120
 arrow keys produced 706,827 bytes at `13e0009`. With the cache and

@@ -373,6 +373,28 @@ and [live channel pinning](../crates/rstui-kitchen-sink/examples/chat/pointer.rs
 Both examples keep the model intact during motion and support keyboard
 alternatives.
 
+### Find what delays a drag
+
+In the gallery, move a card, drop it, press **F12** and select
+**3 · Events**. Check press, motion and release separately. The
+[local timings](devtools.md#inspect-individual-input-reports) start at
+dispatch. The [PTY replay](testing.md#input-latency-and-drag-correctness)
+also measures waiting for the event to reach the app and for the
+corresponding screen to arrive at the reader.
+
+| What the trace shows | First thing to check |
+|---|---|
+| A long press or motion handler | Capture a stable ID. Reuse the [visible layout](component-performance.md#pointer-queries) for hit testing and defer persistence until release. |
+| A long wait behind previous logic | Bound the work in each [message batch](runtime.md#wake-an-idle-app-with-new-messages). Apply expensive results on a later turn. |
+| A long wait behind the previous view | Check which rows and overlays changed. [The chat renderer](../crates/rstui-kitchen-sink/examples/chat/view.rs) reuses stable regions, repairs the old preview and paints the new one. Redraw normally if `Frame::reuse_region` returns false. |
+| A long wait behind a terminal write | Try [one output slot with coalescing](runtime.md#overlap-input-with-terminal-output). Check the matching PTY times as well. A queued frame can still be waiting for the device. |
+| A long pause before dispatch | Inspect the [write gaps and prior frame](benchmarking.md#inspect-every-input-over-1-ms). Compare [CPU time with elapsed time](benchmarking.md#rechecking-the-individual-drag-workloads) before changing the handler. |
+
+Check individual [late reports](benchmarking.md#where-a-single-report-waited)
+when a pointer occasionally jumps. A short median can coexist with a
+long interruption. Keep every motion in the update measurement even
+if several share a single frame.
+
 ### Resize a panel or column
 
 Capture a [`ResizeDrag`](../crates/rstui-widgets/src/resize.rs) once
