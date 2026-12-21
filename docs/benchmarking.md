@@ -527,6 +527,38 @@ input directories to keep it out of the next replay.
   The full replay has [extra cases for a slow terminal](#input-while-the-terminal-is-blocked)
   with the thread enabled.
 
+#### Compare several runs of the same gesture
+
+A single timing check can miss long waits that occur intermittently.
+Save each replay in its own directory with the same filenames.
+
+```sh
+for trial in 1 2 3; do
+  python3 scripts/bench-input.py --only divider --async --drag-hz 1000 \
+    --count 2000 --check-allocations --summary \
+    --csv "target/resize-$trial/async-divider.csv" || exit 1
+done
+python3 scripts/input_repeats.py --csv target/resize-runs.csv \
+  target/resize-1 target/resize-2 target/resize-3
+```
+
+The [repeat report](../scripts/input_repeats.py) pools the raw timings
+for each action. It gives median, p95, p99, p99.9 (`p999_us`), maximum
+and the count over 1 ms separately for events, batches and PTY reads.
+`event_worst_p99_us` is the highest individual run p99 through handler
+completion. `event_worst_run` identifies the run by position in the
+command, starting at 1. `event_runs_over_1ms_p99` counts how many runs
+missed that limit. A pooled p99 can fall below 1 ms even if an individual
+run failed. Keep the original timing checks and inspect both numbers.
+
+You can pass copies of entire `target/input` directories. Use the same
+build, drag frequency, writer settings and workloads for each directory.
+The script checks trace names, writer type, action sets and sample counts.
+Painted positions (`_stream_latest`) can vary in number. The report
+includes them separately and counts each motion once in the event total.
+Use `--trace async-table.csv` to select one filename, or repeat that
+option to compare a subset. Keep the result outside the input directories.
+
 #### Inspect every input over 1 ms
 
 For each writer, `cargo xtask bench --check-input` also produces a
